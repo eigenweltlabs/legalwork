@@ -204,6 +204,7 @@ test("a firm without a workflow service uses existing records; private evidence 
   const files = new Map<string, Uint8Array>();
   let delegate = false;
   let offline = false;
+  const timesheetQueries: string[] = [];
   const platform = Bun.serve({ port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (offline && (path === "/api/intake/members" || path === "/api/back-office"))
@@ -212,7 +213,10 @@ test("a firm without a workflow service uses existing records; private evidence 
     if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Test firm", revision: 1, role: "member", updatedAt: null,
       entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: ["worker"], directoryEditors: ["worker"], billingMembers: ["worker"] } } } });
     if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
-    if (path === "/api/back-office/timesheet") return new Response("<html>Unavailable</html>", { status: serviceStatus });
+    if (path === "/api/back-office/timesheet") {
+      timesheetQueries.push(new URL(request.url).search);
+      return new Response("<html>Unavailable</html>", { status: serviceStatus });
+    }
     if (path.startsWith("/upload/")) {
       const id = path.split("/").at(-1)!;
       if (request.method === "PUT") { files.set(id, new Uint8Array(await request.arrayBuffer())); return new Response(null, { status: 204 }); }
@@ -277,7 +281,19 @@ test("a firm without a workflow service uses existing records; private evidence 
     const missingBody = await missing.json();
     expect(missing.status, JSON.stringify(missingBody)).toBe(200);
     expect(TimesheetStateSchema.parse(missingBody).service).toBe("records");
-    serviceStatus = 404;
+    // A firm that does not know the window answers as before: the records mode reads the whole directory.
+    const window = "&from=2026-11-01&to=2026-11-30&workerIds=worker,colleague";
+    for (serviceStatus of [501, 404]) {
+      const windowed = await api(path + window);
+      expect(windowed.status).toBe(200);
+      expect(await windowed.json()).toEqual(missingBody);
+      expect(timesheetQueries.at(-1)).toBe("?from=2026-11-01&to=2026-11-30&workerIds=worker%2Ccolleague");
+    }
+    expect(timesheetQueries.filter(query => query === "").length).toBeGreaterThan(0);
+    // A window that ends before it starts is refused here, as the firm refuses it.
+    const inverted = await api(path + "&from=2026-11-30&to=2026-11-01");
+    expect(inverted.status).toBe(400);
+    expect(await inverted.json()).toMatchObject({ code: "back_office_input", message: "Check the Back Office input." });
     const profile = await captureProfile(config, await backOfficeAccess(config, true));
     const proposal = captureProposalSchema.parse({ key: crypto.randomUUID(), digest: "0".repeat(64), date: "2026-11-17", source: "stopwatch", projectId: null, matterId: matter.id,
       activity: "RES", narrative: "PRIVATE source wording", startAt: "2026-11-17T09:00:00Z", endAt: "2026-11-17T09:13:00Z", workedMinutes: 13, dismissed: false });

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { TimesheetApprovalCommandSchema } from "../../../back-office/timesheet-contract.ts";
+import { TimesheetApprovalCommandSchema, TimesheetWindowSchema } from "../../../back-office/timesheet-contract.ts";
 import { firmTimesheet } from "../../../back-office/timesheet.ts";
 import { withTenantRequest, resolveIntakeCaller, isDirectoryUnavailable } from "../../../host/index.ts";
 import { readIntakeJson } from "../../../http/request.ts";
@@ -16,7 +16,16 @@ async function handle(req: Request) {
       ? TimesheetApprovalCommandSchema.parse(await readIntakeJson(req, 1536 * 1024))
       : undefined;
     const query = new URL(req.url).searchParams;
-    return intakeJson(await firmTimesheet(caller, command, query.get("origin") === "timekeeping" ? "timekeeping" : undefined));
+    const list = (name: string) => query.get(name)?.split(",");
+    // Each window part once (a list comma-separated): a repeated one is refused, not cut to its first.
+    const fields = TimesheetWindowSchema.keyof().options;
+    if (fields.some(name => query.getAll(name).length > 1))
+      return intakeError(400, "invalid_request", "Check the timesheet operation and the entry revisions.");
+    const window = fields.some(name => query.has(name))
+      ? TimesheetWindowSchema.parse({ from: query.get("from") ?? undefined, to: query.get("to") ?? undefined, workerIds: list("workerIds"),
+        matterIds: list("matterIds"), groupIds: list("groupIds"), proposalDigests: list("proposalDigests") })
+      : undefined;
+    return intakeJson(await firmTimesheet(caller, command, query.get("origin") === "timekeeping" ? "timekeeping" : undefined, window));
   } catch (error) {
     if (error instanceof z.ZodError)
       return intakeError(400, "invalid_request", "Check the timesheet operation and the entry revisions.");

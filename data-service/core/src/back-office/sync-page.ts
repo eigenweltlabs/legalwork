@@ -21,6 +21,7 @@ import { directoryProjectIds, directorySnapshotRecords, parseDirectoryRecord } f
 import { verifyDirectoryRead } from "./revision-history.ts";
 import { syncProjection, type BackOfficeSyncCapabilities } from "./sync-compatibility.ts";
 import { backfillPending } from "./task-records.ts";
+import { recordData } from "./timesheet-storage.ts";
 import { type DataCaller } from "../host/contract.ts";
 
 const pageSize = 512;
@@ -50,7 +51,7 @@ export async function recordsById(tx: Tx, org: string, ids: Iterable<string>) {
   const unique = [...new Set(ids)].filter(isId);
   if (!unique.length) return [];
   const rows = await tx
-    .select({ data: backOfficeRecords.data })
+    .select({ data: recordData() })
     .from(backOfficeRecords)
     .where(
       and(
@@ -92,7 +93,7 @@ export async function accessRecords(
     }
     const next = await recordsById(tx, org, ids.filter(isId).filter((id) => !known.has(id)));
     for (const { objectId, fieldId, ids: targets } of linking.values()) {
-      const rows = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords).where(and(
+      const rows = await tx.select({ data: recordData() }).from(backOfficeRecords).where(and(
         eq(backOfficeRecords.orgId, org), eq(backOfficeRecords.objectId, objectId),
         sql`EXISTS (SELECT 1 FROM back_office_record_relations l WHERE l.org_id = ${org} AND l.record_id = ${backOfficeRecords.id}
           AND l.field_id = ${fieldId} AND l.target_id = ANY(${sql.param(targets)}::text[]))`,
@@ -168,7 +169,7 @@ export async function readSyncPage(
       if (reset || sinceCursor < through || after) {
         while (visible.length <= pageSize) {
           const rows = await tx
-            .select({ data: backOfficeRecords.data, id: backOfficeRecords.id })
+            .select({ data: recordData(), id: backOfficeRecords.id })
             .from(backOfficeRecords)
             .where(
               and(

@@ -46,6 +46,7 @@ import { applyDirectory, directoryActor } from "./service.ts";
 import { syncProjection } from "./sync-compatibility.ts";
 import { accessRecords, markErased, recordsById } from "./sync-page.ts";
 import { backfillPending } from "./task-records.ts";
+import { recordData } from "./timesheet-storage.ts";
 
 const PAGE = 512;
 const REMOVALS = 4096;
@@ -132,7 +133,7 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     // The containers the caller may hold: the core, and each project whose record they read. Since the
     // core's position only projects whose record changed (or who reads it) can have come or gone.
     const core = held.get("core") ?? null;
-    const projects = await rows(tx, sql`SELECT r.id, i.container, r.seq, i.sync_seq, r.data FROM back_office_record_index i
+    const projects = await rows(tx, sql`SELECT r.id, i.container, r.seq, i.sync_seq, ${recordData("r")} AS data FROM back_office_record_index i
       JOIN back_office_records r ON r.org_id = i.org_id AND r.id = i.record_id
       WHERE i.org_id = ${org} AND i.object_id = 'projects' AND i.sync_seq > ${core?.since ?? -1}`);
     const readable = await serve(projects.map(row => row.record));
@@ -166,7 +167,7 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
       // Each container's next rows in write order, then the first of all of them.
       const found = open.length ? await rows(tx, sql`SELECT x.* FROM unnest(${sql.param(open.map(([container]) => container))}::text[],
           ${sql.param(open.map(([, place]) => place.bound.seq))}::bigint[], ${sql.param(open.map(([, place]) => place.bound.after))}::uuid[]) AS b(container, seq, after)
-        CROSS JOIN LATERAL (SELECT r.id, i.container, r.seq, i.sync_seq, r.data FROM back_office_record_index i
+        CROSS JOIN LATERAL (SELECT r.id, i.container, r.seq, i.sync_seq, ${recordData("r")} AS data FROM back_office_record_index i
           JOIN back_office_records r ON r.org_id = i.org_id AND r.id = i.record_id
           WHERE i.org_id = ${org} AND i.container = b.container AND (i.sync_seq, i.record_id) > (b.seq, b.after) AND i.sync_seq <= ${latest}
           ORDER BY i.sync_seq, i.record_id LIMIT ${PAGE + 1}) x
@@ -210,7 +211,7 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     // they are now, and only if the caller could read them at that position or since.
     const left = boundary ? [] : [...places].filter(([, place]) => !place.fresh);
     if (left.length) {
-      const moved = (await tx.execute(sql`SELECT DISTINCT b.container AS left, b.since, r.id, i.container, r.seq, i.sync_seq, r.data
+      const moved = (await tx.execute(sql`SELECT DISTINCT b.container AS left, b.since, r.id, i.container, r.seq, i.sync_seq, ${recordData("r")} AS data
         FROM unnest(${sql.param(left.map(([container]) => container))}::text[], ${sql.param(left.map(([, place]) => place.since))}::bigint[]) AS b(container, since)
         JOIN back_office_container_moves m ON m.org_id = ${org} AND m.from_container = b.container AND m.seq > b.since AND m.seq <= ${latest}
         JOIN back_office_record_index i ON i.org_id = m.org_id AND i.record_id = m.record_id

@@ -6,7 +6,7 @@ import {
 } from "./permissions.ts";
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { isInternalBillingObject, verifiedTimekeeper } from "./timesheet-storage.ts";
+import { isInternalBillingObject, recordData, verifiedTimekeeper } from "./timesheet-storage.ts";
 import { z } from "zod";
 import {
   BackOfficeModelSchema,
@@ -75,6 +75,7 @@ import { backfillFolderConnections, firmConnectionValues } from "./folder-connec
 import { nextFileSeq } from "../projects/storage.ts";
 import { touchProject } from "../projects/wire.ts";
 import { BACKFILL, backfillTasks, firmOnlyChanges, firmTaskSharing, intakeWithoutReader } from "./task-records.ts";
+import { backfillTimeStates, timeStateOf } from "./time-states.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 import { currentMemberRole } from "../host/index.ts";
@@ -183,10 +184,12 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
     if (items?.records.length) cursor++;
     const folders = !items || items.unfinished ? null : await backfillFolderConnections(tx, caller.orgId, model, cursor + 1, undefined, until);
     if (folders?.records.length) cursor++;
+    // Then the billing state out of the records' keys (time-states.ts); readers take either, so nothing waits for it.
+    if (folders && !folders.unfinished) await backfillTimeStates(tx, caller.orgId, until);
     const full = !input.page || previousModel !== model || input.changes.some(change => change.kind === "model");
     let records;
     if (full) {
-      const rows = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords).where(eq(backOfficeRecords.orgId, caller.orgId));
+      const rows = await tx.select({ data: recordData() }).from(backOfficeRecords).where(eq(backOfficeRecords.orgId, caller.orgId));
       records = rows.map(row => parseDirectoryRecord(row.data));
     } else {
       const changes = input.changes.flatMap(change => {
@@ -349,19 +352,12 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           if (await erasedRecord(tx, caller.orgId, existing)) throw new IntakeError(409, "conflict", BACK_OFFICE_ERASED);
           if (isInternalBillingObject(candidate.objectId) || (existing && isInternalBillingObject(existing.objectId)))
             throw new IntakeError(403, "forbidden", "Use billing settings to change timesheet rules.");
-          if (existing?.objectId === "invoices") {
-            const [generated] = await tx.select({ id: backOfficeRecords.id }).from(backOfficeRecords).where(and(
-              eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, candidate.id),
-              sql`${backOfficeRecords.data} ? 'issuedInvoice'`,
-            ));
-            if (generated) throw new IntakeError(409, "conflict", "Issued invoices are backed by signed billing revisions.");
-          }
+          // Billing state in its time state or still in the record's keys (time-states.ts).
+          const billing = existing && ["invoices", "timeEntries"].includes(existing.objectId) ? await timeStateOf(tx, caller.orgId, candidate.id) : undefined;
+          if (existing?.objectId === "invoices" && billing && "issuedInvoice" in billing)
+            throw new IntakeError(409, "conflict", "Issued invoices are backed by signed billing revisions.");
           if (existing?.objectId === "timeEntries") {
-            const [managed] = await tx.select({ id: backOfficeRecords.id }).from(backOfficeRecords).where(and(
-              eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, candidate.id),
-              sql`${backOfficeRecords.data} ? 'timesheet'`,
-            ));
-            if (managed) throw new IntakeError(409, "conflict", "Edit this entry in the firm timesheet.");
+            if (billing && "timesheet" in billing) throw new IntakeError(409, "conflict", "Edit this entry in the firm timesheet.");
             const contactId = existing.values.timekeeper;
             const [contact] = typeof contactId === "string" ? await recordsById(tx, caller.orgId, [contactId]) : [];
             const worker = verifiedTimekeeper(caller.orgId, contact) ?? existing.ownerId;

@@ -8,11 +8,14 @@ import {
   TimeInvoiceDraftSchema,
   TimePolicySchema,
   TimesheetStateSchema,
+  TimesheetWindowSchema,
   assignedTimeReviewer,
+  inTimesheetWindow,
   resolveTimePolicy,
   type TimePolicy,
   type TimeEntry,
   type TimesheetState,
+  type TimesheetWindow,
 } from "./timesheet-schema.js";
 import { ApiError } from "../errors.js";
 import { readProjectDetails } from "../project-store.js";
@@ -160,6 +163,51 @@ export function timeDirectory(
 const serviceDay = z.iso.date();
 const clockInstant = z.iso.datetime({ offset: true });
 
+/** The window a request names (`from`, `to`, comma-separated `workerIds`, `matterIds`, `groupIds`, `proposalDigests`); none: the whole timesheet. */
+export function timesheetWindow(query: URLSearchParams): TimesheetWindow | undefined {
+  if (!TimesheetWindowSchema.keyof().options.some(field => query.has(field))) return undefined;
+  const list = (field: string) => query.get(field)?.split(",");
+  return TimesheetWindowSchema.parse({ from: query.get("from") ?? undefined, to: query.get("to") ?? undefined,
+    workerIds: list("workerIds"), matterIds: list("matterIds"), groupIds: list("groupIds"), proposalDigests: list("proposalDigests") });
+}
+
+function timeDocuments(store: BackOfficeStore, sql: string, params: (string | number)[]) {
+  return store.db.all(sql, params).map((row) => DocumentSchema.parse(JSON.parse(String(row.data))));
+}
+/**
+ * The documents a windowed timesheet needs, from the indexes: all but entries and requests, the entries
+ * of the window's days (or of its bookings), those this actor booked for others and an open invoice draft's. Each kind in id
+ * order, as the whole timesheet reads them. A read of bookings reads no invoices.
+ */
+function windowDocuments(store: BackOfficeStore, scope: string, actor: BackOfficeActor, window: TimesheetWindow, draftId?: string) {
+  const draft = draftId ? readTimeDocument(store, scope, draftId) : null;
+  const marks = (values: string[]) => values.map(() => "?").join(",");
+  const entries = new Map([
+    ...window.groupIds || window.proposalDigests ? [
+      // "+": by the booking's index, not every entry by kind.
+      ...window.groupIds ? timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND +json_extract(data,'$.kind')='entry'
+        AND json_extract(data,'$.value.groupId') IN (${marks(window.groupIds)})`, [scope, ...window.groupIds]) : [],
+      // Whoever booked it: a colleague or a delegate may book a person's suggestion for them.
+      ...window.proposalDigests ? timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND +json_extract(data,'$.kind')='entry'
+        AND json_extract(data,'$.value.proposalDigest') IN (${marks(window.proposalDigests)})`, [scope, ...window.proposalDigests]) : [],
+    ] : timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.kind')='entry'
+      AND json_extract(data,'$.value.date') BETWEEN ? AND ?`, [scope, window.from ?? "0000-01-01", window.to ?? "9999-12-31"]),
+    ...timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.kind')='entry'
+      AND json_extract(data,'$.value.authorId')<>json_extract(data,'$.value.workerId') AND json_extract(data,'$.value.authorId')=?`, [scope, actor.userId]),
+    ...(draft?.kind === "invoiceDraft" ? draft.value.lines.flatMap(line => {
+      const doc = readTimeDocument(store, scope, line.entry.id);
+      return doc ? [doc] : [];
+    }) : []),
+  ].map(doc => [doc.id, doc]));
+  return [
+    ...timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=?
+      AND json_extract(data,'$.kind') IN ('adjustment','policy','template','product'${window.groupIds || window.proposalDigests ? "" : ",'invoice'"})`, [scope]),
+    ...(draft ? [draft] : []),
+    ...entries.values(),
+  // SQLite's order: by UTF-8 bytes.
+  ].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
+}
+
 export function legacyServiceDate(values: BackOfficeRecord["values"]) {
   if (typeof values.serviceDate === "string" && serviceDay.safeParse(values.serviceDate).success)
     return values.serviceDate;
@@ -210,14 +258,16 @@ export function readTimesheet(
   workspaces: TimeDirectory["projects"] = [],
   forMutation = false,
   invoiceReviewProfile?: string,
+  window?: TimesheetWindow,
 ): TimesheetState {
   const directory = timeDirectory(store, scope, actor, people, workspaces),
     matters = new Set(directory.matters.map((m) => m.id)),
     clients = new Set(directory.clients.map((c) => c.id)),
     projects = new Set(directory.projects.map((p) => p.id));
-  const docs = store.db
-    .all("SELECT data FROM bo_timesheets WHERE scope=?", [scope])
-    .map((row) => DocumentSchema.parse(JSON.parse(String(row.data))));
+  const draftId = actor.finance && actor.edit && scope === "local" ? invoiceDraftKey(actor.userId, invoiceReviewProfile) : undefined;
+  // A window gives the same answer as the whole timesheet, with only its entries (and their corrections and delegations).
+  const docs = window ? windowDocuments(store, scope, actor, window, draftId)
+    : timeDocuments(store, "SELECT data FROM bo_timesheets WHERE scope=? ORDER BY id", [scope]);
   const policies: TimePolicy[] = [];
   for (const doc of docs) {
     if (doc.kind !== "policy") continue;
@@ -276,16 +326,17 @@ export function readTimesheet(
     if (values.success) policies.push(values.data);
   }
   const entries = docs.flatMap((doc) => (doc.kind === "entry" ? [doc.value] : []));
-  const managed = new Set(entries.map((e) => e.id));
   const canSeeReferences = (e: Pick<TimeEntry, "clientId" | "matterId">) =>
     matters.has(e.matterId) && (!e.clientId || clients.has(e.clientId));
   const unresolvedLegacyEntries: string[] = [];
   const objects = store.model(scope).objects;
   const timeObject = objects.find((object) => object.id === "timeEntries" && !object.archived);
   const peopleAvailable = objects.some((object) => object.id === "people" && !object.archived);
-  if (timeObject) for (const row of store.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id='timeEntries'", [scope])) {
+  // Records without a timesheet entry (from before Timesheets, or imported) only.
+  if (timeObject) for (const row of store.db.all(`SELECT data FROM bo_records r WHERE r.scope=? AND r.object_id='timeEntries'
+    AND NOT EXISTS (SELECT 1 FROM bo_timesheets t WHERE t.scope=r.scope AND t.id=r.id AND json_extract(t.data,'$.kind')='entry')`, [scope])) {
     const record = BackOfficeRecordSchema.parse(JSON.parse(String(row.data)));
-    if (managed.has(record.id) || record.archivedAt) continue;
+    if (record.archivedAt) continue;
     const { timekeeper } = record.values;
     const readable = readableBackOfficeRecord(record, timeObject, actor);
     const contact = peopleAvailable && typeof timekeeper === "string" && readable.values.timekeeper === timekeeper
@@ -313,9 +364,8 @@ export function readTimesheet(
           resolveTimePolicy(policies, e.clientId, e.matterId, e.date, e.projectId).reviewerId ===
             actor.userId)),
   );
-  const draftDoc = actor.finance && actor.edit && scope === "local"
-    ? docs.find((doc) => doc.kind === "invoiceDraft" && doc.id === invoiceDraftKey(actor.userId, invoiceReviewProfile))
-    : undefined;
+  const shown = visible.filter((e) => inTimesheetWindow(window, e));
+  const draftDoc = draftId ? docs.find((doc) => doc.kind === "invoiceDraft" && doc.id === draftId) : undefined;
   const draft = draftDoc?.kind === "invoiceDraft" ? draftDoc.value : undefined;
   const invoiceDraft = draft && draft.lines.every((line) => {
     const current = visible.find((e) => e.id === line.entry.id);
@@ -327,6 +377,7 @@ export function readTimesheet(
     snapshot: { ...draft.snapshot, template: { ...draft.snapshot.template, word: undefined } },
   } : undefined;
   return {
+    ...(window ? { window } : {}),
     scope,
     template: actor.finance ? docs.find((doc) => doc.kind === "template")?.value : undefined,
     userId: actor.userId,
@@ -348,7 +399,7 @@ export function readTimesheet(
         ? policies
         : policies.map(({ hourlyRate, workerRates, currency, ...rules }) => rules),
     adjustments: docs.flatMap((doc) =>
-      doc.kind === "adjustment" && visible.some((e) => e.id === doc.value.entryId)
+      doc.kind === "adjustment" && shown.some((e) => e.id === doc.value.entryId)
         ? [
             {
               ...doc.value,
@@ -379,11 +430,11 @@ export function readTimesheet(
         groupId: entry.groupId,
         workerId: entry.workerId,
         createdAt: created.at,
-      })];
+      })].filter((delegated) => inTimesheetWindow(window, delegated));
     }),
     entries: forMutation
-      ? visible
-      : visible.map((e) => {
+      ? shown
+      : shown.map((e) => {
           const financial = actor.finance ? {} : { hourlyRate: undefined, currency: undefined };
           return {
             ...e,

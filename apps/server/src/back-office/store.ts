@@ -77,6 +77,15 @@ import {
   type BackOfficeFile,
 } from "./schema.js";
 
+// Expression indexes over the JSON: one row that is not JSON would make them, and every open, fail.
+const timesheetIndexes = Object.entries({
+  bo_timesheets_kind_date: "(scope,json_extract(data,'$.kind'),json_extract(data,'$.value.date'))",
+  bo_timesheets_invoice_number: "(scope,json_extract(data,'$.value.number')) WHERE json_extract(data,'$.kind')='invoice'",
+  bo_timesheets_suggestion: "(scope,json_extract(data,'$.value.authorId'),json_extract(data,'$.value.proposalDigest'))",
+  bo_timesheets_delegated: "(scope,json_extract(data,'$.value.authorId')) WHERE json_extract(data,'$.kind')='entry' AND json_extract(data,'$.value.authorId')<>json_extract(data,'$.value.workerId')",
+  bo_timesheets_group: "(scope,json_extract(data,'$.value.groupId'))",
+  bo_timesheets_digest: "(scope,json_extract(data,'$.value.proposalDigest'))",
+}).map(([name, columns]) => ({ name, sql: `CREATE INDEX ${name} ON bo_timesheets${columns}` }));
 const table = `
 CREATE TABLE IF NOT EXISTS bo_first_sync (id TEXT PRIMARY KEY, principal TEXT NOT NULL, staged INTEGER, baseline TEXT, operation TEXT, confirmed INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS bo_first_sync_operation ON bo_first_sync(operation) WHERE operation IS NOT NULL;
@@ -91,6 +100,7 @@ CREATE TABLE IF NOT EXISTS native_directory_links (
   present INTEGER NOT NULL, stamp TEXT, generation TEXT, PRIMARY KEY(account,kind,sourceId,projectKey,recordId));
 CREATE TABLE IF NOT EXISTS bo_invoice_files (scope TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL, docx TEXT NOT NULL, pdf TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_timesheets (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
+INSERT OR IGNORE INTO bo_migrations VALUES(7,datetime('now'));
 CREATE TABLE IF NOT EXISTS bo_views (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, error TEXT);
 CREATE TABLE IF NOT EXISTS bo_replicas (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -234,6 +244,12 @@ export class BackOfficeStore {
         db.exec("PRAGMA busy_timeout=5000");
         db.exec("PRAGMA secure_delete=ON");
         db.exec(table);
+        // Each timesheet index as wanted: a missing or different one is (re)made. A damaged timesheet row keeps the
+        // store open without them (reads scan as before them).
+        const held = new Map(db.all("SELECT name,sql FROM sqlite_master WHERE type='index' AND tbl_name='bo_timesheets'").map(row => [row.name, row.sql]));
+        const stale = timesheetIndexes.filter(index => held.get(index.name) !== index.sql);
+        if (stale.length && !db.get("SELECT 1 FROM bo_timesheets WHERE NOT json_valid(data) LIMIT 1"))
+          for (const index of stale) db.exec(`DROP INDEX IF EXISTS ${index.name}; ${index.sql}`);
         if (!db.all("PRAGMA table_info(native_directory_links)").some(column => column.name === "generation"))
           db.exec("ALTER TABLE native_directory_links ADD COLUMN generation TEXT");
         this.journal = new BackOfficeJournal(db, storage);
