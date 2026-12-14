@@ -16,7 +16,7 @@ import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
 import { ONLINE_BILLING_OBJECTS, billingDown, billingDownMark, isUnreachable } from "./billing-online.js";
-import { firmBillingMembers, holdBilling, holdLinkedBilling, onlineRecordQuery, onlineReport } from "./billing-reads.js";
+import { firmBillingMembers, holdBilling, holdImportBilling, holdLinkedBilling, onlineRecordQuery, onlineReport } from "./billing-reads.js";
 import { firmBillingRecords } from "./firm-reads.js";
 import { projectFilePath } from "../project-file-schema.js";
 import { projectBackOfficeReferencesOnline, projectReferenceDirectory } from "./project-references.js";
@@ -48,7 +48,7 @@ import {
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { backOfficeStore, refuseAgentAccessChange, refuseExternalChange, type BackOfficeStore } from "./store.js";
 import { backOfficeAccess, refreshBackOfficeActor, backOfficeDirectoryIdentity as directoryIdentity } from "./access.js";
-import { previewImport, applyImport } from "./import.js";
+import { previewImport, applyImport, importPlanOf } from "./import.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import {
   localBackOfficeHistoryPage,
@@ -829,6 +829,7 @@ export function registerBackOfficeRoutes(options: {
       })
       .parse(await input(ctx));
     refuseProjectItem(body.objectId);
+    await holdImportBilling(options.config, store, scope, actor, body.objectId, body.mapping);
     return previewImport(
       store,
       scope,
@@ -838,17 +839,13 @@ export function registerBackOfficeRoutes(options: {
       body.mapping,
     );
   });
-  route("POST", "/import/apply", async (ctx, store, { scope, actor }) => ({
-    records: applyImport(
-      store,
-      scope,
-      actor,
-      z
-        .string()
-        .uuid()
-        .parse((await input(ctx)).planId),
-    ),
-  }));
+  route("POST", "/import/apply", async (ctx, store, { scope, actor }) => {
+    const planId = z.string().uuid().parse((await input(ctx)).planId);
+    // Read online: the firm is read again for the plan (a sync since may have let the records it held go).
+    const plan = importPlanOf(planId);
+    if (plan) await holdImportBilling(options.config, store, scope, actor, plan.objectId, plan.mapping);
+    return { records: applyImport(store, scope, actor, planId) };
+  });
   route("GET", "/sync/pending", async (_ctx, store, { scope, actor }) => {
     let current: BackOfficeRecord[] = [];
     try {

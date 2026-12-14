@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
-import { backOfficeAccess } from "./back-office/access.js";
+import { backOfficeAccess, refreshBackOfficeActor } from "./back-office/access.js";
 import { BILLING_SWITCH_MS, backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { BackOfficeContainerSyncSchema, BackOfficeFileSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
 import { previewBackOfficePublish, syncBackOffice } from "./back-office/sync.js";
@@ -237,7 +237,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     const reset = !body.held.some(group => group.containers.includes("core"));
     // A change carries the fields it changes: the firm keeps the rest.
     const sentNow = body.changes.map(change => BackOfficeRecordSchema.parse(change.data));
-    for (const each of sentNow) records.set(each.id, { ...each, values: { ...records.get(each.id)?.values, ...each.values } });
+    for (const each of sentNow) records.set(each.id, { ...each, sourceId: each.sourceId ?? records.get(each.id)?.sourceId, values: { ...records.get(each.id)?.values, ...each.values } });
     return Response.json({ protocol: 2, ...(echo ? { billingOnline: online } : {}), model: firmModel, views: [], held: [{ position: "p1", containers: ["core"] }],
       updates: [{ container: "core", reset, records: [...records.values()].filter(each => (reset || sentNow.some(now => now.id === each.id)) && sent(each)), removed: [] }],
       more: false, cursor: 1, behind: false, accepted: body.changes.map(change => change.id), conflicts: [] });
@@ -498,6 +498,45 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
       .parse(await (await call("?pendingLocalObject=billingItems")).json());
     expect(pending.localChoices?.map(each => each.id)).toContain(firmInvoice.id);
     expect(pending.localRows?.find(row => row.values.name === "Local item")?.values.invoice).toBe(firmInvoice.id);
+    // An import of a billing type is checked against the firm: a row with the source ID of a record there updates it, a
+    // name the firm has is a duplicate, and a link by source ID names the firm's record. Offline it is refused, nothing written.
+    const imported = { ...record("feeAgreements", "worker", "Old fee"), sourceId: "ext-1" };
+    records.set(imported.id, imported);
+    const ImportPlanSchema = z.object({ planId: z.string(), valid: z.boolean(), rows: z.array(z.object({ existingId: z.string().optional(), warning: z.string().optional(),
+      values: z.record(z.string(), z.unknown()) })) });
+    const importPreview = async (objectId: string, csv: string, mapping: Record<string, string>) => send("POST", "/import/preview", { objectId, csv, mapping });
+    forgetFirmReads();
+    expect(heldHere(imported.id)).toBe(false);
+    const feeName = String(records.get(fee.id)?.values.name);
+    const feePlan = ImportPlanSchema.parse((await importPreview("feeAgreements", `source,name\next-1,Imported fee\next-2,${feeName}`, { $sourceId: "source", name: "name" })).body);
+    expect(feePlan.rows.map(row => [row.existingId, row.warning])).toEqual([[imported.id, "Update the record with this source ID."],
+      [undefined, "A record has the same name. It will stay separate unless you link its source ID first."]]);
+    // A sync between preview and import lets the held copies go; the import reads the firm again.
+    await syncBackOffice(config);
+    const applied = await send("POST", "/import/apply", { planId: feePlan.planId });
+    expect(applied.status).toBe(200);
+    await syncBackOffice(config);
+    expect(records.get(imported.id)?.values.name).toBe("Imported fee");
+    expect([...records.values()].filter(each => each.sourceId === "ext-1").map(each => each.id)).toEqual([imported.id]);
+    forgetFirmReads();
+    const linkPlan = ImportPlanSchema.parse((await importPreview("matters", "name,fee\nImported matter,source:ext-1", { name: "name", feeAgreement: "fee" })).body);
+    expect([linkPlan.valid, linkPlan.rows[0]?.values.feeAgreement]).toEqual([true, imported.id]);
+    down = 503;
+    forgetFirmReads();
+    await syncBackOffice(config);
+    const writes = store.writes;
+    for (const [objectId, csv, mapping] of [["feeAgreements", "name\nOffline fee", { name: "name" }], ["matters", "name,fee\nOffline matter,source:ext-1", { name: "name", feeAgreement: "fee" }]] as const) {
+      const refusedImport = await importPreview(objectId, csv, mapping);
+      expect([refusedImport.status, refusedImport.body.code]).toEqual([503, "back_office_billing_offline"]);
+    }
+    expect(store.writes).toBe(writes);
+    down = false;
+    forgetFirmReads();
+    // The firm's records the import held go at the next read that agrees.
+    await syncBackOffice(config);
+    expect(heldHere(imported.id)).toBe(false);
+    // This computer's copy started anew without them (the sweep retires the replica): the actor follows.
+    await refreshBackOfficeActor(config, "firm", access.actor);
     // `local` is read here, never at the firm.
     asked = queries.length;
     expect((await fetch(`${base}/back-office/query?scope=local`, { method: "POST", headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host", "content-type": "application/json" },

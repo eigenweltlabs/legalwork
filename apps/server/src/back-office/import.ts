@@ -69,6 +69,7 @@ const plans = new Map<
     actor: string;
     scope: string;
     objectId: string;
+    mapping: Record<string, string>;
     fingerprint: string;
     rows: PlannedRow[];
     expires: number;
@@ -228,11 +229,17 @@ export function previewImport(
     actor: backOfficeAuthorKey(actor),
     scope,
     objectId,
+    mapping,
     fingerprint: fingerprint(store, scope, actor, objectId),
     rows,
     expires: Date.now() + 600_000,
   });
   return { planId, rows, valid: rows.every((row) => !row.error) };
+}
+/** What a plan was previewed for (billing read online reads the firm again for it before the import). */
+export function importPlanOf(planId: string) {
+  const plan = plans.get(planId);
+  return plan && { objectId: plan.objectId, mapping: plan.mapping };
 }
 export function applyImport(
   store: BackOfficeStore,

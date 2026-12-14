@@ -10,7 +10,7 @@ import { z } from "zod";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { ApiError } from "../errors.js";
 import { BILLING_OFFLINE, BILLING_UNAVAILABLE, ONLINE_BILLING_OBJECTS, billingDown, billingDownMark, isUnreachable } from "./billing-online.js";
-import { askFirm, firmBillingRecords, firmNamesTaken, firmRecordPage } from "./firm-reads.js";
+import { askFirm, firmBillingRecords, firmNamesTaken, firmRecordPage, firmRecordsOf } from "./firm-reads.js";
 import { intakeRequest } from "../eigenwelt-intake.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 
@@ -216,6 +216,26 @@ export async function holdBilling(config: ServerConfig, store: BackOfficeStore, 
     throw isUnreachable(error) ? billingDown(error) : error;
   });
   store.holdBilling(scope, actor, found);
+}
+/**
+ * Read online, an import of a billing type, or one whose mapped links name billing records, is checked against the firm:
+ * the type's records (matched by source ID, names taken) and the link targets' records are read there and held first,
+ * so the preview and the import see them as before. Offline it is refused before anything is written.
+ */
+export async function holdImportBilling(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, mapping: Record<string, string>) {
+  if (!store.billingOnline(scope)) return;
+  const object = store.model(scope).objects.find(object => object.id === objectId);
+  const targets = new Set(object?.fields.flatMap(field => field.type === "relation" && field.target && mapping[field.id] ? [field.target] : []));
+  const reads = [...ONLINE_BILLING_OBJECTS.includes(objectId) ? [[objectId, false], [objectId, true]] as const : [],
+    ...[...targets].filter(target => ONLINE_BILLING_OBJECTS.includes(target) && target !== objectId).map(target => [target, false] as const)];
+  if (!reads.length) return;
+  const found: BackOfficeRecord[] = [];
+  try {
+    for (const [type, archived] of reads) found.push(...await firmRecordsOf(config, type, archived));
+  } catch (error) {
+    throw isUnreachable(error) ? billingDown(error) : error;
+  }
+  store.holdBilling(scope, actor, found.filter(record => !store.raw(scope, record.id)));
 }
 /**
  * The billing records the saves of one request link to anew (a link a record already has needs nothing): held first,

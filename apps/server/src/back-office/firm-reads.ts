@@ -96,6 +96,18 @@ export async function firmNamesTaken(config: ServerConfig, objectId: string, nam
   return taken;
 }
 
+/** All records of a type at the firm in one archive state, page by page (an import checks its rows against them). */
+export async function firmRecordsOf(config: ServerConfig, objectId: string, archived: boolean) {
+  const records: BackOfficeRecord[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: BackOfficeRecordPage = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ objectId, archived, limit: BACK_OFFICE_QUERY_MAX, cursor }));
+    records.push(...page.records);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return records;
+}
+
 /**
  * Read online: a member's time entries of a day at the firm whose timekeeper is their own contact, those a colleague
  * recorded for them included (this computer holds only those the firm echoes).
