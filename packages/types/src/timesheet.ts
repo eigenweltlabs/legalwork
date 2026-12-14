@@ -245,7 +245,8 @@ export const TimeInvoiceSchema = z.object({
 export type TimeInvoice = z.infer<typeof TimeInvoiceSchema>;
 /**
  * A timesheet read of these service days (both included), workers and matters; the firm echoes it when it honours it.
- * With `groupIds` or `proposalDigests`, only the entries of these bookings (their request ids) and private suggestions, on any date.
+ * With `groupIds` or `proposalDigests`, only the entries of these bookings (their request ids) and private suggestions, on any date,
+ * and no invoices: such a read only tells which suggestions are booked.
  */
 export const TimesheetWindowSchema = z.strictObject({
   from: z.iso.date().optional(), to: z.iso.date().optional(),
@@ -313,5 +314,6 @@ export type TimesheetState = z.infer<typeof TimesheetStateSchema>;
 export function timesheetInWindow(state: TimesheetState, window: TimesheetWindow): TimesheetState {
   const entries = state.entries.filter(entry => inTimesheetWindow(window, entry)), ids = new Set(entries.map(entry => entry.id));
   return { ...state, window, entries, delegatedEntries: state.delegatedEntries?.filter(entry => inTimesheetWindow(window, entry)),
-    adjustments: state.adjustments?.filter(adjustment => ids.has(adjustment.entryId)) };
+    adjustments: state.adjustments?.filter(adjustment => ids.has(adjustment.entryId)),
+    ...window.groupIds || window.proposalDigests ? { invoices: [] } : {} };
 }

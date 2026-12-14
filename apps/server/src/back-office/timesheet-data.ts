@@ -177,7 +177,7 @@ function timeDocuments(store: BackOfficeStore, sql: string, params: (string | nu
 /**
  * The documents a windowed timesheet needs, from the indexes: all but entries and requests, the entries
  * of the window's days (or of its bookings), those this actor booked for others and an open invoice draft's. Each kind in id
- * order, as the whole timesheet reads them.
+ * order, as the whole timesheet reads them. A read of bookings reads no invoices.
  */
 function windowDocuments(store: BackOfficeStore, scope: string, actor: BackOfficeActor, window: TimesheetWindow, draftId?: string) {
   const draft = draftId ? readTimeDocument(store, scope, draftId) : null;
@@ -201,7 +201,7 @@ function windowDocuments(store: BackOfficeStore, scope: string, actor: BackOffic
   ].map(doc => [doc.id, doc]));
   return [
     ...timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=?
-      AND json_extract(data,'$.kind') IN ('adjustment','policy','template','product','invoice')`, [scope]),
+      AND json_extract(data,'$.kind') IN ('adjustment','policy','template','product'${window.groupIds || window.proposalDigests ? "" : ",'invoice'"})`, [scope]),
     ...(draft ? [draft] : []),
     ...entries.values(),
   // SQLite's order: by UTF-8 bytes.

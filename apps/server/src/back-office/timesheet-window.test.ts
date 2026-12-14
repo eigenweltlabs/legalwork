@@ -157,6 +157,9 @@ test("a read of bookings answers their entries on any date, from the group and d
   run(owner, { type: "create", requestId: proposal, source: "suggestion", proposalDigest: digest, entry: entry("2026-03-05") });
   run(owner, { type: "create", requestId: group, entry: entry("2026-04-01"), workerIds: [owner.userId, ben.userId] });
   for (let day = 1; day <= 200; day++) record(owner, new Date(Date.UTC(2025, 0, day)).toISOString().slice(0, 10));
+  // An issued invoice: a read of bookings neither reads nor answers it.
+  run(owner, { type: "createInvoice", requestId: randomUUID(), invoice: prepareInvoice([record(owner, "2025-08-01")]).draft });
+  expect(readTimesheet(store, "local", owner, people).invoices).toHaveLength(1);
   const windows: TimesheetWindow[] = [
     { groupIds: [proposal, group, randomUUID()] },
     { proposalDigests: [digest, "b".repeat(64)] },
@@ -176,6 +179,8 @@ test("a read of bookings answers their entries on any date, from the group and d
   store.db.all = all;
   expect(booked.entries.map(item => [item.date, item.groupId])).toEqual(expect.arrayContaining([["2026-03-05", proposal], ["2026-04-01", group]]));
   expect(booked.entries).toHaveLength(2);
+  expect(booked.invoices).toEqual([]);
+  expect(reads.some(item => item.sql.includes("'invoice'"))).toBe(false);
   expect(booked.delegatedEntries?.map(item => item.workerId)).toEqual([ben.userId]);
   // The three booked entries (the one for another person again, as booked for others) and the firm policy.
   expect(reads.reduce((sum, item) => sum + item.rows, 0)).toBe(5);
