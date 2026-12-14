@@ -6390,6 +6390,30 @@ describe("Back Office access at the firm", () => {
           expect(await details(memberToken, a2, 502)).toMatchObject({ reason: "invalid_answer" });
           await scan(memberToken);
         });
+        it("answers a request that comes while another request's slice runs only once that slice ended: more while the pass goes on, so no computer stops asking before it is done", async () => {
+          const [adminToken, memberToken, thirdToken] = await withThird();
+          await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          fake.items = Array.from({ length: 6 }, (_, index) => item(`A-${index}`));
+          fake.pageSize = 2;
+          EXTERNAL_SOURCE.ms = 0;
+          fake.calls = [];
+          expect((await refresh(memberToken)).more).toBe(true);
+          fake.delay = 300;
+          resetIntakeRateLimits();
+          const slice = ask<Refreshed>("POST", REFRESH, memberToken, { key, objectId: "matters", now: false });
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          // The third member's computer asks while the member's slice runs: told to ask again, having called nothing.
+          const meanwhile = await ask<Refreshed & { source: { passActive: boolean } }>("POST", REFRESH, thirdToken, { key, objectId: "matters", now: false });
+          expect(fake.calls).toHaveLength(2);
+          expect([meanwhile.more, meanwhile.written, meanwhile.source.passActive]).toEqual([true, 0, true]);
+          expect((await slice).more).toBe(true);
+          fake.delay = 0;
+          expect(await ask("POST", REFRESH, thirdToken, { key, objectId: "matters", now: false })).toMatchObject({ more: false, written: 2, source: { count: 6, passActive: false } });
+          // Done: "Update now" again at once calls nothing.
+          expect(await ask("POST", REFRESH, memberToken, { key, objectId: "matters", now: true })).toMatchObject({ more: false, written: 0 });
+          expect(fake.calls).toHaveLength(3);
+        });
+
         it("starts a refresh ahead of time only a minute after the last pass ended: a member's loop of now calls the source once", async () => {
           const [adminToken, memberToken] = await withThird();
           await connectFirm(adminToken, firmSource, ACCESS_KEY);
