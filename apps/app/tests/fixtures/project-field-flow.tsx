@@ -156,5 +156,15 @@ try {
   assert.equal(freshValues.length, 2, "A single selection saves directly from the dropdown");
   assert.deepEqual(freshValues[1], { directoryId: "local:field-fixture", recordIds: [alice.id] });
   assert.equal(document.querySelector(".bo-editor-popup"), null);
+  // On Project Home a matter created from the field starts with the project's name; what was searched for comes first.
+  await render(<ProjectProperties client={client} projectName="Existing project" fields={[primary]} onSave={async () => {}} />);
+  await click("Edit Matters");
+  const createMatter = () => { const option = document.querySelector<HTMLButtonElement>(".bo-create-option"); assert.ok(option, "Creating a matter is offered"); return option; };
+  await act(async () => createMatter().click());
+  assert.equal(input("Matter name").value, "Existing project");
+  await click(t("back_office.create.back"));
+  await type(t("back_office.create.search", { name: primary.label }), "Searched matter");
+  await act(async () => createMatter().click());
+  assert.equal(input("Matter name").value, "Searched matter");
   console.log("Project field flow passed");
 } finally { await act(async () => root.unmount()); cache.clear(); store.close(); await window.happyDOM.close(); }

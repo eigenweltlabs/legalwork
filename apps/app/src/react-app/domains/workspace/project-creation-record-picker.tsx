@@ -16,12 +16,16 @@ import { pageRecords, useDebounced, useRecordsById, useSearchedRecords, type Rec
 import { projectQuickActionLabel } from "./project-connections";
 import { matterPickerOptions, recentMatterIds, rememberMatter } from "./matter-picker-options";
 
-export function ProjectCreationRecordPicker({ client, source, field, disabled, onChange, onCreatingChange }: {
+export function ProjectCreationRecordPicker({ client, source, field, disabled, suggestedName, onChange, onCreated, onCreatingChange }: {
   client: LegalworkServerClient | null;
   source?: RecordSource;
   field: Extract<ProjectField, { type: "backoffice" }>;
   disabled: boolean;
+  /** The name a record created here starts with while nothing is searched for. */
+  suggestedName?: string;
   onChange: (value: ProjectRecordReference | null) => void;
+  /** A record was created here; its name. */
+  onCreated?: (name: string) => void;
   onCreatingChange: (fieldId: string, creating: boolean) => void;
 }) {
   const data = source?.directory;
@@ -70,10 +74,11 @@ export function ProjectCreationRecordPicker({ client, source, field, disabled, o
           </PopoverTrigger>
           <PopoverContent align="start" className="w-[min(400px,calc(100vw-32px))] max-h-[min(540px,70vh)] overflow-y-auto p-2" onKeyDown={event => event.stopPropagation()}>
             {creating && creatable ? <BackOfficeTheme>
-              <RecordCreateForm object={displayBackOfficeObject(creatable)} name={query.trim()} filters={field.filters} persistenceNotice={t(isMatter ? "projects.matters.saved_separately" : "projects.connections.saved_separately")}
+              <RecordCreateForm object={displayBackOfficeObject(creatable)} name={query.trim() || (suggestedName ?? "")} filters={field.filters} persistenceNotice={t(isMatter ? "projects.matters.saved_separately" : "projects.connections.saved_separately")}
                 onCancel={() => setCreating(false)} onCreated={async record => {
                   if (isMatter) rememberMatter(scope, record.id);
                   setSelection(field.multiple && currentDirectory ? [record.id, ...selected.filter(id => id !== record.id)] : [record.id]);
+                  if (typeof record.values.name === "string") onCreated?.(record.values.name);
                   setCreating(false); setOpen(false); setQuery("");
                 }} />
             </BackOfficeTheme> : <Command filter={null} value={query} onValueChange={(value, details) => { if (details.reason !== "item-press") setQuery(value); }}>

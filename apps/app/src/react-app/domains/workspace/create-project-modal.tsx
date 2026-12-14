@@ -189,9 +189,12 @@ export function CreateProjectModal(props: {
               <ProjectTemplateSelect compact value={templateId} onChange={changeTemplate} disabled={props.submitting || !catalog.ready} />
               <Button type="button" variant="ghost" size="sm" className="text-xs text-muted-foreground" disabled={props.submitting || !catalog.ready} onClick={() => setCustomizing(true)}><Settings2 className="size-3.5" />{t("projects.customize_connections")}</Button>
             </div>
+            {/* A matter created here starts with the project's name; a project without a name takes the new matter's. */}
             {props.open && quickFields.length > 0 && <div className="flex flex-wrap items-start gap-2">
               {quickFields.map(field => <ProjectCreationRecordPicker key={`${templateId}:${field.id}`} client={props.client} source={directory.source}
                 field={field} disabled={props.submitting || !catalog.ready} onCreatingChange={onCreatingChange}
+                suggestedName={field.objectId === "matters" ? projectName : undefined}
+                onCreated={field.objectId === "matters" && !projectName ? created => setName(created.slice(0, 120)) : undefined}
                 onChange={value => setValue(field.id, value)} />)}
             </div>}
             {detailFields.length > 0 && <details key={templateId} className="group">

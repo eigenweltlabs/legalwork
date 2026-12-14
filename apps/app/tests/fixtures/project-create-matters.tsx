@@ -265,6 +265,30 @@ try {
   assert.equal(document.querySelector('button[aria-label="Remove: ABC GmbH"]'), null);
   await render(false);
   setLocale("en");
+  // A new matter and its project share a name: a project without one takes the new matter's, a named one gives its own.
+  await render();
+  const createMatter = async () => {
+    await act(async () => button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).click());
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.trim() === t("projects.matters.create"));
+    assert.ok(option, "Creating a matter is offered without a search");
+    await act(async () => option.click());
+  };
+  await createMatter();
+  assert.equal(input("Matter name").value, "", "Without a project name the new matter starts empty");
+  await type("Matter name", "Shared name");
+  await type("Required detail", "Legal");
+  await enter("Matter name", "metaKey");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.ok(document.querySelector('button[aria-label="Remove: Shared name"]'));
+  assert.equal(input(t("projects.name")).value, "Shared name", "A project without a name takes its new matter's");
+  await type(t("projects.name"), "Renamed project");
+  await createMatter();
+  assert.equal(input("Matter name").value, "Renamed project", "A new matter starts with the project's name");
+  await type("Required detail", "Legal");
+  await enter("Matter name", "metaKey");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.equal(input(t("projects.name")).value, "Renamed project", "A named project keeps its name");
+  await render(false);
   const limitedFields = Array.from({ length: 49 }, (_, index) => ({ id: `custom_${index}`, label: `Custom ${index}`, type: "text", value: null }));
   const { projectFieldsSchema } = await import("@legalwork/types/workspace");
   catalog.templates[0].fields = projectFieldsSchema.parse([...limitedFields, { id: "approved_matter", label: "Approved matter", labelSource: "custom", type: "backoffice", objectId: "matters", multiple: false, value: null }]);

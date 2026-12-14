@@ -223,7 +223,7 @@ export function ProjectHome(props: {
           <CollapsibleContent>
             <div className="pb-3 pt-2">
               {details.isPending ? <Notice>{t("projects.loading")}</Notice> : details.error ? <Notice error>{t("projects.failed")}</Notice> : details.data?.fields.length ? (
-                <ProjectProperties key={workspaceId} client={client} projectId={details.data.projectId} className="grid gap-x-10 space-y-0 @min-[640px]/project-page:grid-cols-2" fields={details.data.fields} onSave={async (id, value, previousSelection) => {
+                <ProjectProperties key={workspaceId} client={client} projectId={details.data.projectId} projectName={props.name} className="grid gap-x-10 space-y-0 @min-[640px]/project-page:grid-cols-2" fields={details.data.fields} onSave={async (id, value, previousSelection) => {
                   if (!details.data) return;
                   try {
                     const data = await saveProjectField(client, workspaceId, details.data, id, value, previousSelection);

@@ -54,10 +54,12 @@ export function projectReferenceObjects(data: ReturnType<typeof useProjectBackOf
 type RecordField = Extract<ProjectField, { type: "backoffice" }>;
 type SaveReference = (value: ProjectRecordReference | null, previousSelection?: string[]) => Promise<void>;
 
-export function ProjectRecordField({ field, client, onSave, projectId }: {
+export function ProjectRecordField({ field, client, onSave, projectId, projectName }: {
   field: RecordField; client?: LegalworkServerClient | null; onSave: SaveReference;
   /** The project's id, on Project Home: adding a matter to a project that follows its matters asks first. */
   projectId?: string | null;
+  /** The project's name: a matter created here starts with it. */
+  projectName?: string;
 }) {
   const directory = useProjectBackOffice(client), navigate = useNavigate();
   const data = directory.data, source = directory.source, object = projectReferenceObjects(data).find(object => object.id === field.objectId);
@@ -110,6 +112,7 @@ export function ProjectRecordField({ field, client, onSave, projectId }: {
         <div className="min-w-0"><CellEditor key={edit.version}
           field={BackOfficeFieldSchema.parse({ id: "projectReference", label: projectFieldLabel(edit.field), type: "relation", target: edit.field.objectId, multiple: edit.field.multiple })}
           value={edit.field.multiple ? selected : selected[0] ?? null} records={records} creationFilters={edit.field.filters}
+          creationName={edit.field.objectId === "matters" ? projectName : undefined}
           projectScope={scope}
           onCancel={() => { if (!saving.current) setEdit(null); }}
           onSave={async (value, previous) => {
