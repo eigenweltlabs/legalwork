@@ -713,7 +713,7 @@ const de = {
   "back_office.billing_members.chosen": "Nur die hier gewählten Mitglieder",
   "back_office.billing_members.members": "Mitglieder",
   "back_office.billing_members.admins": "Administratoren der Kanzlei sehen die Abrechnung immer.",
-  "back_office.billing_members.administrator": "Administrator",
+  "back_office.billing_members.administrator": "Kanzleiadministrator",
   "back_office.billing_members.save_hint": "Die Änderung gilt für alle in der Kanzlei.",
   "back_office.billing_members.save": "Speichern",
   "back_office.billing_members.conflict": "Die Richtlinie der Kanzlei hat sich geändert. Bitte erneut laden.",

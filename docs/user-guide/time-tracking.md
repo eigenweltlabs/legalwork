@@ -85,6 +85,18 @@ For an imported, recorded entry you own, follow the link to **Time entries**, ed
 
 In **All invoices**, open an invoice row to see its billed **Time entries**. Select an entry to open its record. You can also open an attachment from the invoice record. Connected firms need the current billing service to create invoices from time entries. If the firm connection drops while editing, choose **Try again** to restore access and continue with the same selection.
 
+### Who sees billing
+
+Billing means invoices, billing items, fee agreements, rates and everyone's time entries. In a firm's Back Office, a firm administrator chooses who sees it: open **Settings → Billing settings → Time rules** and, under **Who sees billing**, choose **Everyone in the firm** or **Only the members chosen here**. With the second choice, tick the members who see billing and select **Save**. Firm administrators always see billing and are marked **Administrator** in the list. Members who are not firm administrators do not see this setting. Members without billing access see only their own time entries; invoices, billing items and fee agreements are not shown to them.
+
+### Billing is read online
+
+In a firm whose server supports it, LegalWork reads billing from the firm when you open it, instead of keeping a copy on this computer. Invoices, billing items, fee agreements, colleagues' time entries, linked lists on matter and client pages, CSV exports and dashboards or reports on these records always show the firm's current data. This computer keeps only matters, clients, people and your own time entries.
+
+Without a connection to the firm, these lists show **Billing is read online. Connect to see invoices, rates and colleagues' time.** The **Time entries** table and reports on time entries then show your own entries, with that sentence above them. The stopwatch, recording and booking your own time, the Timekeeping chat's list of your day and linking a suggestion to one of your entries keep working; your changes are sent when the connection returns.
+
+A report on more than 5,000 billing entries is not calculated. LegalWork shows **This report covers too many entries. Filter by matter, person or month.** Narrow the report, for example to one matter or one person, and run it again.
+
 ## Set timekeeper rates
 
 Open **Settings → Billing settings → Time rules → Fees**. Choose the **Policy level** and **Effective from** date. Use **Default hourly rate** for the policy’s default rate. For an individual rate, choose the **Contributor**, select **Add contributor rate** and enter the rate on their row. Set the **Currency** there as well. The setting saves when you leave the field. For your own entries without an assigned reviewer, the invoice uses the rate and currency effective on the service date. Entries approved by a reviewer use the rate saved at approval.
