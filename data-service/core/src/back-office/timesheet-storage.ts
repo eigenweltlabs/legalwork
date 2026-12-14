@@ -38,9 +38,16 @@ export function verifiedTimekeeper(orgId: string, contact: BackOfficeRecord | un
   if (contact.id === memberContactId(orgId, userId)) return userId;
 }
 
+/** What recordData and withStoredTimeProject put into a time entry's values from its time state. */
+export const TIME_STATE_VALUES = ["projectId", "workerId"];
+
 /**
- * A record's JSON (table or alias `r`) as the firm reads it for access: a time entry's project from
- * its time state (time-states.ts) where it has one, as withStoredTimeProject takes it from the key.
+ * A record's JSON (table or alias `r`) as the firm reads it for access: a time entry's project and
+ * worker (`values.projectId`, `values.workerId`, no fields: never served) from its time state
+ * (time-states.ts) where it has one, as withStoredTimeProject takes them from the key.
  */
-export const recordData = (r = "back_office_records") => sql.raw(`CASE WHEN ${r}.object_id = 'timeEntries' THEN COALESCE((SELECT jsonb_set(${r}.data, '{values,projectId}', to_jsonb(t.project_id))
-  FROM back_office_time_states t WHERE t.org_id = ${r}.org_id AND t.id = ${r}.id AND t.project_id IS NOT NULL), ${r}.data) ELSE ${r}.data END`);
+export const recordData = (r = "back_office_records") => sql.raw(`CASE WHEN ${r}.object_id = 'timeEntries' THEN COALESCE((SELECT
+    CASE WHEN t.project_id IS NULL THEN w.data ELSE jsonb_set(w.data, '{values,projectId}', to_jsonb(t.project_id)) END
+  FROM back_office_time_states t CROSS JOIN LATERAL (SELECT CASE WHEN t.kind = 'entry' AND t.worker_id IS NOT NULL
+    THEN jsonb_set(${r}.data, '{values,workerId}', to_jsonb(t.worker_id)) ELSE ${r}.data END AS data) w
+  WHERE t.org_id = ${r}.org_id AND t.id = ${r}.id), ${r}.data) ELSE ${r}.data END`);

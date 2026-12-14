@@ -312,15 +312,23 @@ export const BackOfficeStoredRecordSchema = z.object({
   archivedAt: z.string().datetime().nullable(),
 });
 const storedTimeProject = z.object({
-  timesheet: z.object({ entry: z.object({ projectId: z.string() }) }),
+  timesheet: z.object({ entry: z.object({ projectId: z.string().optional(), workerId: z.string().optional() }) }),
 });
 
+/** A time entry's project and worker from its stored timesheet state, as `values.projectId` and `values.workerId` (no fields: never served). */
 export function withStoredTimeProject<T extends z.infer<typeof BackOfficeStoredRecordSchema>>(record: T, value: unknown): T {
   if (record.objectId !== "timeEntries") return record;
   const managed = storedTimeProject.safeParse(value);
-  return managed.success
-    ? { ...record, values: { ...record.values, projectId: managed.data.timesheet.entry.projectId } }
-    : record;
+  if (!managed.success) return record;
+  const { projectId, workerId } = managed.data.timesheet.entry;
+  return projectId === undefined && workerId === undefined ? record
+    : { ...record, values: { ...record.values, ...projectId === undefined ? {} : { projectId }, ...workerId === undefined ? {} : { workerId } } };
+}
+
+/** The caller's own time entry, as one without finance reads it: they own it and, where it names its worker (its time state's), work it. */
+export function backOfficeOwnTimeEntry(record: Pick<z.infer<typeof BackOfficeStoredRecordSchema>, "ownerId" | "values">, userId: string) {
+  const { workerId } = record.values;
+  return record.ownerId === userId && (typeof workerId !== "string" || workerId === userId);
 }
 
 export function backOfficeProjectAllowed(
@@ -1176,10 +1184,10 @@ export function withBackOfficeSharing<T extends Pick<BackOfficeRecord, "access" 
 export function sameBackOfficeSharing(a: BackOfficeSharing, b: BackOfficeSharing) {
   return canonicalBackOfficeAudit(a) === canonicalBackOfficeAudit(b);
 }
-/** Billing records are for billing members; a time entry, without billing, for its owner. */
-function billingReadable(record: Pick<BackOfficeRecord, "objectId" | "ownerId">, actor: BackOfficeActor) {
+/** Billing records are for billing members; a time entry, without billing, for its own timekeeper (backOfficeOwnTimeEntry). */
+function billingReadable(record: Pick<BackOfficeRecord, "objectId" | "ownerId" | "values">, actor: BackOfficeActor) {
   if (["feeAgreements", "billingItems", "invoices"].includes(record.objectId) && !actor.finance) return false;
-  return record.objectId !== "timeEntries" || actor.finance || record.ownerId === actor.userId;
+  return record.objectId !== "timeEntries" || actor.finance || backOfficeOwnTimeEntry(record, actor.userId);
 }
 /** The role a record's owner and entries give (groups match nobody yet). Firm admins get none for being admins. */
 function directRole(record: SharedRecord, actor: BackOfficeActor): BackOfficeAccessRole | null {
@@ -1188,7 +1196,7 @@ function directRole(record: SharedRecord, actor: BackOfficeActor): BackOfficeAcc
     if (entry.kind === "firm" || (entry.kind === "user" && entry.id === actor.userId)) role = higher(role, entry.role);
   return role;
 }
-export function visibleBackOfficeRecord(record: SharedRecord, actor: BackOfficeActor): boolean {
+export function visibleBackOfficeRecord(record: SharedRecord & Pick<BackOfficeRecord, "values">, actor: BackOfficeActor): boolean {
   return billingReadable(record, actor) && directRole(record, actor) !== null;
 }
 /** The records access is decided with: by id, and those of a type whose relation names a record. */

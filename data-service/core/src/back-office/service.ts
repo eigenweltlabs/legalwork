@@ -6,7 +6,7 @@ import {
 } from "./permissions.ts";
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
-import { isInternalBillingObject, recordData, verifiedTimekeeper } from "./timesheet-storage.ts";
+import { TIME_STATE_VALUES, isInternalBillingObject, recordData, verifiedTimekeeper } from "./timesheet-storage.ts";
 import { z } from "zod";
 import {
   BackOfficeModelSchema,
@@ -317,7 +317,9 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
                 `Archive populated object "${record.objectId}" instead of removing it.`,
               );
             try {
-              validateBackOfficeValues(object, record.values);
+              // A time entry's project and worker from its time state (recordData) are no values of its own.
+              validateBackOfficeValues(object, record.objectId !== "timeEntries" ? record.values : Object.fromEntries(Object.entries(record.values)
+                .filter(([id]) => !TIME_STATE_VALUES.includes(id) || object.fields.some(field => field.id === id))));
             } catch (error) {
               throw new IntakeError(
                 409,
@@ -350,8 +352,22 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             "Billing access is required for this object.",
           );
           const existing = records.find((record) => record.id === candidate.id);
+          if (isInternalBillingObject(candidate.objectId))
+            throw new IntakeError(403, "forbidden", "Use billing settings to change timesheet rules.");
+          const object = model.objects.find(
+            (object) => object.id === candidate.objectId && !object.archived,
+          );
+          const role = existing ? directoryRole(existing, records, actor, model) : null;
+          // A project's note, Tabular Review, earlier run (template 12) or folder connection (13).
+          const item = object !== undefined && PROJECT_ITEMS.includes(object.id);
+          // One the caller cannot read gets what any of them gets, whatever it is: only then what kind of record says more.
+          if (existing && !role) {
+            // A create under the id of one the caller cannot read is told what any stale create is: not whose it is.
+            if (item && change.baseRevision === 0) throw new IntakeError(409, "conflict", STALE);
+            throw new IntakeError(404, "not_found", "The record is unavailable.");
+          }
           if (await erasedRecord(tx, caller.orgId, existing)) throw new IntakeError(409, "conflict", BACK_OFFICE_ERASED);
-          if (isInternalBillingObject(candidate.objectId) || (existing && isInternalBillingObject(existing.objectId)))
+          if (existing && isInternalBillingObject(existing.objectId))
             throw new IntakeError(403, "forbidden", "Use billing settings to change timesheet rules.");
           // Billing state in its time state or still in the record's keys (time-states.ts).
           const billing = existing && ["invoices", "timeEntries"].includes(existing.objectId) ? await timeStateOf(tx, caller.orgId, candidate.id) : undefined;
@@ -374,14 +390,6 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
               archivedAt: metadata.includes("archive") ? candidate.archivedAt : existing.archivedAt,
             };
           }
-          const object = model.objects.find(
-            (object) => object.id === candidate.objectId && !object.archived,
-          );
-          const role = existing ? directoryRole(existing, records, actor, model) : null;
-          // A project's note, Tabular Review, earlier run (template 12) or folder connection (13).
-          const item = object !== undefined && PROJECT_ITEMS.includes(object.id);
-          // A create under the id of one the caller cannot read is told what any stale create is: not whose it is.
-          if (item && existing && !role && change.baseRevision === 0) throw new IntakeError(409, "conflict", STALE);
           if (
             !object ||
             (existing &&
