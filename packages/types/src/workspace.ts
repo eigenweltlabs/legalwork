@@ -270,8 +270,12 @@ export type ProjectSyncConflict = {
 
 export type ProjectSyncSkipped = {
   path: string;
-  /** A layout 2 project's notes and reviews: `item_too_large` (over 10 MB), `not_shared` (not shared with this user any more), `name_taken` (a colleague's note has the name). */
-  reason: "too_large" | "name_clash" | "failed" | "item_too_large" | "not_shared" | "name_taken";
+  /**
+   * A layout 2 project's notes and reviews: `item_too_large` (over 10 MB), `not_shared` (not shared with this user any more), `name_taken` (a colleague's note has the name),
+   * `erased_renamed` (an erased note had this name: the note is `newPath` now).
+   */
+  reason: "too_large" | "name_clash" | "failed" | "item_too_large" | "not_shared" | "name_taken" | "erased_renamed";
+  newPath?: string;
 };
 
 export type ProjectSyncStatus = {

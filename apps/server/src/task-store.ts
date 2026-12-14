@@ -5,6 +5,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { taskLinkValues } from "./back-office/task-links.js";
+import { forgetErasedItem } from "./project-item-erase.js";
 import { BACK_OFFICE_ERASED, BACK_OFFICE_TASK_SCREEN_FIELDS, backOfficeContentSharing, BACK_OFFICE_BUILT_IN_SINCE, BackOfficeModelSchema, backOfficeModelBlock, builtInBackOfficeObject, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
 import { backOfficePrincipalKey } from "./back-office/principal.js";
 import { BackOfficeStore, backOfficeStoreAt } from "./back-office/store.js";
@@ -630,6 +631,7 @@ export class TaskStore {
     const store = new TaskStore(records, filesDir);
     openStores.set(records, store);
     records.onErase((scope, id) => store.forgetErasedRows(scope, id));
+    records.onErase((scope, id) => forgetErasedItem(db, scope, id));
     await store.sweepErased();
     await store.migrateLocal();
     store.migrateLinks();
@@ -1131,15 +1133,15 @@ export class TaskStore {
     return timeMemberContact(this.records, this.scope, this.directory.actor, { userId, name: member?.name ?? null, email: member?.email ?? null });
   }
 
-  /** Whether a project shares its tasks (or its calendar) with the firm (its switch), when this computer knows. */
-  projectShared(recordId: string, content: "tasks" | "calendar" = "tasks"): boolean | null {
+  /** Whether a project shares its tasks (or its calendar, notes, reviews) with the firm (its switch), when this computer knows. */
+  projectShared(recordId: string, content: "tasks" | "calendar" | "notes" | "reviews" = "tasks"): boolean | null {
     const row = this.db.get("SELECT settings_json FROM project_links WHERE project_id = ? AND state = 'active'", [recordId]);
     if (!row) return null;
     try {
       const settings: unknown = JSON.parse(text(row.settings_json));
       if (typeof settings !== "object" || settings === null || !("scope" in settings) || typeof settings.scope !== "object" || settings.scope === null) return false;
       // The calendar is shared unless switched off; tasks only when switched on.
-      return content === "calendar" ? !("calendar" in settings.scope) || settings.scope.calendar !== false : "tasks" in settings.scope && settings.scope.tasks === true;
+      return content === "calendar" ? !("calendar" in settings.scope) || settings.scope.calendar !== false : Object.entries(settings.scope).some(([key, value]) => key === content && value === true);
     } catch {
       return false;
     }

@@ -3415,6 +3415,7 @@ export default {
   "project_sync.skipped_item_too_large": "{path} is larger than 10 MB and does not sync.",
   "project_sync.skipped_not_shared": "{path}: Not shared with you any more.",
   "project_sync.skipped_name_taken": "{path}: A note of this name belongs to someone else. Rename it to share it.",
+  "project_sync.skipped_erased_renamed": "{path}: A note with this name was erased. This note is now named {newPath}.",
   "project_sync.notes_paused_title": "Notes, Tabular Reviews and folder connections stay on this computer",
   "project_sync.notes_paused_server_update": "Your firm's server needs an update to sync notes, Tabular Reviews and folder connections.",
   "project_sync.notes_paused_blocked": "Your firm’s Back Office object “{object}” has an ID that LegalWork needs. Until it is removed, your notes, Tabular Reviews and folder connections stay on this computer. Back Office > Data model says what your firm can do.",

@@ -118,13 +118,14 @@ const SCOPE_ROWS: { key: keyof ProjectSyncScope; icon: ReactNode; label: () => s
   { key: "metadata", icon: <SlidersHorizontal />, label: () => t("project_sync.scope_metadata") },
 ];
 
-const SKIPPED_LABELS: Record<ProjectSyncSkipped["reason"], (path: string) => string> = {
+const SKIPPED_LABELS: Record<ProjectSyncSkipped["reason"], (path: string, newPath: string) => string> = {
   too_large: (path) => t("project_sync.skipped_too_large", { path }),
   name_clash: (path) => t("project_sync.skipped_name_clash", { path }),
   failed: (path) => t("project_sync.skipped_failed", { path }),
   item_too_large: (path) => t("project_sync.skipped_item_too_large", { path }),
   not_shared: (path) => t("project_sync.skipped_not_shared", { path }),
   name_taken: (path) => t("project_sync.skipped_name_taken", { path }),
+  erased_renamed: (path, newPath) => t("project_sync.skipped_erased_renamed", { path, newPath }),
 };
 
 function memberName(member: LegalworkTaskMember): string {
@@ -765,7 +766,7 @@ function ProjectShareDialog(props: {
                 {lastSync ? <p>{t("project_sync.last_sync", { time: lastSync })}</p> : null}
                 {data.pendingChanges > 0 ? <p>{t("project_sync.pending", { count: data.pendingChanges })}</p> : null}
                 {data.skipped.map((skip) => (
-                  <p key={`${skip.path}-${skip.reason}`}>{SKIPPED_LABELS[skip.reason](skip.path)}</p>
+                  <p key={`${skip.path}-${skip.reason}`}>{SKIPPED_LABELS[skip.reason](skip.path, skip.newPath ?? "")}</p>
                 ))}
               </section>
             ) : null}

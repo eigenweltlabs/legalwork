@@ -32,6 +32,7 @@ import { ApiError } from "./errors.js";
 import { entry, pageEntries, type StorageAdapter, type WriteCondition } from "./file-storage/common.js";
 import { layoutTwo, reviewDocumentPaths } from "./project-connections.js";
 import { syncProjectConnections, unsentConnectionChanges } from "./project-connection-records.js";
+import { erasedNameRenames, newNoteName, removeErasedFiles, settleErasedFiles } from "./project-item-erase.js";
 import { fileKey, hashFile, syncExcluded, syncProjectFiles, type FileBaseStore, type FileSyncSkip, type LocalEntry } from "./project-file-sync.js";
 import { pendingReviewChanges, REVIEW_SYNC_PREFIX, syncProjectReviews, type ReviewBaseStore } from "./project-review-sync.js";
 import { projectSyncStore, type ProjectSyncStore } from "./project-sync-store.js";
@@ -499,7 +500,8 @@ function dropMirrors(items: ProjectItems, store: ProjectSyncStore, whole: boolea
   for (const mirror of projectRecords(records, "local", projectId)) {
     const firm = records.raw(scope, mirror.id), kind = kindOf(mirror.objectId);
     const readable = firm !== null && records.canRead(scope, firm, actor);
-    if (!kind || (!readable && !whole)) continue;
+    // An erased item stays erased here (its tombstone): nothing of it moves between directories.
+    if (!kind || (!readable && !whole) || records.isErased("local", mirror.id)) continue;
     if (readable) {
       const own = BACK_OFFICE_ITEM_SCREEN_FIELDS[mirror.objectId] ?? [], fields = builtInBackOfficeObject(records.model(scope), mirror.objectId)?.fields ?? [];
       const later = Date.parse(mirror.updatedAt) > Date.parse(received.get(mirror.id) ?? "");
@@ -564,7 +566,7 @@ export type ProjectItemsOptions = {
   /** Whether this computer runs a review now (tests). */
   runningHere?: (workspacePath: string, reviewId: string) => boolean;
 };
-export type ItemSyncReport = { pending: number; skipped: FileSyncSkip[] };
+export type ItemSyncReport = { pending: number; skipped: FileSyncSkip[]; renamed: { from: string; to: string }[] };
 
 const reports = new Map<string, ItemSyncReport>();
 const running = new Map<string, Promise<void>>();
@@ -632,6 +634,8 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
   const projectId = (await layoutTwo(workspace))?.projectId;
   if (!projectId) return false;
   const tasks = await taskStore(config), records = tasks.records, connection = await readEigenweltConnection(config);
+  // Nothing of an erased item stays or comes back: its files go, a new note under its name takes the next free one.
+  await settleErasedFiles(records, workspace.path, projectId);
   const holds = (scope: string, actor: BackOfficeActor) => {
     const project = records.raw(scope, projectId);
     return project?.objectId === "projects" && !project.archivedAt && records.canRead(scope, project, actor);
@@ -665,7 +669,7 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
   });
   const detached = items.detachedNotes();
   const files = await syncProjectFiles({
-    root: folder, stateRoot: workspace.path, remote, base: items.fileBase, includes: (path) => isNote(path) && !detached.has(nameKey(path)),
+    root: folder, stateRoot: workspace.path, remote, base: items.fileBase, includes: (path) => isNote(path) && !detached.has(nameKey(path)) && !records.erasedAnywhere(projectItemRecordId(projectId, "note", path)),
     localFiles: async () => disk.entries, shallow: true, reconcile: true, allowDeletions: false, label, maxFileBytes: BACK_OFFICE_FILE_LIMIT,
     settleMs: SETTLE_MS, now: () => new Date(now()),
   });
@@ -680,6 +684,7 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
       ...items.skipped, ...files.skipped,
       ...rows.flatMap((row): FileSyncSkip[] => row.state === "detached" ? [{ path: row.kind === "note" ? items.names.get(row.record_id) ?? row.item_key : `${REVIEW_SYNC_PREFIX}/${row.item_key}`, reason: "failed", detail: row.detail ?? ITEM_NOT_SHARED }] : []),
     ],
+    renamed: erasedNameRenames(records.db, projectId),
   });
   const changedHere = files.downloaded + files.removedLocal + files.conflicts.length + reviews.downloaded + reviews.removedLocal > 0;
   if (changedHere || before !== JSON.stringify(reports.get(reportKey(config, workspace.id)))) noteProjectItemsSynced(config, workspace.id, changedHere);
@@ -688,7 +693,24 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
 
 /** What the last pass left of a project's notes and reviews: changes not at the firm yet, and what does not sync, with why. */
 export function itemSyncReport(config: ServerConfig, workspaceId: string): ItemSyncReport {
-  return reports.get(reportKey(config, workspaceId)) ?? { pending: 0, skipped: [] };
+  return reports.get(reportKey(config, workspaceId)) ?? { pending: 0, skipped: [], renamed: [] };
+}
+
+/** A file made in a project's folder (`relativePath`): a new note under an erased note's name takes the next free name (project-item-erase.ts). */
+export async function newProjectFilePath(config: ServerConfig, workspace: WorkspaceInfo, relativePath: string): Promise<string> {
+  const parts = relativePath.split("/");
+  if (parts.length !== 2 || parts[0] !== "Notes" || workspace.workspaceType !== "local" || !workspace.path) return relativePath;
+  const projectId = (await layoutTwo(workspace))?.projectId;
+  return projectId ? `Notes/${await newNoteName((await taskStore(config)).records, workspace.path, projectId, parts[1])}` : relativePath;
+}
+
+/** Right after an erase here: the files of erased notes and reviews in every project on this computer. */
+export async function removeErasedItemFiles(config: ServerConfig): Promise<void> {
+  const records = (await taskStore(config)).records;
+  for (const workspace of config.workspaces ?? []) {
+    const projectId = workspace.workspaceType === "local" && workspace.path ? (await layoutTwo(workspace))?.projectId : undefined;
+    if (projectId) await removeErasedFiles(records.db, workspace.path, projectId);
+  }
 }
 
 /**
