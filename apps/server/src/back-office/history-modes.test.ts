@@ -297,14 +297,15 @@ test("erase in a firm's directory: the firm's tombstone, nothing shredded, an er
   expect(store.journal.holdsContent("firm", task.id)).toBe(false);
   const stream = String(store.db.get("SELECT stream_id FROM bo_journal_active WHERE scope='firm'")?.stream_id);
 
-  // A queued change the firm refuses as erased goes, and never again. Of a released record it was never signed: the item stays erasable.
+  // A queued change the firm refuses as erased goes, and never again; the item is erased here by the erase's own routine. Of a released record it was never signed.
   const edited = BackOfficeRecordSchema.parse({ ...task, id: randomUUID(), values: { name: "Synthetic edited" } });
   store.receive("firm", snapshot(model, [task, edited], 2), firmActor);
   store.saveRecord("firm", firmActor, { id: edited.id, objectId: "tasks", revision: 1, values: { name: "Synthetic, mine" } });
   const [queued] = store.pending("firm", 100, firmActor);
   store.receive("firm", snapshot(model, [task, edited], 3, [{ id: queued.change.id, message: BACK_OFFICE_ERASED }]), firmActor);
   expect(store.pending("firm", 100, firmActor)).toEqual([]);
-  expect(store.eraseRefusal("firm", firmActor, store.raw("firm", edited.id) ?? edited, false)).toBeNull();
+  expect(store.isErased("firm", edited.id)).toBe(true);
+  expect(store.raw("firm", edited.id)?.values.name).toBe("Erased");
   expect(JSON.stringify(store.journal.evidence("firm").entries.map(entry => entry.payload))).not.toContain("Synthetic, mine");
 
   const at = new Date().toISOString();
