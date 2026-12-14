@@ -3,9 +3,10 @@
 // v1") over fetchPublicJson, so only public https:// addresses, checked when connecting (DNS too), no
 // redirect, 10 s and 2 MB a call. Failures say only why (ExternalProblem): never the key, never the
 // source's text. The access key is sent as the bearer token and nowhere else.
+import { isIP } from "node:net";
 import { z } from "zod";
 import { ExternalDetailsSchema, ExternalPageSchema, type BackOfficeExternal, type ExternalConnector, type ExternalProblem } from "../contract/index.ts";
-import { fetchPublicJson, PublicFetchError } from "../http/public-fetch.ts";
+import { fetchPublicJson, isPublicAddress, PublicFetchError } from "../http/public-fetch.ts";
 
 /** Test seam (as BACKFILL): how a call is made, and how long one refresh request may run. */
 export const EXTERNAL = { fetch: fetchPublicJson, ms: 6_000 };
@@ -24,10 +25,20 @@ export class ExternalCallError extends Error {
 const holds = (value: unknown, key: string): boolean => typeof value === "string" ? value.includes(key)
   : Array.isArray(value) ? value.some(item => holds(item, key)) : typeof value === "object" && value !== null && Object.values(value).some(item => holds(item, key));
 
+/**
+ * Whether the address itself shows that the firm's server does not call it: not https, user info, a
+ * port other than 443, or an IP literal that is not public. What only DNS shows is `unreachable`, so
+ * an admin learns nothing of which names exist inside a network.
+ */
+export function addressRefused(address: string) {
+  const url = new URL(address), host = url.hostname.replace(/^\[(.*)\]$/, "$1");
+  return url.protocol !== "https:" || Boolean(url.username || url.password) || url.port !== "" || (isIP(host) !== 0 && !isPublicAddress(host));
+}
+
 function problemOf(error: unknown): ExternalCallError {
   if (error instanceof ExternalCallError) return error;
   if (!(error instanceof PublicFetchError)) return new ExternalCallError("unreachable");
-  if (error.reason === "url" || error.reason === "address") return new ExternalCallError("address");
+  if (error.reason === "url") return new ExternalCallError("address");
   if (error.reason === "status" && (error.status === 401 || error.status === 403)) return new ExternalCallError("refused");
   if (error.reason === "too_large" || error.reason === "timeout") return new ExternalCallError(error.reason);
   if (error.reason === "json") return new ExternalCallError("invalid_answer");
@@ -40,6 +51,7 @@ function problemOf(error: unknown): ExternalCallError {
  */
 export function firmConnector(source: Pick<BackOfficeExternal, "address">, accessKey: string): ExternalConnector {
   const call = async <T>(path: string, query: Record<string, string | undefined>, schema: z.ZodType<T>): Promise<T | null> => {
+    if (addressRefused(source.address)) throw new ExternalCallError("address");
     const url = new URL(source.address), expected = url.pathname.replace(/\/+$/, "") + path;
     url.pathname = expected;
     if (url.pathname !== expected) throw new ExternalCallError("invalid_answer");
@@ -76,7 +88,7 @@ export function externalProblemText(system: string, reason: ExternalCallError["r
     refused: `${system} refused the access key.`,
     invalid_answer: `${system} answered in a way LegalWork cannot read.`,
     too_large: `${system} answered with more than LegalWork reads at once.`,
-    address: "Your firm's server calls only public https:// addresses. Check the address.",
+    address: "Your firm's server calls only public https:// addresses on port 443. Check the address.",
     timeout: `${system} did not answer in time.`,
   }[reason];
 }
