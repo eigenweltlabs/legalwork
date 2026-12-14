@@ -440,6 +440,27 @@ try {
   assert.deepEqual(folderNames(), ["Clients", "Alpha"], "A folder the user removed does not come back while its matter stays linked");
   await act(async () => button(t("projects.create")).click());
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }, { kind: "local", path: "/Users/test/Nextcloud/Akten/Alpha" }]);
+  // A matter picked for a project without a name names it, and that name follows the matters until the user changes it.
+  await render(false);
+  await render();
+  const projectNameNow = () => input(t("projects.name")).value;
+  await linkMatter("Alpha");
+  assert.equal(projectNameNow(), "Alpha", "A selected matter names a project without a name");
+  await unlinkMatter("Alpha");
+  assert.equal(projectNameNow(), "", "Unlinked, the name it gave goes again");
+  await linkMatter("Beta");
+  await linkMatter("Alpha");
+  assert.equal(projectNameNow(), "Beta", "The first matter names the project");
+  await unlinkMatter("Beta");
+  assert.equal(projectNameNow(), "Alpha", "Another first matter replaces a name a matter gave");
+  await type(t("projects.name"), "Alpha claim");
+  await unlinkMatter("Alpha");
+  assert.equal(projectNameNow(), "Alpha claim", "An edited name stays");
+  await render(false);
+  await render();
+  await type(t("projects.name"), "Typed name");
+  await linkMatter("Beta");
+  assert.equal(projectNameNow(), "Typed name", "A typed name stays");
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

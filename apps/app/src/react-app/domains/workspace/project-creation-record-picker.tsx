@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Plus, X } from "lucide-react";
 import { matchesProjectReferenceFilters, type ProjectField, type ProjectRecordReference } from "@legalwork/types/workspace";
+import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -16,7 +17,7 @@ import { pageRecords, useDebounced, useRecordsById, useSearchedRecords, type Rec
 import { projectQuickActionLabel, relatedRecords } from "./project-connections";
 import { matterPickerOptions, recentMatterIds, rememberMatter } from "./matter-picker-options";
 
-export function ProjectCreationRecordPicker({ client, source, field, disabled, suggestedName, onChange, onCreated, onCreatingChange }: {
+export function ProjectCreationRecordPicker({ client, source, field, disabled, suggestedName, onChange, onSelected, onCreatingChange }: {
   client: LegalworkServerClient | null;
   source?: RecordSource;
   field: Extract<ProjectField, { type: "backoffice" }>;
@@ -24,8 +25,8 @@ export function ProjectCreationRecordPicker({ client, source, field, disabled, s
   /** The name a record created here starts with while nothing is searched for. */
   suggestedName?: string;
   onChange: (value: ProjectRecordReference | null) => void;
-  /** A record was created here; its name. */
-  onCreated?: (name: string) => void;
+  /** The user picked, created or removed a record here: the name of the first one now selected, null when none is. */
+  onSelected?: (name: string | null) => void;
   onCreatingChange: (fieldId: string, creating: boolean) => void;
 }) {
   const data = source?.directory;
@@ -52,8 +53,11 @@ export function ProjectCreationRecordPicker({ client, source, field, disabled, s
   const options = isMatter ? matterPickerOptions(records, searched, recent.scope === scope ? recent.ids : [], [...found.linked, ...pageRecords(recentPage)])
     : records.map(record => ({ record, clientNames: [], reference: "" }));
   const matches = object ? options.filter(({ record }) => matchesProjectReferenceFilters(record, object, field.filters)) : [];
-  const setSelection = (ids: string[]) => {
-    if (data?.directoryId) onChange(ids.length ? { directoryId: data.directoryId, recordIds: ids } : null);
+  const setSelection = (ids: string[], created?: BackOfficeRecord) => {
+    if (!data?.directoryId) return;
+    onChange(ids.length ? { directoryId: data.directoryId, recordIds: ids } : null);
+    const first = ids.length ? [created, ...chosen, ...records].find(record => record?.id === ids[0])?.values.name : null;
+    if (first === null || typeof first === "string") onSelected?.(first);
   };
   return <ProjectRecordScope client={client} source={source}>
     <div className={selected.length ? "w-full space-y-2" : "space-y-2"}>
@@ -69,7 +73,7 @@ export function ProjectCreationRecordPicker({ client, source, field, disabled, s
             {clients && <span className="flex min-w-0 items-center gap-1 text-muted-foreground"><ObjectIcon id="clients" className="size-3.5 shrink-0" /><span className="truncate">{clients}</span></span>}
             <Button type="button" variant="ghost" size="icon-sm" className="size-5 shrink-0" disabled={disabled}
               aria-label={`${t("common.remove")}: ${name ?? t("projects.reference.unavailable")}`}
-              onClick={() => { if (field.value) onChange(selected.length === 1 ? null : { directoryId: field.value.directoryId, recordIds: selected.filter(item => item !== id) }); }}><X className="size-3" /></Button>
+              onClick={() => setSelection(selected.filter(item => item !== id))}><X className="size-3" /></Button>
           </span>;
         })}
         <Popover open={open && !disabled} onOpenChange={value => { setOpen(value); if (value) setRecent({ scope, ids: recentMatterIds(scope) }); else { setQuery(""); setCreating(false); } }}>
@@ -81,8 +85,7 @@ export function ProjectCreationRecordPicker({ client, source, field, disabled, s
               <RecordCreateForm object={displayBackOfficeObject(creatable)} name={query.trim() || (suggestedName ?? "")} filters={field.filters} persistenceNotice={t(isMatter ? "projects.matters.saved_separately" : "projects.connections.saved_separately")}
                 onCancel={() => setCreating(false)} onCreated={async record => {
                   if (isMatter) rememberMatter(scope, record.id);
-                  setSelection(field.multiple && currentDirectory ? [record.id, ...selected.filter(id => id !== record.id)] : [record.id]);
-                  if (typeof record.values.name === "string") onCreated?.(record.values.name);
+                  setSelection(field.multiple && currentDirectory ? [record.id, ...selected.filter(id => id !== record.id)] : [record.id], record);
                   setCreating(false); setOpen(false); setQuery("");
                 }} />
             </BackOfficeTheme> : <Command filter={null} value={query} onValueChange={(value, details) => { if (details.reason !== "item-press") setQuery(value); }}>

@@ -177,6 +177,16 @@ export function CreateProjectModal(props: {
     });
     if (next !== chosen) setChosen(next);
   }, [matterFoldersKey]);
+  // A project without a name takes the name of the first matter the user links here (picked or created; not one the main
+  // folder brings). That name follows the matters until the user edits it: another first matter replaces it, unlinking
+  // the last clears it. A name the user typed is never touched.
+  const namedByMatter = useRef<string | null>(null);
+  const onMatterSelected = (matter: string | null) => {
+    if (namedByMatter.current === null ? projectName : name !== namedByMatter.current) return;
+    const next = (matter ?? "").slice(0, 120);
+    namedByMatter.current = next || null;
+    setName(next);
+  };
   const setValue = (id: string, value: ProjectField["value"]) => {
     delete filled.current[id];
     setEditedFields(current => projectFieldsSchema.parse((current ?? fields).map(field => field.id === id ? { ...field, value } : field)));
@@ -200,6 +210,7 @@ export function CreateProjectModal(props: {
       setChosen([]);
       filled.current = {};
       addedFor.current.clear();
+      namedByMatter.current = null;
       doneMatters.current.clear();
     }
   }, [props.open]);
@@ -242,7 +253,7 @@ export function CreateProjectModal(props: {
         >
           <InputGroup className="h-12 rounded-xl bg-background">
             <InputGroupAddon className="h-full border-r border-border px-4 text-foreground"><Briefcase className="size-5" /></InputGroupAddon>
-            <InputGroupInput autoFocus required={!setup} maxLength={120} aria-label={t("projects.name")} placeholder={t("projects.name")} value={name} disabled={props.submitting} className="h-full px-4 text-base" onChange={(event) => setName(event.target.value)} />
+            <InputGroupInput autoFocus required={!setup} maxLength={120} aria-label={t("projects.name")} placeholder={t("projects.name")} value={name} disabled={props.submitting} className="h-full px-4 text-base" onChange={(event) => { namedByMatter.current = null; setName(event.target.value); }} />
           </InputGroup>
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -254,7 +265,7 @@ export function CreateProjectModal(props: {
               {quickFields.map(field => <ProjectCreationRecordPicker key={`${templateId}:${field.id}`} client={props.client} source={directory.source}
                 field={field} disabled={props.submitting || !catalog.ready} onCreatingChange={onCreatingChange}
                 suggestedName={field.objectId === "matters" ? projectName : undefined}
-                onCreated={field.objectId === "matters" && !projectName ? created => setName(created.slice(0, 120)) : undefined}
+                onSelected={field.objectId === "matters" ? onMatterSelected : undefined}
                 onChange={value => setValue(field.id, value)} />)}
             </div>}
             {detailFields.length > 0 && <details key={templateId} className="group">
