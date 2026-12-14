@@ -5,7 +5,10 @@ are exposed in Settings → AI Providers → Document recognition (OCR).
 It recognizes every page supplied by a caller, using an explicitly selected engine.
 There is no handwriting detector, page-skipping policy, automatic engine switch or
 remote fallback. `local-fast` is the default. PDF reading/rendering stays with the
-calling tool; this interface accepts rendered PNG, JPEG or WebP pages.
+calling tool; this interface accepts rendered PNG, JPEG or WebP pages. An engine whose
+info declares `input: "pdf"` (cloud OCR) also accepts a page as a PDF of its own
+(`mimeType: "application/pdf"`, size in points); the service rejects such pages for
+every other engine.
 
 ## Call from a tool
 
@@ -211,13 +214,32 @@ await store.write(settings);
 // Recreate the service with this settings snapshot after saving changes.
 ```
 
-The built-in `cloud-ocr` engines (`google-document-ocr-eu`, `google-document-ocr-us`)
-are not custom models: they store no endpoint or key and cannot be edited.
-`cloud-ocr.ts` asks the platform's `GET /api/desktop/ocr` which model the firm's
-region offers, then posts one PNG page (at most 8 MiB, re-encoded if needed) to
-the member's own gateway at `/v1/ocr/google-document-ai` with the subscription
-key. Only 429, 502 and 503 are retried; the gateway answers those before charging.
-The result is text only, without regions.
+The built-in `cloud-ocr` engine is not a custom model: it stores no endpoint, key or
+model, cannot be edited, and is never written to `settings.json` (reading drops saved
+cloud engines, including the regional `cloud-google-eu`/`cloud-google-us` of 0.3.32,
+so 0.3.32 still reads files saved now). `cloud-ocr.ts` asks the platform's
+`GET /api/desktop/document-ocr` which model the firm's home region offers and uses the
+first. The model ID is opaque (`^[a-z0-9][a-z0-9.-]{0,63}$`) and only sent back; the
+platform's name, provider and region are shown in Settings. A 404 means not offered.
+Each page goes to the member's own gateway at `POST /v1/ocr/document` with the
+subscription key, as `{ model, document: { type: "document_url", document_url:
+"data:application/pdf;base64,…" } }`: a PDF with exactly one page, at most 8 MiB.
+Only 429, 502 and 503 are retried; the gateway answers those before charging. The
+result is text only, without regions, and must name the model that was sent. A
+service keeps the model it was built with; if the platform names another during a
+read, the remaining pages fail.
+
+`ocr/pdf-pages.ts` makes those pages. A PDF page is copied with pdf-lib
+(`PDFDocument.create` + `copyPages`), not rendered: content streams and images stay
+byte for byte. Page entries that do not draw the page, links, pop-ups, attachments,
+media, annotation references into the document and resources only other pages use
+are left behind, so no metadata, outline, attachment or other page travels. PDF
+reading copies pages from the in-memory file, or for streamed files lets PDFium copy
+the page first (`PdfFile.pagePdf`). A page that cannot be copied (encrypted, damaged)
+is rendered and wrapped like an image. Image pages become an A4-sized one-page PDF;
+JPEG is embedded as is, PNG and WebP become JPEG natively first. A page whose PDF stays
+above the limit fails with "too large for cloud OCR". Review preparation still renders
+every page for layout and previews but gives cloud OCR the PDF page.
 
 The default is resolved each time a service is built (`OcrManager.defaultFor`): the
 firm's policy default, else `defaultEngineId` when the member chose it while cloud
