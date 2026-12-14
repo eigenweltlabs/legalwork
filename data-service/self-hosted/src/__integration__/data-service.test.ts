@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, TestRunner, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeHistoryPageSchema, BackOfficeVersionedHistoryPageSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, DATA_EXPORT_TABLES, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeExternal, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { z, BackOfficeContainerPageSchema, BackOfficeModelSchema, BackOfficeFileSchema, BackOfficeHistoryPageSchema, BackOfficeVersionedHistoryPageSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, DATA_EXPORT_TABLES, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeExternal, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
@@ -26,6 +26,7 @@ import { BACKFILL } from "@teameigenweltlabs/data-service-core/back-office/task-
 import { SEQUENCE_ID } from "@teameigenweltlabs/data-service-core/back-office/time-states";
 import { readBackOfficeRevisions, withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
 import { backOfficeModels, backOfficeRecords } from "@teameigenweltlabs/data-service-core/db/schema";
+import { trackAccess } from "@teameigenweltlabs/data-service-core/back-office/access-changes";
 import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
 import { resetHeldBackForTest } from "../eigenwelt/directory";
 import { pollOnce, resetPollingForTest, startPolling } from "../eigenwelt/poll";
@@ -2476,6 +2477,179 @@ describe("Back Office access at the firm", () => {
         expect(Math.max(...(await issue("2026-06-04")).invoices.map((item: { number: number }) => item.number))).toBe(3);
       }, 300_000);
     });
+  });
+
+  describe("billing read online (step 10c): backOffice.billing, billingOnline, the record query of billing types", () => {
+    const BILLING = ["invoices", "billingItems", "feeAgreements"];
+    const owner = <T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values: unknown[] = []) =>
+      ownerTransaction(async (client) => (await client.query<T>(text, values)).rows);
+    /** A protocol 2 computer, with or without billingOnline: what it holds, and what the pages said. */
+    const computer = (bearer: string, flag: { billingOnline?: true } = {}) => {
+      const records = new Map<string, Record>();
+      let held: { position: string; containers: string[] }[] = [];
+      const pull = async () => {
+        const got = { removed: [] as string[], resets: [] as string[], echo: [] as (boolean | undefined)[], texts: [] as string[] };
+        for (;;) {
+          const response = await call("POST", "/api/back-office", bearer, { protocol: 2, orderedListFields: true, held, changes: [], ...flag });
+          const text = await response.text();
+          expect(response.status, text).toBe(200);
+          const page = BackOfficeContainerPageSchema.parse(JSON.parse(text));
+          got.texts.push(text);
+          got.echo.push(page.billingOnline);
+          for (const update of page.updates) {
+            if (update.reset) {
+              got.resets.push(update.container);
+              records.clear();
+            }
+            for (const record of update.records) records.set(record.id, BackOfficeRecordSchema.parse(record));
+            for (const id of update.removed) records.delete(id);
+            got.removed.push(...update.removed);
+          }
+          held = page.held;
+          if (!page.more) return got;
+        }
+      };
+      const of = (objectId: string) => [...records.values()].filter((record) => record.objectId === objectId);
+      return { pull, of, records };
+    };
+    const query = async (bearer: string, body: unknown, status = 200) => {
+      resetIntakeRateLimits();
+      const response = await call("POST", "/api/back-office/query", bearer, body);
+      const text = await response.text();
+      expect(response.status, text).toBe(status);
+      return JSON.parse(text);
+    };
+    const members = async (bearer: string, body?: unknown, status = 200) => {
+      resetIntakeRateLimits();
+      const response = await call(body === undefined ? "GET" : "PUT", "/api/back-office/billing-members", bearer, body);
+      const text = await response.text();
+      expect(response.status, text).toBe(status);
+      return JSON.parse(text);
+    };
+    const timesheet = async (bearer: string, body?: unknown) => {
+      resetIntakeRateLimits();
+      const response = await call(body === undefined ? "GET" : "POST", "/api/back-office/timesheet", bearer, body);
+      const text = await response.text();
+      expect(response.status, text).toBe(200);
+      return JSON.parse(text);
+    };
+    /** Clients, a matter, an invoice, a billing item and a fee agreement, and a time entry of each member. */
+    const firm = async () => {
+      await ensureConnected();
+      await pollOnce();
+      const [adminToken, memberToken] = await Promise.all([token(admin), token(member)]);
+      await sync(adminToken);
+      const client = await saved(adminToken, create("clients", { name: "Mandantin Online" }));
+      const company = await saved(adminToken, create("companies", { name: "Firma Online", vatId: "DE123" }));
+      const matter = await saved(adminToken, create("matters", { name: "Akte Online", clients: [client.id] }));
+      const amount = { amountMinor: 120_000, currency: "EUR" };
+      const invoice = await saved(adminToken, create("invoices", { name: "Rechnung 7", invoiceNumber: "7", status: "Issued", issuedOn: "2026-03-01", netTotal: amount, matter: matter.id }));
+      const item = await saved(adminToken, create("billingItems", { name: "Auslage", kind: "Own expense", netAmount: amount, matter: matter.id }));
+      const agreement = await saved(adminToken, create("feeAgreements", { name: "Vereinbarung", basis: "Hourly", hourlyRate: amount, matter: matter.id }));
+      await timesheet(adminToken, { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2026-01-01", currency: "EUR", hourlyRate: 300 } });
+      const entry = async (bearer: string, date: string) => (await timesheet(bearer, { type: "create", requestId: randomUUID(), entry: { date, matterId: matter.id, clientId: client.id,
+        activity: "TEL", narrative: "Online " + date, workedMinutes: 10, billableMinutes: 10, billable: true } })).entries.find((item: { date: string }) => item.date === date);
+      const mine = await entry(memberToken, "2026-03-02"), theirs = await entry(adminToken, "2026-03-03");
+      return { adminToken, memberToken, client, company, matter, invoice, item, agreement, mine, theirs };
+    };
+
+    it("backOffice.billing: unset every member has finance; set, a member not listed reads no billing by query or by sync, from the next request, signed", async () => {
+      const { adminToken, memberToken, company, invoice, item, agreement, mine } = await firm();
+      const p1 = async (bearer: string) => (await sync(bearer)).records.filter((record) => BILLING.includes(record.objectId) || record.objectId === "timeEntries").map((record) => record.id).sort();
+      const desk = async (bearer: string) => z.object({ entries: z.object({ "backOffice.sync": z.object({ value: z.object({ billingMembers: z.array(z.string()) }) }) }) })
+        .parse(await (await call("GET", "/api/desktop/policy", bearer)).json()).entries["backOffice.sync"].value.billingMembers;
+      // Unset: as today.
+      expect(await members(adminToken)).toEqual({ revision: expect.any(Number), members: null });
+      expect((await query(memberToken, { objectId: "invoices" })).total).toBe(1);
+      const adminEntries = (await query(adminToken, { objectId: "timeEntries" })).total;
+      const [adminBilling, memberBilling] = [await p1(adminToken), await p1(memberToken)];
+      expect(memberBilling).toEqual(expect.arrayContaining([invoice.id, item.id, agreement.id, mine.id]));
+      expect(adminEntries).toBeGreaterThan(0);
+      const device = computer(memberToken);
+      await device.pull();
+      expect(device.of("invoices").map((record) => record.id)).toEqual([invoice.id]);
+      expect(await desk(memberToken)).toEqual([member]);
+      expect(device.of("companies").find((record) => record.id === company.id)?.values.vatId).toBe("DE123");
+      // Only an admin chooses.
+      const { revision } = await members(adminToken);
+      await members(memberToken, undefined, 403);
+      await members(memberToken, { revision, members: [] }, 403);
+      await members(adminToken, { revision: revision + 5, members: [] }, 409);
+      await members(adminToken, { revision, members: ["x".repeat(201)] }, 400);
+      const signed = async () => Number((await owner<{ n: string }>(`SELECT count(*) AS n FROM back_office_revision_entries WHERE org_id = $1 AND proof->>'entityType' = 'policy'`, [orgId]))[0].n);
+      const before = await signed();
+      expect(await members(adminToken, { revision, members: [] })).toEqual({ revision: revision + 1, members: [] });
+      expect(await signed()).toBe(before + 1);
+      // The next request: no billing, only the member's own time; finance fields left out; the admin keeps all.
+      await query(memberToken, { objectId: "invoices" }, 403);
+      for (const objectId of ["billingItems", "feeAgreements"]) await query(memberToken, { objectId }, 403);
+      expect((await query(memberToken, { objectId: "timeEntries" })).records.map((record: Record) => record.id)).toEqual([mine.id]);
+      expect((await query(memberToken, { objectId: "companies", ids: [company.id] })).records[0].values).not.toHaveProperty("vatId");
+      expect((await query(adminToken, { objectId: "timeEntries" })).total).toBe(adminEntries);
+      // A matter's fee agreement by id, and a link to the invoice: restricted.
+      await query(memberToken, { objectId: "feeAgreements", ids: [agreement.id] }, 403);
+      expect(await desk(memberToken)).toEqual([]);
+      expect(await desk(adminToken)).toEqual([admin]);
+      // Protocol 2 reads the core again from the start; protocol 1 starts its pages again.
+      const after = await device.pull();
+      expect(after.resets).toContain("core");
+      expect(device.of("invoices")).toEqual([]);
+      expect(device.of("billingItems")).toEqual([]);
+      expect(device.of("feeAgreements")).toEqual([]);
+      expect(device.of("timeEntries").map((record) => record.id)).toEqual([mine.id]);
+      expect(device.of("companies").find((record) => record.id === company.id)?.values).not.toHaveProperty("vatId");
+      expect(await p1(memberToken)).toEqual([mine.id]);
+      expect(await p1(adminToken)).toEqual(adminBilling);
+      // Listed: finance again; unset again: every member.
+      const listed = await members(adminToken, { revision: revision + 1, members: [member] });
+      expect((await query(memberToken, { objectId: "invoices" })).total).toBe(1);
+      await members(adminToken, { revision: listed.revision, members: null });
+      expect(await members(adminToken)).toEqual({ revision: listed.revision + 1, members: null });
+      expect(await p1(memberToken)).toEqual(memberBilling);
+    }, 300_000);
+
+    it("billingOnline: echoed, the core without billing but the caller's own time, the rest as without it; a time entry that stops being the caller's own is removed", async () => {
+      const { adminToken, memberToken, invoice, mine, theirs } = await firm();
+      for (const [bearer, own, other] of [[adminToken, theirs.id, mine.id], [memberToken, mine.id, theirs.id]] as const) {
+        const plain = computer(bearer), online = computer(bearer, { billingOnline: true });
+        const [p, o] = [await plain.pull(), await online.pull()];
+        expect(p.echo.every((echo) => echo === undefined)).toBe(true);
+        expect(p.texts.some((text) => text.includes("billingOnline"))).toBe(false);
+        expect(o.echo.every((echo) => echo === true)).toBe(true);
+        // What the flag leaves out, and nothing else.
+        const kept = [...plain.records.values()].filter((record) => !BILLING.includes(record.objectId) && (record.objectId !== "timeEntries" || record.id === own));
+        expect([...online.records.values()].sort((x, y) => x.id.localeCompare(y.id))).toEqual(kept.sort((x, y) => x.id.localeCompare(y.id)));
+        expect(plain.records.has(invoice.id)).toBe(true);
+        expect(online.records.has(other)).toBe(false);
+        expect(online.of("timeEntries").every((record) => record.ownerId !== other)).toBe(true);
+        expect(online.records.has(own)).toBe(true);
+      }
+      // The member's entry becomes the admin's (its worker and owner change, a signed write).
+      const device = computer(memberToken, { billingOnline: true });
+      await device.pull();
+      expect(device.records.has(mine.id)).toBe(true);
+      // As a write of the firm does it (timesheet.ts save): note who reads it, write, keep the access change.
+      await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.worker", async (tx) => {
+        const [root] = (await tx.execute(sql`UPDATE back_office_models SET cursor = cursor + 1 WHERE org_id = ${orgId} RETURNING cursor, model`)).rows;
+        const cursor = Number(root.cursor), stored = BackOfficeModelSchema.parse(root.model);
+        const [row] = (await tx.execute(sql`SELECT data FROM back_office_records WHERE org_id = ${orgId} AND id = ${mine.id}`)).rows;
+        const access = trackAccess(tx, orgId);
+        await access.note(stored, [{ ...BackOfficeRecordSchema.parse(row.data), ownerId: admin }]);
+        await tx.execute(sql`UPDATE back_office_time_states SET worker_id = ${admin}, data = jsonb_set(jsonb_set(data, '{timesheet,entry,workerId}', to_jsonb(${admin}::text)),
+          '{timesheet,entry,authorId}', to_jsonb(${admin}::text)) WHERE org_id = ${orgId} AND id = ${mine.id}`);
+        await tx.execute(sql`UPDATE back_office_records SET seq = ${cursor}, revision = revision + 1, data = jsonb_set(jsonb_set(data, '{revision}', to_jsonb(revision + 1)),
+          '{ownerId}', to_jsonb(${admin}::text)) WHERE org_id = ${orgId} AND id = ${mine.id}`);
+        await access.finish(stored, cursor);
+      }));
+      const after = await device.pull();
+      // As a record that became unreadable: its id in `removed`, then not held.
+      expect(after.removed).toContain(mine.id);
+      expect(device.records.has(mine.id)).toBe(false);
+      // The admin's computer with the flag gets it now as its own.
+      const theirsNow = computer(adminToken, { billingOnline: true });
+      await theirsNow.pull();
+      expect(theirsNow.records.has(mine.id)).toBe(true);
+    }, 300_000);
   });
 
   describe("by container (protocol 2)", () => {

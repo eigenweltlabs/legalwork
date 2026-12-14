@@ -61,15 +61,16 @@ const later = (a: Bound, b: Bound) => (a.seq === b.seq ? a.after > b.after : a.s
  * and has had every row up to `bound` since.
  */
 type Place = { since: number; fresh: boolean; bound: Bound };
-const RowSchema = z.object({ id: z.string(), container: z.string(), seq: z.coerce.number(), sync_seq: z.coerce.number(), data: z.unknown() });
+const RowSchema = z.object({ id: z.string(), container: z.string(), seq: z.coerce.number(), sync_seq: z.coerce.number(), data: z.unknown(), offline: z.boolean().optional() });
+const BILLING = ["invoices", "billingItems", "feeAgreements"];
 type Row = z.infer<typeof RowSchema> & { record: BackOfficeRecord };
 const ChangeSchema = z.object({ record_id: z.string(), seq: z.coerce.number(), readers: BackOfficeReadersSchema });
 const MoveSchema = RowSchema.extend({ left: z.string(), since: z.coerce.number() });
 const kindOf = (container: string) => container.split(":")[0];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** The fields served for each kind of container: another digest reads those containers again. */
-function digests(model: BackOfficeModel, accessKey: string | null) {
+/** The fields served for each kind of container (and whether the caller has finance): another digest reads those containers again. */
+function digests(model: BackOfficeModel, accessKey: string | null, finance: boolean) {
   const kinds = new Map<string, unknown[]>();
   for (const object of model.objects) {
     // A project's content is in the core without a project: its type is served for both kinds.
@@ -78,7 +79,7 @@ function digests(model: BackOfficeModel, accessKey: string | null) {
       kinds.set(kind, [...(kinds.get(kind) ?? []), [object.id, object.fields.map(field => [field.id, field.type, field.visibility ?? "normal"])]]);
   }
   return (container: string) => createHash("sha256").update(canonicalBackOfficeAudit(
-    z.json().parse([accessKey, kinds.get(kindOf(container)) ?? []]))).digest("hex").slice(0, 8);
+    z.json().parse([accessKey, kinds.get(kindOf(container)) ?? [], ...finance ? [] : ["no finance"]]))).digest("hex").slice(0, 8);
 }
 
 async function rows(tx: Tx, query: ReturnType<typeof sql>): Promise<Row[]> {
@@ -100,7 +101,11 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     if (upgradeBackOfficeModel(model) !== model || await backfillPending(tx, org, model) || !(await verifyDirectoryRead(tx, org))) return null;
     const latest = Number(root.cursor), epoch = String(state.epoch).slice(0, 8);
     const { model: projected, accessKey, previewFields } = syncProjection(model, input);
-    const digest = digests(projected, accessKey);
+    const digest = digests(projected, accessKey, actor.finance);
+    // billingOnline: billing but the caller's own time entries (by its time state's worker, else its owner) stays at the firm.
+    const online = input.billingOnline === true;
+    const offline = online ? sql`, (r.object_id = ANY(${sql.param(BILLING)}::text[]) OR r.object_id = 'timeEntries' AND COALESCE((SELECT t.worker_id
+      FROM back_office_time_states t WHERE t.org_id = r.org_id AND t.id = r.id), r.data->>'ownerId') IS DISTINCT FROM ${caller.userId}) AS offline` : sql``;
     const projectIds = await directoryProjectIds(tx, caller);
     const serve = async (records: BackOfficeRecord[]) => new Map((await markErased(tx, org, directorySnapshotRecords(projected, records, actor, projectIds,
       await accessRecords(tx, org, model, records), previewFields))).map(record => [record.id, record]));
@@ -167,7 +172,7 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
       // Each container's next rows in write order, then the first of all of them.
       const found = open.length ? await rows(tx, sql`SELECT x.* FROM unnest(${sql.param(open.map(([container]) => container))}::text[],
           ${sql.param(open.map(([, place]) => place.bound.seq))}::bigint[], ${sql.param(open.map(([, place]) => place.bound.after))}::uuid[]) AS b(container, seq, after)
-        CROSS JOIN LATERAL (SELECT r.id, i.container, r.seq, i.sync_seq, ${recordData("r")} AS data FROM back_office_record_index i
+        CROSS JOIN LATERAL (SELECT r.id, i.container, r.seq, i.sync_seq, ${recordData("r")} AS data${offline} FROM back_office_record_index i
           JOIN back_office_records r ON r.org_id = i.org_id AND r.id = i.record_id
           WHERE i.org_id = ${org} AND i.container = b.container AND (i.sync_seq, i.record_id) > (b.seq, b.after) AND i.sync_seq <= ${latest}
           ORDER BY i.sync_seq, i.record_id LIMIT ${PAGE + 1}) x
@@ -187,9 +192,18 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
         const place = places.get(row.container);
         if (!place) continue;
         const visible = served.get(row.id);
-        const since = (changes.get(row.id) ?? []).filter(change => change.seq > place.since).map(change => readsRecord(change.readers, caller.userId));
+        // Access changes count readers with finance (access-changes.ts): billing ids go only to who has it.
+        const since = actor.finance || !BILLING.includes(row.record.objectId)
+          ? (changes.get(row.id) ?? []).filter(change => change.seq > place.since).map(change => readsRecord(change.readers, caller.userId)) : [];
+        // Left at the firm (billingOnline): removed where the computer may hold it, as it changed since and the caller reads it or could.
+        if (row.offline) {
+          if (!place.fresh && (visible || since.includes(true))) {
+            update(row.container).removed.push(row.id);
+            removed++;
+          }
+        }
         // Sent unless the computer has it as it is: read from its position on, unchanged since.
-        if (visible && (place.fresh || row.seq > place.since || since.includes(false))) push(row.container, visible);
+        else if (visible && (place.fresh || row.seq > place.since || since.includes(false))) push(row.container, visible);
         // Removed when they could read it at their position or since, and cannot now.
         else if (!visible && since.includes(true)) {
           update(row.container).removed.push(row.id);
@@ -223,7 +237,7 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
       for (const row of moved) {
         const visible = served.has(row.id);
         if (visible && listed.has(row.container)) continue;
-        const could = visible || changes.some(change => change.record_id === row.id && change.seq > row.since && readsRecord(change.readers, caller.userId));
+        const could = visible || (actor.finance || !BILLING.includes(row.record.objectId)) && changes.some(change => change.record_id === row.id && change.seq > row.since && readsRecord(change.readers, caller.userId));
         const removals = update(row.left).removed;
         if (could && !removals.includes(row.id)) removals.push(row.id);
       }
@@ -233,7 +247,8 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     if (settle.length)
       for (const record of (await serve(await recordsById(tx, org, settle))).values()) {
         const container = backOfficeRecordContainer(record);
-        if (listed.has(container) && !sent.has(record.id)) push(container, record);
+        if (listed.has(container) && !sent.has(record.id) && !(online && (BILLING.includes(record.objectId) || record.objectId === "timeEntries" && record.ownerId !== caller.userId)))
+          push(container, record);
       }
     const views = z.array(BackOfficeViewSchema).parse(root.views);
     const filterIds = views.flatMap(view => [...Object.values(view.filters).flat(), ...(view.filterCriteria?.conditions.flatMap(condition => condition.values) ?? [])])
@@ -250,6 +265,7 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
       protocol: BACK_OFFICE_CONTAINER_PROTOCOL,
       nativeLinks: true,
       orderedListFields: true,
+      ...online ? { billingOnline: true } : {},
       model: projected,
       views: views.flatMap(view => readableBackOfficeView(view, projected, actor, filterReadable) ?? []),
       held: [...groups].map(([position, containers]) => ({ position, containers })),
