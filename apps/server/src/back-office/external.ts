@@ -6,7 +6,7 @@
 // a status or an error. Errors and status say only why (ExternalProblem).
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { BlockList, isIP } from "node:net";
+import { BlockList, connect, isIP } from "node:net";
 import { z } from "zod";
 import { ApiError } from "../errors.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
@@ -71,6 +71,54 @@ async function limitedText(response: Response) {
   return Buffer.concat(parts).toString("utf8");
 }
 
+/** An http:// call straight to the checked address over a plain socket: no proxy setting of any kind can take it elsewhere. */
+function directHttp(target: URL, host: string, headers: Record<string, string>, signal: AbortSignal) {
+  return new Promise<{ status: number; body: () => Promise<string> }>((resolve, reject) => {
+    const values = [host, ...Object.values(headers)];
+    // A line break in a header would start another one: such a key cannot be the right one.
+    if (values.some(value => /[\r\n]/.test(value))) return reject(new ExternalCallError("refused"));
+    const socket = connect({ host: target.hostname.replace(/^\[|\]$/g, ""), port: Number(target.port || 80) }), parts: Buffer[] = [];
+    let size = 0;
+    const fail = (error: Error) => { socket.destroy(); reject(error); };
+    signal.addEventListener("abort", () => fail(new Error("aborted")), { once: true });
+    socket.on("connect", () => socket.write([`GET ${target.pathname}${target.search} HTTP/1.1`, `Host: ${host}`,
+      ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`), "Accept-Encoding: identity", "Connection: close", "", ""].join("\r\n")));
+    socket.on("data", (part: Buffer) => {
+      size += part.length;
+      if (size > EXTERNAL_LIMITS.bytes + 65_536) fail(new ExternalCallError("too_large"));
+      else parts.push(part);
+    });
+    socket.on("error", fail);
+    socket.on("close", () => {
+      try { resolve(httpAnswer(Buffer.concat(parts))); } catch (error) { reject(error); }
+    });
+  });
+}
+/** A whole HTTP/1.1 answer: its status and body (by Content-Length, chunked, or up to the close). */
+function httpAnswer(raw: Buffer) {
+  const end = raw.indexOf("\r\n\r\n");
+  if (end < 0) throw new ExternalCallError("invalid_answer");
+  const [line, ...lines] = raw.subarray(0, end).toString("latin1").split("\r\n");
+  const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(line)?.[1] ?? 0);
+  if (!status) throw new ExternalCallError("invalid_answer");
+  const header = (name: string) => lines.find(item => item.toLowerCase().startsWith(`${name}:`))?.slice(name.length + 1).trim().toLowerCase();
+  let body = raw.subarray(end + 4);
+  const length = header("content-length");
+  if (header("transfer-encoding")?.includes("chunked")) {
+    const parts: Buffer[] = [];
+    for (let at = 0, size = -1; size !== 0;) {
+      const next = body.indexOf("\r\n", at);
+      size = next < 0 ? NaN : parseInt(body.subarray(at, next).toString("latin1"), 16);
+      if (!Number.isFinite(size) || next + 2 + size > body.length) throw new ExternalCallError("invalid_answer");
+      parts.push(body.subarray(next + 2, next + 2 + size));
+      at = next + 4 + size;
+    }
+    body = Buffer.concat(parts);
+  } else if (length !== undefined) body = body.subarray(0, Number(length));
+  if (body.length > EXTERNAL_LIMITS.bytes) throw new ExternalCallError("too_large");
+  return { status, body: async () => body.toString("utf8") };
+}
+
 /**
  * The connector of kind `http-json` (the "LegalWork record source protocol v1"): `GET {address}/{type}?q=&changedSince=&cursor=&limit=`
  * and `GET {address}/{type}/{id}`, with the access key as a bearer token. The address is used as saved; nothing from an
@@ -86,11 +134,13 @@ export function httpJsonConnector(source: Pick<BackOfficeExternal, "address">, a
     const { target, host } = await pinned(url);
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), EXTERNAL_LIMITS.ms);
     try {
-      const response = await fetch(target, { headers: { authorization: `Bearer ${accessKey}`, accept: "application/json", ...(host ? { host } : {}) }, redirect: "manual", signal: controller.signal });
+      const headers = { authorization: `Bearer ${accessKey}`, accept: "application/json" };
+      const response = host ? await directHttp(target, host, headers, controller.signal)
+        : await fetch(target, { headers, redirect: "manual", signal: controller.signal }).then(answer => ({ status: answer.status, body: () => limitedText(answer) }));
       if (response.status === 404) return null;
       if (response.status === 401 || response.status === 403) throw new ExternalCallError("refused");
       if (response.status !== 200) throw new ExternalCallError("unreachable");
-      const text = await limitedText(response);
+      const text = await response.body();
       let parsed: unknown;
       try { parsed = JSON.parse(text); } catch { throw new ExternalCallError("invalid_answer"); }
       const answer = schema.safeParse(parsed);

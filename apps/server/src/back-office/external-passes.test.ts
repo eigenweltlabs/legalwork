@@ -526,3 +526,25 @@ test("a firm's refusal under the external routes passes on only its code, messag
   expect(error).toMatchObject({ status: 422, code: "external_unreachable", details: { code: "external_unreachable", message: "No.", reason: "refused" } });
   expect(JSON.stringify(error instanceof ApiError ? error.details : null)).not.toContain("firm-internal");
 }, 60_000);
+
+test("an http:// system is called straight at its checked address, whatever proxy the environment names", async () => {
+  const proxied: string[] = [];
+  const proxy = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: request => { proxied.push(request.url); return Response.json({ items: [], nextCursor: null }); } });
+  sources.push({ stop: () => proxy.stop(true) });
+  const fake = source();
+  fake.put("matters", { id: "A-1", name: "Muster" }, at());
+  fake.details.set("A-1", { details: [{ label: "Gegenstand", value: "Erbrecht" }] });
+  const names = ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY"] as const;
+  const before = names.map(name => process.env[name]);
+  try {
+    for (const name of names) process.env[name] = name === "NO_PROXY" ? "example.test" : `http://127.0.0.1:${proxy.port}`;
+    await connect(fake.address);
+    await pass();
+    const id = String(matter("A-1")?.id);
+    expect(await externalDetails(config, store, "local", me, id)).toMatchObject({ problem: null, details: [{ value: "Erbrecht" }] });
+    expect(proxied).toEqual([]);
+    expect(fake.state.calls.length).toBeGreaterThanOrEqual(3);
+  } finally {
+    names.forEach((name, index) => { if (before[index] === undefined) delete process.env[name]; else process.env[name] = before[index]; });
+  }
+}, 60_000);
