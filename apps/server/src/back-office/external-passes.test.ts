@@ -8,7 +8,7 @@ import { startServer } from "../server.js";
 import { matterProjectId } from "./matter-projects.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
 import { fakeFirm, fakeSource } from "./external.test-support.js";
-import { EXTERNAL_LIMITS, ExternalCallError, externalDetails, externalKeys, externalState, httpJsonConnector, runExternalPasses, saveExternalKey, saveExternalSource, updateExternalNow, type FirmCall } from "./external.js";
+import { EXTERNAL_CHECK_MS, EXTERNAL_LIMITS, ExternalCallError, externalDetails, externalKeys, externalState, httpJsonConnector, runExternalPasses, saveExternalKey, saveExternalSource, updateExternalNow, type FirmCall } from "./external.js";
 import { externalRecordId } from "./external-ids.js";
 import { nativePluginTools } from "../opencode-plugins/native-plugin-test-support.js";
 import ProjectPlugin from "../opencode-plugins/legalwork-project-tools.js";
@@ -615,4 +615,26 @@ test("in a firm's directory one type's failure never stops the other: said once,
   expect(firm.uploads.map(upload => [upload.items.map(item => item.id).join(","), upload.done])).toEqual([["A-1", false], ["", true]]);
   expect(firm.problems).toEqual([]);
   expect(said.filter(line => line.includes("The firm's server failed."))).toHaveLength(1);
+}, 60_000);
+
+test("checked every minute, a record added at the system is here at most 15 minutes and one check later; a check with nothing due calls nothing", async () => {
+  const fake = source();
+  await connect(fake.address);
+  await pass();
+  // The last pass's start was stamped a few seconds after its check, as a busy server does.
+  later(20);
+  await pass({ at: () => new Date(time + 3000).toISOString() });
+  const calls = fake.state.calls.length;
+  fake.put("matters", { id: "A-9", name: "Neu" }, at());
+  let minutes = 0;
+  while (!matter("A-9") && minutes < 40) {
+    later(EXTERNAL_CHECK_MS / 60_000);
+    minutes += EXTERNAL_CHECK_MS / 60_000;
+    const before = fake.state.calls.length;
+    await pass();
+    if (!matter("A-9")) expect(fake.state.calls.length).toBe(before);
+  }
+  expect(matter("A-9")?.values.name).toBe("Neu");
+  expect(minutes).toBeLessThanOrEqual(16);
+  expect(fake.state.calls.length).toBeGreaterThan(calls);
 }, 60_000);

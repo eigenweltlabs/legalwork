@@ -393,11 +393,18 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
 
 const timers = new Map<string, { interval: ReturnType<typeof setInterval>; soon?: ReturnType<typeof setTimeout> }>();
 const runQuietly = (config: ServerConfig) => void runExternalPasses(config).catch(error => console.warn("[back-office] Records from another system could not be updated", error instanceof Error ? error.message : "unknown error"));
-/** Every 15 minutes while the server runs; the passes decide what is due. */
+/**
+ * How often the server checks what is due: well under the 15 minutes a pass waits, so a change at the system is here at
+ * most 15 minutes and one check after it. A check that finds nothing due reads this computer's own state only: no call
+ * to the system and none to the firm.
+ */
+export const EXTERNAL_CHECK_MS = 60_000;
+/** Every minute while the server runs, and once soon after it starts; the passes decide what is due. */
 export function startExternalTimer(config: ServerConfig) {
-  const key = config.configPath ?? "default", interval = setInterval(() => runQuietly(config), 15 * 60_000);
+  const key = config.configPath ?? "default", interval = setInterval(() => runQuietly(config), EXTERNAL_CHECK_MS);
   interval.unref?.();
   timers.set(key, { interval });
+  runSoon(config, 10_000);
   return () => {
     const timer = timers.get(key);
     clearInterval(timer?.interval);
@@ -405,11 +412,11 @@ export function startExternalTimer(config: ServerConfig) {
     timers.delete(key);
   };
 }
-/** Soon after a change in the type's Settings (once, however often asked). */
-function runSoon(config: ServerConfig) {
+/** Soon after the server starts and after a change in the type's Settings or a saved key (once, however often asked). */
+function runSoon(config: ServerConfig, after = 1000) {
   const timer = timers.get(config.configPath ?? "default");
   if (!timer || timer.soon) return;
-  timer.soon = setTimeout(() => { timer.soon = undefined; runQuietly(config); }, 1000);
+  timer.soon = setTimeout(() => { timer.soon = undefined; runQuietly(config); }, after);
   timer.soon.unref?.();
 }
 
