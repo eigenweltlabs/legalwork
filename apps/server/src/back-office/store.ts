@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS bo_timesheets (scope TEXT NOT NULL, id TEXT NOT NULL,
 INSERT OR IGNORE INTO bo_migrations VALUES(7,datetime('now'));
 CREATE TABLE IF NOT EXISTS bo_external_records (scope TEXT NOT NULL, source_key TEXT NOT NULL, object_id TEXT NOT NULL, external_id TEXT NOT NULL, record_id TEXT NOT NULL, seen_pass INTEGER, PRIMARY KEY(scope,source_key,object_id,external_id));
 CREATE TABLE IF NOT EXISTS bo_external_passes (scope TEXT NOT NULL, source_key TEXT NOT NULL, object_id TEXT NOT NULL, pass_id TEXT, full INTEGER NOT NULL DEFAULT 0, started_at TEXT, lease_until TEXT, cursor TEXT,
-  last_completed_start TEXT, last_full_at TEXT, problem TEXT, problem_at TEXT, held_removals INTEGER, number INTEGER NOT NULL DEFAULT 0, held_pass INTEGER,
+  last_completed_start TEXT, last_full_at TEXT, problem TEXT, problem_at TEXT, held_removals INTEGER, number INTEGER NOT NULL DEFAULT 0, held_pass INTEGER, ended_at TEXT,
   PRIMARY KEY(scope,source_key,object_id));
 CREATE TABLE IF NOT EXISTS bo_external_details (scope TEXT NOT NULL, record_id TEXT NOT NULL, fetched_at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,record_id));
 INSERT OR IGNORE INTO bo_migrations VALUES(8,datetime('now'));
@@ -158,13 +158,16 @@ const erasedRecord = (record: BackOfficeRecord) => Boolean(record.archivedAt && 
 export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns", "folderConnections"];
 /** Who writes these records is the record's to decide (a project's sharing; a project's content: any member), not the directory edit role. */
 const MEMBER_WRITTEN = ["projects", ...PROJECT_CONTENT_TYPES];
-/** Records from another system: a pass every 15 minutes, a full one daily, a lease of 5 minutes, 5 minutes for clock skew, removals held above max(20, 10 %). */
-const EXTERNAL_PASS_MS = 15 * 60_000, EXTERNAL_FULL_MS = 24 * 60 * 60_000, EXTERNAL_LEASE_MS = 5 * 60_000, EXTERNAL_SKEW_MS = 5 * 60_000;
+/**
+ * Records from another system: a pass every 15 minutes, a full one daily, "Update now" a minute after the last pass ended,
+ * a lease of 5 minutes, 5 minutes for clock skew, removals held above max(20, 10 %).
+ */
+const EXTERNAL_NOW_MS = 60_000, EXTERNAL_PASS_MS = 15 * 60_000, EXTERNAL_FULL_MS = 24 * 60 * 60_000, EXTERNAL_LEASE_MS = 5 * 60_000, EXTERNAL_SKEW_MS = 5 * 60_000;
 const EXTERNAL_REMOVAL_FLOOR = 20, EXTERNAL_REMOVAL_SHARE = 0.1;
 const ExternalPassRowSchema = z.object({
   pass_id: z.string().nullable(), full: z.number(), started_at: z.string().nullable(), lease_until: z.string().nullable(), last_completed_start: z.string().nullable(),
   last_full_at: z.string().nullable(), problem: z.string().nullable(), problem_at: z.string().nullable(), held_removals: z.number().nullable(),
-  number: z.number(), held_pass: z.number().nullable(),
+  number: z.number(), held_pass: z.number().nullable(), ended_at: z.string().nullable(),
 });
 const ExternalCacheSchema = ExternalDetailsSchema.pick({ details: true, url: true });
 export const BACK_OFFICE_REBASE_NOTICE = "Your firm's server holds another copy of the directory. What it lacks is kept on this computer and put back.";
@@ -2234,7 +2237,10 @@ export class BackOfficeStore {
     const row = this.externalPassState(scope, key, objectId), time = Date.parse(at);
     if (row?.pass_id && row.lease_until && Date.parse(row.lease_until) > time) return null;
     const full = Boolean(ask.full || !row?.last_full_at || !row.last_completed_start || time - Date.parse(row.last_full_at) >= EXTERNAL_FULL_MS);
-    if (!ask.now && !full && row?.started_at && time - Date.parse(row.started_at) < EXTERNAL_PASS_MS) return null;
+    // Any pass, full or not, waits 15 minutes after the last start (a system that fails is not called every check);
+    // "Update now" waits a minute after the last pass ended. A time in the future: the clock went back, and it counts again.
+    const soon = (ms: number, value: string | null | undefined) => Boolean(value) && time - Date.parse(String(value)) < ms && time - Date.parse(String(value)) > -EXTERNAL_SKEW_MS;
+    if (ask.now ? soon(EXTERNAL_NOW_MS, row?.ended_at) : soon(EXTERNAL_PASS_MS, row?.started_at)) return null;
     const pass = randomUUID();
     // Passes are numbered, so the records a pass did not see are those last seen by an earlier one.
     this.db.run(`INSERT INTO bo_external_passes(scope,source_key,object_id,pass_id,full,started_at,lease_until,number) VALUES(?,?,?,?,?,?,?,1)
@@ -2259,8 +2265,8 @@ export class BackOfficeStore {
   /** A pass that could not finish: the index stays as it is, the problem is kept until a pass completes. */
   /** A pass ended without completing: with the system's problem, or (null) one of LegalWork's, which leaves the status as it was. */
   endExternalPass(scope: string, key: string, objectId: string, pass: string, problem: string | null, at: string) {
-    this.db.run(`UPDATE bo_external_passes SET pass_id=NULL,lease_until=NULL,cursor=NULL,problem=COALESCE(?,problem),problem_at=CASE WHEN ? IS NULL THEN problem_at ELSE ? END
-      WHERE scope=? AND source_key=? AND object_id=? AND pass_id=?`, [problem, problem, at, scope, key, objectId, pass]);
+    this.db.run(`UPDATE bo_external_passes SET pass_id=NULL,lease_until=NULL,cursor=NULL,ended_at=?,problem=COALESCE(?,problem),problem_at=CASE WHEN ? IS NULL THEN problem_at ELSE ? END
+      WHERE scope=? AND source_key=? AND object_id=? AND pass_id=?`, [at, problem, problem, at, scope, key, objectId, pass]);
   }
   /**
    * Writes a page of their records into the index as the source's own writer: found by the index, else adopted (exactly
@@ -2352,9 +2358,9 @@ export class BackOfficeStore {
         [held, heldPass, archived] = hold ? [gone.length, row.number, 0] : [null, null, gone.length];
         if (!hold) this.archiveExternal(scope, actor, objectId, gone, at);
       }
-      this.db.run(`UPDATE bo_external_passes SET pass_id=NULL,lease_until=NULL,cursor=NULL,last_completed_start=?,last_full_at=CASE WHEN full=1 THEN ? ELSE last_full_at END,
+      this.db.run(`UPDATE bo_external_passes SET pass_id=NULL,lease_until=NULL,cursor=NULL,ended_at=?,last_completed_start=?,last_full_at=CASE WHEN full=1 THEN ? ELSE last_full_at END,
         problem=?,problem_at=?,held_removals=?,held_pass=? WHERE scope=? AND source_key=? AND object_id=?`,
-      [startedAt, startedAt, held === null ? null : "removals_held", held === null ? null : row.full || row.problem !== "removals_held" ? at : row.problem_at, held, heldPass, scope, key, objectId]);
+      [at, startedAt, startedAt, held === null ? null : "removals_held", held === null ? null : row.full || row.problem !== "removals_held" ? at : row.problem_at, held, heldPass, scope, key, objectId]);
       return { archived, heldRemovals: held };
     }, { actor, action: "external.removed" });
   }

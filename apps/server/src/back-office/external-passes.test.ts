@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -171,7 +171,8 @@ test("failures keep the index, say only why, write nothing, and never show the k
   const limit = EXTERNAL_LIMITS.ms;
   EXTERNAL_LIMITS.ms = 50;
   try {
-    await pass({ now: true });
+    later(1);
+  await pass({ now: true });
     expect(await problem()).toBe("timeout");
   } finally {
     EXTERNAL_LIMITS.ms = limit;
@@ -179,9 +180,11 @@ test("failures keep the index, say only why, write nothing, and never show the k
   fake.state.mode = "normal";
   const marked = store.model("local").objects.find(object => object.id === "matters")?.external;
   if (marked) await externalKeys(config).set("local", marked, WRONG);
+  later(1);
   await pass({ now: true });
   expect(await problem()).toBe("refused");
   fake.stop();
+  later(1);
   await pass({ now: true });
   expect(await problem()).toBe("unreachable");
   expect(matter("A-1")).toEqual(indexed);
@@ -696,4 +699,29 @@ test("held removals seen again by a later pass are no longer removed, and the co
   expect([now?.heldPass, now?.heldRemovals]).toEqual([heldPass, 23]);
   await confirmExternalRemovals(config, store, "local", me, "matters", { heldPass, heldRemovals: 23 });
   expect([archivedOf(items(5)), matter("A-5")?.archivedAt ?? null, matter("A-6")?.archivedAt ?? null, archivedOf(items(30))]).toEqual([0, null, null, 23]);
+}, 60_000);
+
+test("a failing system is called at most every 15 minutes, and Update now at most once a minute", async () => {
+  const fake = source();
+  fake.put("matters", { id: "A-1", name: "Muster" }, at());
+  await connect(fake.address);
+  fake.state.mode = "error";
+  const calls = () => fake.state.calls.filter(call => call.path.endsWith("/matters")).length, first = calls();
+  // An hour of checks every minute against a system that fails.
+  for (let minute = 0; minute < 60; minute++) {
+    later(EXTERNAL_CHECK_MS / 60_000);
+    await pass();
+  }
+  expect(calls() - first).toBeLessThanOrEqual(4);
+  // Update now in a loop: one pass a minute at most, and the others answer as if nothing was due.
+  const before = calls();
+  for (let second = 0; second < 120; second += 10) {
+    time += 10_000;
+    // Update now goes by the computer's clock: it is set to the test's.
+    setSystemTime(new Date(time));
+    expect((await updateExternalNow(config, store, "local", me, "matters")).status?.problem?.reason).toBe("unreachable");
+  }
+  setSystemTime();
+  expect(calls() - before).toBeLessThanOrEqual(2);
+  expect(calls() - before).toBeGreaterThan(0);
 }, 60_000);
