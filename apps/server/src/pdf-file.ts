@@ -149,6 +149,16 @@ export class PdfFile {
   }
 
   attachment(pages: number[], maximum: number, signal: AbortSignal) {
+    const { size, data } = this.subset(pages, maximum, signal);
+    return data ? { too_large: false, pages, pdf_bytes: size, dataBase64: data.toString("base64") } : { too_large: true, pages, pdf_bytes: size };
+  }
+
+  /** One page as a PDF of its own, for OCR. undefined: larger than maximum. */
+  pagePdf(page: number, maximum: number, signal: AbortSignal): Uint8Array | undefined {
+    return this.subset([page], maximum, signal).data;
+  }
+
+  private subset(pages: number[], maximum: number, signal: AbortSignal) {
     signal.throwIfAborted();
     this.beginPage();
     const engine = this.engine, runtime = engine.pdfium;
@@ -168,9 +178,9 @@ export class PdfFile {
       runtime.setValue(writer, 1, "i32"); runtime.setValue(writer + 4, callback, "i32");
       const saved = engine.FPDF_SaveAsCopy(subset, writer, 0);
       signal.throwIfAborted();
-      if (size > maximum) return { too_large: true, pages, pdf_bytes: size };
-      if (!saved) throw new Error("Could not create the selected PDF attachment.");
-      return { too_large: false, pages, pdf_bytes: size, dataBase64: Buffer.concat(chunks).toString("base64") };
+      if (size > maximum) return { size };
+      if (!saved) throw new Error("Could not create the selected PDF pages.");
+      return { size, data: Buffer.concat(chunks) };
     } finally {
       if (!this.budget.exceeded) { engine.FPDF_CloseDocument(subset); runtime.wasmExports.free(writer); }
       runtime.removeFunction(callback);

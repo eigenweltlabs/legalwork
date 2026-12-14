@@ -75,6 +75,8 @@ export class OcrService {
     if (!parsed.success) throw new OcrError("invalid-input", "Invalid OCR pages, languages, or source identifier.");
     const engine = this.engines.get(parsed.data.engineId ?? this.defaultEngineId);
     if (!engine) throw new OcrError("unknown-engine", "The selected OCR engine is not registered.");
+    if (engine.info.input !== "pdf" && parsed.data.pages.some((page) => page.mimeType === "application/pdf"))
+      throw new OcrError("invalid-input", "The selected OCR engine reads page images, not PDF pages.");
     const languages = Intl.getCanonicalLocales(parsed.data.languages);
     if (engine.info.languages !== null && languages.some((language) => !engine.info.languages?.some((supported) =>
       language.toLowerCase() === supported.toLowerCase() || language.toLowerCase().startsWith(`${supported.toLowerCase()}-`))))
