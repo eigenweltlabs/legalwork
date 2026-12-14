@@ -61,15 +61,18 @@ const writes = new Map<string, Promise<unknown>>();
 const moving = new Map<string, { holders: number; free: Promise<void>; release: () => void; again: Map<string, () => void> }>();
 
 /**
- * Whether a move holds the project in `root`. A background pass leaves it alone then: with `again`,
- * under its `pass` name, it is asked again once the move lets go of the project.
+ * Projects that moved, by their old folder: a write asked for with the old folder, during the move or
+ * after it, goes to the new one. Their details live in their own home from then on, never in that folder.
  */
-/** Projects that moved, by their old folder: a write asked for during the move goes to the new one. */
 const movedTo = new Map<string, string>();
 export function projectStorageMovedTo(from: string, to: string): void {
   if (resolve(from) !== resolve(to)) movedTo.set(resolve(from), resolve(to));
 }
 
+/**
+ * Whether a move holds the project in `root`. A background pass leaves it alone then: with `again`,
+ * under its `pass` name, it is asked again once the move lets go of the project.
+ */
 export function projectStorageMoving(root: string, pass?: string, again?: () => void): boolean {
   const held = moving.get(resolve(root));
   if (held && pass && again) held.again.set(pass, again);
