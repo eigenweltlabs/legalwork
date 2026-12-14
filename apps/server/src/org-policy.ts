@@ -149,6 +149,15 @@ export async function readOrgPolicyState(config: ServerConfig): Promise<OrgPolic
 }
 
 /**
+ * The connected member's role at the firm, as its policy answer last gave it:
+ * null without one for the connected firm. The sign-in answer names no role.
+ */
+export async function orgPolicyRole(config: ServerConfig): Promise<OrgPolicySnapshot["role"] | null> {
+  const stored = await readStored(config);
+  return stored && stateOf(stored, await connectedOrg(config)) === "active" ? stored.snapshot.role : null;
+}
+
+/**
  * The firm's setting for `key` as it applies now: null when the firm does not
  * manage it or the member took it back.
  */

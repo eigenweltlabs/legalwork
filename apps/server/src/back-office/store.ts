@@ -518,9 +518,11 @@ export class BackOfficeStore {
     const row = hasPolicy ? this.db.get("SELECT snapshot_json,released_json FROM org_policy WHERE id='current'") : null;
     const snapshot = row ? OrgPolicySnapshotSchema.safeParse(JSON.parse(String(row.snapshot_json))) : null;
     const released = row ? z.array(z.string()).parse(JSON.parse(String(row.released_json))) : [];
-    const policy = snapshot?.success && snapshot.data.orgId === scope ? parseOrgPolicyEntries(snapshot.data.entries)["backOffice.sync"] : null;
+    const firm = snapshot?.success && snapshot.data.orgId === scope ? snapshot.data : null;
+    const policy = firm ? parseOrgPolicyEntries(firm.entries)["backOffice.sync"] : null;
     const value = policy?.mode === "enforced" && !released.includes("backOffice.sync") ? policy.value : null;
-    const admin = account?.orgRole === "org:admin";
+    // As access.ts: the role in the firm's policy answer counts, the sign-in answer's too where it has one.
+    const admin = account.orgRole === "org:admin" || firm?.role === "admin";
     return value?.enabled ? { userId: account.userId, principalKey: account.principalKey,
       model: admin || value.modelEditors.includes(account.userId),
       edit: admin || value.directoryEditors.includes(account.userId),

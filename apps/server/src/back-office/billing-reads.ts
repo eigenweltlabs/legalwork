@@ -191,7 +191,7 @@ const BillingMembersSchema = z.object({ revision: z.number().int().min(0), membe
  */
 export async function firmBillingMembers(config: ServerConfig, scope: string, actor: BackOfficeActor, change?: unknown) {
   const connection = await readEigenweltConnection(config);
-  if (scope === "local" || connection.account?.orgId !== scope || connection.account.orgRole !== "org:admin") {
+  if (scope === "local" || connection.account?.orgId !== scope || !actor.admin) {
     if (change === undefined) return { admin: false as const };
     throw new ApiError(403, "back_office_billing_admin_only", "Only a firm administrator can choose who sees billing.");
   }
