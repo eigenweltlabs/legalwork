@@ -33,6 +33,7 @@ import {
 import { Dropdown } from "twenty-ui/components/navigation";
 import { Button } from "twenty-ui/primitives/input";
 import type {
+  BackOfficeModel,
   BackOfficeObject,
   BackOfficeRecord,
   BackOfficeValue,
@@ -49,6 +50,8 @@ import {
   isInternalBackOfficeObject,
   BACK_OFFICE_CALENDAR_SCREEN_FIELDS,
   BACK_OFFICE_ITEM_SCREEN_FIELDS,
+  backOfficeExternalFields,
+  externalOf,
   BACK_OFFICE_PLUMBING_FIELDS,
   BACK_OFFICE_TASK_SCREEN_FIELDS,
 } from "@legalwork/types/back-office";
@@ -62,6 +65,7 @@ import { ObjectIcon, primaryObjectIcons } from "./object-icon";
 import { RecordGrid } from "./record-grid";
 import { RecordChip, ValueDisplay } from "./record-values";
 import { RecordDetail } from "./record-detail";
+import { ExternalRecordDetails } from "./external-details";
 import { creatableRecordObject } from "./record-creation-values";
 import { ModelEditor } from "./model-editor";
 import { MovedObjectsNotice } from "./moved-objects-notice";
@@ -117,6 +121,9 @@ const memberWritten = (objectId: string) => objectId === "tasks" || objectId ===
 const screenFields = (objectId: string) =>
   objectId === "tasks" ? [...BACK_OFFICE_TASK_SCREEN_FIELDS] : objectId === "calendarEntries" ? [...BACK_OFFICE_CALENDAR_SCREEN_FIELDS]
     : projectItem(objectId) ? [...BACK_OFFICE_ITEM_SCREEN_FIELDS[objectId]] : undefined;
+/** In the table, what another system fills is changed there (its panel tells which records come from it). */
+const tableReadOnly = (model: BackOfficeModel, object: BackOfficeObject) =>
+  object.external ? [...screenFields(object.id) ?? [], ...backOfficeExternalFields(model, object)] : screenFields(object.id);
 
 /** The time entries of an invoice, a page at a time (Show more). */
 function InvoicedEntries({ source, invoice, onOpen }: { source: RecordSource; invoice: BackOfficeRecord; onOpen: (record: BackOfficeRecord) => void }) {
@@ -718,15 +725,17 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 localRows={team ? localDirectory?.localRows : undefined}
                 views={data.views}
                 editable={data.permissions.edit || memberWritten(object.id)}
-                readOnlyFields={screenFields(object.id)}
+                readOnlyFields={tableReadOnly(data.model, object)}
                 canEditRecord={record => canEditDirectoryRecord(record, team, data.permissions.userId)}
                 finance={data.permissions.finance}
                 userId={data.permissions.userId}
                 onSave={save}
                 onOpen={openRecord}
                 // A project's record comes and goes with its project: New project and the project list.
-                onCreate={object.id === "projects" || object.id === "calendarEntries" || projectItem(object.id) ? undefined : (values) => void beginCreate(values)}
-                emptyHint={object.id === "calendarEntries" ? { text: t("back_office.deadlines_empty"), action: t("back_office.open_calendar"), onAction: () => navigate("/calendar") } : undefined}
+                // Records from another system are added there.
+                onCreate={object.id === "projects" || object.id === "calendarEntries" || projectItem(object.id) || object.external ? undefined : (values) => void beginCreate(values)}
+                emptyHint={object.id === "calendarEntries" ? { text: t("back_office.deadlines_empty"), action: t("back_office.open_calendar"), onAction: () => navigate("/calendar") }
+                  : object.external ? { text: t("back_office.external.empty", { plural: object.plural, system: object.external.system }) } : undefined}
                 onSaveView={saveView}
                 archived={archived}
                 onArchivedChange={setArchived}
@@ -777,6 +786,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               records={pendingDetail ? localDirectory?.localChoices ?? [] : records}
               editable={(data.permissions.edit || memberWritten(detail.objectId)) && canEditDirectoryRecord(detail, team, data.permissions.userId)}
               readOnlyFields={screenFields(detail.objectId)}
+              source={detailObject.external && externalOf(detailObject, detail) ? { system: detailObject.external.system, fields: backOfficeExternalFields(data.model, detailObject) } : undefined}
               onReviewLocal={pendingDetail ? () => { setError(""); setSyncDetailsOpen(true); } : undefined}
               finance={data.permissions.finance}
               userId={data.permissions.userId}
@@ -787,6 +797,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               share={!pendingDetail && detail.revision > 0 && !memberWritten(detail.objectId) ? <RecordShareButton client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
                 model={data.model} userId={data.permissions.userId} /> : undefined}
             >
+              {detailObject.external && externalOf(detailObject, detail) && !pendingDetail && <ExternalRecordDetails client={client} team={team} record={detail} source={detailObject.external} />}
               {detail.objectId === "invoices" && !pendingDetail && source && <InvoicedEntries source={source} invoice={detail} onOpen={openRecord} />}
               {!pendingDetail && detail.revision > 0 && !detail.archivedAt && <>
                 {timeTracking.data?.enabled !== false && billingTarget && data.directoryId && (

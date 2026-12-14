@@ -52,6 +52,32 @@ When a project that follows its matters gets another matter, LegalWork asks **Ad
 
 To give every project another field, such as a court case number, open **Data model**, choose **Projects** and add the field. It appears in **Project details** of every project. The fields LegalWork needs (Name, Matters, Clients and Project type) are locked, like those of Matters and Clients.
 
+### Records from other systems
+
+Your firm can keep **Matters** (and with them **Clients**) in another system, such as its practice-management software, and see them in Back Office. LegalWork then keeps each matter's name and file number up to date from that system, and its client too when you also take clients from there. Everything else works as usual: projects, tasks, deadlines, sharing and fields your firm adds.
+
+**Connect a system.** Open **Data model**, choose **Matters** (or **Clients**), open **Settings** and find **Records from another system**. At a firm only a firm administrator can connect, change or disconnect a system; without a firm account you decide. Others see the section without these buttons. The assistant can never connect or change a system. Choose **Connect a system** and fill in:
+
+- **Name of the system**, for example RA-MICRO. Back Office uses it in its labels, such as **From RA-MICRO**.
+- **How does LegalWork reach it?** Choose **From the computers in your office** if the system runs in your office network; each computer then reads it itself. Choose **From your firm's server** if the system has a web address; this needs your firm's record sync.
+- **Address**: it starts with `https://`, or with `http://` for a system in your office network. It must not contain the access key, a user name or a password. For your firm's server it starts with `https://` and uses no port other than 443 (the standard one); for a system on another port, choose the computers in your office. Your IT or the system's provider gives you the address and the access key.
+- **Access key**: saved on this computer (or, for your firm's server, at your firm's server, where it has at least 8 characters). It never appears in a record, the history or a message.
+- For matters, **Also take clients from this system** takes the clients from there too.
+
+**Connect** first tests the connection. If it fails, nothing is saved and the dialog says why. When your firm makes a project with every new matter, the dialog says that a project record is also made for each matter from the system.
+
+**What you see after connecting.** The section says where the records come from, when they were last updated and how many there are, or the problem in plain words. Matters from the system show a chip **From RA-MICRO** in their panel. Their name and file number (and their client, when clients come from the system too) are changed in the other system, so in Back Office they are read-only with the hint **Change this in RA-MICRO.** Fields your firm added stay editable. Matters are added and removed in the other system, so the table has no **Add new** row, pickers offer no **Create**, and a matter from the system cannot be archived here. While the table is empty it says that new ones appear within 15 minutes; that needs a computer connected to the system (or your firm's server) to be running. Matters that were in Back Office before you connected stay ordinary matters. One whose source ID (for example from a CSV import) is the system's own ID for it is taken over and kept up to date from then on.
+
+**Details.** Open a matter: **Details from RA-MICRO** shows what the system says about it, with **As of** and its time, and **Refresh**. If the system cannot be reached, you see the last copy this computer read, with the problem. **Open in RA-MICRO** opens the matter in your web browser when the system offers a link.
+
+**This computer.** When the computers in your office reach the system, each computer needs the access key once. The section says **This computer: Connected** or **This computer: Not connected**. Choose **Connect this computer** and enter the access key; any member can do this on their own computer. You can also choose **Connect** in a matter's details. **Change access key** replaces the key on this computer.
+
+**Changing the address.** A changed address always needs the access key again. In **Change connection** the dialog says **You changed the address. Enter the access key again.** When an administrator changed the address, each computer shows **This computer: Not connected** until its user enters the key again; until then this computer does not contact the system at all.
+
+**Updates and removals.** Matters are updated about every 15 minutes while LegalWork runs, and fully once a day. **Update now** updates them at once (at most once a minute). A matter that is no longer in the system is archived in Back Office, not deleted, and comes back if the system lists it again. When many matters would go at once (more than 20 and more than a tenth, or all of them), nothing is removed and the section says so. A firm administrator (without a firm account, you) can then check the system and choose **Remove N matters**; the confirmation names the number, and exactly those matters are removed. The section then says how many were archived. With a firm account you only see, and remove, the matters you may read; others may still see some held for them. If the list changed in the meantime, nothing is removed, the section says **The records to remove changed. Look again.** and shows the new number.
+
+**Disconnect.** Choose **Disconnect** and confirm. Matters stay in LegalWork and become ordinary records you can edit. They are no longer updated. The access key is removed from this computer.
+
 A table loads its records as you scroll: more rows load when you near the end, and **Show more** loads them by hand. The count beside the view name is the number of all matching records, and search, filters, sorting and column totals cover all of them, not only the loaded rows. **Select all rows** selects the rows loaded so far. To act on more records, scroll further first, then check the selected count before choosing **Archive** or **Restore**. If records cannot be loaded, the table says so; choose **Try again**.
 
 Drag the resize handle at a column's right edge to change its width. With the handle focused, use **Left Arrow** and **Right Arrow** for small adjustments. Drag the column name to move the column.

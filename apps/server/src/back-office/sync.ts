@@ -34,6 +34,7 @@ import type { ServerConfig } from "../types.js";
 import { syncTaskRecords } from "../task-records.js";
 import { syncCalendarRecords } from "../calendar/records.js";
 import { syncProjectItemRecords } from "../project-item-records.js";
+import { runExternalPasses } from "./external.js";
 import { BackOfficeSyncRounds } from "./sync-rounds.js";
 import { connectedBackOfficePrincipal, requireBackOfficePrincipal } from "./accounts.js";
 import { backOfficeAuthorKey, backOfficeDirectoryKey, backOfficePrincipalKey } from "./principal.js";
@@ -251,6 +252,8 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
       void syncCalendarRecords(config, { complete: !more }).catch(error => console.warn("[calendar] Calendar sync failed", error instanceof Error ? error.message : "unknown error"));
       // A layout 2 project's notes and Tabular Reviews: the same, with their files (project-item-records.ts).
       void syncProjectItemRecords(config, { complete: !more }).catch(error => console.warn("[project-items] Notes and reviews sync failed", error instanceof Error ? error.message : "unknown error"));
+      // Records from another system: the passes that are due (external.ts).
+      void runExternalPasses(config, { access: { scope, actor } }).catch(error => console.warn("[back-office] Records from another system could not be updated", error instanceof Error ? error.message : "unknown error"));
       const after = store.syncState(scope, actor);
       if (accepted || staged || pulled || before.cursor !== after.cursor || before.pending !== after.pending ||
           listFieldsBefore !== store.supportsOrderedListFields(scope) || before.enabled !== after.enabled || before.error !== after.error || replicaBefore !== store.replicaId(scope))
@@ -322,8 +325,8 @@ const publishPlans = new Map<string, { principal: string; selection: string | nu
 export async function previewBackOfficePublish(config: ServerConfig) {
   const { scope, actor } = await backOfficeAccess(config, true), store = await backOfficeStore(config);
   store.requireAccount(scope, actor);
-  const { selection } = firstSyncStatus(store, actor);
-  const records = unknownRecords(store).map(row => store.raw("local", String(row.id))!);
+  const { selection } = firstSyncStatus(store, scope, actor);
+  const records = unknownRecords(store, scope).map(row => store.raw("local", String(row.id))!);
   // Names the team already has, per type of a record to publish (read a page at a time).
   const taken = new Map(records.map(record => [record.objectId, new Set<unknown>()]));
   for (const [objectId, names] of taken) for (const other of readableRecordsOf(store, scope, actor, objectId)) names.add(other.values.name);
