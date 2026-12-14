@@ -211,3 +211,23 @@ test("a page that cannot be copied is rendered for an engine that reads PDF page
   expect((await reader.read(await pdf.save(), { ocr: true }, signal())).pages[0]?.text).toBe("Recognized");
   expect(renders).toBe(1); expect(received).toEqual(["image/png"]);
 });
+
+test("a page whose PDF is larger than the engine reads is rendered for it, and the read succeeds", async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage([200, 300]).drawRectangle({ x: 0, y: 0, width: 100, height: 100, color: rgb(0, 0, 0) });
+  const received: string[] = [];
+  let renders = 0;
+  const reader = new PdfReader({ async serviceSnapshot() {
+    return { fingerprint: "pdf-small", service: new OcrService([{ info: { id: "cloud", label: "Cloud", model: "cloud", execution: "remote", regions: false, languages: null, warnings: [], input: "pdf", pdfMaxBytes: 64 },
+      async recognize(page) { received.push(page.mimeType); return { text: "Recognized", regions: [], truncated: false }; },
+    }], "cloud") };
+  } }, async () => {
+    renders++;
+    return { pageCount: 1, async close() {}, async page(number) {
+      return { nativeText: "", image: { pageNumber: number, mimeType: "image/png", width: 1, height: 1, data: new Uint8Array([1]) } };
+    } };
+  });
+  const result = await reader.read(await pdf.save(), { ocr: true }, signal());
+  expect(result).toMatchObject({ complete: true, pages: [{ text: "Recognized" }] });
+  expect(renders).toBe(1); expect(received).toEqual(["image/png"]);
+});

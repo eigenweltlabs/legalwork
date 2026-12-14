@@ -166,7 +166,7 @@ export class DocumentPreparation {
           let parsed: ReturnType<typeof parsePdf> | undefined;
           const split = engine.input === "pdf" && source.kind === "pdf" ? async (page: number) => {
             const pdf = await (parsed ??= parsePdf(bytes, document.pageCount));
-            return pdf && onePagePdf(pdf, page).catch((error: unknown) => { if (error instanceof OcrError) throw error; return undefined; });
+            return pdf && onePagePdf(pdf, page, engine.pdfMaxBytes).catch(() => undefined);
           } : undefined;
           // Pages ask for OCR in page order; only rendering and layout run ahead.
           let turn = Promise.resolve();
@@ -195,7 +195,8 @@ export class DocumentPreparation {
                   if (error instanceof OcrError && error.code === "runtime-unavailable") layoutUnavailable = true;
                 }
                 const blocks = detected && [...detected.regions].sort((a, b) => a.order - b.order).map(({ label, box, confidence, mask }) => ({ label, box, confidence, mask }));
-                // A page that cannot be copied (an encrypted or damaged file) is read from its rendered image.
+                // A page that cannot be copied (an encrypted or damaged file) or whose PDF is larger than the engine reads
+                // (a high-resolution scan) is read from its rendered image.
                 const pdfPage = existing?.ocr ? undefined : await split?.(page);
                 // A layout retry can reuse successful OCR without sending the document again.
                 await previous;

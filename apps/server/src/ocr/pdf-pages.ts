@@ -65,9 +65,10 @@ function usedResources(context: PDFContext, resources: PDFDict, names: Set<strin
  * The page as a PDF of its own, for an engine that reads PDF pages: its content, images and visible annotations as they
  * are, without rendering. No metadata, outline, attachments, form tree or other page travels, nor resources that only other
  * pages draw (some producers list every page's images for each page). Changes the page in `source`, the caller's own parse.
- * undefined: the page's content cannot be read; render it instead.
+ * undefined: the page's content cannot be read, or its PDF is larger than maxBytes (a high-resolution scan); render it
+ * instead.
  */
-export async function onePagePdf(source: PDFDocument, pageNumber: number, index = pageNumber - 1): Promise<OcrPage | undefined> {
+export async function onePagePdf(source: PDFDocument, pageNumber: number, maxBytes = OCR_MAX_PAGE_BYTES, index = pageNumber - 1): Promise<OcrPage | undefined> {
   const page = source.getPage(index), node = page.node, context = source.context;
   for (const key of node.keys()) if (!PAGE_ENTRIES.has(key.decodeText())) node.delete(key);
   const resources = node.Resources();
@@ -87,7 +88,7 @@ export async function onePagePdf(source: PDFDocument, pageNumber: number, index 
   const [copied] = await target.copyPages(source, [index]);
   target.addPage(copied);
   const data = new Uint8Array(await target.save({ addDefaultPage: false, updateFieldAppearances: false }));
-  if (data.byteLength > OCR_MAX_PAGE_BYTES) throw pageTooLarge();
+  if (data.byteLength > Math.min(maxBytes, OCR_MAX_PAGE_BYTES)) return undefined;
   const box = page.getCropBox(), turned = Math.abs(page.getRotation().angle) % 180 === 90;
   const points = (value: number) => Math.min(20000, Math.max(1, Math.round(value)));
   return { pageNumber, mimeType: "application/pdf", width: points(turned ? box.height : box.width), height: points(turned ? box.width : box.height), data };

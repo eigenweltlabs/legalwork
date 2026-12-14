@@ -63,6 +63,9 @@ test("a split page is one page with its own content only: no metadata, attachmen
   // The source keeps its other pages for further splits.
   const first = await onePagePdf((await parsePdf(bytes, 3))!, 1);
   expect(text(await PDFDocument.load(first!.data))).toContain("Tj");
+  // A page whose PDF is larger than the engine reads is left to rendering.
+  expect(await onePagePdf((await parsePdf(bytes, 3))!, 2, page!.data.byteLength - 1)).toBeUndefined();
+  expect((await onePagePdf((await parsePdf(bytes, 3))!, 2, page!.data.byteLength))?.data).toEqual(page!.data);
 });
 
 test("a page whose content cannot be read, an encrypted file and a different page count are left to rendering", async () => {

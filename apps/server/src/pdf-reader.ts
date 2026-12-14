@@ -5,22 +5,23 @@ import { open } from "node:fs/promises";
 import { extractPdfText, openDocument, type RenderedDocument } from "./document-preparation/render.js";
 import { ApiError } from "./errors.js";
 import type { OcrManager } from "./ocr/manager.js";
-import { onePagePdf, pageTooLarge, parsePdf } from "./ocr/pdf-pages.js";
+import { onePagePdf, parsePdf } from "./ocr/pdf-pages.js";
 import type { OcrService } from "./ocr/service.js";
-import { OCR_MAX_DOCUMENT_BYTES, OcrError, type OcrPage } from "./ocr/types.js";
+import { OCR_MAX_DOCUMENT_BYTES, type OcrPage } from "./ocr/types.js";
 import { PDF_MAX_BYTES, PDF_IN_MEMORY_MAX_BYTES, PDF_ATTACHMENT_MAX_BYTES, pdfReadOptions, type PdfTextResult } from "./pdf-read-schema.js";
 import { PdfFile } from "./pdf-file.js";
 import type { z } from "zod";
 
-type PageSplit = (page: number, signal: AbortSignal) => Promise<OcrPage | undefined>;
+type PageSplit = (page: number, maxBytes: number | undefined, signal: AbortSignal) => Promise<OcrPage | undefined>;
 
 /** Pages for OCR: rendered images, or each page as a PDF of its own for an engine that reads those. A page that cannot be
- * copied (an encrypted or damaged file) is rendered, and the engine reads that image. Nothing renders until needed. */
-function ocrPages(render: () => Promise<RenderedDocument>, split?: PageSplit) {
+ * copied (an encrypted or damaged file) or whose PDF is larger than the engine reads (a high-resolution scan) is rendered,
+ * and the engine reads that image. Nothing renders until needed. */
+function ocrPages(render: () => Promise<RenderedDocument>, split?: PageSplit, maxBytes?: number) {
   let rendered: Promise<RenderedDocument> | undefined;
   return {
     async page(number: number, signal: AbortSignal): Promise<OcrPage> {
-      const copied = await split?.(number, signal).catch((error: unknown) => { if (error instanceof OcrError) throw error; return undefined; });
+      const copied = await split?.(number, maxBytes, signal).catch(() => { signal.throwIfAborted(); return undefined; });
       if (copied) return copied;
       return (await (await (rendered ??= render())).page(number, signal)).image;
     },
@@ -55,9 +56,9 @@ export class PdfReader {
     const source_hash = createHash("sha256").update(bytes).digest("hex");
     const native = await extractPdfText(bytes, signal, options.pages);
     let source: ReturnType<typeof parsePdf> | undefined;
-    return this.recognize(source_hash, native, () => this.open(bytes, "pdf"), async (page) => {
+    return this.recognize(source_hash, native, () => this.open(bytes, "pdf"), async (page, maxBytes) => {
       const document = await (source ??= parsePdf(bytes, native.pageCount));
-      return document && onePagePdf(document, page);
+      return document && onePagePdf(document, page, maxBytes);
     }, options, signal);
   }
 
@@ -90,12 +91,11 @@ export class PdfReader {
         extraction: "native", complete: true, pages: [], visual } satisfies PdfTextResult & { visual: typeof visual };
       if (!pdf) return await this.read(await handle.readFile({ signal }), options, signal);
       const native = await pdf.text(selected!, signal), document = pdf;
-      const result = await this.recognize(sourceHash, native, async () => document.renderer(), async (page, signal) => {
+      const result = await this.recognize(sourceHash, native, async () => document.renderer(), async (page, maxBytes, signal) => {
         // PDFium copies the page out of the streamed file; pdf-lib then keeps only what the page draws.
         const single = document.pagePdf(page, OCR_MAX_DOCUMENT_BYTES, signal);
-        if (!single) throw pageTooLarge();
-        const parsed = await parsePdf(single, 1);
-        return parsed && onePagePdf(parsed, page, 0);
+        const parsed = single && await parsePdf(single, 1);
+        return parsed ? onePagePdf(parsed, page, maxBytes, 0) : undefined;
       }, options, signal);
       return { ...result, visual };
     } finally { try { pdf?.close(); } finally { await handle.close(); } }
@@ -139,7 +139,7 @@ export class PdfReader {
         }
         if (pending.length) {
           // An engine that reads PDF pages gets each page as it is; nothing is rendered for it.
-          const opened = document = ocrPages(render, engine?.input === "pdf" ? split : undefined);
+          const opened = document = ocrPages(render, engine?.input === "pdf" ? split : undefined, engine?.pdfMaxBytes);
           let next = 0;
           const worker = async () => {
             while (next < pending.length) {

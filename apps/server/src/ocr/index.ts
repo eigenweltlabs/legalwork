@@ -29,6 +29,8 @@ export type CloudOcrRuntime = {
 
 /** Pages the gateway may process at once for one member. The provider's regional quota is shared by all firms. */
 export const CLOUD_OCR_CONCURRENT_PAGES = 4;
+/** The gateway's limit for one page, as a decoded single-page PDF. */
+export const CLOUD_OCR_MAX_PDF_BYTES = 8 * 1024 * 1024;
 
 /** Why cloud OCR cannot read pages now, and what the member can do. */
 export function cloudOcrStatusMessage(status: Exclude<CloudOcrStatus, "ready">): string {
@@ -43,7 +45,7 @@ export function cloudOcrStatusMessage(status: Exclude<CloudOcrStatus, "ready">):
 function createCloudOcrEngine(engine: CloudEngineSettings, runtime: CloudOcrRuntime | undefined): OcrEngine {
   return {
     info: { id: engine.id, label: engine.label, model: engine.model ?? engine.id, execution: "remote", regions: false,
-      languages: null, warnings: [], concurrentPages: CLOUD_OCR_CONCURRENT_PAGES, input: "pdf" },
+      languages: null, warnings: [], concurrentPages: CLOUD_OCR_CONCURRENT_PAGES, input: "pdf", pdfMaxBytes: CLOUD_OCR_MAX_PDF_BYTES },
     async recognize(page, context) {
       if (!runtime) throw new OcrError("server-failed", "Cloud OCR is currently unavailable.");
       return runtime.recognize(engine.model, page, context);

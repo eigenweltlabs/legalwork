@@ -235,11 +235,13 @@ byte for byte. Page entries that do not draw the page, links, pop-ups, attachmen
 media, annotation references into the document and resources only other pages use
 are left behind, so no metadata, outline, attachment or other page travels. PDF
 reading copies pages from the in-memory file, or for streamed files lets PDFium copy
-the page first (`PdfFile.pagePdf`). A page that cannot be copied (encrypted, damaged)
-is rendered and wrapped like an image. Image pages become an A4-sized one-page PDF;
-JPEG is embedded as is, PNG and WebP become JPEG natively first. A page whose PDF stays
-above the limit fails with "too large for cloud OCR". Review preparation still renders
-every page for layout and previews but gives cloud OCR the PDF page.
+the page first (`PdfFile.pagePdf`). A page that cannot be copied (encrypted, damaged),
+or whose PDF is larger than the engine's `pdfMaxBytes` (8 MiB for cloud OCR, e.g. a
+600 dpi colour scan), is rendered at up to 144 dpi and wrapped like an image. Image
+pages become an A4-sized one-page PDF; JPEG is embedded as is, PNG and WebP become JPEG
+natively first, shrunk until the PDF fits. Only an image that cannot shrink below the
+limit fails with "too large for cloud OCR". Review preparation still renders every page
+for layout and previews but gives cloud OCR the PDF page.
 
 The default is resolved each time a service is built (`OcrManager.defaultFor`): the
 firm's policy default, else `defaultEngineId` when the member chose it while cloud

@@ -7,7 +7,7 @@ import { readCachedEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
 import { limitedJson } from "./ocr/server-engine.js";
 import { imagePdf, pageTooLarge } from "./ocr/pdf-pages.js";
 import { OcrError } from "./ocr/types.js";
-import { cloudOcrStatusMessage, type CloudOcrRuntime, type CloudOcrState } from "./ocr/index.js";
+import { CLOUD_OCR_MAX_PDF_BYTES, cloudOcrStatusMessage, type CloudOcrRuntime, type CloudOcrState } from "./ocr/index.js";
 import type { OcrContent, OcrPage } from "./ocr/types.js";
 import type { ServerConfig } from "./types.js";
 
@@ -26,7 +26,6 @@ const GatewayResponse = z.object({
 });
 
 /** The gateway's limit for one decoded single-page PDF. */
-export const CLOUD_OCR_MAX_PDF_BYTES = 8 * 1024 * 1024;
 const CONFIGURATION_TTL_MS = 15_000;
 // The gateway cancels the reservation before answering these, so a retry is never charged twice.
 // A lost response (network error, 504) may follow a completed page and is not repeated.

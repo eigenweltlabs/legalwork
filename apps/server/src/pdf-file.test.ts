@@ -68,6 +68,17 @@ test("1 GiB PDFs use disk-backed text, selected visual pages and OCR with bounde
     expect(split.getPageCount()).toBe(1);
     const content = split.getPage(0).node.Contents();
     expect(content instanceof PDFRawStream && Buffer.from(decodePDFRawStream(content).decode()).toString()).toContain("Large source contract marker");
+    // A page whose PDF is larger than the engine reads is rendered from the streamed file instead.
+    const rendered: string[] = [];
+    const smallReader = new PdfReader({ async serviceSnapshot() {
+      return { fingerprint: "pdf-small", service: new OcrService([{
+        info: { id: "cloud", label: "Cloud", model: "cloud", execution: "remote", regions: false, languages: null, warnings: [], input: "pdf", pdfMaxBytes: 64 },
+        async recognize(page) { rendered.push(page.mimeType); return { text: "Recognized rendered page", regions: [], truncated: false }; },
+      }], "cloud") };
+    } });
+    const fallback = await smallReader.readFile(path, { pages: [1], ocr: true }, signal);
+    expect(fallback).toMatchObject({ complete: true, pages: [{ text: "Recognized rendered page" }] });
+    expect(rendered).toEqual(["image/png"]);
     const measured = spawnSync(process.execPath, ["-e", `
       import { readFileSync } from "node:fs";
       import { PdfReader } from ${JSON.stringify(new URL("./pdf-reader.ts", import.meta.url).href)};

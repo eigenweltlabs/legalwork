@@ -285,3 +285,17 @@ test("an engine that reads PDF pages gets each page as a PDF of its own; layout 
   const doc = preparedSchema.parse(JSON.parse(await readFile(join(root, result.documents[0]!.preparationPath!), "utf8")));
   expect(doc.pages[1]!.height).toBeGreaterThan(doc.pages[1]!.width);
 }, 10_000);
+
+test("a page whose PDF is larger than the engine reads goes to it as the rendered image, with its layout", async () => {
+  const root = await fixture(); const received: Array<[number, string, boolean]> = [];
+  const service = new DocumentPreparation(new OcrManager(join(root, "ocr")), {
+    layout,
+    snapshot: async () => ({ fingerprint: "cloud-small", service: new OcrService([{ info: { ...info, id: "cloud", execution: "remote", regions: false, input: "pdf", pdfMaxBytes: 64 }, async recognize(page) {
+      received.push([page.pageNumber, page.mimeType, page.blocks !== undefined]);
+      return { text: content.text, regions: [], truncated: false };
+    } }], "cloud") }),
+  });
+  const result = await done(service, root, (await service.start(root, { files: ["contract.pdf"] })).id);
+  expect(result.status).toBe("complete");
+  expect(received).toEqual([[1, "image/png", true], [2, "image/png", true]]);
+}, 10_000);

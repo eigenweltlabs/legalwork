@@ -61,6 +61,8 @@ export type OcrEngineInfo = {
   concurrentPages?: number;
   /** "pdf": also reads a page given as a PDF of its own, and prefers it to a rendered image. Others read images only. */
   input?: "pdf";
+  /** With input "pdf": the largest page PDF it reads. A page whose PDF is larger is rendered for it instead. */
+  pdfMaxBytes?: number;
 };
 export type OcrContext = { languages: readonly string[]; signal: AbortSignal };
 export interface OcrEngine {
