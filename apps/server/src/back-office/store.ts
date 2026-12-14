@@ -12,6 +12,7 @@ import { ensureRecordIndex, RECORD_INDEX_TABLES, refreshRecordIndex } from "./re
 import { readableRecordsOf } from "./record-query.js";
 import { backOfficeAuthorKey, backOfficePrincipalKey } from "./principal.js";
 import { matterProjectId } from "./matter-projects.js";
+import { externalRecordId } from "./external-ids.js";
 import { fieldMergeBase, mergeFieldByField, storedFieldBase, type BackOfficeTextConflict } from "./field-merge.js";
 import {
   openBackOfficeAuditStorage,
@@ -66,6 +67,13 @@ import {
   sameBackOfficeSharing,
   withBackOfficeSharing,
   withKnownAccessRules,
+  backOfficeExternalRefusal,
+  externalChanged,
+  externalIndexValues,
+  externalSource,
+  ExternalDetailsSchema,
+  type ExternalItem,
+  BACK_OFFICE_EXTERNAL_CHANGE,
   upgradeBackOfficeModel,
   ownTypesUnderBuiltInIds,
   renameBackOfficeObjects,
@@ -108,6 +116,12 @@ CREATE TABLE IF NOT EXISTS native_directory_links (
 CREATE TABLE IF NOT EXISTS bo_invoice_files (scope TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL, docx TEXT NOT NULL, pdf TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_timesheets (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
 INSERT OR IGNORE INTO bo_migrations VALUES(7,datetime('now'));
+CREATE TABLE IF NOT EXISTS bo_external_records (scope TEXT NOT NULL, source_key TEXT NOT NULL, object_id TEXT NOT NULL, external_id TEXT NOT NULL, record_id TEXT NOT NULL, seen_pass INTEGER, PRIMARY KEY(scope,source_key,object_id,external_id));
+CREATE TABLE IF NOT EXISTS bo_external_passes (scope TEXT NOT NULL, source_key TEXT NOT NULL, object_id TEXT NOT NULL, pass_id TEXT, full INTEGER NOT NULL DEFAULT 0, started_at TEXT, lease_until TEXT, cursor TEXT,
+  last_completed_start TEXT, last_full_at TEXT, problem TEXT, problem_at TEXT, held_removals INTEGER, number INTEGER NOT NULL DEFAULT 0, held_pass INTEGER, ended_at TEXT,
+  PRIMARY KEY(scope,source_key,object_id));
+CREATE TABLE IF NOT EXISTS bo_external_details (scope TEXT NOT NULL, record_id TEXT NOT NULL, fetched_at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,record_id));
+INSERT OR IGNORE INTO bo_migrations VALUES(8,datetime('now'));
 CREATE TABLE IF NOT EXISTS bo_views (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, error TEXT);
 CREATE TABLE IF NOT EXISTS bo_replicas (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -138,13 +152,25 @@ const PUT_BACK_TRIES = 3;
 type Rebase = z.infer<typeof RebaseSchema>;
 const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
 /** The types an owner erases here. A note's or Tabular Review's file stays on disk until their project sync follows an erase. */
-const ERASABLE = ["tasks", "calendarEntries"];
+const ERASABLE = ["tasks", "calendarEntries", "notes", "reviews"];
 /** Whether a record is a tombstone (backOfficeErasedRecord): archived, with nothing but what its type keeps. */
 const erasedRecord = (record: BackOfficeRecord) => Boolean(record.archivedAt && isDeepStrictEqual(backOfficeErasedRecord(record, record.archivedAt).values, record.values));
 /** A project's content: their stores move them between directories. */
 export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns", "folderConnections"];
 /** Who writes these records is the record's to decide (a project's sharing; a project's content: any member), not the directory edit role. */
 const MEMBER_WRITTEN = ["projects", ...PROJECT_CONTENT_TYPES];
+/**
+ * Records from another system: a pass every 15 minutes, a full one daily, "Update now" a minute after the last pass ended,
+ * a lease of 5 minutes, 5 minutes for clock skew, removals held above max(20, 10 %).
+ */
+const EXTERNAL_NOW_MS = 60_000, EXTERNAL_PASS_MS = 15 * 60_000, EXTERNAL_FULL_MS = 24 * 60 * 60_000, EXTERNAL_LEASE_MS = 5 * 60_000, EXTERNAL_SKEW_MS = 5 * 60_000;
+const EXTERNAL_REMOVAL_FLOOR = 20, EXTERNAL_REMOVAL_SHARE = 0.1;
+const ExternalPassRowSchema = z.object({
+  pass_id: z.string().nullable(), full: z.number(), started_at: z.string().nullable(), lease_until: z.string().nullable(), last_completed_start: z.string().nullable(),
+  last_full_at: z.string().nullable(), problem: z.string().nullable(), problem_at: z.string().nullable(), held_removals: z.number().nullable(),
+  number: z.number(), held_pass: z.number().nullable(), ended_at: z.string().nullable(),
+});
+const ExternalCacheSchema = ExternalDetailsSchema.pick({ details: true, url: true });
 export const BACK_OFFICE_REBASE_NOTICE = "Your firm's server holds another copy of the directory. What it lacks is kept on this computer and put back.";
 /** Whether a model has every object and field of another, so its records fit. */
 function modelCovers(model: BackOfficeModel, other: BackOfficeModel): boolean {
@@ -219,6 +245,10 @@ function recordObjectOf(data: unknown) {
   const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
   return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data).objectId : undefined;
 }
+function recordOf(data: unknown) {
+  const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
+  return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data) : undefined;
+}
 /** A queued record change's model revision; none for any other change. */
 function recordSchemaRevision(data: unknown) {
   const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
@@ -228,6 +258,11 @@ function recordSchemaRevision(data: unknown) {
 /** Who sees a record, and a type's rule, are a person's to change (in the record's Share, the type's Settings), never the agent's or an app's. */
 export function refuseAgentAccessChange(actor: BackOfficeActor) {
   if (actor.agentId) throw new ApiError(403, "back_office_access_agent", "Only a person can change who sees a record or a record type: Share in the record's panel, or the type's Settings in Back Office > Data model.");
+}
+
+/** A type's `external` is set, changed or removed only in its Settings ("Records from another system"), never with the model. */
+export function refuseExternalChange(current: BackOfficeModel, candidate: BackOfficeModel) {
+  if (externalChanged(current, candidate)) throw new ApiError(409, "back_office_external", BACK_OFFICE_EXTERNAL_CHANGE);
 }
 
 export class BackOfficeStore {
@@ -513,6 +548,8 @@ export class BackOfficeStore {
     return row ? z.object({ replicaId: z.string().uuid().optional() }).parse(JSON.parse(String(row.data))).replicaId ?? null : null;
   }
   private retireCache(scope: string, actor?: BackOfficeActor) {
+    // A record's details from another system go with the record.
+    this.db.run("DELETE FROM bo_external_details WHERE scope=? AND NOT EXISTS (SELECT 1 FROM bo_records r WHERE r.scope=bo_external_details.scope AND r.id=bo_external_details.record_id)", [scope]);
     for (const row of this.db.all("SELECT id FROM bo_files WHERE scope=?", [scope])) {
       const file = this.fileManifest(scope, String(row.id));
       const record = file ? this.raw(scope, file.recordId) : null;
@@ -762,8 +799,9 @@ export class BackOfficeStore {
     /**
      * `now`: the write's time; `createdAt`: a new record's, when it is older (moved in from elsewhere).
      * `sharing`: derived by the caller (a task's), never a sharing change of its own.
+     * `external`: the write of a source's own writer, who alone writes what another system fills (backOfficeExternalRefusal).
      */
-    options: { now?: string; createdAt?: string; sharing?: BackOfficeSharing } = {},
+    options: { now?: string; createdAt?: string; sharing?: BackOfficeSharing; external?: boolean } = {},
   ): BackOfficeRecord {
     const parsed = inputRecord.parse(input);
     // Whoever has a project edits its record: project sharing decides who that is, not directory roles.
@@ -829,6 +867,10 @@ export class BackOfficeStore {
           throw new ApiError(403, "back_office_access", "Only people who manage this record, or firm administrators, can change its sharing.");
         if (existing && (archiving || Object.keys(parsed.values).length) && !backOfficeRoleAllows(role, "edit"))
           throw new ApiError(403, "back_office_forbidden", "This record is shared with you to view only.");
+        // Records from another system: what it fills is its own to write.
+        const external = options.external ? null : backOfficeExternalRefusal(model, object, existing, { create: !existing, archive: archiving, sourceId: parsed.sourceId,
+          fields: Object.keys(parsed.values).filter(id => !existing || canonicalBackOfficeAudit(existing.values[id] ?? null) !== canonicalBackOfficeAudit(parsed.values[id] ?? null)) });
+        if (external) throw new ApiError(400, "back_office_external_record", external);
         if (object.id === "timeEntries" && scope !== "local") {
           const memberFor = (contact: BackOfficeRecord["values"][string] | undefined) =>
             typeof contact === "string" ? timeMemberUserId(scope, this.raw(scope, contact)) : undefined;
@@ -1124,6 +1166,8 @@ export class BackOfficeStore {
     actor: BackOfficeActor,
     input: unknown,
     baseRevision: number,
+    /** The type's Settings, "Records from another system" (external.ts): the one place that changes `external`. */
+    externalSettings = false,
   ): BackOfficeModel {
     if (!actor.model)
       throw new ApiError(
@@ -1141,7 +1185,13 @@ export class BackOfficeStore {
             "The data model changed while you were editing.",
           );
         // A type sent without its rule keeps it; changing one is for firm admins (in `local`, the user).
-        const candidate = withKnownAccessRules(current, { ...parsed, templateVersion: current.templateVersion });
+        const kept = withKnownAccessRules(current, { ...parsed, templateVersion: current.templateVersion });
+        // There a type without `external` is disconnected; elsewhere it keeps it (an older version's save).
+        const candidate = externalSettings ? { ...kept, objects: kept.objects.map(({ external: _kept, ...object }) => {
+          const external = parsed.objects.find(item => item.id === object.id)?.external;
+          return external ? { ...object, external } : object;
+        }) } : kept;
+        if (!externalSettings) refuseExternalChange(current, candidate);
         if (accessRulesChanged(current, candidate)) refuseAgentAccessChange(actor);
         if (scope !== "local" && !actor.admin && accessRulesChanged(current, candidate))
           throw new ApiError(403, "back_office_access_rule", "Only firm administrators can change who sees new records.");
@@ -1276,6 +1326,11 @@ export class BackOfficeStore {
   erasedAnywhere(id: string) {
     return Boolean(this.db.get("SELECT 1 FROM bo_erasures WHERE id=?", [id]));
   }
+  /** A review's earlier runs in a directory. */
+  runsOf(scope: string, reviewId: string) {
+    return this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id='reviewRuns' AND json_extract(data,'$.values.review')=?", [scope, reviewId])
+      .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
+  }
   /** What other stores keep of an erased record, removed in the erase's transaction (TaskStore, CalendarStore). */
   onErase(hook: (scope: string, id: string) => void) { this.eraseHooks.push(hook); }
   private eraseHooks: ((scope: string, id: string) => void)[] = [];
@@ -1291,8 +1346,8 @@ export class BackOfficeStore {
   /**
    * Why `actor` may not erase this record here (docs/back-office.md, "Erase"); null: they may. Its owner erases a
    * private record of a type with versions (`projectShared`: its project shares this content with the firm) that
-   * has no content in this computer's signed history; never a project or a task from Intake, and not yet a note,
-   * Tabular Review or folder connection (their files would stay). The codes the firm decides on are `back_office_erase`.
+   * has no content in this computer's signed history; never a project, a task from Intake or a running review, and
+   * not yet a folder connection. A review goes with its earlier runs; a note's or review's files go too (project-item-erase.ts). The codes the firm decides on are `back_office_erase`.
    */
   eraseRefusal(scope: string, actor: BackOfficeActor, record: BackOfficeRecord, projectShared: boolean): ApiError | null {
     const blocked = this.eraseBlocked(scope, record);
@@ -1303,6 +1358,13 @@ export class BackOfficeStore {
     if (record.ownerId !== actor.userId) return new ApiError(403, "back_office_erase", "Only its owner can erase a record.");
     if (record.objectId === "tasks" && record.values.origin === "Intake")
       return new ApiError(409, "back_office_erase", "A task that came in through Intake cannot be erased.");
+    if (record.objectId === "reviews" && record.values.status === "Running")
+      return new ApiError(409, "back_office_erase_running", "Stop the Tabular Review before erasing it.");
+    // A review goes with its earlier runs: one with signed history keeps it from going.
+    for (const run of record.objectId === "reviews" ? this.runsOf(scope, record.id) : []) {
+      const blocked = this.eraseBlocked(scope, run);
+      if (blocked && blocked.code !== "back_office_erased") return blocked;
+    }
     if (scope !== "local" && !backOfficePrivateRecord(record, this.model(scope), projectShared))
       return new ApiError(409, "back_office_erase", "Only a private record without signed history can be erased.");
     return null;
@@ -1611,10 +1673,18 @@ export class BackOfficeStore {
         const params = [scope, conflict.id, backOfficeAuthorKey(actor)];
         const where = " WHERE scope=? AND id=? AND json_extract(data,'$.authorKey')=?";
         const row = this.db.get("SELECT data,json_extract(data,'$.editBase') AS base FROM bo_outbox" + where, params);
-        // The record was erased (at the firm, from any computer): the change never goes again.
-        if (row && conflict.message === BACK_OFFICE_ERASED) {
+        // The record was erased (at the firm, from any computer), of a type that can be: the change never goes again, and
+        // before its mark is here (or for a record this member cannot read) it is erased here as the mark would erase it.
+        // Any other type's change answered so is an ordinary conflict.
+        const refused = row && conflict.message === BACK_OFFICE_ERASED ? recordOf(row.data) : undefined;
+        if (refused && ERASABLE.includes(refused.objectId) && backOfficeHistoryMode(this.model(scope), refused.objectId) !== "signed") {
           this.db.run("DELETE FROM bo_outbox" + where, params);
           dropped.add(conflict.id);
+          if (!this.isErased(scope, refused.id)) {
+            const erased = backOfficeErasedRecord(this.raw(scope, refused.id) ?? refused, new Date().toISOString());
+            this.db.run("INSERT INTO bo_records VALUES(?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data", [scope, erased.id, erased.objectId, JSON.stringify(erased)]);
+            this.forgetErased(scope, erased.id);
+          }
           continue;
         }
         // Project records (and tasks and calendar entries) are edited without the edit role too.
@@ -2069,6 +2139,8 @@ export class BackOfficeStore {
   ) {
     this.requireAccount(scope, actor);
     const model = this.model(scope);
+    // A type the firm takes from another system gets nothing from here: its source writes it.
+    source = source.filter(record => !model.objects.find(object => object.id === record.objectId)?.external);
     const waiting = source.filter(
       (record) => record.objectId !== "projectLinks",
     );
@@ -2285,6 +2357,172 @@ export class BackOfficeStore {
       recordId: String(row.record_id), fieldId: String(row.field_id),
       ...z.object({ mine: z.string(), theirs: z.string(), base: z.string() }).parse(JSON.parse(String(row.data))) }));
   }
+  // Records from another system in this directory (external.ts, docs/back-office.md "Records from other systems"):
+  // the index of their records (bo_external_records) and one pass at a time per source and type (bo_external_passes).
+  externalPassState(scope: string, key: string, objectId: string) {
+    return ExternalPassRowSchema.nullable().parse(this.db.get("SELECT * FROM bo_external_passes WHERE scope=? AND source_key=? AND object_id=?", [scope, key, objectId]) ?? null);
+  }
+  /** A pass that is due (`now`: Update now; `full`: list everything), or null: not due, or one runs. */
+  startExternalPass(scope: string, key: string, objectId: string, at: string, ask: { now?: boolean; full?: boolean } = {}) {
+    const row = this.externalPassState(scope, key, objectId), time = Date.parse(at);
+    if (row?.pass_id && row.lease_until && Date.parse(row.lease_until) > time) return null;
+    const full = Boolean(ask.full || !row?.last_full_at || !row.last_completed_start || time - Date.parse(row.last_full_at) >= EXTERNAL_FULL_MS);
+    // Any pass, full or not, waits 15 minutes after the last start (a system that fails is not called every check);
+    // "Update now" waits a minute after the last pass ended. A time in the future: the clock went back, and it counts again.
+    const soon = (ms: number, value: string | null | undefined) => Boolean(value) && time - Date.parse(String(value)) < ms && time - Date.parse(String(value)) > -EXTERNAL_SKEW_MS;
+    if (ask.now ? soon(EXTERNAL_NOW_MS, row?.ended_at) : soon(EXTERNAL_PASS_MS, row?.started_at)) return null;
+    const pass = randomUUID();
+    // Passes are numbered, so the records a pass did not see are those last seen by an earlier one.
+    this.db.run(`INSERT INTO bo_external_passes(scope,source_key,object_id,pass_id,full,started_at,lease_until,number) VALUES(?,?,?,?,?,?,?,1)
+      ON CONFLICT(scope,source_key,object_id) DO UPDATE SET pass_id=excluded.pass_id,full=excluded.full,started_at=excluded.started_at,lease_until=excluded.lease_until,cursor=NULL,number=number+1`,
+    [scope, key, objectId, pass, Number(full), at, new Date(time + EXTERNAL_LEASE_MS).toISOString()]);
+    return { pass, full, changedSince: full || !row?.last_completed_start ? null : new Date(Date.parse(row.last_completed_start) - EXTERNAL_SKEW_MS).toISOString() };
+  }
+  /** Whether this computer asks the firm about a source now: every 15 minutes, or at once (`now`). Kept per directory, source and type. */
+  externalDue(scope: string, key: string, objectId: string, at: string, now: boolean) {
+    const started = this.externalPassState(scope, key, objectId)?.started_at, since = started ? Date.parse(at) - Date.parse(started) : Infinity;
+    // A start in the future: this computer's clock went back, and the 15 minutes count again from now.
+    if (!now && since < EXTERNAL_PASS_MS && since > -EXTERNAL_SKEW_MS) return false;
+    this.db.run(`INSERT INTO bo_external_passes(scope,source_key,object_id,started_at) VALUES(?,?,?,?)
+      ON CONFLICT(scope,source_key,object_id) DO UPDATE SET started_at=excluded.started_at`, [scope, key, objectId, at]);
+    return true;
+  }
+  /** Each page renews the lease; false: the pass is no longer this one. */
+  renewExternalPass(scope: string, key: string, objectId: string, pass: string, cursor: string | null, at: string) {
+    return Boolean(this.db.get("UPDATE bo_external_passes SET lease_until=?,cursor=? WHERE scope=? AND source_key=? AND object_id=? AND pass_id=? RETURNING 1",
+      [new Date(Date.parse(at) + EXTERNAL_LEASE_MS).toISOString(), cursor, scope, key, objectId, pass]));
+  }
+  /** A pass that could not finish: the index stays as it is, the problem is kept until a pass completes. */
+  /** A pass ended without completing: with the system's problem, or (null) one of LegalWork's, which leaves the status as it was. */
+  endExternalPass(scope: string, key: string, objectId: string, pass: string, problem: string | null, at: string) {
+    this.db.run(`UPDATE bo_external_passes SET pass_id=NULL,lease_until=NULL,cursor=NULL,ended_at=?,problem=COALESCE(?,problem),problem_at=CASE WHEN ? IS NULL THEN problem_at ELSE ? END
+      WHERE scope=? AND source_key=? AND object_id=? AND pass_id=?`, [at, problem, problem, at, scope, key, objectId, pass]);
+  }
+  /**
+   * Writes a page of their records into the index as the source's own writer: found by the index, else adopted (exactly
+   * one record of the type whose source ID is exactly their id and no `external:` marker, as a CSV import leaves it), else new
+   * under its derived id. A record with a marker is its source's, found only through that source's index. Written only when it
+   * differs; an archived one is restored. Each is marked seen in `pass` (null: read outside a pass), also one it may not write.
+   */
+  writeExternalItems(scope: string, actor: BackOfficeActor, objectId: string, items: readonly ExternalItem[], at: string, pass: string | null) {
+    const model = this.model(scope), object = model.objects.find(item => item.id === objectId && !item.archived), source = object?.external;
+    if (!object || !source) throw new ApiError(409, "back_office_external", "These records no longer come from another system.");
+    const running = pass ? this.externalPassState(scope, source.key, objectId) : null, seen = running && running.pass_id === pass ? running.number : null;
+    const indexed = (target: string, id: string) => {
+      const row = this.db.get("SELECT record_id FROM bo_external_records WHERE scope=? AND source_key=? AND object_id=? AND external_id=?", [scope, source.key, target, id]);
+      return row ? String(row.record_id) : null;
+    };
+    const idOf = (target: string, ids: readonly string[]) => ids.map(id => indexed(target, id) ?? externalRecordId(source.key, target, id)).filter(id => {
+      const linked = this.raw(scope, id);
+      return linked?.objectId === target && !linked.archivedAt;
+    });
+    const result = { written: 0, unchanged: 0, restored: 0, refused: [] as { id: string; message: string }[] };
+    return this.transaction(() => {
+      for (const item of items) {
+        const known = indexed(objectId, item.id);
+        let existing = known ? this.raw(scope, known) : null;
+        if (!existing) {
+          const unmarked = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id=? AND json_extract(data,'$.sourceId')=? AND substr(json_extract(data,'$.sourceId'),1,9)<>'external:' LIMIT 2",
+            [scope, objectId, item.id]);
+          existing = unmarked.length === 1 ? BackOfficeRecordSchema.parse(JSON.parse(String(unmarked[0].data))) : null;
+        }
+        const values = externalIndexValues(model, object, item, idOf), sourceId = externalSource(source.key, item.id);
+        const id = existing?.id ?? externalRecordId(source.key, objectId, item.id);
+        try {
+          if (!existing) {
+            this.saveRecord(scope, actor, { id, create: true, objectId, revision: 0, values, sourceId }, undefined, undefined, { external: true, now: at });
+            result.written++;
+          } else if (existing.archivedAt || existing.sourceId !== sourceId ||
+              Object.entries(values).some(([field, value]) => canonicalBackOfficeAudit(existing.values[field] ?? null) !== canonicalBackOfficeAudit(value))) {
+            this.saveRecord(scope, actor, { id, objectId, revision: existing.revision, values, ...(existing.sourceId === sourceId ? {} : { sourceId }),
+              ...(existing.archivedAt ? { archived: false } : {}) }, undefined, undefined, { external: true, now: at });
+            if (existing.archivedAt) result.restored++;
+            else result.written++;
+          } else result.unchanged++;
+        } catch (error) {
+          if (!(error instanceof ApiError)) throw error;
+          result.refused.push({ id: item.id, message: error.message });
+          // The source still has it: a full pass must not archive it.
+          if (!existing) continue;
+        }
+        this.markExternalSeen(scope, source.key, objectId, item.id, id, seen);
+      }
+      return result;
+    }, { actor, action: "external.index" });
+  }
+  private markExternalSeen(scope: string, key: string, objectId: string, externalId: string, recordId: string, pass: number | null) {
+    this.db.run(`INSERT INTO bo_external_records VALUES(?,?,?,?,?,?) ON CONFLICT(scope,source_key,object_id,external_id)
+      DO UPDATE SET record_id=excluded.record_id,seen_pass=COALESCE(excluded.seen_pass,seen_pass)`, [scope, key, objectId, externalId, recordId, pass]);
+  }
+  /** Records of the index that are not archived. */
+  externalCount(scope: string, key: string, objectId: string) {
+    return Number(this.db.get(`SELECT count(*) AS n FROM bo_external_records e JOIN bo_records r ON r.scope=e.scope AND r.id=e.record_id
+      WHERE e.scope=? AND e.source_key=? AND e.object_id=? AND json_extract(r.data,'$.archivedAt') IS NULL`, [scope, key, objectId])?.n ?? 0);
+  }
+  /** The index's records that pass `number` did not see and no pass has seen since (not archived). */
+  private externalUnseen(scope: string, key: string, objectId: string, number: number) {
+    return this.db.all(`SELECT e.record_id FROM bo_external_records e JOIN bo_records r ON r.scope=e.scope AND r.id=e.record_id
+      WHERE e.scope=? AND e.source_key=? AND e.object_id=? AND (e.seen_pass IS NULL OR e.seen_pass<?) AND json_extract(r.data,'$.archivedAt') IS NULL`,
+    [scope, key, objectId, number]).map(item => String(item.record_id));
+  }
+  private archiveExternal(scope: string, actor: BackOfficeActor, objectId: string, ids: readonly string[], at: string) {
+    for (const id of ids) {
+      const record = this.raw(scope, id);
+      if (record) this.saveRecord(scope, actor, { id, objectId, revision: record.revision, values: {}, archived: true }, undefined, undefined, { external: true, now: at });
+    }
+  }
+  /**
+   * The end of a pass. A full one archives the records of the index it did not see (last seen by an earlier pass; no clock
+   * decides), unless that is more than max(20, 10 %) of the index or all of it: then nothing is archived and they are held
+   * under the pass's number. Held removals stay until a full pass needs none, or they are confirmed; an incremental pass keeps them.
+   */
+  finishExternalPass(scope: string, actor: BackOfficeActor, key: string, objectId: string, pass: string, at: string) {
+    const row = this.externalPassState(scope, key, objectId);
+    if (!row || row.pass_id !== pass || !row.started_at) throw new ApiError(409, "back_office_external_pass", "Another update of these records is running.");
+    const startedAt = row.started_at;
+    return this.transaction(() => {
+      let archived = 0, held: number | null = row.held_removals, heldPass = row.held_pass;
+      if (row.full) {
+        const gone = this.externalUnseen(scope, key, objectId, row.number), count = this.externalCount(scope, key, objectId);
+        const hold = gone.length > Math.max(EXTERNAL_REMOVAL_FLOOR, Math.ceil(count * EXTERNAL_REMOVAL_SHARE)) || gone.length > 0 && gone.length === count;
+        [held, heldPass, archived] = hold ? [gone.length, row.number, 0] : [null, null, gone.length];
+        if (!hold) this.archiveExternal(scope, actor, objectId, gone, at);
+      }
+      this.db.run(`UPDATE bo_external_passes SET pass_id=NULL,lease_until=NULL,cursor=NULL,ended_at=?,last_completed_start=?,last_full_at=CASE WHEN full=1 THEN ? ELSE last_full_at END,
+        problem=?,problem_at=?,held_removals=?,held_pass=? WHERE scope=? AND source_key=? AND object_id=?`,
+      [at, startedAt, startedAt, held === null ? null : "removals_held", held === null ? null : row.full || row.problem !== "removals_held" ? at : row.problem_at, held, heldPass, scope, key, objectId]);
+      return { archived, heldRemovals: held };
+    }, { actor, action: "external.removed" });
+  }
+  /** Held removals as the status shows them: the pass that held them and how many of them are still unseen and not archived. */
+  externalHeld(scope: string, key: string, objectId: string) {
+    const row = this.externalPassState(scope, key, objectId), count = row?.held_pass ? this.externalUnseen(scope, key, objectId, row.held_pass).length : 0;
+    return row?.held_pass && count ? { heldPass: row.held_pass, heldRemovals: count } : { heldPass: null, heldRemovals: null };
+  }
+  /**
+   * Confirms held removals exactly as the status showed them: archives the records the pass `heldPass` did not see and no
+   * pass has seen since, only while that pass still holds them and they are `heldRemovals` many; else nothing (409).
+   */
+  confirmExternalRemovals(scope: string, actor: BackOfficeActor, key: string, objectId: string, heldPass: number, heldRemovals: number, at: string) {
+    return this.transaction(() => {
+      const row = this.externalPassState(scope, key, objectId), gone = row?.held_pass === heldPass ? this.externalUnseen(scope, key, objectId, heldPass) : [];
+      if (!row || row.held_pass !== heldPass || gone.length !== heldRemovals) throw new ApiError(409, "back_office_external_removals", "The records to remove changed. Look again.");
+      this.archiveExternal(scope, actor, objectId, gone, at);
+      this.db.run(`UPDATE bo_external_passes SET held_removals=NULL,held_pass=NULL,problem=CASE WHEN problem='removals_held' THEN NULL ELSE problem END,
+        problem_at=CASE WHEN problem='removals_held' THEN NULL ELSE problem_at END WHERE scope=? AND source_key=? AND object_id=?`, [scope, key, objectId]);
+      return { archived: gone.length };
+    }, { actor, action: "external.removed" });
+  }
+  /** What this computer last read of a record's details (any directory): never synced, never in history. */
+  externalDetailsCache(scope: string, recordId: string) {
+    const row = this.db.get("SELECT fetched_at,data FROM bo_external_details WHERE scope=? AND record_id=?", [scope, recordId]);
+    return row ? { fetchedAt: String(row.fetched_at), ...ExternalCacheSchema.parse(JSON.parse(String(row.data))) } : null;
+  }
+  cacheExternalDetails(scope: string, recordId: string, at: string, details: z.infer<typeof ExternalCacheSchema> | null) {
+    if (!details) this.db.run("DELETE FROM bo_external_details WHERE scope=? AND record_id=?", [scope, recordId]);
+    else this.db.run("INSERT INTO bo_external_details VALUES(?,?,?,?) ON CONFLICT(scope,record_id) DO UPDATE SET fetched_at=excluded.fetched_at,data=excluded.data",
+      [scope, recordId, at, JSON.stringify(details)]);
+  }
   clearTeam(scope: string, actor?: BackOfficeActor) {
     this.transaction(() => {
       if (actor) this.requireIdentity(scope, actor);
@@ -2297,6 +2535,7 @@ export class BackOfficeStore {
         "bo_replicas",
         "bo_rebase",
         "bo_text_conflicts",
+        "bo_external_details",
       ])
         this.db.run(`DELETE FROM ${table} WHERE scope=?`, [scope]);
       this.db.run("DELETE FROM bo_outbox WHERE scope=?" + (actor ? " AND json_extract(data,'$.authorKey')=?" : ""), actor ? [scope, backOfficeAuthorKey(actor)] : [scope]);

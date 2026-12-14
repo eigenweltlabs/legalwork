@@ -61,3 +61,18 @@ describe("sandbox policy", () => {
     }
   });
 });
+
+describe("follow-up suggestions policy", () => {
+  it("accepts on and off as either a default or enforced policy", () => {
+    for (const mode of ["default", "enforced"]) for (const value of [true, false]) {
+      const entries = { "chat.promptSuggestions": { mode, value } };
+      expect(orgPolicyIssues(entries)).toEqual([]);
+      expect(parseOrgPolicyEntries(entries)).toEqual(entries);
+    }
+  });
+  it("rejects a value that is not a boolean without losing other policies", () => {
+    const entries = { "chat.promptSuggestions": { mode: "enforced", value: "off" }, language: { mode: "default", value: "de" } };
+    expect(orgPolicyIssues(entries)).toEqual(["chat.promptSuggestions has an invalid value"]);
+    expect(parseOrgPolicyEntries(entries)).toEqual({ language: entries.language });
+  });
+});

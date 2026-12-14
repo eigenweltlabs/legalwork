@@ -404,14 +404,14 @@ test("first sync keeps account ownership across sign-ins and queues independent 
   await signIn("bob");
   await scheduleOrgPolicySync(config, { force: true });
   const bob = (await backOfficeAccess(config, true)).actor;
-  const status = firstSyncStatus(store, bob);
+  const status = firstSyncStatus(store, "firm", bob);
   expect(status.unassigned).toBe(1);
   expect(status.waiting).toBe(0);
   expect(pendingLocalRows(store, "firm", bob, "people").map(record => record.id)).toEqual([unassigned.id]);
   save("Bob's own contact");
   expect(() => assignLocalRecords(store, "firm", bob, "stale")).toThrow("changed");
   assignLocalRecords(store, "firm", bob, status.selection!);
-  expect(firstSyncStatus(store, bob).unassigned).toBe(0);
+  expect(firstSyncStatus(store, "firm", bob).unassigned).toBe(0);
   const billing = store.saveRecord("local", local, { objectId: "invoices", revision: 0, values: { name: "Local invoice" } });
   stageFirstSync(store, "firm", bob, new Set());
   expect(store.raw("firm", original.id)).toBeNull();
@@ -424,7 +424,7 @@ test("first sync keeps account ownership across sign-ins and queues independent 
   const later = save("Unaffected contact");
   stageFirstSync(store, "firm", bob, new Set());
   expect(firstSyncBatch(store, "firm", bob).map(change => BackOfficeRecordSchema.parse(change.data).id)).toContain(later.id);
-  expect(firstSyncStatus(store, bob).waiting).toBe(1);
+  expect(firstSyncStatus(store, "firm", bob).waiting).toBe(1);
   expect(alice.principalKey).not.toBe(bob.principalKey);
 });
 
@@ -446,6 +446,6 @@ test("unassigned rows can be edited and linked on their source device without pu
   expect(store.raw("local", matter.id)?.values.fileNumber).toBe("DEV-1");
   expect(store.raw("firm", matter.id)).toBeNull();
   expect(store.raw("firm", client.id)).toBeNull();
-  expect(firstSyncStatus(store, bob).unassigned).toBe(2);
+  expect(firstSyncStatus(store, "firm", bob).unassigned).toBe(2);
   expect(() => editLocalCopy(store, "firm", bob, { id: matter.id, objectId: "matters", revision: change.record.revision, values: { clients: [crypto.randomUUID()] } })).toThrow("available record");
 });

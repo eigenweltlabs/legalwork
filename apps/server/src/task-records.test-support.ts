@@ -10,6 +10,7 @@ import { join } from "node:path";
 
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import {
+  BACK_OFFICE_ERASED,
   BACK_OFFICE_FIRM_ONLY_FIELDS,
   BackOfficeChangeSchema,
   BackOfficeFilesSchema,
@@ -180,6 +181,11 @@ export class FakeFirm {
       }
       const parsed = BackOfficeRecordSchema.parse(change.data);
       const current = this.records.get(parsed.id);
+      // As the real firm: an erased record takes nothing more.
+      if (current?.erased) {
+        conflicts.push({ id: change.id, message: BACK_OFFICE_ERASED });
+        continue;
+      }
       if ((current?.revision ?? 0) !== change.baseRevision) {
         conflicts.push({ id: change.id, message: "The record changed on another device. Review both changes." });
         continue;

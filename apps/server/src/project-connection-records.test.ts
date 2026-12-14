@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -9,6 +9,7 @@ import { defaultBackOfficeModel, projectItemRecordId, withBackOfficeSharing, typ
 import { backOfficeStore } from "./back-office/store.js";
 import { cancelScheduledBackOfficeSync } from "./back-office/sync.js";
 import { noteConnectionChanges, unsentConnectionChanges } from "./project-connection-records.js";
+import * as connections from "./project-connections.js";
 import { addConnection, makeMain, removeConnection, setConnectionShared } from "./project-connections.js";
 import { syncProjectItemRecords } from "./project-item-records.js";
 import { ensureProjectId, readProjectDetails, updateProjectFolders } from "./project-store.js";
@@ -234,5 +235,35 @@ describe("folder connections: the move from the old project sync", () => {
     const anna = await computer(ANNA, { linked: false, folders: [acme] });
     await sync(anna);
     expect(record(acme)?.values).toMatchObject({ name: "Acme", kind: "Legal storage", legalStorageFolder: acme.folderId, position: 1, shared: true });
+  });
+
+  test("a change made while a pass writes the connection's record is not lost", async () => {
+    const { computer, sync, record } = await connectionsFirm();
+    const anna = await computer(ANNA);
+    await sync(anna);
+    // The pass the connection starts is held after it read the folders, before it writes the record.
+    const read = connections.layoutTwo;
+    let reached = () => {}, release = () => {};
+    const held = new Promise<void>(resolve => { reached = resolve; }), go = new Promise<void>(resolve => { release = resolve; });
+    let hold = true;
+    const spy = spyOn(connections, "layoutTwo").mockImplementation(async (workspace) => {
+      const details = await read(workspace);
+      if (hold && new Error().stack?.includes("syncProjectConnections")) {
+        hold = false;
+        reached();
+        await go;
+      }
+      return details;
+    });
+    cleanups.push(async () => { spy.mockRestore(); });
+    const privat = cloud("Privat");
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: "Akten/Privat" }, async () => privat);
+    await held;
+    await setConnectionShared(anna.config, workspaceOf(anna), privat.id, false);
+    release();
+    await syncProjectItemRecords(anna.config);
+    await sync(anna);
+    expect(record(privat)?.values.shared).toBe(false);
+    expect((await foldersOf(anna)).find((folder) => folder.id === privat.id)?.shared).toBe(false);
   });
 });

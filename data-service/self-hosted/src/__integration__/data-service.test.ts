@@ -23,6 +23,8 @@ import { matterProjectId } from "@teameigenweltlabs/data-service-core/back-offic
 import { externalRecordId } from "@teameigenweltlabs/data-service-core/back-office/external-ids";
 import { invoiceSequenceObject, memberContactId, memberSource } from "@teameigenweltlabs/data-service-core/back-office/timesheet-storage";
 import { BACKFILL } from "@teameigenweltlabs/data-service-core/back-office/task-records";
+import { EXTERNAL as EXTERNAL_SOURCE, EXTERNAL_LIMITS } from "@teameigenweltlabs/data-service-core/back-office/external-source";
+import { PublicFetchError } from "@teameigenweltlabs/data-service-core/http/public-fetch";
 import { SEQUENCE_ID } from "@teameigenweltlabs/data-service-core/back-office/time-states";
 import { readBackOfficeRevisions, withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
 import { backOfficeModels, backOfficeRecords } from "@teameigenweltlabs/data-service-core/db/schema";
@@ -48,13 +50,13 @@ import { putAttachment } from "@teameigenweltlabs/data-service-core/tasks/attach
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
 // Its links go to a fixture's server (runFixture), at `base`.
-const storage = vi.hoisted(() => ({ on: false, objects: new Map<string, Buffer>(), base: "" }));
+const storage = vi.hoisted(() => ({ on: false, hangs: false, objects: new Map<string, Buffer>(), base: "" }));
 vi.mock("@teameigenweltlabs/data-service-core/storage/object-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@teameigenweltlabs/data-service-core/storage/object-store")>();
   const memory = {
     put: async (key: string, bytes: Buffer) => { storage.objects.set(key, Buffer.from(bytes)); },
     get: async (key: string) => storage.objects.get(key) ?? null,
-    size: async (key: string) => storage.objects.get(key)?.byteLength ?? null,
+    size: (key: string) => storage.hangs ? new Promise<never>(() => {}) : Promise.resolve(storage.objects.get(key)?.byteLength ?? null),
     remove: async (keys: string[]) => { for (const key of keys) storage.objects.delete(key); },
     uploadLink: async (key: string) => `${storage.base}/__fixture/objects/${encodeURIComponent(key)}`,
     downloadLink: async (key: string) => `${storage.base}/__fixture/objects/${encodeURIComponent(key)}`,
@@ -273,7 +275,7 @@ beforeEach(async () => {
   Object.assign(plane, { olderTables: undefined, moveRequired: false, status: "active", knownKey: null, connectionId: null, enrolled: null, approve: true, enrollCalls: 0, holds: [], revocations: [], handover: [], acknowledged: [], workflows: null, exports: {}, moveKeys: [], sealTo: undefined, directory: undefined, issuer: undefined, calendarFeeds: [], update: undefined, reports: [] });
   resetUpdatesForTest();
   plane.objects.clear();
-  Object.assign(storage, { on: false, objects: new Map() });
+  Object.assign(storage, { on: false, hangs: false, objects: new Map() });
 });
 
 describe("a firm's own data service", () => {
@@ -442,6 +444,34 @@ describe("a firm's own data service", () => {
     const stopAsking = startPolling((status) => { asking.push(status); });
     await vi.waitFor(() => expect(asking).toContain("disabled"));
     stopAsking();
+  });
+
+  it("checks its storage by reading .health, which it writes only when it is missing", async () => {
+    storage.on = true;
+    await ensureConnected();
+    await pollOnce();
+    const written = storage.objects.get(".health");
+    expect(written).toBeDefined();
+    expect(plane.reports.at(-1)).toMatchObject({ storage: true });
+    await pollOnce();
+    expect(storage.objects.get(".health")).toBe(written);
+    expect(plane.reports.at(-1)).toMatchObject({ storage: true });
+  });
+
+  it("polls all the same when its storage does not answer, and reports it down", async () => {
+    storage.on = true;
+    await ensureConnected();
+    storage.hangs = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let polled: Promise<unknown>;
+    try {
+      polled = pollOnce();
+      await vi.advanceTimersByTimeAsync(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await polled;
+    expect(plane.reports.at(-1)).toMatchObject({ database: true, storage: false });
   });
 
   it("trusts data tokens only from the platform it was configured with", async () => {
@@ -5322,7 +5352,7 @@ describe("Back Office access at the firm", () => {
       /** Made up: it may appear nowhere the firm keeps or answers. */
       const ACCESS_KEY = "made-up-access-key-7Qx2-Kanzleisystem";
       const source: BackOfficeExternal = { key, system: "Kanzleisystem", kind: "http-json", runner: "computer", address: "https://records.example.test/v1" };
-      const EXTERNAL = "/api/back-office/external", PASS = "/api/back-office/external/pass";
+      const EXTERNAL = "/api/back-office/external", PASS = "/api/back-office/external/pass", REMOVALS = "/api/back-office/external/removals";
       type Uploaded = { written: number; unchanged: number; archived: number; restored: number; refused: { id: string; message: string }[]; heldRemovals: number | null; message?: string };
       type Started = { pass: string | null; full?: boolean; changedSince?: string | null };
       const answers: string[] = [];
@@ -5339,20 +5369,23 @@ describe("Back Office access at the firm", () => {
       const stored = async (id: string) => (await owner<{ data: BackOfficeRecord }>("SELECT data FROM back_office_records WHERE org_id = $1 AND id = $2", [orgId, id]))[0]?.data;
       const connect = (bearer: string, objectId = "matters", external: BackOfficeExternal | null = source, status = 200) =>
         ask<{ model: BackOfficeModel; source: { count: number } | null; message?: string }>("PUT", EXTERNAL, bearer, { objectId, revision: model.revision, external }, status);
-      const start = (bearer: string, now = false, objectId = "matters", extra: { full?: true } = {}) =>
-        ask<Started>("POST", PASS, bearer, { key, objectId, start: true, now, ...extra });
+      /** A minute later: `now` may start a pass again (60 seconds after the last one ended). */
+      const minuteLater = () => owner("UPDATE back_office_external_passes SET ended_at = ended_at - interval '61 seconds' WHERE org_id = $1", [orgId]);
+      const start = async (bearer: string, now = false, objectId = "matters", extra: { full?: true } = {}) => {
+        await minuteLater();
+        return ask<Started>("POST", PASS, bearer, { key, objectId, start: true, now, ...extra });
+      };
       const upload = (bearer: string, pass: string | null, items: unknown[], done = false, extra: { [key: string]: unknown } = {}, status = 200) =>
         ask<Uploaded>("POST", PASS, bearer, { key, objectId: "matters", pass, items, done, ...extra }, status);
       const item = (id: string, name = `Akte ${id}`) => ({ id, name, fileNumber: `F-${id}` });
       /** One whole pass of `items`, in pages of 200; what its last page answered. */
-      const passOf = async (bearer: string, items: unknown[], { now = true, objectId = "matters", confirmRemovals = false } = {}) => {
+      const passOf = async (bearer: string, items: unknown[], { now = true, objectId = "matters" } = {}) => {
         const { pass } = await start(bearer, now, objectId);
         expect(pass).not.toBeNull();
         let last: Uploaded | null = null;
         for (let at = 0; at === 0 || at < items.length; at += 200) {
           resetIntakeRateLimits();
-          last = await ask<Uploaded>("POST", PASS, bearer, { key, objectId, pass, items: items.slice(at, at + 200), done: at + 200 >= items.length,
-            ...(confirmRemovals ? { confirmRemovals } : {}) });
+          last = await ask<Uploaded>("POST", PASS, bearer, { key, objectId, pass, items: items.slice(at, at + 200), done: at + 200 >= items.length });
         }
         if (!last) throw new Error("no page");
         return last;
@@ -5378,16 +5411,16 @@ describe("Back Office access at the firm", () => {
         return withServiceDatabase("test", () => db.transaction(async (tx) => (await readBackOfficeRevisions(tx, orgId))?.entries ?? []));
       };
 
-      it("connects a type for firm admins only and the computer runner only, keeps it out of model changes, and never holds or answers an access key", async () => {
+      it("connects a type for firm admins only, keeps it out of model changes, and never holds or answers an access key", async () => {
         const [adminToken, memberToken, thirdToken] = await withThird();
         resetIntakeRateLimits();
-        expect(await ask("GET", EXTERNAL, memberToken)).toEqual({ sources: [], runners: ["computer"] });
+        expect(await ask("GET", EXTERNAL, memberToken)).toEqual({ sources: [], runners: ["computer", "firm"] });
         const change = (extra: { [key: string]: unknown } = {}) => ({ objectId: "matters", revision: model.revision, external: source, ...extra });
         expect((await ask("PUT", EXTERNAL, memberToken, change(), 403)).message).toBe("Only firm administrators may connect, change or disconnect another system.");
         expect((await ask("PUT", EXTERNAL, adminToken, change({ agentId: "back-office" }), 403)).message)
           .toBe("Only a person can connect, change or disconnect another system, or update its records: the type's Settings in Back Office > Data model.");
         expect((await ask("PUT", EXTERNAL, adminToken, change({ external: { ...source, runner: "firm" } }), 400)).message)
-          .toBe("Your firm's server cannot call other systems yet. Choose \"From the computers in your office\".");
+          .toBe("Enter the access key for this system: your firm's server calls it with that key.");
         expect((await ask("PUT", EXTERNAL, adminToken, change({ accessKey: ACCESS_KEY }), 400)).message)
           .toBe("The access key of a system your office's computers reach stays on each computer. Send the change without it.");
         expect((await ask("PUT", EXTERNAL, adminToken, change({ objectId: "tasks" }), 400)).code).toBe("invalid_request");
@@ -5503,14 +5536,17 @@ describe("Back Office access at the firm", () => {
         await passOf(memberToken, [...page, ...many]);
         await dayLater();
         expect(await passOf(memberToken, [], { now: false })).toMatchObject({ archived: 0, heldRemovals: 33 });
-        const [held] = (await ask<{ sources: { heldRemovals: number | null; problem: { reason: string } | null; count: number }[] }>("GET", EXTERNAL, memberToken)).sources;
-        expect(held).toMatchObject({ heldRemovals: 33, problem: { reason: "removals_held" }, count: 33 });
-        // Only a firm admin removes them, with the next full pass ("Remove 33 matters": at once, a full one).
+        const [held] = (await ask<{ sources: { heldRemovals: number | null; heldPass: number | null; problem: { reason: string } | null; count: number }[] }>("GET", EXTERNAL, memberToken)).sources;
+        expect(held).toMatchObject({ heldRemovals: 33, heldPass: expect.any(Number), problem: { reason: "removals_held" }, count: 33 });
+        // Only a firm admin removes them ("Remove 33 matters"), by their own request for what the status showed; never with a page.
         resetIntakeRateLimits();
-        const confirmed = await start(memberToken, true, "matters", { full: true });
-        expect(confirmed.full).toBe(true);
-        expect((await upload(memberToken, confirmed.pass, [], true, { confirmRemovals: true }, 403)).message).toBe("Only firm administrators may remove records the other system no longer has.");
-        expect(await upload(adminToken, confirmed.pass, [], true, { confirmRemovals: true })).toMatchObject({ archived: 33, heldRemovals: null });
+        expect((await ask("POST", PASS, adminToken, { key, objectId: "matters", pass: randomUUID(), items: [], done: true, confirmRemovals: true }, 400)).code).toBe("invalid_request");
+        const confirm = { key, objectId: "matters", heldPass: held.heldPass, heldRemovals: 33 };
+        expect((await ask("POST", REMOVALS, memberToken, confirm, 403)).message).toBe("Only firm administrators may remove records the other system no longer has.");
+        expect((await ask("POST", REMOVALS, adminToken, { ...confirm, agentId: "back-office" }, 403)).message)
+          .toBe("Only a person can connect, change or disconnect another system, or update its records: the type's Settings in Back Office > Data model.");
+        expect((await ask("POST", REMOVALS, adminToken, { ...confirm, heldRemovals: 32 }, 409)).message).toBe("The records to remove changed. Look again.");
+        expect(await ask("POST", REMOVALS, adminToken, confirm)).toMatchObject({ archived: 33, source: { heldRemovals: null, heldPass: null, problem: null } });
         expect((await ask<{ sources: { count: number; problem: null }[] }>("GET", EXTERNAL, memberToken)).sources[0]).toMatchObject({ count: 0, problem: null });
 
         // Signed as the member who uploaded: indexed, removed; the index and the history verify.
@@ -5630,18 +5666,18 @@ describe("Back Office access at the firm", () => {
         await sync(memberToken);
         const state = async () => (await ask<{ sources: { problem: { reason: string } | null; heldRemovals: number | null; count: number }[] }>("GET", EXTERNAL, memberToken)).sources[0];
         /** A full pass at once ("Remove N"), its items in pages, then its closing request, as the computer sends them. */
-        const full = async (items: ReturnType<typeof item>[], confirmRemovals = false) => {
+        const full = async (items: ReturnType<typeof item>[]) => {
           resetIntakeRateLimits();
-          const { pass } = await start(memberToken, true, "matters", { full: true });
+          const { pass } = await start(adminToken, true, "matters", { full: true });
           for (let at = 0; at < items.length; at += 200) await upload(memberToken, pass, items.slice(at, at + 200));
-          return upload(confirmRemovals ? adminToken : memberToken, pass, [], true, confirmRemovals ? { confirmRemovals } : {});
+          return upload(memberToken, pass, [], true);
         };
         expect(await full([item("A-1"), item("A-2"), item("A-3")])).toMatchObject({ archived: 0, heldRemovals: null });
 
         const [a1, a2, a3] = ["A-1", "A-2", "A-3"].map((id) => externalRecordId(key, "matters", id));
         // The clock steps back during a pass: its start reads later than when it saw A-1 and A-2. Only A-3 goes.
         resetIntakeRateLimits();
-        const { pass } = await start(memberToken, true, "matters", { full: true });
+        const { pass } = await start(adminToken, true, "matters", { full: true });
         await upload(memberToken, pass, [item("A-1"), item("A-2")]);
         await owner("UPDATE back_office_external_passes SET started_at = now() + interval '1 hour' WHERE org_id = $1", [orgId]);
         expect(await upload(memberToken, pass, [], true)).toMatchObject({ archived: 1, heldRemovals: null });
@@ -5654,9 +5690,9 @@ describe("Back Office access at the firm", () => {
           await client.query("INSERT INTO back_office_erasures (org_id, record_id) VALUES ($1, $2)", [orgId, a3]);
         });
         resetIntakeRateLimits();
-        const again = await start(memberToken, true, "matters", { full: true });
+        const again = await start(adminToken, true, "matters", { full: true });
         expect((await upload(memberToken, again.pass, [item("A-1"), item("A-2"), item("A-3")])).refused).toEqual([{ id: "A-3", message: "This item was erased." }]);
-        expect(await owner("SELECT external_id FROM back_office_external_records WHERE org_id = $1 AND seen_pass = $2 ORDER BY 1", [orgId, again.pass]))
+        expect(await owner("SELECT external_id FROM back_office_external_records e WHERE org_id = $1 AND seen_pass = (SELECT number FROM back_office_external_passes p WHERE p.org_id = $1 AND p.pass_id = $2) ORDER BY 1", [orgId, again.pass]))
           .toEqual([{ external_id: "A-1" }, { external_id: "A-2" }, { external_id: "A-3" }]);
         expect(await upload(memberToken, again.pass, [], true)).toMatchObject({ archived: 0, heldRemovals: null });
 
@@ -5698,10 +5734,11 @@ describe("Back Office access at the firm", () => {
         expect((await stored(a1))?.sourceId).toBe(`external:${key}:A-1`);
         expect((await stored(externalRecordId(other.key, "matters", theirs)))?.sourceId).toBe(`external:${other.key}:${theirs}`);
 
-        // A sealed key (made up here: F1 keeps none yet) belongs to its address: a new address without the key is refused; the name may change; it goes with its source.
-        await owner("INSERT INTO back_office_external_sources (org_id, source_key, ciphertext, iv, auth_tag, key_version, updated_by) VALUES ($1, $2, 'x', 'x', 'x', 1, $3)", [orgId, other.key, admin]);
+        // A sealed key (made up here) belongs to its address: the firm's server at a new address without the key is refused; the name may change; it goes with its source.
+        await owner("INSERT INTO back_office_external_sources (org_id, source_key, address, ciphertext, iv, auth_tag, key_version, updated_by) VALUES ($1, $2, $3, 'x', 'x', 'x', 1, $4)",
+          [orgId, other.key, other.address, admin]);
         resetIntakeRateLimits();
-        expect((await connect(adminToken, "matters", { ...other, address: "https://elsewhere.example.test/v1" }, 409)).message)
+        expect((await connect(adminToken, "matters", { ...other, runner: "firm", address: "https://elsewhere.example.test/v1" }, 409)).message)
           .toBe("The access key was saved for the old address. Enter it again for the new address.");
         await connect(adminToken, "matters", { ...other, system: "Anderes System 2" });
         await sync(memberToken);
@@ -5709,6 +5746,227 @@ describe("Back Office access at the firm", () => {
         await connect(adminToken, "matters", null);
         expect(await owner("SELECT 1 FROM back_office_external_sources WHERE org_id = $1", [orgId])).toEqual([]);
         await verified();
+      });
+
+      it("tells every protocol 2 computer when a pass changes who may read: a matter moved to a client the member may not read, and its automatic project, go", async () => {
+        const [adminToken, memberToken] = await withThird();
+        const following = withRule("matters", { newRecords: "linked", follow: { fieldId: "clients" } });
+        expect((await sync(adminToken, [modelChange({ ...following, objects: following.objects.map((object) => object.id === "matters" ? { ...object, createProjects: true } : object) })])).conflicts).toEqual([]);
+        await connect(adminToken);
+        await sync(memberToken);
+        await connect(adminToken, "clients");
+        await sync(memberToken);
+        resetIntakeRateLimits();
+        await passOf(memberToken, [{ id: "K-1", name: "Geheim" }, { id: "K-2", name: "Offen" }], { objectId: "clients" });
+        const [k1, matter] = [externalRecordId(key, "clients", "K-1"), externalRecordId(key, "matters", "M-1")];
+        resetIntakeRateLimits();
+        const client = (await sync(adminToken)).records.find((row) => row.id === k1);
+        if (!client) throw new Error("The client is not served.");
+        expect((await one(adminToken, edit(client, { sharing: { entries: [{ kind: "user", id: admin, role: "manage" }], follows: false } }, ["sharing"]))).conflict).toBeNull();
+        resetIntakeRateLimits();
+        await passOf(memberToken, [{ ...item("M-1"), clientIds: ["K-2"] }]);
+        const desk = computer(memberToken);
+        resetIntakeRateLimits();
+        await desk.pull();
+        expect(desk.ids()).toEqual(expect.arrayContaining([matter, matterProjectId(matter)]));
+        // The source moves the matter to K-1: the member's computer drops both, as when a member's change does it.
+        resetIntakeRateLimits();
+        // Written; the member no longer reads it, so to them it is unchanged.
+        expect(await passOf(memberToken, [{ ...item("M-1"), clientIds: ["K-1"] }])).toMatchObject({ written: 0, unchanged: 1 });
+        resetIntakeRateLimits();
+        const pulled = await desk.pull();
+        resetIntakeRateLimits();
+        // The matter by its id; its project with the project's container, which the member no longer reads.
+        expect(pulled.removed).toContain(matter);
+        expect(desk.ids().filter((id) => id === matter || id === matterProjectId(matter))).toEqual([]);
+        expect((await owner<{ id: string }>("SELECT record_id::text AS id FROM back_office_access_changes WHERE org_id = $1", [orgId])).map((row) => row.id))
+          .toEqual(expect.arrayContaining([matter, matterProjectId(matter)]));
+        // And back: the admin's pass moves it to K-2 again; the member's computer receives it.
+        resetIntakeRateLimits();
+        await passOf(adminToken, [{ ...item("M-1"), clientIds: ["K-2"] }]);
+        resetIntakeRateLimits();
+        await desk.pull();
+        expect(desk.ids()).toEqual(expect.arrayContaining([matter, matterProjectId(matter)]));
+        await verified();
+      }, 120_000);
+
+      it("never lets a member's pass touch or tell a record they cannot read; marks its change waiting, and a reader's next pass is full and writes it; a full pass ahead of time is an admin's", async () => {
+        const [adminToken, memberToken] = await withThird();
+        await connect(adminToken);
+        await sync(memberToken);
+        expect((await passOf(memberToken, [item("A-1"), item("A-2"), item("A-3")])).written).toBe(3);
+        const a1 = externalRecordId(key, "matters", "A-1");
+        resetIntakeRateLimits();
+        const record = (await sync(adminToken)).records.find((row) => row.id === a1);
+        if (!record) throw new Error("The matter is not served.");
+        expect((await one(adminToken, edit(record, { sharing: { entries: [{ kind: "user", id: admin, role: "manage" }], follows: false } }, ["sharing"]))).conflict).toBeNull();
+        resetIntakeRateLimits();
+        expect(await served(memberToken)).not.toContain(a1);
+        const state = async (bearer: string) => (await ask<{ sources: { count: number; lastUpdatedAt: string | null; lastFullAt: string | null }[] }>("GET", EXTERNAL, bearer)).sources[0];
+        expect([(await state(memberToken)).count, (await state(adminToken)).count]).toEqual([2, 3]);
+        const waiting = async () => (await owner<{ external_id: string }>("SELECT external_id FROM back_office_external_records WHERE org_id = $1 AND waiting ORDER BY 1", [orgId])).map((row) => row.external_id);
+
+        // The same answer whatever comes for it; nothing written; a change of it waits; the window moves on.
+        resetIntakeRateLimits();
+        expect(await passOf(memberToken, [item("A-1")])).toMatchObject({ written: 0, unchanged: 1, restored: 0, refused: [] });
+        expect(await waiting()).toEqual([]);
+        const watermark = (await state(adminToken)).lastUpdatedAt;
+        expect(await passOf(memberToken, [item("A-1", "Vom Mitglied")])).toMatchObject({ written: 0, unchanged: 1, restored: 0, refused: [] });
+        expect((await stored(a1))?.values.name).toBe("Akte A-1");
+        expect(await waiting()).toEqual(["A-1"]);
+        expect((await state(adminToken)).lastUpdatedAt).not.toBe(watermark);
+        // The member's computer running every pass: no extra full pass for them.
+        for (let round = 0; round < 3; round++) {
+          resetIntakeRateLimits();
+          const started = await start(memberToken, true);
+          expect(started.full).toBe(false);
+          await upload(memberToken, started.pass, [item("A-1", "Vom Mitglied")], true);
+        }
+        // A full pass ahead of time is an admin's; the member's is incremental.
+        resetIntakeRateLimits();
+        expect(await start(memberToken, true, "matters", { full: true })).toMatchObject({ full: false });
+        await upload(memberToken, (await owner<{ pass: string }>("SELECT pass_id::text AS pass FROM back_office_external_passes WHERE org_id = $1", [orgId]))[0].pass, [], true);
+        // A full pass of the member's without it archives nothing of it, nor counts it; it waits.
+        await dayLater();
+        resetIntakeRateLimits();
+        expect(await passOf(memberToken, [item("A-2"), item("A-3")], { now: false })).toMatchObject({ archived: 0, heldRemovals: null });
+        expect((await stored(a1))?.archivedAt).toBeNull();
+        expect(await waiting()).toEqual(["A-1"]);
+        // The admin, who reads it: their next pass is full, whatever is due, and writes it; the mark goes.
+        resetIntakeRateLimits();
+        const reader = await start(adminToken, true);
+        expect(reader).toMatchObject({ full: true, changedSince: null });
+        expect(await upload(adminToken, reader.pass, [item("A-1", "Muster ./. Beispiel"), item("A-2"), item("A-3")], true)).toMatchObject({ written: 1, archived: 0 });
+        expect((await stored(a1))?.values.name).toBe("Muster ./. Beispiel");
+        expect(await waiting()).toEqual([]);
+        resetIntakeRateLimits();
+        expect((await start(adminToken, true)).full).toBe(false);
+        await upload(adminToken, (await owner<{ pass: string }>("SELECT pass_id::text AS pass FROM back_office_external_passes WHERE org_id = $1", [orgId]))[0].pass, [], true);
+        // Archived by an admin's full pass: the member's pass does not restore it.
+        resetIntakeRateLimits();
+        const { pass } = await start(adminToken, true, "matters", { full: true });
+        expect(await upload(adminToken, pass, [item("A-2"), item("A-3")], true)).toMatchObject({ archived: 1 });
+        resetIntakeRateLimits();
+        expect(await passOf(memberToken, [item("A-1", "Muster ./. Beispiel")])).toMatchObject({ written: 0, unchanged: 1, restored: 0 });
+        expect((await stored(a1))?.archivedAt).not.toBeNull();
+        await verified();
+      }, 120_000);
+
+      it("removes held records only as confirmed: the pass that held them and their number, by its own request", async () => {
+        const [adminToken, memberToken] = await withThird();
+        await connect(adminToken);
+        await sync(memberToken);
+        const all = Array.from({ length: 30 }, (_, index) => item(`C-${index}`));
+        await passOf(memberToken, all);
+        const full = async (items: ReturnType<typeof item>[]) => {
+          resetIntakeRateLimits();
+          const { pass } = await start(adminToken, true, "matters", { full: true });
+          return upload(memberToken, pass, items, true);
+        };
+        const status = async () => (await ask<{ sources: { heldPass: number | null; heldRemovals: number | null }[] }>("GET", EXTERNAL, adminToken)).sources[0];
+        expect(await full(all.slice(0, 5))).toMatchObject({ heldRemovals: 25 });
+        const first = await status();
+        // An incremental pass sees 3 of them again: what was shown no longer holds; nothing goes.
+        resetIntakeRateLimits();
+        await passOf(memberToken, all.slice(5, 8));
+        expect(await status()).toMatchObject({ heldPass: first.heldPass, heldRemovals: 22 });
+        expect((await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: first.heldPass, heldRemovals: 25 }, 409)).message)
+          .toBe("The records to remove changed. Look again.");
+        // A later full pass that sees nothing holds all 30: confirming the first one's archives nothing.
+        expect(await full([])).toMatchObject({ heldRemovals: 30 });
+        expect((await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: first.heldPass, heldRemovals: 22 }, 409)).message)
+          .toBe("The records to remove changed. Look again.");
+        // A full pass with 5: 25 held; confirmed, exactly those 25 go.
+        expect(await full(all.slice(0, 5))).toMatchObject({ heldRemovals: 25 });
+        const last = await status();
+        resetIntakeRateLimits();
+        expect(await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: last.heldPass, heldRemovals: 25 }))
+          .toMatchObject({ archived: 25, source: { count: 5, heldRemovals: null, heldPass: null, problem: null } });
+        expect((await Promise.all(all.map((row) => stored(externalRecordId(key, "matters", row.id))))).filter((row) => !row?.archivedAt).map((row) => row?.sourceId))
+          .toEqual(all.slice(0, 5).map((row) => `external:${key}:${row.id}`));
+        await verified();
+      }, 120_000);
+
+      it("never takes over a record made at a derived id while the type was not connected", async () => {
+        const [adminToken, memberToken] = await withThird();
+        const planted = externalRecordId(key, "matters", "X-1");
+        await saved(memberToken, create("matters", { name: "Eigene Akte" }, { id: planted }));
+        resetIntakeRateLimits();
+        await connect(adminToken);
+        await sync(memberToken);
+        resetIntakeRateLimits();
+        expect(await passOf(memberToken, [item("X-1")])).toMatchObject({ written: 0, refused: [{ id: "X-1", message: "Another record has this record's id." }] });
+        expect(await stored(planted)).toMatchObject({ values: { name: "Eigene Akte" }, ownerId: member });
+        expect((await stored(planted))?.sourceId).toBeUndefined();
+        expect(await owner("SELECT 1 FROM back_office_external_records WHERE org_id = $1", [orgId])).toEqual([]);
+      });
+
+      it("starts a pass ahead of time only a minute after the last one ended, for admins too: a loop of now makes one pass", async () => {
+        const [adminToken, memberToken] = await withThird();
+        await connect(adminToken);
+        await sync(memberToken);
+        await passOf(memberToken, [item("A-1")]);
+        const now = (bearer: string, extra: { full?: true } = {}) => {
+          resetIntakeRateLimits();
+          return ask<Started>("POST", PASS, bearer, { key, objectId: "matters", start: true, now: true, ...extra });
+        };
+        for (let round = 0; round < 5; round++) expect(await now(memberToken)).toEqual({ pass: null });
+        expect(await now(adminToken, { full: true })).toEqual({ pass: null });
+        // A pass the source failed ends too: the next one ahead of time a minute later.
+        await minuteLater();
+        const failing = await now(memberToken);
+        expect(failing.pass).toEqual(expect.any(String));
+        await ask("POST", PASS, memberToken, { key, objectId: "matters", pass: failing.pass, problem: "unreachable" });
+        expect(await now(memberToken)).toEqual({ pass: null });
+        await minuteLater();
+        expect((await now(adminToken, { full: true })).full).toBe(true);
+      });
+
+      it("holds removals per reader: an admin who cannot read one of three held records sees and confirms two, the third stays held", async () => {
+        const [adminToken, memberToken] = await withThird();
+        await connect(adminToken);
+        await sync(memberToken);
+        await passOf(memberToken, [item("A-1"), item("A-2"), item("A-3")]);
+        const [a1, a2, a3] = ["A-1", "A-2", "A-3"].map((id) => externalRecordId(key, "matters", id));
+        resetIntakeRateLimits();
+        const record = (await sync(adminToken)).records.find((row) => row.id === a1);
+        if (!record) throw new Error("The matter is not served.");
+        expect((await one(adminToken, edit(record, { sharing: { entries: [{ kind: "user", id: member, role: "manage" }], follows: false } }, ["sharing"]))).conflict).toBeNull();
+        resetIntakeRateLimits();
+        expect(await served(adminToken)).not.toContain(a1);
+        // The member's full pass sees none of them: all three held.
+        resetIntakeRateLimits();
+        const { pass } = await start(adminToken, true, "matters", { full: true });
+        expect(await upload(memberToken, pass, [], true)).toMatchObject({ archived: 0, heldRemovals: 3 });
+        const status = async (bearer: string) => (await ask<{ sources: { heldPass: number | null; heldRemovals: number | null; problem: { reason: string } | null }[] }>("GET", EXTERNAL, bearer)).sources[0];
+        const [mine, theirs] = [await status(memberToken), await status(adminToken)];
+        expect(mine).toMatchObject({ heldRemovals: 3, heldPass: expect.any(Number), problem: { reason: "removals_held" } });
+        expect(theirs).toMatchObject({ heldRemovals: 2, heldPass: mine.heldPass });
+        expect((await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: mine.heldPass, heldRemovals: 3 }, 409)).message).toBe("The records to remove changed. Look again.");
+        expect(await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: mine.heldPass, heldRemovals: 2 }))
+          .toMatchObject({ archived: 2, source: { heldPass: null, heldRemovals: null, problem: null } });
+        expect([(await stored(a1))?.archivedAt, (await stored(a2))?.archivedAt === null, (await stored(a3))?.archivedAt === null]).toEqual([null, false, false]);
+        expect(await status(memberToken)).toMatchObject({ heldRemovals: 1, heldPass: mine.heldPass, problem: { reason: "removals_held" } });
+        await verified();
+      });
+
+      it("counts as written only what the caller may read once written: a new matter of a client they cannot read is unchanged to them", async () => {
+        const [adminToken, memberToken] = await withThird();
+        expect((await sync(adminToken, [modelChange(withRule("matters", { newRecords: "linked", follow: { fieldId: "clients" } }))])).conflicts).toEqual([]);
+        await connect(adminToken);
+        await sync(memberToken);
+        await connect(adminToken, "clients");
+        await sync(memberToken);
+        resetIntakeRateLimits();
+        await passOf(memberToken, [{ id: "K-1", name: "Geheim" }, { id: "K-2", name: "Offen" }], { objectId: "clients" });
+        const k1 = externalRecordId(key, "clients", "K-1");
+        resetIntakeRateLimits();
+        const client = (await sync(adminToken)).records.find((row) => row.id === k1);
+        if (!client) throw new Error("The client is not served.");
+        expect((await one(adminToken, edit(client, { sharing: { entries: [{ kind: "user", id: admin, role: "manage" }], follows: false } }, ["sharing"]))).conflict).toBeNull();
+        resetIntakeRateLimits();
+        expect(await passOf(memberToken, [{ ...item("M-1"), clientIds: ["K-1"] }, { ...item("M-2"), clientIds: ["K-2"] }])).toMatchObject({ written: 1, unchanged: 1 });
+        expect((await stored(externalRecordId(key, "matters", "M-1")))?.values.name).toBe("Akte M-1");
       });
 
       it("takes a full pass of many records in pages of at most 200, clients before matters, linked by their ids, and stays verifiable", async () => {
@@ -5733,8 +5991,347 @@ describe("Back Office access at the firm", () => {
         expect((await one(memberToken, edit(record, { values: { clients: [] } }))).conflict).toBe("Clients comes from Kanzleisystem. Change it there.");
         expect((await verified()).length).toBeGreaterThan(500);
       }, 120_000);
+      describe("the firm's server as the runner", () => {
+        const REFRESH = "/api/back-office/external/refresh";
+        const firmSource: BackOfficeExternal = { ...source, runner: "firm" };
+        type State = { count: number; keySaved: boolean; runner: string; problem: { reason: string } | null; heldRemovals: number | null; heldPass: number | null; lastUpdatedAt: string | null };
+        type Refreshed = { more: boolean; written: number; archived: number; restored: number; source: State; code?: string; message?: string };
+        type Item = { id: string; name: string; fileNumber?: string; clientIds?: string[] };
+        /** Their records behind the seam, at records.example.test; any other host as the firm's server calls it. */
+        const fake = { items: [] as Item[], down: false, pageSize: 500, delay: 0, calls: [] as string[], extra: {} as { [key: string]: unknown }, fail: null as PublicFetchError | null };
+        const real = EXTERNAL_SOURCE.fetch, ms = EXTERNAL_SOURCE.ms;
+        const logged: string[] = [];
+        beforeEach(() => {
+          Object.assign(fake, { items: [], down: false, pageSize: 500, delay: 0, calls: [], extra: {}, fail: null });
+          EXTERNAL_SOURCE.ms = ms;
+          EXTERNAL_SOURCE.fetch = async (url, bearer) => {
+            if (url.protocol !== "https:" || url.hostname !== "records.example.test") return real(url, bearer);
+            fake.calls.push(`${url.pathname}${url.search}`);
+            if (fake.delay) await new Promise((resolve) => setTimeout(resolve, fake.delay));
+            if (fake.fail) throw fake.fail;
+            if (bearer !== ACCESS_KEY) throw new PublicFetchError("status", 401);
+            const [, , , id] = url.pathname.split("/");
+            if (id !== undefined) {
+              const found = fake.items.find((row) => row.id === decodeURIComponent(id));
+              if (!found) throw new PublicFetchError("status", 404);
+              return { item: found, details: [{ label: "Gericht", value: "LG Berlin" }], url: `https://records.example.test/akten/${found.id}`, ...fake.extra };
+            }
+            const at = Number(url.searchParams.get("cursor") ?? 0) || 0, size = Math.min(fake.pageSize, Number(url.searchParams.get("limit")));
+            return { items: fake.items.slice(at, at + size), nextCursor: at + size < fake.items.length ? String(at + size) : null, ...fake.extra };
+          };
+          for (const level of ["log", "info", "warn", "error", "debug"] as const)
+            vi.spyOn(console, level).mockImplementation((...args: unknown[]) => { logged.push(args.map((arg) => arg instanceof Error ? `${arg.message}\n${arg.stack}` : JSON.stringify(arg)).join(" ")); });
+        });
+        afterAll(() => {
+          Object.assign(EXTERNAL_SOURCE, { fetch: real, ms });
+          vi.restoreAllMocks();
+        });
+        const connectFirm = async (bearer: string, external: BackOfficeExternal | null = firmSource, accessKey?: string, status = 200) => {
+          resetIntakeRateLimits();
+          const answer = await ask<{ model: BackOfficeModel; source: State | null; code?: string; message?: string; reason?: string }>("PUT", EXTERNAL, bearer,
+            { objectId: "matters", revision: model.revision, external, ...(accessKey === undefined ? {} : { accessKey }) }, status);
+          if (status === 200) await sync(bearer);
+          return answer;
+        };
+        const refresh = async (bearer: string, extra: { [key: string]: unknown } = {}, status = 200) => {
+          resetIntakeRateLimits();
+          if (extra.now !== false) await minuteLater();
+          return ask<Refreshed>("POST", REFRESH, bearer, { key, objectId: "matters", now: true, ...extra }, status);
+        };
+        /** Requests until the pass is done: how many it took and what they did together. */
+        const refreshAll = async (bearer: string) => {
+          const answers = [await refresh(bearer)];
+          while (answers[answers.length - 1].more) answers.push(await refresh(bearer, { now: false }));
+          return { answers, written: answers.reduce((sum, answer) => sum + answer.written, 0), last: answers[answers.length - 1] };
+        };
+        const details = (bearer: string, id: string, status = 200) =>
+          ask<{ fetchedAt: string; details: { label: string; value: string }[]; url: string | null; code?: string; reason?: string; message?: string }>(
+            "GET", `/api/back-office/external/records/${id}`, bearer, undefined, status);
+        const sealed = () => owner<{ address: string }>("SELECT address FROM back_office_external_sources WHERE org_id = $1", [orgId]);
+        /** The key nowhere: no answer, log line, table (every text column), history entry, sync page or export. */
+        const scan = async (memberToken: string) => {
+          resetIntakeRateLimits();
+          const pages = [JSON.stringify(await sync(memberToken))];
+          const tables = (await owner<{ name: string }>("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'")).map((row) => row.name);
+          for (const table of tables) expect(JSON.stringify(await owner(`SELECT to_jsonb(t)::text AS row FROM public."${table}" t`)).includes(ACCESS_KEY), table).toBe(false);
+          expect(JSON.stringify(await verified()).includes(ACCESS_KEY)).toBe(false);
+          const { publicKey } = createMoveKey();
+          for (const table of DATA_EXPORT_TABLES)
+            for (let offset: number | null = 0; offset !== null;) {
+              const page = await exportFirmRows(orgId, table, offset, publicKey);
+              expect(JSON.stringify(page).includes(ACCESS_KEY), table).toBe(false);
+              offset = page.nextOffset;
+            }
+          expect([...answers, ...pages, ...logged].filter((text) => text.includes(ACCESS_KEY))).toEqual([]);
+        };
+
+        it("tries a new access key from the firm first and saves nothing when it fails; seals it for its source and address; never calls a private address", async () => {
+          const [adminToken, memberToken] = await withThird();
+          expect((await connectFirm(memberToken, firmSource, ACCESS_KEY, 403)).message).toBe("Only firm administrators may connect, change or disconnect another system.");
+          expect((await connectFirm(adminToken, firmSource, undefined, 400)).message).toBe("Enter the access key for this system: your firm's server calls it with that key.");
+          // A wrong key: 422 with why, and nothing kept; so when the source cannot be reached.
+          expect(await connectFirm(adminToken, firmSource, "made-up-wrong-key", 422))
+            .toEqual({ code: "external_unreachable", message: "Kanzleisystem refused the access key.", reason: "refused" });
+          fake.fail = new PublicFetchError("network");
+          expect(await connectFirm(adminToken, firmSource, ACCESS_KEY, 422)).toEqual({ code: "external_unreachable", message: "Kanzleisystem could not be reached.", reason: "unreachable" });
+          fake.fail = null;
+          // What the address shows: not https, user info, another port than 443, a literal address that is not public; no call leaves.
+          for (const address of ["https://127.0.0.1/v1", "https://169.254.169.254/latest", "https://[::1]/v1", "https://10.0.0.8/v1", "https://[2002:7f00:1::]/v1",
+            "http://records.example.test/v1", "https://records.example.test:8443/v1"])
+            expect(await connectFirm(adminToken, { ...firmSource, address }, ACCESS_KEY, 422), address)
+              .toEqual({ code: "external_unreachable", message: "Your firm's server calls only public https:// addresses on port 443. Check the address.", reason: "address" });
+          // What only DNS shows is not told apart from a name that does not exist.
+          for (const address of ["https://localhost/v1", "https://no-such-host.invalid/v1"])
+            expect(await connectFirm(adminToken, { ...firmSource, address }, ACCESS_KEY, 422), address)
+              .toEqual({ code: "external_unreachable", message: "Kanzleisystem could not be reached.", reason: "unreachable" });
+          // A short key, a stale change: refused before any call.
+          expect((await connectFirm(adminToken, firmSource, "7-chars", 400)).message).toBe("An access key has at least 8 characters.");
+          resetIntakeRateLimits();
+          expect((await ask("PUT", EXTERNAL, adminToken, { objectId: "matters", revision: model.revision + 1, external: firmSource, accessKey: ACCESS_KEY }, 409)).message)
+            .toBe("The shared model changed. Refresh and review the change.");
+          expect(await sealed()).toEqual([]);
+          expect(fake.calls).toEqual(["/v1/matters?limit=1", "/v1/matters?limit=1"]);
+          expect(marked()).toBeUndefined();
+
+          const connected = await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          expect(connected.source).toMatchObject({ runner: "firm", keySaved: true, count: 0 });
+          expect(await sealed()).toEqual([{ address: firmSource.address }]);
+          expect((await ask<{ runners: string[] }>("GET", EXTERNAL, memberToken)).runners).toEqual(["computer", "firm"]);
+          // Its key is for this address: another one needs it again (tried there first); the name may change without it.
+          expect((await connectFirm(adminToken, { ...firmSource, address: "https://elsewhere.example.test/v1" }, undefined, 409)).message)
+            .toBe("The access key was saved for the old address. Enter it again for the new address.");
+          expect((await connectFirm(adminToken, { ...firmSource, system: "Kanzleisystem 2" })).source).toMatchObject({ keySaved: true });
+          expect(await sealed()).toEqual([{ address: firmSource.address }]);
+          // The computers' pass is not for it; handed to the computers, the firm keeps no key.
+          resetIntakeRateLimits();
+          expect((await ask("POST", PASS, memberToken, { key, objectId: "matters", start: true, now: true }, 409)).message).toBe("Your firm's server updates these records.");
+          expect((await connectFirm(adminToken, { ...source, system: "Kanzleisystem 2" }, ACCESS_KEY, 400)).message)
+            .toBe("The access key of a system your office's computers reach stays on each computer. Send the change without it.");
+          // Also at an address in the office network: the computers' key is theirs, the firm's goes.
+          await connectFirm(adminToken, { ...source, system: "Kanzleisystem 2", address: "http://192.168.1.20/v1" });
+          expect(await sealed()).toEqual([]);
+          expect((await refresh(memberToken, {}, 409)).message).toBe("The computers in your office update these records and read their details.");
+          await scan(memberToken);
+        });
+
+        it("runs its pass in slices across requests, one request at a time, as the computers' passes: due rules, guard, a repeated cursor and an answer holding the key refused", async () => {
+          const [adminToken, memberToken, thirdToken] = await withThird();
+          await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          fake.items = Array.from({ length: 5 }, (_, index) => item(`A-${index}`));
+          fake.pageSize = 2;
+          fake.calls = [];
+          EXTERNAL_SOURCE.ms = 0;
+          const first = await refreshAll(memberToken);
+          expect(first.answers.map((answer) => [answer.more, answer.written])).toEqual([[true, 2], [true, 2], [false, 1]]);
+          expect(fake.calls).toEqual(["/v1/matters?limit=500", "/v1/matters?cursor=2&limit=500", "/v1/matters?cursor=4&limit=500"]);
+          expect(first.last.source).toMatchObject({ count: 5, problem: null, lastUpdatedAt: expect.any(String) });
+          expect((await stored(externalRecordId(key, "matters", "A-0")))?.ownerId).toBe("firm:external");
+          // Not due again; at once, incremental from 5 minutes before the last one began.
+          expect(await refresh(memberToken, { now: false })).toMatchObject({ more: false, written: 0 });
+          fake.calls = [];
+          expect((await refreshAll(memberToken)).written).toBe(0);
+          expect(fake.calls[0]).toMatch(/^\/v1\/matters\?changedSince=\d{4}-\d\d-\d\dT[^&]+Z&limit=500$/);
+          expect((await refresh(memberToken, { confirmRemovals: true }, 400)).code).toBe("invalid_request");
+          expect((await refresh(memberToken, { agentId: "back-office" }, 403)).message)
+            .toBe("Only a person can connect, change or disconnect another system, or update its records: the type's Settings in Back Office > Data model.");
+
+          // Two computers at once: one runs the pass, the other gets nothing to do.
+          EXTERNAL_SOURCE.ms = ms;
+          fake.calls = [];
+          fake.delay = 200;
+          fake.items = Array.from({ length: 6 }, (_, index) => item(`A-${index}`, `Akte ${index} neu`));
+          resetIntakeRateLimits();
+          const both = await Promise.all([memberToken, thirdToken].map((bearer) => ask<Refreshed>("POST", REFRESH, bearer, { key, objectId: "matters", now: true })));
+          expect(both.map((answer) => answer.written).sort()).toEqual([0, 6]);
+          expect(both.map((answer) => answer.more)).toEqual([false, false]);
+          expect(fake.calls).toHaveLength(3);
+          fake.delay = 0;
+
+          // A full pass a day later archives what it no longer saw, within the guard.
+          await dayLater();
+          fake.items = fake.items.slice(0, 5);
+          expect((await refreshAll(memberToken)).last).toMatchObject({ archived: 1, source: { count: 5, heldRemovals: null } });
+          await dayLater();
+          fake.items = [];
+          expect((await refreshAll(memberToken)).last).toMatchObject({ archived: 0, source: { count: 5, heldRemovals: 5, heldPass: expect.any(Number), problem: { reason: "removals_held" } } });
+
+          // A cursor that comes round again, an answer holding the key: invalid_answer, nothing of it written, the index as it was.
+          fake.items = [item("A-0", "Schleife")];
+          fake.extra = { nextCursor: "loop" };
+          EXTERNAL_SOURCE.ms = 0;
+          expect((await refresh(memberToken)).more).toBe(true);
+          expect((await refresh(memberToken, { now: false })).source).toMatchObject({ problem: { reason: "invalid_answer" }, count: 5 });
+          fake.extra = {};
+          fake.items = [item("A-0", `Akte ${ACCESS_KEY}`)];
+          expect((await refresh(memberToken)).source).toMatchObject({ problem: { reason: "invalid_answer" }, count: 5 });
+          expect((await stored(externalRecordId(key, "matters", "A-0")))?.values.name).toBe("Schleife");
+          await scan(memberToken);
+        }, 120_000);
+
+        it("keeps the index when the source fails, with the problem; a source refusing the key or answering too much or too late says why", async () => {
+          const [adminToken, memberToken] = await withThird();
+          await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          fake.items = [item("A-1"), item("A-2"), item("A-3")];
+          expect((await refreshAll(memberToken)).written).toBe(3);
+          for (const [error, reason] of [[new PublicFetchError("network"), "unreachable"], [new PublicFetchError("status", 401), "refused"], [new PublicFetchError("status", 500), "unreachable"],
+            [new PublicFetchError("too_large"), "too_large"], [new PublicFetchError("timeout"), "timeout"], [new PublicFetchError("redirect"), "unreachable"], [new PublicFetchError("json"), "invalid_answer"]] as const) {
+            fake.fail = error;
+            await dayLater();
+            expect(await refresh(memberToken), reason).toMatchObject({ more: false, written: 0, archived: 0, source: { count: 3, problem: { reason } } });
+          }
+          expect((await Promise.all(["A-1", "A-2", "A-3"].map((id) => stored(externalRecordId(key, "matters", id))))).map((row) => row?.archivedAt)).toEqual([null, null, null]);
+          fake.fail = null;
+          expect((await refresh(memberToken)).source).toMatchObject({ count: 3, problem: null });
+          await scan(memberToken);
+        });
+
+        it("reads a record's details for who may read it, writes changed index fields, and says when the source no longer has it", async () => {
+          const [adminToken, memberToken] = await withThird();
+          await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          fake.items = [item("A-1"), item("A-2")];
+          await refreshAll(memberToken);
+          const [a1, a2] = [externalRecordId(key, "matters", "A-1"), externalRecordId(key, "matters", "A-2")];
+          resetIntakeRateLimits();
+          expect(await details(memberToken, a1)).toEqual({ fetchedAt: expect.any(String), details: [{ label: "Gericht", value: "LG Berlin" }], url: "https://records.example.test/akten/A-1" });
+          // A restricted matter is not there for the member.
+          const record = (await sync(adminToken)).records.find((row) => row.id === a1);
+          if (!record) throw new Error("The matter is not served.");
+          expect((await one(adminToken, edit(record, { sharing: { entries: [{ kind: "user", id: admin, role: "manage" }], follows: false } }, ["sharing"]))).conflict).toBeNull();
+          resetIntakeRateLimits();
+          expect((await details(memberToken, a1, 404)).message).toBe("The record is unavailable.");
+          expect((await details(memberToken, randomUUID(), 404)).message).toBe("The record is unavailable.");
+          const own = await saved(memberToken, create("projects", { name: "Eigenes Projekt" }));
+          expect((await details(memberToken, own.id, 404)).message).toBe("This record does not come from another system.");
+          // Changed at the source: the index follows, signed by whose request read it (as a computer's page).
+          fake.items = [item("A-1"), { ...item("A-2"), name: "Muster ./. Beispiel" }];
+          resetIntakeRateLimits();
+          await details(memberToken, a2);
+          expect((await stored(a2))?.values.name).toBe("Muster ./. Beispiel");
+          const chain = await verified();
+          expect(chain.filter((entry) => entry.payload.entityId === a2).map((entry) => `${entry.payload.action}:${entry.payload.actor.id}`)).toEqual([`external.index:${member}`, `external.index:${member}`]);
+          // Gone there: 410; failing: 502 with why; a link that is not http(s) is not read.
+          fake.items = [item("A-1")];
+          expect(await details(memberToken, a2, 410)).toEqual({ code: "gone", message: "Kanzleisystem no longer has this record, or it is not shown there." });
+          fake.items = [item("A-1"), item("A-2")];
+          fake.fail = new PublicFetchError("network");
+          expect(await details(memberToken, a2, 502)).toEqual({ code: "external_unreachable", message: "Kanzleisystem could not be reached.", reason: "unreachable" });
+          fake.fail = null;
+          fake.extra = { url: "javascript:alert(1)" };
+          expect(await details(memberToken, a2, 502)).toMatchObject({ reason: "invalid_answer" });
+          fake.extra = { details: [{ label: "Notiz", value: ACCESS_KEY }] };
+          expect(await details(memberToken, a2, 502)).toMatchObject({ reason: "invalid_answer" });
+          await scan(memberToken);
+        });
+        it("starts a refresh ahead of time only a minute after the last pass ended: a member's loop of now calls the source once", async () => {
+          const [adminToken, memberToken] = await withThird();
+          await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          fake.items = [item("A-1")];
+          fake.calls = [];
+          await refreshAll(memberToken);
+          resetIntakeRateLimits();
+          for (let round = 0; round < 5; round++)
+            expect(await ask("POST", REFRESH, memberToken, { key, objectId: "matters", now: true })).toMatchObject({ more: false, written: 0, archived: 0, restored: 0 });
+          expect(fake.calls).toHaveLength(1);
+          // Also while the source fails: one call a minute at most.
+          fake.fail = new PublicFetchError("network");
+          expect((await refresh(memberToken)).source).toMatchObject({ problem: { reason: "unreachable" } });
+          resetIntakeRateLimits();
+          for (let round = 0; round < 3; round++) await ask("POST", REFRESH, memberToken, { key, objectId: "matters", now: true });
+          expect(fake.calls).toHaveLength(2);
+        });
+
+        it("stops a pass of more than 1,000 pages; a list the source refuses or does not have says why", async () => {
+          const [adminToken, memberToken] = await withThird();
+          await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          fake.items = [item("A-1"), item("A-2"), item("A-3")];
+          fake.pageSize = 1;
+          const pages = EXTERNAL_LIMITS.pages;
+          EXTERNAL_LIMITS.pages = 2;
+          try {
+            // The pages before the limit stay written; the pass ends there.
+            expect((await refresh(memberToken)).source).toMatchObject({ problem: { reason: "invalid_answer" }, count: 2 });
+            expect(fake.calls.filter((call) => call.includes("limit=500"))).toHaveLength(2);
+          } finally {
+            EXTERNAL_LIMITS.pages = pages;
+          }
+          for (const [status, reason] of [[401, "refused"], [403, "refused"], [404, "unreachable"]] as const) {
+            fake.fail = new PublicFetchError("status", status);
+            expect((await refresh(memberToken)).source, String(status)).toMatchObject({ problem: { reason }, count: 2 });
+          }
+        });
+
+        it("tells every protocol 2 computer what a firm-run pass, a details read and a confirmation change; signs a hidden record's write so only its readers see it", async () => {
+          const [adminToken, memberToken] = await withThird();
+          expect((await sync(adminToken, [modelChange(withRule("matters", { newRecords: "linked", follow: { fieldId: "clients" } }))])).conflicts).toEqual([]);
+          await connect(adminToken, "clients");
+          await sync(memberToken);
+          resetIntakeRateLimits();
+          await passOf(memberToken, [{ id: "K-1", name: "Geheim" }, { id: "K-2", name: "Offen" }], { objectId: "clients" });
+          const k1 = externalRecordId(key, "clients", "K-1");
+          resetIntakeRateLimits();
+          const client = (await sync(adminToken)).records.find((row) => row.id === k1);
+          if (!client) throw new Error("The client is not served.");
+          expect((await one(adminToken, edit(client, { sharing: { entries: [{ kind: "user", id: admin, role: "manage" }], follows: false } }, ["sharing"]))).conflict).toBeNull();
+          await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          const [m1, m2, m3] = ["M-1", "M-2", "M-3"].map((id) => externalRecordId(key, "matters", id));
+          fake.items = [{ ...item("M-1"), clientIds: ["K-2"] }, { ...item("M-2"), clientIds: ["K-2"] }, { ...item("M-3"), clientIds: ["K-2"] }];
+          await refreshAll(memberToken);
+          const desk = computer(memberToken);
+          resetIntakeRateLimits();
+          await desk.pull();
+          expect(desk.ids()).toEqual(expect.arrayContaining([m1, m2, m3]));
+          // (a) The source moves M-1 to K-1: the member's computer drops it.
+          fake.items = [{ ...item("M-1"), clientIds: ["K-1"] }, ...fake.items.slice(1)];
+          expect((await refreshAll(memberToken)).written).toBe(0);
+          resetIntakeRateLimits();
+          expect((await desk.pull()).removed).toContain(m1);
+          // Signed in the member's name, the entry is read only by who may read M-1: not the member.
+          resetIntakeRateLimits();
+          expect((await ask("GET", `/api/back-office/history?type=record&id=${m1}&plainVersions=true`, memberToken, undefined, 404)).message).toBe("The record history is unavailable.");
+          const history = await ask<{ items: { actor: { id: string }; action: string }[] }>("GET", `/api/back-office/history?type=record&id=${m1}&plainVersions=true`, adminToken);
+          expect(history.items.map((entry) => `${entry.action}:${entry.actor.id}`)).toContain(`external.index:${member}`);
+          // (b) A details read with a new name: the computer receives it.
+          fake.items = [fake.items[0], { ...item("M-2"), name: "Muster ./. Beispiel", clientIds: ["K-2"] }, fake.items[2]];
+          resetIntakeRateLimits();
+          await details(memberToken, m2);
+          resetIntakeRateLimits();
+          await desk.pull();
+          expect(JSON.stringify(desk.records.get(m2)?.record)).toContain("Muster ./. Beispiel");
+          // (c) Confirmed removals: the computer receives them archived.
+          await dayLater();
+          fake.items = [];
+          expect((await refreshAll(memberToken)).last.source).toMatchObject({ heldRemovals: 2 });
+          const held = (await ask<{ sources: { objectId: string; heldPass: number | null; heldRemovals: number | null }[] }>("GET", EXTERNAL, adminToken)).sources.find((row) => row.objectId === "matters");
+          expect(held).toMatchObject({ heldRemovals: 3 });
+          expect(await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: held?.heldPass, heldRemovals: 3 })).toMatchObject({ archived: 3 });
+          resetIntakeRateLimits();
+          await desk.pull();
+          expect([m2, m3].map((id) => JSON.stringify(desk.records.get(id)?.record).includes('"archivedAt":"'))).toEqual([true, true]);
+          await verified();
+        }, 120_000);
+
+        it("counts a details read as seeing the record: a confirmation of what was held before it is refused", async () => {
+          const [adminToken, memberToken] = await withThird();
+          await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          fake.items = [item("A-1"), item("A-2"), item("A-3")];
+          await refreshAll(memberToken);
+          await dayLater();
+          fake.items = [];
+          expect((await refreshAll(memberToken)).last.source).toMatchObject({ heldRemovals: 3 });
+          const held = (await ask<{ sources: { heldPass: number | null }[] }>("GET", EXTERNAL, adminToken)).sources[0];
+          fake.items = [item("A-1")];
+          const a1 = externalRecordId(key, "matters", "A-1");
+          resetIntakeRateLimits();
+          await details(memberToken, a1);
+          expect((await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: held.heldPass, heldRemovals: 3 }, 409)).message).toBe("The records to remove changed. Look again.");
+          expect(await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: held.heldPass, heldRemovals: 2 })).toMatchObject({ archived: 2 });
+          expect((await stored(a1))?.archivedAt).toBeNull();
+        });
+      });
     });
 
+    /** The made-up source of external-records.fixture.ts, as the firm's server reaches it at records.example.test (the fixture says where). */
+    const relay = { address: null as string | null, ms: 10_000 };
     /** A fixture of apps/server run against the data service over HTTP, as LegalWork reaches it, with records and directory sync on for all three. */
     const runFixture = async (file: string, settings: { [key: string]: unknown } = {}, prepare?: () => Promise<void>) => {
       const tokens = await withThird();
@@ -5796,6 +6393,27 @@ describe("Back Office access at the firm", () => {
             res.end(req.method === "GET" ? bytes : undefined);
             return;
           }
+          // Records from another system (external-records.fixture.ts): where the firm's server reaches the made-up source,
+          // its time limits, and the firm's passes a minute (the 60-second rule) or a day (a full pass due) older.
+          if (req.url === "/__fixture/source") {
+            const body = z.object({ address: z.string(), ms: z.number(), slice: z.number() }).parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            Object.assign(relay, { address: body.address, ms: body.ms });
+            EXTERNAL_SOURCE.ms = body.slice;
+            res.end();
+            return;
+          }
+          if (req.url === "/__fixture/minute" || req.url === "/__fixture/day") {
+            const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+            await client.connect();
+            try {
+              await client.query(`UPDATE back_office_external_passes SET ended_at = ended_at - interval '61 seconds', started_at = started_at - interval '61 seconds'
+                ${req.url === "/__fixture/day" ? ", last_full_at = last_full_at - interval '25 hours'" : ""} WHERE org_id = $1`, [orgId]);
+            } finally {
+              await client.end();
+            }
+            res.end();
+            return;
+          }
           if (req.url === "/__fixture/memory") {
             res.end(JSON.stringify(process.memoryUsage()));
             return;
@@ -5847,6 +6465,50 @@ describe("Back Office access at the firm", () => {
     it("keeps LegalWork's desktops, by protocol 2 and by 1, as the firm serves each user (apps/server container-sync.fixture.ts)", async () => {
       await runFixture("container-sync.fixture.ts");
     }, 600_000);
+
+    describe("records from another system, end to end (apps/server external-records.fixture.ts)", () => {
+      const real = EXTERNAL_SOURCE.fetch, slice = EXTERNAL_SOURCE.ms;
+      beforeEach(() => {
+        Object.assign(relay, { address: null, ms: 10_000 });
+        // https://records.example.test, as fetchPublicJson answers: the source's status, a redirect, more than 2 MB, the time limit, JSON.
+        EXTERNAL_SOURCE.fetch = async (url, bearer) => {
+          if (url.hostname !== "records.example.test" || !relay.address) return real(url, bearer);
+          if (url.protocol !== "https:" || url.port) throw new PublicFetchError("url");
+          const target = new URL(relay.address);
+          target.pathname = url.pathname;
+          target.search = url.search;
+          let response: Response, bytes: Buffer;
+          try {
+            response = await fetch(target, { headers: { "x-firm-relay": "1", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) }, redirect: "manual", signal: AbortSignal.timeout(relay.ms) });
+            bytes = Buffer.from(await response.arrayBuffer());
+          } catch (error) {
+            throw new PublicFetchError(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network");
+          }
+          if (response.status >= 300 && response.status < 400) throw new PublicFetchError("redirect");
+          if (response.status < 200 || response.status >= 300) throw new PublicFetchError("status", response.status);
+          if (bytes.length > 2 * 1024 * 1024) throw new PublicFetchError("too_large");
+          try {
+            return JSON.parse(bytes.toString("utf8"));
+          } catch {
+            throw new PublicFetchError("json");
+          }
+        };
+      });
+      afterAll(() => {
+        Object.assign(EXTERNAL_SOURCE, { fetch: real, ms: slice });
+      });
+      for (const [part, what] of [["computers", "from the computers in the office: index, sync, details, incremental and full passes, removals held per reader and confirmed, restored, a waiting change"],
+        ["firm", "from the firm's server: connect with its refusals, Update now by slices, the 60-second rule, details with gone and the cached copy, removals"],
+        ["switch", "from the computers to the firm's server and back, and disconnected"],
+        ["assistant", "the assistant: details and save for both runners, refused at connect, keys and removals"]] as const)
+        it(`${what} (part ${part})`, async () => {
+          try {
+            await runFixture("external-records.fixture.ts", { part });
+          } finally {
+            EXTERNAL_SOURCE.ms = slice;
+          }
+        }, 900_000);
+    });
 
     it("answers the record query, page by page, as LegalWork's table shows what the firm serves each member (apps/server record-query.fixture.ts)", async () => {
       await runFixture("record-query.fixture.ts", { seeds: 4 });

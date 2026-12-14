@@ -130,7 +130,10 @@ export class DictationHud {
     this.displayId = display.id;
     const window = new BrowserWindow({
       ...dockBounds(display.workArea, this.dock),
-      ...(process.platform === "darwin" ? { type: "panel" } : {}),
+      // The mini bar is the topmost window on every Space. Keep it out of
+      // Mission Control, so choosing a desktop there does not hand the front
+      // to LegalWork and pull the user back to the main window's Space.
+      ...(process.platform === "darwin" ? { type: "panel", hiddenInMissionControl: true } : {}),
       frame: false,
       transparent: true,
       resizable: false,

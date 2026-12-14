@@ -166,6 +166,16 @@
       "source": "apps/app/src/react-app/domains/back-office/access-rule-settings.tsx"
     },
     {
+      "id": "back-office-external-settings",
+      "guide": "back-office.md",
+      "source": "apps/app/src/react-app/domains/back-office/external-settings.tsx"
+    },
+    {
+      "id": "back-office-external-details",
+      "guide": "back-office.md",
+      "source": "apps/app/src/react-app/domains/back-office/external-details.tsx"
+    },
+    {
       "id": "back-office-record-projects",
       "guide": "back-office.md",
       "source": "apps/app/src/react-app/domains/back-office/record-projects.tsx"

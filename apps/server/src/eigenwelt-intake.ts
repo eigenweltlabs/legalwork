@@ -274,6 +274,10 @@ async function intakeFailure(response: Response, path: string): Promise<ApiError
     return new ApiError(403, "back_office_billing_admin_only", message || "Only a firm administrator can choose who sees billing.");
   if (path === "/api/back-office/query" && ![401, 403, 429, 502, 503, 504].includes(response.status) && message)
     return new ApiError(response.status >= 500 ? 502 : response.status, code === "back_office_query_cursor" || message.startsWith("This page belongs to another query") ? "back_office_query_cursor" : "back_office_firm_refused", message);
+  // Records from other systems: the firm's answer says why (`reason`), and back-office/external.ts reads it by its status.
+  if (response.status !== 401 && path.startsWith("/api/back-office/external"))
+    return new ApiError(response.status, code || "back_office_external_failed", message || `Your firm's server refused the request (HTTP ${response.status}).`,
+      { code, message, ...(isRecord(json) && typeof json.reason === "string" ? { reason: json.reason } : {}) });
   switch (response.status) {
     case 400:
       return new ApiError(400, "intake_invalid_request", message || "The intake request was rejected.");

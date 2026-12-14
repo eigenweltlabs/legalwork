@@ -32,6 +32,7 @@ import { ApiError } from "./errors.js";
 import { entry, pageEntries, type StorageAdapter, type WriteCondition } from "./file-storage/common.js";
 import { layoutTwo, reviewDocumentPaths } from "./project-connections.js";
 import { syncProjectConnections, unsentConnectionChanges } from "./project-connection-records.js";
+import { erasedNameRenames, erasedReviewFile, newNoteName, pruneErasedFiles, removeErasedFiles, savedNoteName, settleErasedFiles, type ErasedFileSkip } from "./project-item-erase.js";
 import { fileKey, hashFile, syncExcluded, syncProjectFiles, type FileBaseStore, type FileSyncSkip, type LocalEntry } from "./project-file-sync.js";
 import { pendingReviewChanges, REVIEW_SYNC_PREFIX, syncProjectReviews, type ReviewBaseStore } from "./project-review-sync.js";
 import { projectSyncStore, type ProjectSyncStore } from "./project-sync-store.js";
@@ -499,7 +500,8 @@ function dropMirrors(items: ProjectItems, store: ProjectSyncStore, whole: boolea
   for (const mirror of projectRecords(records, "local", projectId)) {
     const firm = records.raw(scope, mirror.id), kind = kindOf(mirror.objectId);
     const readable = firm !== null && records.canRead(scope, firm, actor);
-    if (!kind || (!readable && !whole)) continue;
+    // An erased item stays erased here (its tombstone): nothing of it moves between directories.
+    if (!kind || (!readable && !whole) || records.isErased("local", mirror.id)) continue;
     if (readable) {
       const own = BACK_OFFICE_ITEM_SCREEN_FIELDS[mirror.objectId] ?? [], fields = builtInBackOfficeObject(records.model(scope), mirror.objectId)?.fields ?? [];
       const later = Date.parse(mirror.updatedAt) > Date.parse(received.get(mirror.id) ?? "");
@@ -564,7 +566,7 @@ export type ProjectItemsOptions = {
   /** Whether this computer runs a review now (tests). */
   runningHere?: (workspacePath: string, reviewId: string) => boolean;
 };
-export type ItemSyncReport = { pending: number; skipped: FileSyncSkip[] };
+export type ItemSyncReport = { pending: number; skipped: FileSyncSkip[]; renamed: { from: string; to: string }[]; waiting: ErasedFileSkip[] };
 
 const reports = new Map<string, ItemSyncReport>();
 const running = new Map<string, Promise<void>>();
@@ -624,7 +626,20 @@ async function syncNow(config: ServerConfig, options: ProjectItemsOptions): Prom
       console.warn("[project-items] A project's notes and reviews could not be synced", error instanceof Error ? error.message : "unknown error");
     }
   }
+  // Files of erased items of projects no longer here never come back: unless a project's folder cannot be read now.
+  if (options.workspaceId === undefined) await pruneErasedQueue(config).catch(() => undefined);
   if (wrote && !options.beforeSignOut) scheduleBackOfficeSync(config);
+}
+
+async function pruneErasedQueue(config: ServerConfig) {
+  const kept = new Set<string>();
+  for (const workspace of config.workspaces ?? []) {
+    if (workspace.workspaceType !== "local" || !workspace.path) continue;
+    if (!await stat(workspace.path).then(info => info.isDirectory(), () => false)) return;
+    const projectId = (await layoutTwo(workspace))?.projectId;
+    if (projectId) kept.add(projectId);
+  }
+  pruneErasedFiles((await taskStore(config)).records.db, kept);
 }
 
 /** One project: its directory, the settle step, then reviews and notes through the existing merge code. Answers whether a record was written. */
@@ -632,6 +647,8 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
   const projectId = (await layoutTwo(workspace))?.projectId;
   if (!projectId) return false;
   const tasks = await taskStore(config), records = tasks.records, connection = await readEigenweltConnection(config);
+  // Nothing of an erased item stays or comes back: its files go, a new note under its name takes the next free one.
+  const waiting = await settleErasedFiles(records, workspace.path, projectId, (options.now ?? Date.now)());
   const holds = (scope: string, actor: BackOfficeActor) => {
     const project = records.raw(scope, projectId);
     return project?.objectId === "projects" && !project.archivedAt && records.canRead(scope, project, actor);
@@ -661,11 +678,12 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
   const reviews = await syncProjectReviews({
     root: workspace.path, remote, base: items.reviewBase, reconcile: true, now: () => new Date(now()),
     runningHere: (id) => (options.runningHere ?? reviewRunActive)(workspace.path, id),
+    excludes: (key) => erasedReviewFile(records, projectId, key),
     runner: { userId: connection.account?.userId ?? actor.userId, name: connection.account?.userName ?? null },
   });
   const detached = items.detachedNotes();
   const files = await syncProjectFiles({
-    root: folder, stateRoot: workspace.path, remote, base: items.fileBase, includes: (path) => isNote(path) && !detached.has(nameKey(path)),
+    root: folder, stateRoot: workspace.path, remote, base: items.fileBase, includes: (path) => isNote(path) && !detached.has(nameKey(path)) && !records.erasedAnywhere(projectItemRecordId(projectId, "note", path)),
     localFiles: async () => disk.entries, shallow: true, reconcile: true, allowDeletions: false, label, maxFileBytes: BACK_OFFICE_FILE_LIMIT,
     settleMs: SETTLE_MS, now: () => new Date(now()),
   });
@@ -680,6 +698,8 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
       ...items.skipped, ...files.skipped,
       ...rows.flatMap((row): FileSyncSkip[] => row.state === "detached" ? [{ path: row.kind === "note" ? items.names.get(row.record_id) ?? row.item_key : `${REVIEW_SYNC_PREFIX}/${row.item_key}`, reason: "failed", detail: row.detail ?? ITEM_NOT_SHARED }] : []),
     ],
+    renamed: erasedNameRenames(records.db, projectId, now()),
+    waiting,
   });
   const changedHere = files.downloaded + files.removedLocal + files.conflicts.length + reviews.downloaded + reviews.removedLocal > 0;
   if (changedHere || before !== JSON.stringify(reports.get(reportKey(config, workspace.id)))) noteProjectItemsSynced(config, workspace.id, changedHere);
@@ -688,7 +708,35 @@ async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, optio
 
 /** What the last pass left of a project's notes and reviews: changes not at the firm yet, and what does not sync, with why. */
 export function itemSyncReport(config: ServerConfig, workspaceId: string): ItemSyncReport {
-  return reports.get(reportKey(config, workspaceId)) ?? { pending: 0, skipped: [] };
+  return reports.get(reportKey(config, workspaceId)) ?? { pending: 0, skipped: [], renamed: [], waiting: [] };
+}
+
+/**
+ * A write to `relativePath` of a project's folder whose file is not there (project-item-erase.ts): a new note (`create`, the note
+ * dialog) under an erased note's name takes the next free name; a save from an open editor follows the note to the name it got,
+ * and is refused when the note was erased.
+ */
+export async function projectFileWritePath(config: ServerConfig, workspace: WorkspaceInfo, relativePath: string, create: boolean): Promise<string> {
+  const parts = relativePath.split("/");
+  if (parts.length !== 2 || parts[0] !== "Notes" || workspace.workspaceType !== "local" || !workspace.path) return relativePath;
+  const projectId = (await layoutTwo(workspace))?.projectId;
+  if (!projectId) return relativePath;
+  const records = (await taskStore(config)).records;
+  const name = create ? await newNoteName(records, workspace.path, projectId, parts[1]) : savedNoteName(records, projectId, parts[1]);
+  if (name === null) throw new ApiError(409, "note_erased", "This note was erased.");
+  return `Notes/${name}`;
+}
+
+/** Right after an erase here: the files of erased notes and reviews in every project on this computer. */
+export async function removeErasedItemFiles(config: ServerConfig): Promise<void> {
+  const records = (await taskStore(config)).records;
+  for (const workspace of config.workspaces ?? []) {
+    // What cannot go now waits for the project's next pass, which says so.
+    await (async () => {
+      const projectId = workspace.workspaceType === "local" && workspace.path ? (await layoutTwo(workspace))?.projectId : undefined;
+      if (projectId) await removeErasedFiles(records.db, workspace.path, projectId);
+    })().catch(() => undefined);
+  }
 }
 
 /**

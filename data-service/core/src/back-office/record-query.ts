@@ -140,6 +140,12 @@ async function readableRecords(tx: Tx, caller: DataCaller, actor: BackOfficeActo
   return found;
 }
 
+/** Which of these records the member may read, archived ones too: the decision sync and the record query make. */
+export async function readableIds(tx: Tx, caller: DataCaller, actor: BackOfficeActor, model: BackOfficeModel, ids: Iterable<string>) {
+  const all = [...ids];
+  return new Set(all.length ? (await readableRecords(tx, caller, actor, model, await directoryProjectIds(tx, caller), all)).keys() : []);
+}
+
 /** What a page's rows link to: the readable records (id, type, title) and the ids the member may not read. */
 async function pageLinks(tx: Tx, caller: DataCaller, actor: BackOfficeActor, model: BackOfficeModel, projectIds: ReadonlySet<string>, object: BackOfficeObject, records: readonly BackOfficeRecord[]) {
   const fields = object.fields.filter(field => field.type === "relation" && field.target && !field.target.startsWith("@"));

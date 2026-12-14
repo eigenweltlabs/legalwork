@@ -18,6 +18,8 @@ import { LanguageSection } from "../appearance/language-section";
 import { ThemeSection } from "../appearance/theme-section";
 import { useShellConfig } from "../../../shell/shell-config";
 import { useLocal } from "@/react-app/kernel/local-provider";
+import { changeOrgPolicySetting, useOrgPolicy } from "@/react-app/domains/connections/org-policy";
+import { OrgPolicyNote } from "@/react-app/domains/connections/org-policy-ui";
 import { t } from "@/i18n";
 
 /* ------------------------------------------------------------------ */
@@ -27,6 +29,7 @@ import { t } from "@/i18n";
 export function ShellCustomizationView({ client = null }: { client?: import("@/app/lib/legalwork-server").LegalworkServerClient | null }) {
   const { config, update } = useShellConfig();
   const local = useLocal();
+  const firmPromptSuggestions = useOrgPolicy("chat.promptSuggestions");
 
   return (
     <LayoutStack>
@@ -68,6 +71,26 @@ export function ShellCustomizationView({ client = null }: { client?: import("@/a
             <LayoutSectionItemHeaderActions>
               <Switch aria-label={t("cost.show_costs")} checked={local.prefs.showCosts}
                 onCheckedChange={value => local.setPrefs(previous => ({ ...previous, showCosts: value }))} />
+            </LayoutSectionItemHeaderActions>
+          </LayoutSectionItemHeader>
+        </LayoutSectionItem>
+
+        <LayoutSectionItem>
+          <LayoutSectionItemHeader>
+            <LayoutSectionItemTitle>{t("settings.prompt_suggestions")}</LayoutSectionItemTitle>
+            <LayoutSectionItemDescription>{t("settings.prompt_suggestions_desc")}</LayoutSectionItemDescription>
+            <OrgPolicyNote policyKey="chat.promptSuggestions" />
+            <LayoutSectionItemHeaderActions>
+              <Switch
+                aria-label={t("settings.prompt_suggestions")}
+                checked={firmPromptSuggestions ? firmPromptSuggestions.value : local.prefs.promptSuggestions}
+                disabled={firmPromptSuggestions?.locked === true}
+                onCheckedChange={(value) =>
+                  void changeOrgPolicySetting("chat.promptSuggestions", () =>
+                    local.setPrefs((previous) => ({ ...previous, promptSuggestions: value })),
+                  )
+                }
+              />
             </LayoutSectionItemHeaderActions>
           </LayoutSectionItemHeader>
         </LayoutSectionItem>

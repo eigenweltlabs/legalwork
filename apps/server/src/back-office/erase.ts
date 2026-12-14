@@ -2,6 +2,7 @@ import { ApiError } from "../errors.js";
 import { intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { taskStore } from "../task-store.js";
+import { removeErasedItemFiles } from "../project-item-records.js";
 import { calendarStore } from "../calendar/store.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import type { ServerConfig } from "../types.js";
@@ -17,7 +18,12 @@ export async function eraseRefusal(config: ServerConfig, store: BackOfficeStore,
   const record = store.raw(scope, id);
   if (!record || !store.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record", "The record is unavailable.");
   const project = record.values.project;
-  const shared = typeof project === "string" ? (await taskStore(config)).projectShared(project, record.objectId === "tasks" ? "tasks" : "calendar") ?? true : false;
+  const content = record.objectId === "tasks" ? "tasks" : record.objectId === "notes" ? "notes" : record.objectId === "reviews" ? "reviews" : "calendar";
+  const shared = typeof project === "string" ? (await taskStore(config)).projectShared(project, content) ?? true : false;
+  // This computer's copy of a firm's note or review, kept while the firm's directory does not hold its project: the firm's copy would come back.
+  if (scope === "local" && store.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_item_records'")
+      && store.db.get("SELECT 1 FROM project_item_records WHERE record_id = ? AND scope <> 'local'", [id]))
+    return { record, refusal: new ApiError(409, "back_office_erase_firm_copy", "This item belongs to your firm's directory. Erase it there once its project syncs again.") };
   return { record, refusal: store.eraseRefusal(scope, actor, record, shared) };
 }
 
@@ -46,9 +52,14 @@ export async function eraseRecord(config: ServerConfig, store: BackOfficeStore, 
   if (refusal && (scope === "local" || refusal.code !== "back_office_erase")) throw refusal;
   // The stores that keep more of it are open, so that their part goes in the erase's transaction.
   await calendarStore(config);
-  const tombstone = scope === "local" ? undefined : await firmErase(config, scope, actor, id);
-  const erased = store.erase(scope, actor, id, tombstone);
+  // A review goes with its earlier runs: the firm erases them with it and answers each one's tombstone.
+  const ids = [id, ...record.objectId === "reviews" ? store.runsOf(scope, id).filter(run => !store.isErased(scope, run.id)).map(run => run.id) : []];
+  const tombstones: unknown[] = [];
+  for (const each of ids) tombstones.push(scope === "local" ? undefined : await firmErase(config, scope, actor, each));
+  const erased = store.transaction(() => ids.map((each, index) => store.erase(scope, actor, each, tombstones[index])))[0];
   await (await taskStore(config)).sweepErased();
+  // A note's or review's files here go at once.
+  if (record.objectId === "notes" || record.objectId === "reviews") await removeErasedItemFiles(config);
   announceSyncChange(config, record.objectId === "tasks" ? "tasks" : "projects");
   return erased;
 }

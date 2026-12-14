@@ -1551,7 +1551,7 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
   // A layout 2 project's notes, reviews and folder connections: what the last pass of their records left (project-item-records.ts),
   // and whether the firm can take them all (folder connections came last).
   const layout = await layoutTwo(workspace) !== null;
-  const items = layout ? itemSyncReport(config, workspace.id) : { pending: 0, skipped: [] };
+  const items = layout ? itemSyncReport(config, workspace.id) : { pending: 0, skipped: [], renamed: [], waiting: [] };
   const tasks = layout && orgId !== null ? await taskStore(config) : null;
   const notesBlock = tasks && orgId !== null ? tasks.firmBlock(orgId, "folderConnections") : null;
   const notesPaused = !tasks || orgId === null ? null : notesBlock ? "blocked" : tasks.firmModel(orgId, "folderConnections") === "without-tasks" ? "server_update" : null;
@@ -1575,7 +1575,9 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
     pendingChanges,
     conflicts,
     skipped: [...link.report?.skipped ?? [], ...items.skipped.map(({ path, reason, detail }): ProjectSyncSkipped => ({ path,
-      reason: reason === "too_large" ? "item_too_large" : detail === ITEM_NOT_SHARED ? "not_shared" : detail === ITEM_NAME_TAKEN ? "name_taken" : reason }))],
+      reason: reason === "too_large" ? "item_too_large" : detail === ITEM_NOT_SHARED ? "not_shared" : detail === ITEM_NAME_TAKEN ? "name_taken" : reason })),
+      ...items.renamed.map(({ from, to }): ProjectSyncSkipped => ({ path: from, reason: "erased_renamed", newPath: to })),
+      ...items.waiting.map(({ path, reason }): ProjectSyncSkipped => ({ path, reason }))],
     notesPaused,
     notesBlockedBy: notesBlock?.plural ?? null,
     pausedDeletions: link.report?.heldDeletions ?? 0,
