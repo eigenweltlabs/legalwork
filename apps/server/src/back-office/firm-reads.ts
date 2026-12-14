@@ -8,6 +8,7 @@ import { backOfficeStore } from "./store.js";
 import { z } from "zod";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { ApiError } from "../errors.js";
+import { timeMemberContactId } from "./time-member-identity.js";
 import { ONLINE_BILLING_OBJECTS, billingDown, billingOffline, isUnreachable } from "./billing-online.js";
 
 export const firmBusy = () => new ApiError(429, "back_office_firm_busy", "Your firm's server is busy. Try again in a moment.");
@@ -91,4 +92,20 @@ export async function firmNamesTaken(config: ServerConfig, objectId: string, nam
     throw isUnreachable(error) ? billingDown(error) : error;
   }
   return taken;
+}
+
+/**
+ * Read online: a member's time entries of a day at the firm whose timekeeper is their own contact, those a colleague
+ * recorded for them included (this computer holds only those the firm echoes).
+ */
+export async function firmOwnTime(config: ServerConfig, scope: string, userId: string, date: string) {
+  const records: BackOfficeRecord[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: BackOfficeRecordPage = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ objectId: "timeEntries", limit: BACK_OFFICE_QUERY_MAX, cursor,
+      filterCriteria: { mode: "all", conditions: [{ fieldId: "timekeeper", operator: "is", values: [timeMemberContactId(scope, userId)] }, { fieldId: "serviceDate", operator: "is", values: [date] }] } }));
+    records.push(...page.records);
+    cursor = page.nextCursor;
+  } while (cursor);
+  return records;
 }

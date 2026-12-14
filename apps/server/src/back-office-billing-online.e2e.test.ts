@@ -19,6 +19,7 @@ import { BackOfficeRecordQuerySchema, type BackOfficeRecordPage } from "@legalwo
 import { TimesheetStateSchema } from "@legalwork/types/timesheet";
 import type { CaptureProposal } from "@legalwork/types/time-capture";
 import { chatEntries } from "./time-capture/chat-entries.js";
+import { timeMemberContactId } from "./back-office/time-member-identity.js";
 import { validateReconcileTarget } from "./time-capture/reconcile.js";
 import { changeStopwatch, emptyStopwatch } from "./time-capture/stopwatch.js";
 import { writeEigenweltConnection, closeEigenweltConnectionForTests } from "./eigenwelt-connection-store.js";
@@ -92,7 +93,8 @@ test("billing read online: the held copies go but those with a change waiting, a
       sha256: createHash("sha256").update("file").digest("hex"), contentType: "application/pdf" });
     const key = store.prepareFileManifest("firm", access.actor, file).keyId;
     // The firm honours it while a change of the fee agreement waits (refused): the switch does not wait for it.
-    // The copies go in one audited step, but the fee agreement (its change waits) and own time; the core is read again.
+    // The copies go in one audited step, but the fee agreement (its change waits) and time entries; the core is read again,
+    // and that read decides which time entries stay: the colleague's goes.
     store.saveRecord("firm", access.actor, { id: fee.id, objectId: "feeAgreements", revision: 1, values: { name: "Fee, signed" } });
     echo = true;
     refuse.add(fee.id);
@@ -101,6 +103,8 @@ test("billing read online: the held copies go but those with a change waiting, a
     await syncBackOffice(config);
     expect(store.pending("firm", 0).length).toBe(1);
     expect(store.billingOnline("firm")).toBe(true);
+    expect(held()).toEqual([...kept, fee.id, theirs.id].sort());
+    await syncBackOffice(config);
     expect(held()).toEqual([...kept, fee.id].sort());
     expect(store.journal.storage.fileKeyIds()).not.toContain(key);
     expect(requests.some(each => !each.held.some(group => group.containers.includes("core")))).toBe(true);
@@ -724,6 +728,68 @@ test("billing read online: on a fresh computer the switch never answers a reques
     expect([held(invoice.id), store.replicaId("firm") !== before, records.get(mine.id)?.values.name]).toEqual([false, true, "My time, longer"]);
   } finally {
     await server.stop();
+    await closeBackOfficeStoreForTests(config);
+    await closeEigenweltConnectionForTests(config);
+    await resetOrgPolicyRuntimeForTests(config);
+    platform.stop(true);
+    if (oldURL === undefined) delete process.env.EIGENWELT_PLATFORM_URL; else process.env.EIGENWELT_PLATFORM_URL = oldURL;
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120000);
+
+test("billing read online: this computer holds the time entries the firm echoes; 'my time' is the member's by timekeeper, from the firm while connected", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-billing-my-time-"));
+  const config = backOfficeTestConfig(root);
+  const day = "2026-11-18", me = timeMemberContactId("firm", "worker"), colleague = timeMemberContactId("firm", "colleague");
+  const entry = (name: string, ownerId: string, timekeeper: string | null) => ({ ...record("timeEntries", ownerId, name), values: { name, serviceDate: day, startedAt: day, recordedMinutes: 10, ...timekeeper ? { timekeeper } : {} } });
+  // Recorded for me by a colleague (echoed, and one the firm does not echo), mine for a colleague, mine.
+  const forMe = entry("For me", "colleague", me), forMeThere = entry("For me, at the firm", "colleague", me), forColleague = entry("For a colleague", "worker", colleague),
+    mine = entry("Mine", "worker", null), matter = record("matters", "colleague", "Matter");
+  const records = new Map([matter, forMe, forMeThere, forColleague, mine].map(each => [each.id, each]));
+  const echoed = new Set([matter.id, forMe.id, forColleague.id, mine.id]);
+  let down = false;
+  const platform = Bun.serve({ port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/intake/members") return Response.json([{ userId: "worker", name: "Worker", email: null, role: "org:member" }]);
+    if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Test firm", revision: 1, role: "member", updatedAt: null,
+      entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: ["worker"], billingMembers: ["worker"] } } } });
+    if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
+    if (path === "/api/back-office/query") {
+      if (down) return new Response("Gateway", { status: 503 });
+      const query = BackOfficeRecordQuerySchema.parse(await request.json());
+      const is = (each: BackOfficeRecord) => (query.filterCriteria?.conditions ?? []).every(condition => condition.values.includes(String(each.values[condition.fieldId])));
+      const rows = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id)) && is(each));
+      return Response.json({ records: rows, total: rows.length, links: [], restricted: [], nextCursor: null });
+    }
+    if (path !== "/api/back-office") return new Response(null, { status: 404 });
+    const body = BackOfficeContainerSyncSchema.parse(await request.json());
+    const reset = !body.held.some(group => group.containers.includes("core"));
+    return Response.json({ protocol: 2, billingOnline: body.billingOnline === true, model, views: [], held: [{ position: "p1", containers: ["core"] }],
+      updates: [{ container: "core", reset, records: reset ? [...records.values()].filter(each => echoed.has(each.id)) : [], removed: [] }],
+      more: false, cursor: 1, behind: false, accepted: [], conflicts: [] });
+  } });
+  const oldURL = process.env.EIGENWELT_PLATFORM_URL;
+  process.env.EIGENWELT_PLATFORM_URL = platform.url.origin;
+  await writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken: "test-platform", accessTokenExpiresAt: Date.now() + 3600000,
+    account: { userId: "worker", orgId: "firm", orgName: "Test firm", orgRole: "org:member", userName: "Worker", userEmail: null } });
+  await scheduleOrgPolicySync(config, { force: true });
+  try {
+    const store = await backOfficeStore(config);
+    await syncBackOffice(config);
+    await syncBackOffice(config);
+    expect(store.billingOnline("firm")).toBe(true);
+    // Every time entry the echoed read carries is held, the one recorded for me by a colleague too.
+    expect(store.db.all("SELECT id FROM bo_records WHERE scope='firm' ORDER BY id").map(row => String(row.id))).toEqual([...echoed].sort());
+    // My time: the timekeeper is my own contact, or I own it where it names none; the one at the firm comes from there.
+    const access = await backOfficeAccess(config, true);
+    const state = TimesheetStateSchema.parse({ service: "records", userId: "worker", scope: "firm", canManage: false, canReview: false,
+      entries: [], matters: [], clients: [], people: [], products: [], projects: [], policies: [], invoices: [] });
+    expect((await chatEntries(config, state, access, day)).map(each => each.id).sort()).toEqual([forMe.id, forMeThere.id, mine.id].sort());
+    // Offline: those held here.
+    down = true;
+    forgetFirmReads();
+    expect((await chatEntries(config, state, access, day)).map(each => each.id).sort()).toEqual([forMe.id, mine.id].sort());
+  } finally {
     await closeBackOfficeStoreForTests(config);
     await closeEigenweltConnectionForTests(config);
     await resetOrgPolicyRuntimeForTests(config);
