@@ -192,6 +192,12 @@ try {
   assert.ok(restrictedOption);
   await click(restrictedOption);
   assert.deepEqual(removed, [[]]);
+  // A link to a billing record the firm could not be asked for (billing read online, offline): not available offline, not Restricted.
+  await render(<RecordCreationProvider client={client} state={{ ...state, restricted: [], unavailable: [closed.id] }}><CellEditor field={clientsField} record={named} value={[closed.id]} records={readable.records}
+    onSave={async () => {}} onCancel={() => {}} /></RecordCreationProvider>);
+  const offlineOptions = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map(option => option.textContent ?? "");
+  assert.equal(offlineOptions.filter(option => option.includes("Not available offline")).length, 1, offlineOptions.join(" | "));
+  assert.ok(!offlineOptions.some(option => option.includes("Restricted")), offlineOptions.join(" | "));
 
   // Without an account nothing can be shared: one line, nothing that would fail.
   actor = anna; scope = "local";

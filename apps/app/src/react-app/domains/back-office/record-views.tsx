@@ -24,7 +24,7 @@ import type {
 } from "@legalwork/types/back-office";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
-import { FieldIcon, ValueDisplay } from "./record-values";
+import { FieldIcon, useUnavailableLinks, ValueDisplay } from "./record-values";
 import { CellEditor } from "./cell-editor";
 import { DirectorySelect, DirectoryEditorPopup } from "./twenty-controls";
 import { backOfficeOptionLabel } from "./labels";
@@ -296,7 +296,10 @@ function QueriedKanban(props: Props & { field: BackOfficeField; source: RecordSo
   const counts = useRecordPages(source, { ...request, groupField: field.id, limit: 1 });
   const groups = counts.groups ?? [];
   const values = [...new Set([...(field.type === "select" ? field.options : []), ...groups.flatMap(group => group.value === null ? [] : [group.value]), null])];
-  const label = (value: string) => field.type === "select" ? backOfficeOptionLabel(field, value) : String(props.records.find(record => record.id === value)?.values.name ?? "");
+  const unavailable = useUnavailableLinks();
+  // A column of a billing record the firm could not be asked for: not available offline.
+  const label = (value: string) => field.type === "select" ? backOfficeOptionLabel(field, value)
+    : String(props.records.find(record => record.id === value)?.values.name ?? (unavailable(value) ? t("back_office.unavailable_offline") : ""));
   const drag = useRecordDrag((record, target) => {
     const value: unknown = JSON.parse(target);
     if (!props.editable || props.canEditRecord?.(record) === false || props.readOnlyFields?.includes(field.id) || move ||
