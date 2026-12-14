@@ -77,46 +77,120 @@ function directHttp(target: URL, host: string, headers: Record<string, string>, 
     const values = [host, ...Object.values(headers)];
     // A line break in a header would start another one: such a key cannot be the right one.
     if (values.some(value => /[\r\n]/.test(value))) return reject(new ExternalCallError("refused"));
-    const socket = connect({ host: target.hostname.replace(/^\[|\]$/g, ""), port: Number(target.port || 80) }), parts: Buffer[] = [];
-    let size = 0;
-    const fail = (error: Error) => { socket.destroy(); reject(error); };
+    const socket = connect({ host: target.hostname.replace(/^\[|\]$/g, ""), port: Number(target.port || 80) }), answer = httpReader();
+    let settled = false;
+    const end = (run: () => void) => { if (settled) return; settled = true; socket.destroy(); run(); };
+    const fail = (error: unknown) => end(() => reject(error));
     signal.addEventListener("abort", () => fail(new Error("aborted")), { once: true });
     socket.on("connect", () => socket.write([`GET ${target.pathname}${target.search} HTTP/1.1`, `Host: ${host}`,
       ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`), "Accept-Encoding: identity", "Connection: close", "", ""].join("\r\n")));
-    socket.on("data", (part: Buffer) => {
-      size += part.length;
-      if (size > EXTERNAL_LIMITS.bytes + 65_536) fail(new ExternalCallError("too_large"));
-      else parts.push(part);
-    });
+    const take = (part: Buffer | null) => {
+      try {
+        const done = answer(part);
+        if (done) end(() => resolve({ status: done.status, body: async () => done.body.toString("utf8") }));
+      } catch (error) {
+        fail(error);
+      }
+    };
+    socket.on("data", (part: Buffer) => take(part));
     socket.on("error", fail);
-    socket.on("close", () => {
-      try { resolve(httpAnswer(Buffer.concat(parts))); } catch (error) { reject(error); }
-    });
+    socket.on("close", () => take(null));
   });
 }
-/** A whole HTTP/1.1 answer: its status and body (by Content-Length, chunked, or up to the close). */
-function httpAnswer(raw: Buffer) {
-  const end = raw.indexOf("\r\n\r\n");
-  if (end < 0) throw new ExternalCallError("invalid_answer");
-  const [line, ...lines] = raw.subarray(0, end).toString("latin1").split("\r\n");
-  const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(line)?.[1] ?? 0);
-  if (!status) throw new ExternalCallError("invalid_answer");
-  const header = (name: string) => lines.find(item => item.toLowerCase().startsWith(`${name}:`))?.slice(name.length + 1).trim().toLowerCase();
-  let body = raw.subarray(end + 4);
-  const length = header("content-length");
-  if (header("transfer-encoding")?.includes("chunked")) {
-    const parts: Buffer[] = [];
-    for (let at = 0, size = -1; size !== 0;) {
-      const next = body.indexOf("\r\n", at);
-      size = next < 0 ? NaN : parseInt(body.subarray(at, next).toString("latin1"), 16);
-      if (!Number.isFinite(size) || next + 2 + size > body.length) throw new ExternalCallError("invalid_answer");
-      parts.push(body.subarray(next + 2, next + 2 + size));
-      at = next + 4 + size;
+const HEAD_LIMIT = 64 * 1024, LINE_LIMIT = 1024;
+const invalid = () => new ExternalCallError("invalid_answer");
+/**
+ * Reads one HTTP/1.1 answer as its bytes arrive (null: the connection closed): its status and body once the body is
+ * complete (by Content-Length, chunked, or up to the close), else null. Each byte is looked at a bounded number of times,
+ * the position only moves forward, and nothing past the 2 MB limit (or 64 KB of headers) is kept. 1xx answers are skipped.
+ */
+function httpReader() {
+  let raw = Buffer.alloc(16 * 1024), size = 0, at = 0, scanned = 0, interim = 0;
+  let head: { status: number; length: number | null; chunked: boolean } | null = null;
+  const parts: Buffer[] = [];
+  let body = 0, chunk: number | null = null, trailers = 0;
+  const find = (from: number, limit: number) => {
+    const found = raw.subarray(0, size).indexOf("\r\n", from);
+    if (found < 0 && size - from > limit) throw invalid();
+    return found;
+  };
+  return (part: Buffer | null): { status: number; body: Buffer } | null => {
+    if (part) {
+      if (size + part.length > EXTERNAL_LIMITS.bytes + HEAD_LIMIT * 2) throw new ExternalCallError("too_large");
+      if (size + part.length > raw.length) {
+        const grown = Buffer.alloc(Math.max(raw.length * 2, size + part.length));
+        raw.copy(grown, 0, 0, size);
+        raw = grown;
+      }
+      part.copy(raw, size);
+      size += part.length;
     }
-    body = Buffer.concat(parts);
-  } else if (length !== undefined) body = body.subarray(0, Number(length));
-  if (body.length > EXTERNAL_LIMITS.bytes) throw new ExternalCallError("too_large");
-  return { status, body: async () => body.toString("utf8") };
+    for (;;) {
+      if (!head) {
+        const ends = raw.subarray(0, size).indexOf("\r\n\r\n", Math.max(at, scanned - 3));
+        if (ends < 0) {
+          if (size - at > HEAD_LIMIT) throw invalid();
+          scanned = size;
+          if (part) return null;
+          throw invalid();
+        }
+        if (ends - at > HEAD_LIMIT) throw invalid();
+        const [line, ...lines] = raw.subarray(at, ends).toString("latin1").split("\r\n");
+        const status = Number(/^HTTP\/1\.[01] (\d{3})(?: |$)/.exec(line)?.[1] ?? 0);
+        if (!status) throw invalid();
+        at = scanned = ends + 4;
+        // An interim answer (103 Early Hints, 100 Continue): the final one follows.
+        if (status < 200) {
+          if (status === 101 || ++interim > 5) throw invalid();
+          continue;
+        }
+        const named = (name: string) => lines.filter(item => item.toLowerCase().startsWith(`${name}:`)).map(item => item.slice(name.length + 1).trim().toLowerCase());
+        const lengths = named("content-length"), encodings = named("transfer-encoding");
+        if (lengths.length && encodings.length || lengths.length > 1 || encodings.length > 1) throw invalid();
+        if (encodings.length && encodings[0] !== "chunked") throw invalid();
+        if (lengths.length && !/^\d{1,10}$/.test(lengths[0])) throw invalid();
+        const length = lengths.length ? Number(lengths[0]) : null;
+        if (length !== null && length > EXTERNAL_LIMITS.bytes) throw new ExternalCallError("too_large");
+        head = { status, length, chunked: encodings.length > 0 };
+      }
+      if (head.length !== null) {
+        if (size - at >= head.length) return { status: head.status, body: Buffer.from(raw.subarray(at, at + head.length)) };
+        if (part) return null;
+        throw invalid();
+      }
+      if (!head.chunked) {
+        if (size - at > EXTERNAL_LIMITS.bytes) throw new ExternalCallError("too_large");
+        return part ? null : { status: head.status, body: Buffer.from(raw.subarray(at, size)) };
+      }
+      // Chunked: a size line (hex digits, then perhaps ;extensions), the bytes, CRLF; size 0 ends, after bounded trailers.
+      if (chunk === null) {
+        const line = find(at, LINE_LIMIT);
+        if (line < 0) { if (part) return null; throw invalid(); }
+        const digits = raw.subarray(at, line).toString("latin1").split(";")[0].trim();
+        if (!/^[0-9a-fA-F]{1,7}$/.test(digits)) throw invalid();
+        chunk = parseInt(digits, 16);
+        if (body + chunk > EXTERNAL_LIMITS.bytes) throw new ExternalCallError("too_large");
+        at = trailers = line + 2;
+      }
+      if (chunk === 0) {
+        // Trailers: header lines up to an empty one, at most 8 KB.
+        for (;;) {
+          const line = find(at, 8 * 1024);
+          if (line - trailers > 8 * 1024 || size - trailers > 8 * 1024 && line < 0) throw invalid();
+          if (line < 0) { if (part) return null; throw invalid(); }
+          const empty = line === at;
+          at = line + 2;
+          if (empty) return { status: head.status, body: Buffer.concat(parts) };
+        }
+      }
+      if (size - at < chunk + 2) { if (part) return null; throw invalid(); }
+      if (raw[at + chunk] !== 13 || raw[at + chunk + 1] !== 10) throw invalid();
+      parts.push(Buffer.from(raw.subarray(at, at + chunk)));
+      body += chunk;
+      at += chunk + 2;
+      chunk = null;
+    }
+  };
 }
 
 /**
