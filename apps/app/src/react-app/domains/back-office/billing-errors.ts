@@ -4,6 +4,10 @@ import { t } from "@/i18n";
 
 const TEXTS = {
   back_office_billing_offline: "back_office.billing_offline",
+  back_office_billing_unavailable: "back_office.billing_unavailable",
+  // The firm's own refusal: its words are not shown.
+  back_office_firm_refused: "back_office.firm_refused",
+  back_office_query_cursor: "back_office.firm_refused",
   back_office_report_too_large: "back_office.report_too_large",
   back_office_firm_busy: "back_office.firm_busy",
   back_office_billing_admin_only: "back_office.billing_members.admin_only",

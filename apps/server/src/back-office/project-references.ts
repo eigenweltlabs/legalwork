@@ -7,7 +7,7 @@ import { backOfficeStore } from "./store.js";
 import { BackOfficeRecordQuerySchema, backOfficeRecordUrl, backOfficeRelationIds, isInternalBackOfficeObject, type BackOfficeRecord } from "./schema.js";
 import { queryBackOfficeRecords, readableRecordsById } from "./record-query.js";
 import { firmBillingRecords, firmRecordPage } from "./firm-reads.js";
-import { ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
+import { ONLINE_BILLING_OBJECTS, billingDown, billingDownMark, isUnreachable } from "./billing-online.js";
 
 type ReferenceField = Extract<ProjectField, { type: "backoffice" }>;
 function previousSelection(before: ProjectField[], field: ReferenceField) {
@@ -23,10 +23,13 @@ export async function projectReferenceDirectory(config: ServerConfig, team?: boo
   const linked = (record: BackOfficeRecord) => ({ ...record, url: backOfficeRecordUrl(record) });
   // Read online (billing-reads.ts): billing records not held here, fetched from the firm for this context.
   const billing = new Map<string, ReturnType<typeof linked>>();
+  let billingError: unknown = null;
   const context = {
     scope, actor, store, directoryId, model,
     /** The firm could not be reached for billing records this context needed. */
     billingOffline: false,
+    /** Why (isUnreachable): offline, or billing not offered by the firm. */
+    get billingError() { return billingError; },
     /** The active records of these ids the actor reads, with their url, as the whole directory lists them (and the firm's billing records fetched). */
     records: (ids: Iterable<string>) => {
       const all = [...ids], held = readableRecordsById(store, scope, actor, all).map(linked), found = new Set(held.map(record => record.id));
@@ -41,6 +44,7 @@ export async function projectReferenceDirectory(config: ServerConfig, team?: boo
       } catch (error) {
         if (!isUnreachable(error)) throw error;
         context.billingOffline = true;
+        billingError = error;
       }
     },
     /** A type's active records the actor reads that the search and filters find, page by page (the record query). */
@@ -80,7 +84,7 @@ export async function validateProjectReferences(config: ServerConfig, before: Pr
   for (const field of changed) {
     const object = referenceObject(context, field), kept = previousSelection(before, field);
     await context.fetchBilling((field.value?.recordIds ?? []).filter(id => !kept.includes(id)), [field.objectId]);
-    if (context.billingOffline) throw billingOffline();
+    if (context.billingOffline) throw billingDown(context.billingError);
     for (const id of field.value?.recordIds ?? []) {
       if (kept.includes(id)) continue;
       if (field.value?.directoryId !== context.directoryId)
@@ -120,7 +124,7 @@ async function referenceCandidates(config: ServerConfig, context: Awaited<Return
       cursor = page.nextCursor;
     } while (cursor);
   } catch (error) {
-    throw isUnreachable(error) ? billingOffline() : error;
+    throw isUnreachable(error) ? billingDown(error) : error;
   }
   return found;
 }
@@ -141,7 +145,7 @@ export async function projectBackOfficeReferencesOnline(config: ServerConfig, co
     await context.fetchBilling(linkedIds);
     references = projectBackOfficeReferences(context, projectFields, projectId);
   }
-  return context.billingOffline ? { ...references, billingOffline: true as const } : references;
+  return context.billingOffline ? { ...references, ...billingDownMark(context.billingError) } : references;
 }
 
 /**

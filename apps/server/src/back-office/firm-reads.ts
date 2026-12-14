@@ -8,7 +8,7 @@ import { backOfficeStore } from "./store.js";
 import { z } from "zod";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { ApiError } from "../errors.js";
-import { ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
+import { ONLINE_BILLING_OBJECTS, billingDown, billingOffline, isUnreachable } from "./billing-online.js";
 
 export const firmBusy = () => new ApiError(429, "back_office_firm_busy", "Your firm's server is busy. Try again in a moment.");
 /** A request to the firm; a 429 is asked once more after its Retry-After (at most 5 s), then answered as busy. */
@@ -88,7 +88,7 @@ export async function firmNamesTaken(config: ServerConfig, objectId: string, nam
         } while (cursor);
       }
   } catch (error) {
-    throw isUnreachable(error) ? billingOffline() : error;
+    throw isUnreachable(error) ? billingDown(error) : error;
   }
   return taken;
 }

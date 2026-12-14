@@ -62,6 +62,8 @@ export function useRecordPages(source: RecordSource | undefined, input: RecordQu
     total: last?.total ?? 0, groups: last?.groups, sums: last?.sums,
     /** Billing is read online and the firm cannot be reached: only the reader's own time entries, as this computer holds them. */
     billingOffline: pages.some(page => page.billingOffline),
+    /** The firm answers but cannot show billing (rolled back): the same, with its own sentence. */
+    billingUnavailable: pages.some(page => page.billingUnavailable),
     pending: query.isPending && Boolean(source) && enabled, error: query.error, fetchingMore: query.isFetchingNextPage, hasMore: query.hasNextPage,
     fetching: query.isFetching,
     loadMore: () => nextRecordPage(cache, options.queryKey, query),

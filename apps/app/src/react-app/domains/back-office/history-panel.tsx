@@ -33,6 +33,7 @@ import { useLocale } from "@/i18n/use-locale";
 import type { BackOfficeDirectory } from "./api";
 import { useLinkedRecords } from "./record-pages";
 import { ValueDisplay } from "./record-values";
+import { billingErrorText } from "./billing-errors";
 
 function HistoryValue({
   value,
@@ -531,7 +532,7 @@ export function HistoryPanel({
           <p>
             {error ||
               (query.error instanceof Error
-                ? query.error.message
+                ? billingErrorText(query.error) ?? query.error.message
                 : t("back_office.history.unavailable"))}
           </p>
         </div>

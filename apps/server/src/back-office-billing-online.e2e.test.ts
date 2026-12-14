@@ -175,6 +175,8 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
   // `big`: the total the firm gives a type (null: its own count). `stale`: so many cursors are refused, as after a finance change.
   // `busy`: so many record queries answered 429.
   let echo = false, down: false | 502 | 503 | 504 = false, finance = true, big: number | null = null, stale = 0, busy = 0;
+  // `gone`: the firm answers its record query so, as one rolled back to before it.
+  let gone: false | 404 | 405 | 501 = false;
   let policy: { revision: number; members: string[] | null } = { revision: 3, members: null };
   const queries: z.infer<typeof BackOfficeRecordQuerySchema>[] = [];
   const platform = Bun.serve({ port: 0, async fetch(request) {
@@ -193,6 +195,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
       return Response.json(policy);
     }
     if (path === "/api/back-office/query") {
+      if (gone) return new Response("Not here", { status: gone });
       const query = BackOfficeRecordQuerySchema.parse(await request.json());
       queries.push(query);
       if (busy) {
@@ -235,10 +238,10 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
   const page = async (objectId: string, extra: object = {}) => {
     const response = await call("/query", { objectId, ...extra });
     return { status: response.status, body: z.object({ records: z.array(z.object({ id: z.string() })).optional(), restricted: z.array(z.string()).optional(), unavailable: z.array(z.string()).optional(),
-      links: z.array(z.object({ id: z.string(), title: z.string() })).optional(), billingOffline: z.boolean().optional(), code: z.string().optional(), message: z.string().optional() })
+      links: z.array(z.object({ id: z.string(), title: z.string() })).optional(), billingOffline: z.boolean().optional(), billingUnavailable: z.boolean().optional(), code: z.string().optional(), message: z.string().optional() })
       .passthrough().parse(await response.json()) };
   };
-  const ReportSchema = z.object({ rows: z.array(z.record(z.string(), z.unknown())).optional(), billingOffline: z.string().optional(), code: z.string().optional(), message: z.string().optional() });
+  const ReportSchema = z.object({ rows: z.array(z.record(z.string(), z.unknown())).optional(), billingOffline: z.string().optional(), billingUnavailable: z.boolean().optional(), code: z.string().optional(), message: z.string().optional() });
   let directory: string | undefined;
   const report = async (objectId: string, fields: string[], extra: object = {}) => {
     // Read once: the directory's page syncs, which a report must not lean on.
@@ -465,6 +468,24 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     const ownReport = await report("timeEntries", ["name"]);
     expect(ownReport.body.rows?.map(row => row.name).sort()).toEqual(["Made later", "Made now", "My time, offline"]);
     expect(ownReport.body.billingOffline).toBe("Billing is read online. Connect to see invoices, rates and colleagues' time.");
+    // A firm rolled back to before its record query (404, 405 or 501 there): billing cannot be shown right now, as without the
+    // firm, never in the firm's words. Time entries are those held here under that notice; holds and writes answer the same.
+    down = false;
+    const unavailable = "Your firm's server cannot show billing right now. Try again in a few minutes.";
+    for (const status of [404, 405, 501] as const) {
+      gone = status;
+      forgetFirmReads();
+      expect((await page("invoices")).body).toMatchObject({ code: "back_office_billing_unavailable", message: unavailable });
+    }
+    const heldTime = await page("timeEntries");
+    expect([heldTime.status, heldTime.body.billingOffline, heldTime.body.billingUnavailable, ids(heldTime).includes(mine.id)]).toEqual([200, true, true, true]);
+    expect((await send("POST", "/records", { id: invoice.id, objectId: "invoices", revision: 4, values: { name: "Rolled back" } })).body.code).toBe("back_office_billing_unavailable");
+    expect((await send("GET", `/records/${invoice.id}/sharing`)).body.code).toBe("back_office_billing_unavailable");
+    expect((await report("timeEntries", ["name"])).body).toMatchObject({ billingOffline: unavailable, billingUnavailable: true });
+    expect((await report("invoices", ["name"])).body).toMatchObject({ code: "back_office_billing_unavailable", message: unavailable });
+    gone = false;
+    down = 503;
+    forgetFirmReads();
     // Without the firm, timer, chat's list of the day's entries (dedupe) and reconcile work on what is held here.
     const saved: Parameters<typeof changeStopwatch>[0] = { days: {}, originals: {}, stopwatch: emptyStopwatch() };
     const timer = crypto.randomUUID();

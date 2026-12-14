@@ -580,7 +580,7 @@ export function RecordCalendar({
         </p>
       )}
       {range?.error && <p role="alert" className="bo-error">{recordsFailed(range.error)}</p>}
-      {range?.billingOffline && <p role="status" className="bo-page-end">{t("back_office.billing_offline")}</p>}
+      {range?.billingOffline && <p role="status" className="bo-page-end">{t(range.billingUnavailable ? "back_office.billing_unavailable" : "back_office.billing_offline")}</p>}
       {range?.capped && <p role="status" className="bo-muted">{t("back_office.calendar_limit", { count: CALENDAR_LIMIT.toLocaleString(locale) })}</p>}
       <div
         className="bo-calendar-weekdays"
@@ -664,5 +664,5 @@ function useCalendarRange(props: Props, dateField: string, field: BackOfficeFiel
   const more = pages.hasMore && !pages.fetchingMore && !pages.error && pages.rows.length < CALENDAR_LIMIT;
   useEffect(() => { if (more) void pages.loadMore(); }, [more, pages.rows.length]);
   if (!props.source || !props.request) return null;
-  return { rows: and.length ? pages.rows.slice(0, CALENDAR_LIMIT) : [], error: pages.error, billingOffline: pages.billingOffline, capped: pages.rows.length >= CALENDAR_LIMIT && (pages.hasMore || pages.rows.length > CALENDAR_LIMIT) };
+  return { rows: and.length ? pages.rows.slice(0, CALENDAR_LIMIT) : [], error: pages.error, billingOffline: pages.billingOffline, billingUnavailable: pages.billingUnavailable, capped: pages.rows.length >= CALENDAR_LIMIT && (pages.hasMore || pages.rows.length > CALENDAR_LIMIT) };
 }

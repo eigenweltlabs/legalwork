@@ -95,6 +95,8 @@ In a firm whose server supports it, LegalWork reads billing from the firm when y
 
 Without a connection to the firm, these lists show **Billing is read online. Connect to see invoices, rates and colleagues' time.** The **Time entries** table and reports on time entries then show your own entries, with that sentence above them. The stopwatch, recording and booking your own time, the Timekeeping chat's list of your day and linking a suggestion to one of your entries keep working; your changes are sent when the connection returns.
 
+Right after your firm's server was updated or rolled back, it may answer without billing for a few minutes. The same lists then show **Your firm's server cannot show billing right now. Try again in a few minutes.** and work as without a connection. Wait a few minutes and open the list again.
+
 Opening, editing, archiving, restoring or sharing an invoice, billing item, fee agreement or a colleague's time entry, its history and its attachments work only while connected, and so does linking another record to one of them. Without a connection LegalWork shows the sentence above and saves nothing. A link a record already has does not need the connection, so you can still edit that record's other fields. A change you saved while connected stays on this computer until the firm has it. Links to billing records in other lists show **Not available offline**.
 
 A report on more than 5,000 billing entries is not calculated. LegalWork shows **This report covers too many entries. Narrow it to one matter or one person.** Filter the report by one matter or one person and run it again.

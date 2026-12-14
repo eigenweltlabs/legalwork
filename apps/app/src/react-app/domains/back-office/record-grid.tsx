@@ -809,7 +809,7 @@ export function RecordGrid({
         </div>
       )}
       <RecordFilterChips object={object} records={records} filters={filters} onFilters={setFilters} />
-      {paging && paged.billingOffline && <p role="status" className="bo-page-end">{t("back_office.billing_offline")}</p>}
+      {paging && paged.billingOffline && <p role="status" className="bo-page-end">{t(paged.billingUnavailable ? "back_office.billing_unavailable" : "back_office.billing_offline")}</p>}
       {layout === "kanban" && kanbanField ? (
         <RecordKanban {...viewProps} field={kanbanField} />
       ) : layout === "calendar" ? (

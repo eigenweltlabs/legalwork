@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from "./platform-answer-timeout.js";
 import { ApiError } from "./errors.js";
+import { billingUnavailable } from "./back-office/billing-online.js";
 import { eigenweltDataTarget } from "./eigenwelt-endpoints.js";
 
 /**
@@ -272,6 +273,8 @@ async function intakeFailure(response: Response, path: string): Promise<ApiError
     return new ApiError(403, "back_office_type_unavailable", message || "This record type is unavailable.");
   if (path === "/api/back-office/billing-members" && response.status === 403)
     return new ApiError(403, "back_office_billing_admin_only", message || "Only a firm administrator can choose who sees billing.");
+  // A firm that does not offer the record query (rolled back to before it): billing cannot be shown, as without the firm.
+  if (path === "/api/back-office/query" && [404, 405, 501].includes(response.status)) return billingUnavailable();
   if (path === "/api/back-office/query" && ![401, 403, 429, 502, 503, 504].includes(response.status) && message)
     return new ApiError(response.status >= 500 ? 502 : response.status, code === "back_office_query_cursor" || message.startsWith("This page belongs to another query") ? "back_office_query_cursor" : "back_office_firm_refused", message);
   // Records from other systems: the firm's answer says why (`reason`), and back-office/external.ts reads it by its status.

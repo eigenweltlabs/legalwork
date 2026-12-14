@@ -9,7 +9,7 @@ import { syncBackOffice, syncInRequest } from "./sync.js";
 import { z } from "zod";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { ApiError } from "../errors.js";
-import { BILLING_OFFLINE, ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
+import { BILLING_OFFLINE, BILLING_UNAVAILABLE, ONLINE_BILLING_OBJECTS, billingDown, billingDownMark, isUnreachable } from "./billing-online.js";
 import { askFirm, firmBillingRecords, firmNamesTaken, firmRecordPage } from "./firm-reads.js";
 import { intakeRequest } from "../eigenwelt-intake.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
@@ -30,18 +30,19 @@ export async function onlineRecordQuery(config: ServerConfig, store: BackOfficeS
       return changed.size ? { ...page, records: page.records.map(record => changed.get(record.id) ?? record) } : page;
     } catch (error) {
       if (!isUnreachable(error)) throw error;
-      if (query.objectId !== "timeEntries") throw billingOffline();
-      return { ...unavailableOffline(store, scope, queryBackOfficeRecords(store, scope, actor, query), billingTargets(store, scope, query.objectId)), billingOffline: true };
+      if (query.objectId !== "timeEntries") throw billingDown(error);
+      return { ...unavailableOffline(store, scope, queryBackOfficeRecords(store, scope, actor, query), billingTargets(store, scope, query.objectId)), ...billingDownMark(error) };
     }
   }
   const page = queryBackOfficeRecords(store, scope, actor, query), fields = billingTargets(store, scope, query.objectId);
   const missing = missingBilling(store, scope, page, fields);
   if (!missing.length) return page;
+  let down: unknown = null;
   const found = await firmBillingRecords(config, missing, [...new Set(fields.flatMap(field => field.target ?? []))]).catch((error: unknown) => {
-    if (isUnreachable(error)) return null;
+    if (isUnreachable(error)) { down = error; return null; }
     throw error;
   });
-  if (!found) return { ...unavailableOffline(store, scope, page, fields), billingOffline: true };
+  if (!found) return { ...unavailableOffline(store, scope, page, fields), ...billingDownMark(down) };
   const ids = new Set(found.map(record => record.id));
   return { ...page, restricted: page.restricted.filter(id => !ids.has(id)), links: [...page.links, ...found.map(linkOf)] };
 }
@@ -134,7 +135,7 @@ async function firmReportRows(config: ServerConfig, object: BackOfficeObject, qu
 export async function onlineReport(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, query: BackOfficeDataQuery, links: boolean) {
   const model = store.model(scope), object = model.objects.find(item => item.id === query.objectId && !item.archived);
   const here = (objectId: string) => [...readableRecordsOf(store, scope, actor, objectId), ...query.includeArchived ? readableRecordsOf(store, scope, actor, objectId, { archived: true }) : []];
-  let rows: BackOfficeRecord[] | null = null, offline = false;
+  let rows: BackOfficeRecord[] | null = null, offline = false, down: unknown = null;
   // The type's own checks first (finance, an internal or unknown type), before anything is read at the firm.
   queryDirectoryRecords(model, actor, () => [], { ...query, filters: [], metrics: [] });
   if (object && ONLINE_BILLING_OBJECTS.includes(object.id)) {
@@ -148,8 +149,9 @@ export async function onlineReport(config: ServerConfig, store: BackOfficeStore,
     };
     rows = await firmReportRows(config, object, query, ids).catch((error: unknown) => {
       if (!isUnreachable(error)) throw error;
-      if (object.id !== "timeEntries") throw billingOffline();
+      if (object.id !== "timeEntries") throw billingDown(error);
       offline = true;
+      down = error;
       return here(object.id);
     });
   }
@@ -169,12 +171,13 @@ export async function onlineReport(config: ServerConfig, store: BackOfficeStore,
   let result = run();
   if (wanted.size && !offline) {
     const found = await firmBillingRecords(config, [...wanted.keys()], [...new Set(wanted.values())], query.includeArchived ? undefined : false)
-      .catch((error: unknown) => { if (isUnreachable(error)) return null; throw error; });
+      .catch((error: unknown) => { if (isUnreachable(error)) { down = error; return null; } throw error; });
     for (const record of found ?? []) firm.set(record.id, record);
     unreachable = !found;
     if (found?.length || unreachable) result = run();
   }
-  return unreachable ? { ...result, billingOffline: BILLING_OFFLINE } : result;
+  if (!unreachable) return result;
+  return billingDownMark(down).billingUnavailable ? { ...result, billingOffline: BILLING_UNAVAILABLE, billingUnavailable: true as const } : { ...result, billingOffline: BILLING_OFFLINE };
 }
 
 const BillingMembersSchema = z.object({ revision: z.number().int().min(0), members: z.array(z.string()).nullable() });
@@ -210,7 +213,7 @@ export async function holdBilling(config: ServerConfig, store: BackOfficeStore, 
   const billing = types.filter(type => ONLINE_BILLING_OBJECTS.includes(type));
   if (!wanted.length || !billing.length) return;
   const found = await firmBillingRecords(config, wanted, billing).catch((error: unknown) => {
-    throw isUnreachable(error) ? billingOffline() : error;
+    throw isUnreachable(error) ? billingDown(error) : error;
   });
   store.holdBilling(scope, actor, found);
 }

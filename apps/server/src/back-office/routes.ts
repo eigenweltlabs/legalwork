@@ -15,7 +15,7 @@ import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
-import { ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
+import { ONLINE_BILLING_OBJECTS, billingDown, isUnreachable } from "./billing-online.js";
 import { firmBillingMembers, holdBilling, holdLinkedBilling, onlineRecordQuery, onlineReport } from "./billing-reads.js";
 import { firmBillingRecords } from "./firm-reads.js";
 import { projectFilePath } from "../project-file-schema.js";
@@ -358,7 +358,7 @@ export function registerBackOfficeRoutes(options: {
     const named = archivedObject ?? ctx.url.searchParams.get("objectId");
     const types = named ? ONLINE_BILLING_OBJECTS.filter(type => type === named) : ONLINE_BILLING_OBJECTS;
     const online = store.billingOnline(scope) && types.length ? await firmBillingRecords(options.config, ids.filter(id => !store.raw(scope, id)), types, Boolean(archivedObject))
-      .catch((error: unknown) => { if (isUnreachable(error)) throw billingOffline(); throw error; }) : [];
+      .catch((error: unknown) => { if (isUnreachable(error)) throw billingDown(error); throw error; }) : [];
     const firm = new Map(online.map(record => [record.id, record]));
     const rows = ids.flatMap(id => {
       const held = firm.get(id);
@@ -764,7 +764,7 @@ export function registerBackOfficeRoutes(options: {
         export: false,
       }, actor.principalKey).catch((error: unknown) => {
         // Read online, the history of a billing record not held here is the firm's alone.
-        if (store.billingOnline(scope) && target.type === "record" && !store.raw(scope, target.id) && isUnreachable(error)) throw billingOffline();
+        if (store.billingOnline(scope) && target.type === "record" && !store.raw(scope, target.id) && isUnreachable(error)) throw billingDown(error);
         throw error;
       });
     return localBackOfficeHistoryPage(

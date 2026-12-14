@@ -41,6 +41,8 @@ export const WikiDataResultSchema = z.object({
   sourceServerUrl: z.string().max(4096).optional(),
   /** Billing is read online and the firm could not be reached: the rows are the reader's own time entries; the sentence says so. */
   billingOffline: z.string().max(200).optional(),
+  /** With billingOffline: the firm answers but does not offer billing (a firm rolled back). */
+  billingUnavailable: z.literal(true).optional(),
 }).strict();
 export const ViewInputSchema = z.object({
   version: z.literal(1),

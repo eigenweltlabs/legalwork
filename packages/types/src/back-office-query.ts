@@ -76,6 +76,8 @@ export const BackOfficeRecordPageSchema = z.object({
   /** Billing is read online and the firm could not be reached: only what this computer holds (the reader's own time entries),
    * or links to billing records that are not available offline. */
   billingOffline: z.literal(true).optional(),
+  /** With billingOffline: the firm answers but does not offer billing (a firm rolled back): "cannot show billing right now". */
+  billingUnavailable: z.literal(true).optional(),
 });
 export type BackOfficeRecordPage = z.infer<typeof BackOfficeRecordPageSchema>;
 
