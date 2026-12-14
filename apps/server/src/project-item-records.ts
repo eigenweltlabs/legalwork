@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { backgroundWork, onBackgroundSettle } from "./background-work.js";
+import { onSyncWorkStop, syncWork, syncWorkSignal } from "./sync-work.js";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -583,7 +583,7 @@ const reportKey = (config: ServerConfig, workspaceId: string) => `${config.confi
  * may have read before the change); a record round soon when anything was written.
  */
 export function syncProjectItemRecords(config: ServerConfig, options: ProjectItemsOptions = {}): Promise<void> {
-  return backgroundWork(config, syncProjectItemRecordsInTurn(config, options));
+  return syncWork(config, "notes and Tabular Reviews", syncProjectItemRecordsInTurn(config, options));
 }
 function syncProjectItemRecordsInTurn(config: ServerConfig, options: ProjectItemsOptions): Promise<void> {
   const key = config.configPath ?? "default";
@@ -608,7 +608,7 @@ function syncProjectItemRecordsInTurn(config: ServerConfig, options: ProjectItem
   return entry.promise;
 }
 
-onBackgroundSettle(config => {
+onSyncWorkStop(config => {
   const key = config.configPath ?? "default";
   clearTimeout(timers.get(key));
   timers.delete(key);
@@ -628,7 +628,10 @@ export function scheduleProjectItemSync(config: ServerConfig, delayMs = 450): vo
 
 async function syncNow(config: ServerConfig, options: ProjectItemsOptions): Promise<void> {
   let wrote = false;
+  const stopping = syncWorkSignal(config);
   for (const workspace of config.workspaces ?? []) {
+    // The server stopping: the other projects pass at its next start.
+    if (stopping.aborted) return;
     if (workspace.workspaceType !== "local" || !workspace.path || (options.workspaceId !== undefined && workspace.id !== options.workspaceId)) continue;
     try {
       wrote = (await syncProject(config, workspace, options)) || wrote;

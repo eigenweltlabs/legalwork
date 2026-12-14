@@ -1,4 +1,5 @@
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
+import { stopSyncWork } from "./sync-work.js";
 import { z } from "zod";
 import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
@@ -1896,6 +1897,35 @@ describe("project sync rounds", () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  test("the server stopping ends the round in the middle of its upload; the next start sends it all", async () => {
+    const { platform: base, projects } = fakeFirm();
+    let entered = () => {};
+    const uploading = new Promise<void>((resolve) => { entered = resolve; });
+    const hold = (signal: AbortSignal | undefined) => new Promise<void>((_, reject) => {
+      entered();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    let holding = false;
+    const { platform } = fakeBatch(base, () => true, (signal) => (holding ? hold(signal) : Promise.resolve()));
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    for (let i = 0; i < 5; i++) await write(akte, `Dok ${i}.txt`, `Inhalt ${i}`);
+    holding = true;
+    const round = runProjectSync(owner.config, { platform });
+    await uploading;
+    // As the server's stop does: the round is told to stop, and is not waited for longer than it takes.
+    expect(await stopSyncWork(owner.config)).toEqual([]);
+    expect((await round).error).not.toBeNull();
+    const [stored] = [...projects.values()];
+    expect([...stored.files.keys()].filter((key) => key.startsWith("dok"))).toEqual([]);
+    holding = false;
+    expect((await runProjectSync(owner.config, { platform })).error).toBeNull();
+    expect([...stored.files.keys()].filter((key) => key.startsWith("dok")).length).toBe(5);
+    expect(await read(akte, "Dok 4.txt")).toBe("Inhalt 4");
   });
 
   test("a background round with nothing changed here or at the firm does not compare the files again", async () => {

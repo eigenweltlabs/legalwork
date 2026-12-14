@@ -1,8 +1,8 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { backgroundWork, onBackgroundSettle, settleBackgroundWork } from "./background-work.js";
+import { onSyncWorkStop, settleSyncWork, stopSyncWork, syncWork, syncWorkSignal } from "./sync-work.js";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import { closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { startServer } from "./server.js";
@@ -28,15 +28,15 @@ test("settling waits for what runs, and for what it starts; what waits to start 
   const anna = await computer(), ben = await computer();
   const first = gate(), second = gate(), bens = gate();
   const cancelled: string[] = [];
-  onBackgroundSettle((config) => { cancelled.push(config.configPath ?? ""); });
+  onSyncWorkStop((config) => { cancelled.push(config.configPath ?? ""); });
   let ended = false;
-  void backgroundWork(anna, first.opened.then(() => {
+  void syncWork(anna, "first", first.opened.then(() => {
     // Work that starts more: that is waited for too.
-    void backgroundWork(anna, second.opened.then(() => { ended = true; }));
+    void syncWork(anna, "second", second.opened.then(() => { ended = true; }));
   }));
-  void backgroundWork(ben, bens.opened);
+  void syncWork(ben, "Ben's", bens.opened);
   let settled = false;
-  const settling = settleBackgroundWork(anna).then(() => { settled = true; });
+  const settling = settleSyncWork(anna).then(() => { settled = true; });
   await Promise.resolve();
   expect(settled).toBe(false);
   first.open();
@@ -48,10 +48,10 @@ test("settling waits for what runs, and for what it starts; what waits to start 
   expect(ended).toBe(true);
   expect(cancelled).toContain(anna.configPath ?? "");
   // A failure in the work does not keep it from settling.
-  void backgroundWork(anna, Promise.reject(new Error("synthetic"))).catch(() => undefined);
-  await settleBackgroundWork(anna);
+  void syncWork(anna, "failing", Promise.reject(new Error("synthetic"))).catch(() => undefined);
+  await settleSyncWork(anna);
   bens.open();
-  await settleBackgroundWork(ben);
+  await settleSyncWork(ben);
 });
 
 test("the server's stop waits for the work it started, so nothing runs on after it", async () => {
@@ -69,7 +69,7 @@ test("the server's stop waits for the work it started, so nothing runs on after 
   const server = await startServer(config);
   const round = gate();
   let ended = false;
-  void backgroundWork(config, round.opened.then(() => { ended = true; }));
+  void syncWork(config, "round", round.opened.then(() => { ended = true; }));
   let stopped = false;
   const stopping = Promise.resolve(server.stop()).then(() => { stopped = true; });
   try {
@@ -81,3 +81,24 @@ test("the server's stop waits for the work it started, so nothing runs on after 
   await stopping;
   expect(ended).toBe(true);
 }, 60_000);
+
+test("a stop tells sync work to stop: work that listens ends at once, work that never ends is left after the bound and named", async () => {
+  const config = await computer();
+  const warned = spyOn(console, "warn").mockImplementation(() => {});
+  cleanups.push(async () => { warned.mockRestore(); });
+  const signal = syncWorkSignal(config);
+  let ended = false;
+  void syncWork(config, "listening round", new Promise<void>((done) => signal.addEventListener("abort", () => { ended = true; done(); }, { once: true })));
+  expect(await stopSyncWork(config, 60_000)).toEqual([]);
+  expect(ended).toBe(true);
+  expect(warned).not.toHaveBeenCalled();
+  // Work started after the stop (a new server here) has a signal of its own.
+  expect(syncWorkSignal(config).aborted).toBe(false);
+  const forever = gate();
+  cleanups.push(async () => { forever.open(); });
+  void syncWork(config, "stuck upload", forever.opened);
+  const started = Date.now();
+  expect(await stopSyncWork(config, 200)).toEqual(["stuck upload"]);
+  expect(Date.now() - started).toBeLessThan(2_000);
+  expect(String(warned.mock.calls[0]?.[0])).toContain("stuck upload");
+});

@@ -1,5 +1,5 @@
 import { canonicalFilePath } from "./file-write-lock.js";
-import { backgroundWork, onBackgroundSettle } from "./background-work.js";
+import { onSyncWorkStop, syncWork, syncWorkSignal } from "./sync-work.js";
 import { isSigningOut, syncDownloadSignal, syncUploadSignal } from "./signout-sync.js";
 import { retainDownloadedCopyOwnership } from "./project-sync-ownership.js";
 import { workspaceContentPath, projectHome } from "./project-storage.js";
@@ -1156,7 +1156,8 @@ export function runProjectSync(
   if (pending) clearTimeout(pending);
   pendingRounds.delete(key);
   const controller = new AbortController(), uploadOnly = options.uploadOnly === true;
-  const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config)]);
+  // The server stopping ends it too, uploads and downloads in flight included.
+  const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config), syncWorkSignal(config)]);
   const round = runRound(config, options.platform ?? REAL_PLATFORM, uploadOnly, signal, options.push === true, options.tracked === true, options.only, options.changed === true).finally(() => {
     if (rounds.get(key)?.promise === round) rounds.delete(key);
     const again = roundsAgain.get(key);
@@ -1165,7 +1166,7 @@ export function runProjectSync(
     else if (again === null) scheduleProjectSync(config, 0);
   });
   rounds.set(key, { promise: round, controller, uploadOnly });
-  return backgroundWork(config, round);
+  return syncWork(config, "project sync round", round);
 }
 
 /**
@@ -1330,14 +1331,14 @@ async function runRound(
 /** The firm rounds in the background go to: the real one, unless the timer was started with another (a test's). */
 const backgroundPlatforms = new Map<string, ProjectSyncPlatform>();
 
-/** Rounds waiting to start for this computer do not start (its work settles: background-work.ts). */
+/** Rounds waiting to start for this computer do not start (its work stops: sync-work.ts). */
 function cancelScheduledProjectSync(config: ServerConfig): void {
   const key = keyOf(config);
   clearTimeout(pendingRounds.get(key));
   for (const waiting of [pendingRounds, roundsAgain, pushOnly, retryOnly]) waiting.delete(key);
   changedToo.delete(key);
 }
-onBackgroundSettle(cancelScheduledProjectSync);
+onSyncWorkStop(cancelScheduledProjectSync);
 
 export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHANGE_DEBOUNCE_MS, push = false, only?: ReadonlySet<string>, changed = false): void {
   const key = keyOf(config);
@@ -1477,7 +1478,7 @@ export function startProjectSyncTimer(
   timer.unref?.();
   scheduleProjectSync(config, firstRoundDelayMs);
   // The mirrors projects here connect start with the server, whether or not a round gets through.
-  void backgroundWork(config, syncLegalStorage(config));
+  void syncWork(config, "Legal storage", syncLegalStorage(config));
   return () => {
     clearInterval(timer);
     const pending = pendingRounds.get(key);

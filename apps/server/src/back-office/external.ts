@@ -4,7 +4,7 @@
 // state the type's Settings show. An access key goes only to the source it belongs to (computer runner)
 // or once to the firm (firm runner): never into a record, the model, a sync body, history, a log line,
 // a status or an error. Errors and status say only why (ExternalProblem).
-import { backgroundWork } from "../background-work.js";
+import { syncWork, syncWorkSignal } from "../sync-work.js";
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { BlockList, connect, isIP } from "node:net";
@@ -371,7 +371,7 @@ const stopped = (error: unknown) => console.warn("[back-office] Records from ano
 
 export async function runExternalPasses(config: ServerConfig, options: { only?: string; now?: boolean; at?: () => string; firm?: FirmCall;
   access?: { scope: string; actor: BackOfficeActor }; sync?: () => void } = {}) {
-  return backgroundWork(config, vaultLock(`external-passes:${config.configPath ?? "default"}`, async () => {
+  return syncWork(config, "records from another system", vaultLock(`external-passes:${config.configPath ?? "default"}`, async () => {
     const { scope, actor } = options.access ?? await backOfficeAccess(config);
     const store = await backOfficeStore(config), keys = externalKeys(config);
     const sources = store.model(scope).objects.flatMap(object => object.external && !object.archived && externalType(object.id) && (!options.only || options.only === object.id)
@@ -380,8 +380,9 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
     let firm: Promise<FirmCall> | null = null;
     const run: Run = { sync: options.sync ?? (() => scheduleBackOfficeSync(config)), scope, actor, store, now: Boolean(options.now),
       at: options.at ?? (() => new Date().toISOString()), firm: () => firm ??= options.firm ? Promise.resolve(options.firm) : firmCall(config, actor) };
-    // One type's failure never stops the other.
-    for (const { type, source } of sources) try {
+    const stopping = syncWorkSignal(config);
+    // One type's failure never stops the other. The server stopping stops them all: what is left is due at the next check.
+    for (const { type, source } of sources) if (!stopping.aborted) try {
       if (source.runner === "computer") {
         // Without this directory's key for this address, this computer does not call the system at all.
         const accessKey = await keys.get(scope, source);
@@ -390,7 +391,7 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
         // The firm's server pages the system in slices; a pass cut off after 50 of them goes on at the next check.
         const call = await run.firm(), id = `${scope}\n${source.key}\n${type}`;
         let wrote = false, more = false;
-        for (let request = 0; request < 50; request++) {
+        for (let request = 0; request < 50 && !stopping.aborted; request++) {
           const answer = RefreshAnswerSchema.parse(await call("POST", "/api/back-office/external/refresh", { key: source.key, objectId: type, now: run.now }));
           wrote = changed(answer) || wrote;
           more = answer.more;

@@ -1,5 +1,5 @@
 import { syncDesktopProfile } from "./time-capture/desktop-activity.js";
-import { settleBackgroundWork } from "./background-work.js";
+import { stopSyncWork } from "./sync-work.js";
 import { workspaceContentPath, workspaceFileRoot } from "./project-storage.js";
 import { signOutBackOffice } from "./back-office/sync.js";
 import { withSignOutSync } from "./signout-sync.js";
@@ -1399,8 +1399,8 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       stopFollowingFirmData();
       stopReconnected();
       stopFirmHub();
-      // Rounds and passes still running end before anything they use closes; none starts after (background-work.ts).
-      await settleBackgroundWork(config);
+      // Sync work is told to stop and none starts after; what runs is waited for a while, before anything it uses closes (sync-work.ts).
+      await stopSyncWork(config);
       await originalImageCleanup?.close();
       await agentSandbox.stop();
       await rawHttpTransport?.close();
