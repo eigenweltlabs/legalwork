@@ -3,11 +3,12 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import { backOfficeAccess } from "./back-office/access.js";
 import { backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
-import { BackOfficeContainerSyncSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
+import { BackOfficeContainerSyncSchema, BackOfficeFileSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
 import { syncBackOffice } from "./back-office/sync.js";
 import { startServer } from "./server.js";
 import { BackOfficeRecordQuerySchema, type BackOfficeRecordPage } from "@legalwork/types/back-office-query";
@@ -84,8 +85,13 @@ test("billing read online: the held copies go once no billing change waits, and 
     expect(held()).toEqual(all);
     // The member discards the refused change: the copies go in one audited step, the core is read again, own time stays.
     store.discardQueued("firm", store.pending("firm", 0)[0].change.id, access.actor);
+    // The invoice's file goes with it, its key too.
+    const file = BackOfficeFileSchema.parse({ id: crypto.randomUUID(), recordId: invoice.id, fieldId: "document", name: "invoice.pdf", size: 4,
+      sha256: createHash("sha256").update("file").digest("hex"), contentType: "application/pdf" });
+    const key = store.prepareFileManifest("firm", access.actor, file).keyId;
     refuse = false;
     await syncBackOffice(config);
+    expect(store.journal.storage.fileKeyIds()).not.toContain(key);
     expect(store.pending("firm", 0)).toEqual([]);
     expect(store.billingOnline("firm")).toBe(true);
     expect(held()).toEqual(kept);
@@ -107,6 +113,11 @@ test("billing read online: the held copies go once no billing change waits, and 
     expect(requests.at(-1)?.held.some(group => group.containers.includes("core"))).toBe(false);
     expect(held()).toEqual(all);
     expect(() => store.checkIntegrity()).not.toThrow();
+    // Stopped and opened again: no key of the dropped file is left, and the store is whole.
+    await closeBackOfficeStoreForTests(config);
+    const reopened = await backOfficeStore(config);
+    expect(reopened.journal.storage.fileKeyIds()).not.toContain(key);
+    expect(() => reopened.checkIntegrity()).not.toThrow();
   } finally {
     await closeBackOfficeStoreForTests(config);
     await closeEigenweltConnectionForTests(config);
@@ -129,9 +140,9 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     theirs = { ...record("timeEntries", "colleague", "Their time"), values: { name: "Their time", matter: matter.id } };
   const records = new Map([matter, lease, fee, invoice, theirs, mine].map(each => [each.id, each]));
   // The firm: `echo` honours billing online; `down` answers as a gateway without the firm; `finance` off: no billing but own time;
-  // `big`: a type of more entries than a report reads.
-  // `stale`: the next cursor is refused once, as after a finance change.
-  let echo = false, down = false, finance = true, big = false, stale = false;
+  // `big`: the total the firm gives a type (null: its own count). `stale`: so many cursors are refused, as after a finance change.
+  // `busy`: so many record queries answered 429.
+  let echo = false, down: false | 502 | 503 | 504 = false, finance = true, big: number | null = null, stale = 0, busy = 0;
   let policy: { revision: number; members: string[] | null } = { revision: 3, members: null };
   const queries: z.infer<typeof BackOfficeRecordQuerySchema>[] = [];
   const platform = Bun.serve({ port: 0, async fetch(request) {
@@ -140,7 +151,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Test firm", revision: 1, role: "member", updatedAt: null,
       entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: ["worker"], billingMembers: ["worker"] } } } });
     if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
-    if (down && path.startsWith("/api/back-office")) return new Response("Bad gateway", { status: 502 });
+    if (down && path.startsWith("/api/back-office")) return new Response("Gateway", { status: down });
     if (path === "/api/back-office/billing-members") {
       if (request.method === "PUT") {
         const body = z.object({ revision: z.number(), members: z.array(z.string()).nullable() }).parse(await request.json());
@@ -152,8 +163,12 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     if (path === "/api/back-office/query") {
       const query = BackOfficeRecordQuerySchema.parse(await request.json());
       queries.push(query);
+      if (busy) {
+        busy--;
+        return Response.json({ code: "rate_limited", message: "Too many requests." }, { status: 429, headers: { "Retry-After": "1" } });
+      }
       if (query.cursor && stale) {
-        stale = false;
+        stale--;
         return Response.json({ code: "invalid_request", message: "This page belongs to another query, reader or model version. Start again without a cursor." }, { status: 400 });
       }
       if (!finance && query.objectId !== "timeEntries") return Response.json({ code: "forbidden", message: "This record type is unavailable." }, { status: 403 });
@@ -161,7 +176,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
         && Boolean(each.archivedAt) === query.archived && (finance || each.ownerId === "worker"));
       // A report's walk (pages of 200) is answered a record a page.
       const start = query.cursor ? Number(query.cursor) : 0, size = query.limit === 200 ? 1 : query.limit;
-      const page: BackOfficeRecordPage = { records: found.slice(start, start + size), restricted: [], links: [], total: big ? 5001 : found.length,
+      const page: BackOfficeRecordPage = { records: found.slice(start, start + size), restricted: [], links: [], total: big ?? found.length,
         nextCursor: start + size < found.length ? String(start + size) : null };
       return Response.json(page);
     }
@@ -170,8 +185,11 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     const online = echo && body.billingOnline === true;
     const sent = (each: BackOfficeRecord) => !online || (each.objectId === "timeEntries" ? each.ownerId === "worker" : !["invoices", "feeAgreements", "billingItems"].includes(each.objectId));
     const reset = !body.held.some(group => group.containers.includes("core"));
+    const sentNow = body.changes.map(change => BackOfficeRecordSchema.parse(change.data));
+    for (const each of sentNow) records.set(each.id, each);
     return Response.json({ protocol: 2, ...(echo ? { billingOnline: online } : {}), model: firmModel, views: [], held: [{ position: "p1", containers: ["core"] }],
-      updates: [{ container: "core", reset, records: reset ? [...records.values()].filter(sent) : [], removed: [] }], more: false, cursor: 1, behind: false, accepted: [], conflicts: [] });
+      updates: [{ container: "core", reset, records: [...records.values()].filter(each => (reset || sentNow.some(now => now.id === each.id)) && sent(each)), removed: [] }],
+      more: false, cursor: 1, behind: false, accepted: body.changes.map(change => change.id), conflicts: [] });
   } });
   const oldURL = process.env.EIGENWELT_PLATFORM_URL;
   process.env.EIGENWELT_PLATFORM_URL = platform.url.origin;
@@ -188,8 +206,10 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
       .passthrough().parse(await response.json()) };
   };
   const ReportSchema = z.object({ rows: z.array(z.record(z.string(), z.unknown())).optional(), billingOffline: z.string().optional(), code: z.string().optional(), message: z.string().optional() });
+  let directory: string | undefined;
   const report = async (objectId: string, fields: string[], extra: object = {}) => {
-    const { directoryId } = z.object({ directoryId: z.string() }).parse(await (await call("?schema=1")).json());
+    // Read once: the directory's page syncs, which a report must not lean on.
+    const directoryId = directory ??= z.object({ directoryId: z.string() }).parse(await (await call("?schema=1")).json()).directoryId;
     const response = await call("/dashboard-query", { source: "backOffice", directoryId, objectId, fields, ...extra });
     return { status: response.status, body: ReportSchema.parse(await response.json()) };
   };
@@ -225,44 +245,82 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(entries.body.rows?.map(row => row.name)).toEqual(["My time", "Their time"]);
     expect((await report("matters", ["name", "feeAgreement"], { filters: [{ field: "name", op: "eq", value: "Matter" }] })).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Fee" });
     // A cursor refused midway (finance changed): the walk starts again once, the report is whole.
-    stale = true;
+    stale = 1;
     expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name).sort()).toEqual(["My time", "Their time"]);
-    expect(stale).toBe(false);
+    expect(stale).toBe(0);
     // A filter by matter goes along to the firm, and is applied here again.
     const byMatter = await report("timeEntries", ["name"], { filters: [{ field: "matter", op: "eq", value: matter.id }] });
     expect(byMatter.body.rows?.map(row => row.name)).toEqual(["Their time"]);
     expect(queries.at(-1)?.filterCriteria).toEqual({ mode: "all", conditions: [{ fieldId: "matter", operator: "is", values: [matter.id] }] });
     // More than 5,000 entries: nothing is read, the report is refused.
-    big = true;
+    big = 5000;
+    expect((await report("invoices", ["name"])).status).toBe(200);
+    big = 5001;
     const counted = queries.length;
     const large = await report("invoices", ["name"]);
     expect(large.status).toBe(422);
     expect(large.body.message).toBe("This report covers too many entries. Filter by matter, person or month.");
     expect(queries.slice(counted).every(query => query.limit === 1)).toBe(true);
-    big = false;
+    big = null;
+    // A cursor refused twice: the walk starts again once, then the refusal is the answer.
+    stale = 2;
+    expect((await report("timeEntries", ["name"])).body.code).toBe("back_office_query_cursor");
+    stale = 0;
+    // The firm is busy: asked once more after its Retry-After; busy twice: said so.
+    busy = 1;
+    expect(ids(await page("invoices"))).toEqual([invoice.id]);
+    busy = 2;
+    const tooBusy = await page("invoices");
+    expect(tooBusy.status).toBe(429);
+    expect(tooBusy.body).toMatchObject({ code: "back_office_firm_busy", message: "Your firm's server is busy. Try again in a moment." });
+    busy = 0;
+    // A time entry made here reaches the firm before its list and its reports are read.
+    const access = await backOfficeAccess(config);
+    const made = store.saveRecord("firm", access.actor, { revision: 0, objectId: "timeEntries", values: { name: "Made now", serviceDate: day, startedAt: day, recordedMinutes: 5 } });
+    expect(ids(await page("timeEntries"))).toContain(made.id);
+    const later = store.saveRecord("firm", access.actor, { revision: 0, objectId: "timeEntries", values: { name: "Made later", serviceDate: day, startedAt: day, recordedMinutes: 5 } });
+    expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name)).toContain("Made later");
+    expect(store.pending("firm", 0).some(entry => entry.change.id && JSON.stringify(entry.change).includes(later.id))).toBe(false);
+    // `local` is read here, never at the firm.
+    const asked = queries.length;
+    expect((await fetch(`${base}/back-office/query?scope=local`, { method: "POST", headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host", "content-type": "application/json" },
+      body: JSON.stringify({ objectId: "invoices" }) })).status).toBe(200);
+    expect(queries.length).toBe(asked);
+    expect(store.billingOnline("local")).toBe(false);
+    expect(store.billingOnline("another-firm")).toBe(false);
     // The firm cannot be reached: billing says so, time entries are the member's own, held here; the fee agreement's name is not held.
-    down = true;
-    const offline = await page("invoices");
-    expect(offline.status).toBe(503);
-    expect(offline.body).toMatchObject({ code: "back_office_billing_offline", message: "Billing is read online. Connect to see invoices, rates and colleagues' time." });
+    // A gateway's 502, 503 and 504 all mean offline.
+    for (const status of [502, 504, 503] as const) {
+      down = status;
+      const offline = await page("invoices");
+      expect(offline.status).toBe(503);
+      expect(offline.body).toMatchObject({ code: "back_office_billing_offline", message: "Billing is read online. Connect to see invoices, rates and colleagues' time." });
+    }
     expect((await page("feeAgreements")).body.code).toBe("back_office_billing_offline");
     expect((await page("billingItems")).body.code).toBe("back_office_billing_offline");
     const time = await page("timeEntries");
     expect(time.status).toBe(200);
-    expect(ids(time)).toEqual([mine.id]);
+    expect(ids(time)).toContain(mine.id);
+    expect(ids(time)).not.toContain(theirs.id);
     expect(time.body.billingOffline).toBe(true);
+    // A link to a billing record is not Restricted offline: not available offline, and the page says why.
     const shown = await page("matters");
     expect(ids(shown)).toEqual([matter.id, lease.id].sort());
-    expect(shown.body.restricted).toEqual([fee.id]);
-    expect(await named(fee.id)).toEqual([]);
+    expect(shown.body.restricted).toEqual([]);
+    expect(shown.body.unavailable).toEqual([fee.id]);
+    expect(shown.body.billingOffline).toBe(true);
+    const opened = await call(`/record-page?ids=${fee.id}`);
+    expect(opened.status).toBe(503);
+    expect(z.object({ code: z.string() }).parse(await opened.json()).code).toBe("back_office_billing_offline");
+    expect((await report("matters", ["name", "feeAgreement"], { filters: [{ field: "name", op: "eq", value: "Matter" }] })).body)
+      .toMatchObject({ rows: [{ name: "Matter", feeAgreement: "Not available offline" }], billingOffline: "Billing is read online. Connect to see invoices, rates and colleagues' time." });
     const offlineReport = await report("invoices", ["name"]);
     expect(offlineReport.status).toBe(503);
     expect(offlineReport.body.message).toBe("Billing is read online. Connect to see invoices, rates and colleagues' time.");
     const ownReport = await report("timeEntries", ["name"]);
-    expect(ownReport.body.rows?.map(row => row.name)).toEqual(["My time"]);
+    expect(ownReport.body.rows?.map(row => row.name).sort()).toEqual(["Made later", "Made now", "My time"]);
     expect(ownReport.body.billingOffline).toBe("Billing is read online. Connect to see invoices, rates and colleagues' time.");
     // Without the firm, timer, chat's list of the day's entries (dedupe) and reconcile work on what is held here.
-    const access = await backOfficeAccess(config);
     const saved: Parameters<typeof changeStopwatch>[0] = { days: {}, originals: {}, stopwatch: emptyStopwatch() };
     const timer = crypto.randomUUID();
     changeStopwatch(saved, { type: "start", matterId: lease.id, id: timer }, new Date(day + "T10:00:00Z"), "UTC");
@@ -270,7 +328,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(saved.stopwatch.stoppedIds).toContain(timer);
     const state = TimesheetStateSchema.parse({ service: "records", userId: "worker", scope: "firm", canManage: false, canReview: false,
       entries: [], matters: [], clients: [], people: [], products: [], projects: [], policies: [], invoices: [] });
-    expect((await chatEntries(config, state, access, day)).map(entry => entry.id)).toEqual([mine.id]);
+    expect((await chatEntries(config, state, access, day)).map(entry => entry.id).sort()).toEqual([mine.id, made.id, later.id].sort());
     const proposal: CaptureProposal = { key: crypto.randomUUID(), digest: "d", date: day, source: "stopwatch", projectId: null, matterId: lease.id, activity: "",
       narrative: "Stopwatch", startAt: null, endAt: null, workedMinutes: 20, dismissed: false };
     expect(() => validateReconcileTarget(store, "firm", access.actor, { type: "reconcile", key: proposal.key, digest: proposal.digest, recordId: mine.id, recordRevision: mine.revision },
@@ -278,24 +336,30 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     // A member without finance: no billing rows through any reader, only their own time.
     down = false;
     finance = false;
-    expect((await page("invoices")).status).toBe(403);
+    expect((await page("invoices")).body).toMatchObject({ code: "back_office_type_unavailable", message: "This record type is unavailable." });
     expect((await page("feeAgreements")).status).toBe(403);
-    expect(ids(await page("timeEntries"))).toEqual([mine.id]);
+    expect(ids(await page("timeEntries"))).toEqual([mine.id, made.id, later.id].sort());
     expect(await named(fee.id)).toEqual([]);
     expect((await page("matters")).body.restricted).toEqual([fee.id]);
     expect((await report("invoices", ["name"])).status).toBe(403);
-    expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name)).toEqual(["My time"]);
+    expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name).sort()).toEqual(["Made later", "Made now", "My time"]);
     expect((await report("matters", ["name", "feeAgreement"], { filters: [{ field: "name", op: "eq", value: "Matter" }] })).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Restricted" });
     expect(store.db.all("SELECT id FROM bo_records WHERE scope='firm' AND object_id IN ('invoices','feeAgreements','billingItems')")).toEqual([]);
     // Who sees billing: a member is not shown the setting and cannot set it; a firm administrator reads and sets it at the firm.
-    const members = (body?: unknown) => fetch(`${base}/back-office/billing-members?scope=team`, { method: body === undefined ? "GET" : "PUT",
-      headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const members = (body?: unknown, agent = false) => fetch(`${base}/back-office/billing-members?scope=team`, { method: body === undefined ? "GET" : "PUT",
+      headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host", "content-type": "application/json", ...(agent ? { "x-legalwork-agent": "1" } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     expect(await (await members()).json()).toEqual({ admin: false });
-    expect((await members({ revision: 3, members: ["worker"] })).status).toBe(403);
+    const refused = await members({ revision: 3, members: ["worker"] });
+    expect(refused.status).toBe(403);
+    expect(z.object({ code: z.string() }).parse(await refused.json()).code).toBe("back_office_billing_admin_only");
     expect(policy.members).toBeNull();
     await writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken: "test-platform", accessTokenExpiresAt: Date.now() + 3600000,
       account: { userId: "worker", orgId: "firm", orgName: "Test firm", orgRole: "org:admin", userName: "Worker", userEmail: null } });
     expect(await (await members()).json()).toEqual({ admin: true, revision: 3, members: null });
+    // The assistant never chooses who sees billing, not even for an administrator.
+    expect((await members({ revision: 3, members: ["worker"] }, true)).status).toBe(403);
+    expect(policy.members).toBeNull();
     expect(await (await members({ revision: 3, members: ["worker"] })).json()).toEqual({ admin: true, revision: 4, members: ["worker"] });
     const conflict = await members({ revision: 3, members: null });
     expect(conflict.status).toBe(409);

@@ -27,6 +27,8 @@ export const BackOfficeDirectorySchema = z.object({
   }),
   /** Records linked from these that this user cannot read: shown as Restricted. */
   restricted: z.array(z.string()).optional(),
+  /** Linked billing records not read because the firm could not be reached: shown as Not available offline. */
+  unavailable: z.array(z.string()).optional(),
   localChoices: z.array(BackOfficeRecordSchema).optional(),
   localRows: z.array(BackOfficeRecordSchema).optional(),
   firstSync: z.object({ unassigned: z.number(), selection: z.string().nullable(), waiting: z.number(), firm: z.string() }).optional(),

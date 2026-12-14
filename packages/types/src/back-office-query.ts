@@ -71,7 +71,10 @@ export const BackOfficeRecordPageSchema = z.object({
   groups: z.array(z.object({ value: z.string().nullable(), count: z.number().int().nonnegative() })).optional(),
   /** With `sumFields`: per field and currency, the total (major units) over every matching record. */
   sums: z.array(z.object({ fieldId: identifier, currency: z.string(), amount: z.number() })).optional(),
-  /** Billing is read online and the firm could not be reached: only what this computer holds (the reader's own time entries). */
+  /** Linked billing records that could not be read because the firm could not be reached (not Restricted: "Not available offline"). */
+  unavailable: z.array(z.string()).optional(),
+  /** Billing is read online and the firm could not be reached: only what this computer holds (the reader's own time entries),
+   * or links to billing records that are not available offline. */
   billingOffline: z.literal(true).optional(),
 });
 export type BackOfficeRecordPage = z.infer<typeof BackOfficeRecordPageSchema>;

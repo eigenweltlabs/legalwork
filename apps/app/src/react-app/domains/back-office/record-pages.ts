@@ -26,8 +26,6 @@ export async function queryRecords(source: RecordSource, input: BackOfficeRecord
   signal?.throwIfAborted();
   return BackOfficeRecordPageSchema.parse(await source.client.backOffice("/query", { method: "POST", body: input, team: source.directory.scope !== "local" }));
 }
-/** Billing is read online and the firm cannot be reached (invoices, billing items, fee agreements). */
-export const isBillingOffline = (error: unknown) => error instanceof LegalworkServerError && error.code === "back_office_billing_offline";
 /** A cursor from before a model change: start again from the first page. */
 export const isCursorRefused = (error: unknown) => error instanceof LegalworkServerError && error.code === "back_office_query_cursor";
 
@@ -215,14 +213,15 @@ export const linkRecord = (link: BackOfficeRecordPage["links"][number]): BackOff
 export const pageRecords = (page: BackOfficeRecordPage | undefined) => page ? [...page.records, ...page.links.map(linkRecord)] : [];
 /** What the loaded pages hold: their records, the records they link to (by title) and the ids the reader may not read. */
 export function loadedRecords(cache: QueryClient, source: RecordSource) {
-  const rows = new Map<string, BackOfficeRecord>(), links = new Map<string, BackOfficeRecord>(), restricted = new Set<string>();
+  const rows = new Map<string, BackOfficeRecord>(), links = new Map<string, BackOfficeRecord>(), restricted = new Set<string>(), unavailable = new Set<string>();
   for (const [, data] of cache.getQueriesData<Cached>({ queryKey: recordsPrefix(source) })) for (const page of pagesOf(data)) {
     for (const record of page.records) if ((rows.get(record.id)?.revision ?? -1) < record.revision) rows.set(record.id, record);
     for (const link of page.links) links.set(link.id, linkRecord(link));
     for (const id of page.restricted) restricted.add(id);
+    for (const id of page.unavailable ?? []) unavailable.add(id);
   }
-  for (const id of rows.keys()) { links.delete(id); restricted.delete(id); }
-  return { rows, records: [...rows.values(), ...links.values()], restricted: [...restricted] };
+  for (const id of [...rows.keys(), ...links.keys()]) { links.delete(id); restricted.delete(id); unavailable.delete(id); }
+  return { rows, records: [...rows.values(), ...links.values()], restricted: [...restricted], unavailable: [...unavailable] };
 }
 export function useLoadedRecords(source: RecordSource | undefined) {
   const cache = useQueryClient();
@@ -232,7 +231,7 @@ export function useLoadedRecords(source: RecordSource | undefined) {
     if ((event.type === "updated" && event.action.type === "success" || event.type === "removed") && JSON.stringify(event.query.queryKey.slice(0, 4)) === prefix)
       setVersion(current => current + 1);
   }), [cache, prefix]);
-  return useMemo(() => source ? loadedRecords(cache, source) : { rows: new Map<string, BackOfficeRecord>(), records: [], restricted: [] }, [cache, prefix, version]);
+  return useMemo(() => source ? loadedRecords(cache, source) : { rows: new Map<string, BackOfficeRecord>(), records: [], restricted: [], unavailable: [] }, [cache, prefix, version]);
 }
 
 /** A value that follows `value` once it has stayed for `delay` ms (search as you type). */

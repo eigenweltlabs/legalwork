@@ -1422,6 +1422,13 @@ export class BackOfficeStore {
     const row = scope === "local" ? undefined : this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
     return !!row && ReplicaBindingSchema.parse(JSON.parse(String(row.data))).billingOnline === true;
   }
+  /** A held copy this computer no longer keeps (billing read online): with its text conflicts and its place in a rebase. */
+  private dropHeld(scope: string, id: string) {
+    this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, id]);
+    this.db.run("DELETE FROM bo_text_conflicts WHERE scope=? AND record_id=?", [scope, id]);
+    const key = `"${id}"`;
+    this.db.run(`UPDATE bo_rebase SET data=json_remove(data,'$.held.${key}','$.tries.${key}','$.links.${key}') WHERE scope=?`, [scope]);
+  }
   /** Whether a change of a billing type waits to be sent. */
   billingWaiting(scope: string) {
     return Boolean(this.db.get("SELECT 1 FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.objectId') IN (SELECT value FROM json_each(?)) LIMIT 1",
@@ -1443,7 +1450,7 @@ export class BackOfficeStore {
       const held = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, billing])
         .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
       const gone = held.filter(record => record.objectId !== "timeEntries" || !ownTimeEntry(scope, actor.userId, record));
-      for (const record of gone) this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, record.id]);
+      for (const record of gone) this.dropHeld(scope, record.id);
       this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: true, held: undefined }), scope]);
       if (gone.length) this.retireCache(scope, actor);
       return true;

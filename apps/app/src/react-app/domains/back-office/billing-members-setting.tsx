@@ -9,6 +9,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 import { useFirmMembers } from "./record-sharing";
+import { billingErrorText } from "./billing-errors";
 import { TimeSetting, TimeSettingsGroup } from "./time-settings-controls";
 
 const BillingMembersSchema = z.discriminatedUnion("admin", [
@@ -60,7 +61,7 @@ export function BillingMembersSetting({ client }: { client: LegalworkServerClien
           </div>
         </TimeSetting>
       )}
-      <TimeSetting title={save.error ? <span role="alert" className="text-destructive">{save.error instanceof LegalworkServerError && save.error.status === 409 ? t("back_office.billing_members.conflict") : save.error.message}</span> : t("back_office.billing_members.save_hint")}>
+      <TimeSetting title={save.error ? <span role="alert" className="text-destructive">{save.error instanceof LegalworkServerError && save.error.status === 409 ? t("back_office.billing_members.conflict") : billingErrorText(save.error) ?? save.error.message}</span> : t("back_office.billing_members.save_hint")}>
         <Button size="sm" disabled={!changed || save.isPending} onClick={() => save.mutate()}>{t("back_office.billing_members.save")}</Button>
       </TimeSetting>
     </TimeSettingsGroup>

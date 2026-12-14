@@ -1,13 +1,12 @@
 // Billing read online (step 10c): what is read at the firm, and what is shown when it cannot be reached.
-import { BACK_OFFICE_QUERY_MAX, BackOfficeRecordPageSchema, BackOfficeRecordQuerySchema, type BackOfficeRecordPage, type BackOfficeRecordQuery } from "@legalwork/types/back-office-query";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
-import { intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
+import { intakeRequest, requireIntakeClient, type IntakeClient } from "../eigenwelt-intake.js";
 import type { ServerConfig } from "../types.js";
 import { connectedBackOfficePrincipal, requireBackOfficePrincipal } from "./accounts.js";
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import type { BackOfficeDataQuery } from "@legalwork/types/views";
-import { backOfficeRelationIds, type BackOfficeActor, type BackOfficeObject, type BackOfficeRecord } from "./schema.js";
+import { BACK_OFFICE_QUERY_MAX, BackOfficeRecordPageSchema, BackOfficeRecordQuerySchema, backOfficeRelationIds, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeRecordPage, type BackOfficeRecordQuery } from "./schema.js";
 import type { BackOfficeStore } from "./store.js";
 import { syncBackOffice } from "./sync.js";
 import { z } from "zod";
@@ -16,12 +15,26 @@ import { scheduleOrgPolicySync } from "../org-policy.js";
 import { ApiError } from "../errors.js";
 import { BILLING_OFFLINE, ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
 
-/** One page of the firm's record query (POST /api/back-office/query), as the signed-in member reads it. */
-export async function firmRecordPage(config: ServerConfig, query: BackOfficeRecordQuery): Promise<BackOfficeRecordPage> {
+export const firmBusy = () => new ApiError(429, "back_office_firm_busy", "Your firm's server is busy. Try again in a moment.");
+/** A request to the firm; a 429 is asked once more after its Retry-After (at most 5 s), then answered as busy. */
+export async function askFirm<T>(config: ServerConfig, ask: (client: IntakeClient) => Promise<T>): Promise<T> {
   const principal = await connectedBackOfficePrincipal(config);
   if (!principal) throw billingOffline();
   await ensureFreshPlatformToken(config);
-  return BackOfficeRecordPageSchema.parse(await intakeRequest(requireIntakeClient(await requireBackOfficePrincipal(config, principal)), "POST", "/api/back-office/query", query));
+  const client = requireIntakeClient(await requireBackOfficePrincipal(config, principal));
+  const busy = (error: unknown) => error instanceof ApiError && error.status === 429;
+  try {
+    return await ask(client);
+  } catch (error) {
+    if (!busy(error)) throw error;
+    const details = z.object({ retryAfter: z.number().nullable() }).safeParse(error instanceof ApiError ? error.details : null);
+    await new Promise(resolve => setTimeout(resolve, Math.min(details.data?.retryAfter ?? 1, 5) * 1000));
+    return await ask(client).catch((again: unknown) => { throw busy(again) ? firmBusy() : again; });
+  }
+}
+/** One page of the firm's record query (POST /api/back-office/query), as the signed-in member reads it. */
+export async function firmRecordPage(config: ServerConfig, query: BackOfficeRecordQuery): Promise<BackOfficeRecordPage> {
+  return BackOfficeRecordPageSchema.parse(await askFirm(config, client => intakeRequest(client, "POST", "/api/back-office/query", query)));
 }
 
 /** These records at the firm, of these billing types (default all): names other records link to. A type the member may not read has none. */
@@ -51,21 +64,32 @@ export async function onlineRecordQuery(config: ServerConfig, store: BackOfficeS
     } catch (error) {
       if (!isUnreachable(error)) throw error;
       if (query.objectId !== "timeEntries") throw billingOffline();
-      return { ...queryBackOfficeRecords(store, scope, actor, query), billingOffline: true };
+      return { ...unavailableOffline(store, scope, queryBackOfficeRecords(store, scope, actor, query), billingTargets(store, scope, query.objectId)), billingOffline: true };
     }
   }
-  const page = queryBackOfficeRecords(store, scope, actor, query);
-  const fields = store.model(scope).objects.find(object => object.id === query.objectId)?.fields
-    .filter(field => field.type === "relation" && field.target && ONLINE_BILLING_OBJECTS.includes(field.target)) ?? [];
-  const named = new Set(page.records.flatMap(record => fields.flatMap(field => backOfficeRelationIds(record.values[field.id]))));
-  const missing = page.restricted.filter(id => named.has(id) && !store.raw(scope, id));
+  const page = queryBackOfficeRecords(store, scope, actor, query), fields = billingTargets(store, scope, query.objectId);
+  const missing = missingBilling(store, scope, page, fields);
   if (!missing.length) return page;
   const found = await firmBillingRecords(config, missing, [...new Set(fields.flatMap(field => field.target ?? []))]).catch((error: unknown) => {
-    if (isUnreachable(error)) return [];
+    if (isUnreachable(error)) return null;
     throw error;
   });
+  if (!found) return { ...unavailableOffline(store, scope, page, fields), billingOffline: true };
   const ids = new Set(found.map(record => record.id));
   return { ...page, restricted: page.restricted.filter(id => !ids.has(id)), links: [...page.links, ...found.map(linkOf)] };
+}
+/** A type's relation fields to billing types. */
+const billingTargets = (store: BackOfficeStore, scope: string, objectId: string) => store.model(scope).objects.find(object => object.id === objectId)?.fields
+  .filter(field => field.type === "relation" && field.target && ONLINE_BILLING_OBJECTS.includes(field.target)) ?? [];
+/** The billing records a page's rows link to that this computer does not hold. */
+function missingBilling(store: BackOfficeStore, scope: string, page: BackOfficeRecordPage, fields: readonly BackOfficeField[]) {
+  const named = new Set(page.records.flatMap(record => fields.flatMap(field => backOfficeRelationIds(record.values[field.id]))));
+  return page.restricted.filter(id => named.has(id) && !store.raw(scope, id));
+}
+/** Without the firm, links to billing records not held are not Restricted: they are not available offline. */
+function unavailableOffline(store: BackOfficeStore, scope: string, page: BackOfficeRecordPage, fields: readonly BackOfficeField[]): BackOfficeRecordPage {
+  const missing = new Set(missingBilling(store, scope, page, fields));
+  return missing.size ? { ...page, restricted: page.restricted.filter(id => !missing.has(id)), unavailable: [...missing] } : page;
 }
 export const linkOf = (record: BackOfficeRecord) => ({ id: record.id, objectId: record.objectId,
   title: typeof record.values.name === "string" ? record.values.name : "", ...(record.archivedAt ? { archived: true as const } : {}) });
@@ -120,7 +144,7 @@ export async function onlineReport(config: ServerConfig, store: BackOfficeStore,
   // The type's own checks first (finance, an internal or unknown type), before anything is read at the firm.
   queryDirectoryRecords(model, actor, () => [], { ...query, filters: [], metrics: [] });
   if (object && ONLINE_BILLING_OBJECTS.includes(object.id)) {
-    if (store.billingWaiting(scope)) await syncBackOffice(config);
+    // /dashboard-query synced before (a time entry made here is at the firm).
     rows = await firmReportRows(config, object, query).catch((error: unknown) => {
       if (!isUnreachable(error)) throw error;
       if (object.id !== "timeEntries") throw billingOffline();
@@ -128,23 +152,26 @@ export async function onlineReport(config: ServerConfig, store: BackOfficeStore,
       return here(object.id);
     });
   }
-  // The billing records the rows link to: named from the firm by id (offline: as records this computer does not hold).
+  // The billing records the rows link to: named from the firm by id; without the firm they are not available offline.
   const firm = new Map<string, BackOfficeRecord>(), wanted = new Set<string>();
+  let unreachable = offline;
   const run = () => queryDirectoryRecords(model, actor, objectId => objectId === query.objectId && rows ? rows : here(objectId), query, links, id => {
     const target = store.raw(scope, id);
     return !target || !store.canRead(scope, target, actor, model);
   }, (objectId, ids) => {
     if (!ONLINE_BILLING_OBJECTS.includes(objectId)) return readableRecordsById(store, scope, actor, ids, { archived: query.includeArchived }).filter(record => record.objectId === objectId);
-    for (const id of ids) if (!firm.has(id)) wanted.add(id);
-    return [...ids].flatMap(id => firm.get(id) ?? []).filter(record => record.objectId === objectId && (query.includeArchived || !record.archivedAt));
-  });
+    for (const id of ids) if (!firm.has(id) && !store.raw(scope, id)) wanted.add(id);
+    return [...ids].flatMap(id => firm.get(id) ?? readableRecordsById(store, scope, actor, [id], { archived: query.includeArchived }))
+      .filter(record => record.objectId === objectId && (query.includeArchived || !record.archivedAt));
+  }, id => unreachable && wanted.has(id));
   let result = run();
   if (wanted.size && !offline) {
-    const found = await firmBillingRecords(config, [...wanted]).catch((error: unknown) => { if (isUnreachable(error)) return []; throw error; });
-    for (const record of found) firm.set(record.id, record);
-    if (found.length) result = run();
+    const found = await firmBillingRecords(config, [...wanted]).catch((error: unknown) => { if (isUnreachable(error)) return null; throw error; });
+    for (const record of found ?? []) firm.set(record.id, record);
+    unreachable = !found;
+    if (found?.length || unreachable) result = run();
   }
-  return offline ? { ...result, billingOffline: BILLING_OFFLINE } : result;
+  return unreachable ? { ...result, billingOffline: BILLING_OFFLINE } : result;
 }
 
 const BillingMembersSchema = z.object({ revision: z.number().int().min(0), members: z.array(z.string()).nullable() });
@@ -156,14 +183,10 @@ export async function firmBillingMembers(config: ServerConfig, scope: string, ch
   const connection = await readEigenweltConnection(config);
   if (scope === "local" || connection.account?.orgId !== scope || connection.account.orgRole !== "org:admin") {
     if (change === undefined) return { admin: false as const };
-    throw new ApiError(403, "intake_forbidden", "Only a firm administrator can choose who sees billing.");
+    throw new ApiError(403, "back_office_billing_admin_only", "Only a firm administrator can choose who sees billing.");
   }
-  const principal = await connectedBackOfficePrincipal(config);
-  if (!principal) throw billingOffline();
-  await ensureFreshPlatformToken(config);
-  const client = requireIntakeClient(await requireBackOfficePrincipal(config, principal));
-  const answer = BillingMembersSchema.parse(change === undefined ? await intakeRequest(client, "GET", "/api/back-office/billing-members")
-    : await intakeRequest(client, "PUT", "/api/back-office/billing-members", BillingMembersSchema.parse(change)));
+  const answer = BillingMembersSchema.parse(await askFirm(config, client => change === undefined ? intakeRequest(client, "GET", "/api/back-office/billing-members")
+    : intakeRequest(client, "PUT", "/api/back-office/billing-members", BillingMembersSchema.parse(change))));
   // Who has finance changed: this computer's grant and copy follow.
   if (change !== undefined) await scheduleOrgPolicySync(config, { force: true }).then(() => syncBackOffice(config)).catch(() => undefined);
   return { admin: true as const, ...answer };

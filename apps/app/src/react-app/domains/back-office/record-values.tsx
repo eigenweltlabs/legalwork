@@ -14,6 +14,7 @@ import {
   Link2,
   ListOrdered,
   LockKeyhole,
+  CloudOff,
   Tag as TagIcon,
   Type,
 } from "lucide-react";
@@ -92,6 +93,16 @@ export function RestrictedChip() {
   return <Chip className="bo-record-chip" size="sm" variant="soft" maxWidth={240} startElement={<LockKeyhole size={12} aria-hidden="true" />}>{t("back_office.restricted")}</Chip>;
 }
 
+/** A link to a billing record not read because the firm could not be reached (billing read online). */
+export function UnavailableChip() {
+  return <Chip className="bo-record-chip" size="sm" variant="soft" maxWidth={240} startElement={<CloudOff size={12} aria-hidden="true" />}>{t("back_office.unavailable_offline")}</Chip>;
+}
+/** Of a relation value's ids, those not available offline, as the loaded pages say. */
+export function useUnavailableLinks() {
+  const unavailable = useRecordCreation()?.state.unavailable;
+  return (id: unknown) => typeof id === "string" && Boolean(unavailable?.includes(id));
+}
+
 /** Of a relation value's ids, those this user cannot read, as the directory says. */
 export function useRestrictedLinks() {
   const restricted = useRecordCreation()?.state.restricted;
@@ -114,7 +125,7 @@ export function ValueDisplay({
   onOpen: (record: BackOfficeRecord) => void;
 }) {
   const format = useTimeDurationFormat();
-  const restricted = useRestrictedLinks();
+  const restricted = useRestrictedLinks(), unavailable = useUnavailableLinks();
   if (isTimeDurationField(objectId, field.id) && typeof value === "number") return <span>{formatTimeDuration(value, format)}</span>;
   if (value === null || value === undefined || value === "") return null;
   // A calendar entry's start and end are text (a day, a time with its offset, or a floating local time): shown as a date, or a date and time.
@@ -127,7 +138,8 @@ export function ValueDisplay({
           const record = recordById && typeof id === "string" ? recordById.get(id) : records.find(record => record.id === id);
           return record ? (
             <RecordChip key={record.id} record={record} onOpen={onOpen} />
-          ) : typeof id === "string" && restricted(id).length ? <RestrictedChip key={id} /> : null;
+          ) : typeof id === "string" && unavailable(id) ? <UnavailableChip key={id} />
+            : typeof id === "string" && restricted(id).length ? <RestrictedChip key={id} /> : null;
         })}
       </div>
     );

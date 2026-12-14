@@ -14,7 +14,7 @@ import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
-import { isUnreachable } from "./billing-online.js";
+import { billingOffline, isUnreachable } from "./billing-online.js";
 import { firmBillingMembers, firmBillingRecords, onlineRecordQuery, onlineReport } from "./billing-reads.js";
 import { projectFilePath } from "../project-file-schema.js";
 import { projectBackOfficeReferences, projectReferenceDirectory } from "./project-references.js";
@@ -347,7 +347,7 @@ export function registerBackOfficeRoutes(options: {
     const archivedObject = ctx.url.searchParams.get("archivedObject");
     // Billing read online: a billing record this computer does not hold is looked up at the firm (offline: not there).
     const online = store.billingOnline(scope) ? await firmBillingRecords(options.config, ids.filter(id => !store.raw(scope, id)))
-      .catch((error: unknown) => { if (isUnreachable(error)) return []; throw error; }) : [];
+      .catch((error: unknown) => { if (isUnreachable(error)) throw billingOffline(); throw error; }) : [];
     const firm = new Map(online.map(record => [record.id, record]));
     const rows = ids.flatMap(id => {
       const held = firm.get(id);
@@ -660,7 +660,7 @@ export function registerBackOfficeRoutes(options: {
   // Who sees billing (the firm's `backOffice.billing`): read and set by firm administrators in the billing settings.
   route("GET", "/billing-members", async (_ctx, _store, { scope }) => firmBillingMembers(options.config, scope));
   route("PUT", "/billing-members", async (ctx, _store, { scope, actor }) => {
-    if (actor.agentId) throw new ApiError(403, "back_office_billing_members", "Only a firm administrator can choose who sees billing.");
+    if (actor.agentId) throw new ApiError(403, "back_office_billing_admin_only", "Only a firm administrator can choose who sees billing.");
     return firmBillingMembers(options.config, scope, await input(ctx));
   });
   // Erase (docs/back-office.md, "Erase"): whether the record's panel offers it, and the erase.

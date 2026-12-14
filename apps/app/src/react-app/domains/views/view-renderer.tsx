@@ -16,7 +16,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OpenUIView as OpenUIRenderer } from "@legalwork/openui";
 import "@legalwork/openui/styles.css";
 import type { ViewOwner, ViewPreview, ViewRecord, WikiDataResult } from "@legalwork/types/views";
-import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
+import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { billingErrorText } from "../back-office/billing-errors";
 import { Button } from "@/components/ui/button";
 import { Download, Loader2, RefreshCw } from "lucide-react";
 import { downloadViewFile, resolveViewBinding } from "./view-file";
@@ -115,8 +116,7 @@ function ResolvedView({ client, view, refreshKey, openSource, readOnly, streamin
   </>;
 }
 /** Why a report has no data: billing read online without the firm, too many entries, or the server's own words. */
-const reportFailed = (error: Error) => error instanceof LegalworkServerError && error.code === "back_office_billing_offline" ? t("back_office.billing_offline")
-  : error instanceof LegalworkServerError && error.code === "back_office_report_too_large" ? t("back_office.report_too_large") : error.message;
+const reportFailed = (error: Error) => billingErrorText(error) ?? error.message;
 export function SavedView({ client, reference, inline = false, onTitle, openSource, readOnly }: { client: LegalworkServerClient | null; reference: ViewReference; inline?: boolean; readOnly?: boolean; onTitle?: (title: string) => void; openSource?: (path: string) => void }) {
   const metadataInterval = useMetadataPolling(client?.baseUrl, 15000);
   const [refreshKey, setRefreshKey] = useState(0);

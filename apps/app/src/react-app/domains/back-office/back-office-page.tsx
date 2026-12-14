@@ -58,6 +58,7 @@ import { calendarClientScope } from "../calendar/calendar-cache";
 import { applySavedRecord, backOfficeReadFailure, BackOfficeDirectorySchema, loadBackOfficeDirectory, writeBackOfficeRecord, type BackOfficeDirectory, ModelPreviewSchema } from "./api";
 import { allRecordPages, recordsPrefix, RecordSourceContext, useLoadedRecords, useRecord, useRecordPages, type RecordSource } from "./record-pages";
 import { RecordPageEnd } from "./record-views";
+import { billingErrorText } from "./billing-errors";
 import { ObjectIcon, primaryObjectIcons } from "./object-icon";
 import { RecordGrid } from "./record-grid";
 import { RecordChip, ValueDisplay } from "./record-values";
@@ -242,7 +243,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   useEffect(() => () => { conflictDecision.current?.(false); }, [selected, data?.directoryId, data?.permissions.principalKey, data?.permissions.replicaId, data?.permissions.finance, data?.permissions.model]);
   const team = Boolean(data && data.scope !== "local");
   // Forms and pickers: the directory, and the linked ids the loaded pages say this user may not read.
-  const creationState = useMemo(() => data && { ...data, restricted: known.restricted }, [data, known.restricted]);
+  const creationState = useMemo(() => data && { ...data, restricted: known.restricted, unavailable: known.unavailable }, [data, known.restricted, known.unavailable]);
   // Signed in to a firm that keeps no records of this member: why they stay here.
   const backOfficeSync = useOrgPolicyStore((state) => state.view?.recordSync?.backOffice ?? "on");
   const pendingChanges = useQuery({
@@ -762,6 +763,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               </div>
             </DirectoryDialog>
           )}
+          {detailId && !detail && billingErrorText(fetchedDetail.error) && <p role="alert" className="bo-error">{billingErrorText(fetchedDetail.error)}</p>}
           {data && detail && detailObject && (
             <RecordDetail
               client={client}

@@ -1,7 +1,8 @@
 import { useRecordDrag } from "./use-record-drag";
 import { memo, useEffect, useId, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { isBillingOffline, recordsPrefix, useRecordPages, type RecordQueryInput, type RecordSource } from "./record-pages";
+import { billingErrorText } from "./billing-errors";
+import { recordsPrefix, useRecordPages, type RecordQueryInput, type RecordSource } from "./record-pages";
 import {
   CalendarDays,
   ChevronDown,
@@ -60,7 +61,7 @@ type Props = {
 };
 type Paged = ReturnType<typeof useRecordPages>;
 /** Why records did not load: billing read online without the firm, or that they could not. */
-export const recordsFailed = (error: unknown) => t(isBillingOffline(error) ? "back_office.billing_offline" : "back_office.load_failed");
+export const recordsFailed = (error: unknown) => billingErrorText(error) ?? t("back_office.load_failed");
 
 /** The end of a paged list: loads the next page when it comes into view, shows that it loads, or why it did not. */
 export function RecordPageEnd({ paged, manual = false }: { paged: Paged; manual?: boolean }) {

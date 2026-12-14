@@ -268,7 +268,11 @@ async function intakeFailure(response: Response, path: string): Promise<ApiError
   }
   if (response.status === 401) accessOutdated?.();
   // The firm's record query (billing read online): its own refusal; a refused cursor (its 400 says so in words) as the computer's own.
-  if (path === "/api/back-office/query" && ![401, 403, 502, 503, 504].includes(response.status) && message)
+  if (path === "/api/back-office/query" && response.status === 403 && code === "forbidden")
+    return new ApiError(403, "back_office_type_unavailable", message || "This record type is unavailable.");
+  if (path === "/api/back-office/billing-members" && response.status === 403)
+    return new ApiError(403, "back_office_billing_admin_only", message || "Only a firm administrator can choose who sees billing.");
+  if (path === "/api/back-office/query" && ![401, 403, 429, 502, 503, 504].includes(response.status) && message)
     return new ApiError(response.status >= 500 ? 502 : response.status, code === "back_office_query_cursor" || message.startsWith("This page belongs to another query") ? "back_office_query_cursor" : "back_office_firm_refused", message);
   switch (response.status) {
     case 400:
@@ -291,7 +295,9 @@ async function intakeFailure(response: Response, path: string): Promise<ApiError
     case 413:
       return new ApiError(413, "intake_too_large", message || "That attachment is larger than this endpoint allows.");
     case 429:
-      return new ApiError(429, "intake_rate_limited", message || "Too many intake requests. Please try again shortly.");
+      // `details.retryAfter`: the seconds the answer asks to wait (Retry-After), when it says so.
+      return new ApiError(429, "intake_rate_limited", message || "Too many intake requests. Please try again shortly.",
+        { retryAfter: Number(response.headers.get("retry-after")) || null });
     default:
       if (path === "/api/back-office" || path.startsWith("/api/back-office/")) {
         return new ApiError(502, "back_office_sync_failed", `Back Office could not sync with the firm (HTTP ${response.status}).`, response.status);

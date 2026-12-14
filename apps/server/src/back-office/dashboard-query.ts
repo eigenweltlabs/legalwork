@@ -8,10 +8,13 @@ import { queryIndexedRows } from "../wiki/data-query.js";
 /** Records have already passed the directory's record and field access checks. */
 /** A linked record the reader cannot see reads as this, never by its name. */
 export const RESTRICTED_LINK = "Restricted";
+/** A linked billing record not read because the firm could not be reached (billing read online). */
+export const UNAVAILABLE_OFFLINE_LINK = "Not available offline";
 
 /** `readRecords`: every record of a type the actor reads; `readLinked`: those of a type among these ids (by default from readRecords). */
 export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeActor, readRecords: (objectId: string) => BackOfficeRecord[], query: BackOfficeDataQuery, recordLinks = false, restricted: (id: string) => boolean = () => false,
-  readLinked = (objectId: string, ids: ReadonlySet<string>) => readRecords(objectId).filter(record => ids.has(record.id))) {
+  readLinked = (objectId: string, ids: ReadonlySet<string>) => readRecords(objectId).filter(record => ids.has(record.id)),
+  unavailable: (id: string) => boolean = () => false) {
   const object = model.objects.find(o => o.id === query.objectId && !o.archived);
   if (!object || isInternalBackOfficeObject(object.id, model) || (!actor.finance && ["invoices", "billingItems", "feeAgreements"].includes(object.id)))
     throw new ApiError(403, "directory_object_unavailable", "This Back Office model is unavailable.");
@@ -51,7 +54,7 @@ export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeA
         });
         // Links to records the reader cannot see still count, as Restricted.
         const hidden = (Array.isArray(v) ? v : [v]).filter(id => typeof id === "string" && !links.some(link => link.id === id) && restricted(id));
-        const names = [...links.map(link => link.name), ...hidden.map(() => RESTRICTED_LINK)];
+        const names = [...links.map(link => link.name), ...hidden.map(id => typeof id === "string" && unavailable(id) ? UNAVAILABLE_OFFLINE_LINK : RESTRICTED_LINK)];
         values[key] = f.multiple ? names : names[0] ?? null;
         if (filterFields.has(key)) relationIds.set(key, links.map(link => link.id));
       } else if (typeof v === "object" && !Array.isArray(v)) {
