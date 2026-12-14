@@ -200,4 +200,27 @@ If your firm removes record or field access, LegalWork clears those copied value
 
 Queued drafts belong to the account and platform that created them. Switching accounts clears managed team records and history from the previous connection. The remaining plain fields you authored stay held for review, and another account cannot send or discard them. Sign back in with the same account on the same platform, open **Back Office > More actions > Team sync**, and compare them before choosing **Apply my changes** or **Discard queued edit**. Drafts from older builds without a recorded author are preserved outside the automatic sync queue. An administrator must investigate and manually re-enter authorized changes; the app does not assign these old drafts to a new account.
 
+#### Version history
+
+Projects and what they hold keep a plain **Version history** instead of signed history: tasks, calendar entries, notes, Tabular Reviews and connected folders. Their tab is called **Version history**. It lists every saved version, newest first, with who saved it and when. These versions carry no signature and no fingerprint, and **Export history** does not include them. Records of other types, such as clients, matters, time entries and invoices, keep signed history as before.
+
+An item that had signed history before this change keeps its signed entries. Its next change starts the version history: the entry **started the version history** marks the point, and the signed entries below it stay as they were. Review runs keep no history.
+
+### Erase an item permanently
+
+You can erase a task or a calendar entry that you own and that nobody else sees. Open it in Back Office, choose the options button at the foot of its panel, then **Erase permanently**. LegalWork asks once more. **Erase permanently** deletes its content, its earlier versions, its notes and its files, on this computer and, for an item of your firm, at your firm. This cannot be undone.
+
+What stays is an archived entry named **Erased** in its project, and a record of who erased it and when. An erased item stays erased: it cannot be changed, restored or made again, on this computer or any other. A computer on which the item was changed before this update keeps that change in its own signed history. A change to the item that another computer had not sent yet is not sent any more.
+
+Erase is not offered for:
+
+- an item someone else owns, or one that others see, for example a task in a project shared with your firm,
+- a task that came in through Intake,
+- a project: use **Remove project**, or **Leave project** if it is shared with you,
+- records with signed history, such as clients, matters and time entries: archive them instead,
+- notes and Tabular Reviews: these cannot be erased yet,
+- items from before this update: they keep their signed history and cannot be erased.
+
+The assistant cannot erase items. In your firm's directory, erasing needs a firm server that supports it; an older one answers **Erase needs a newer firm server.**
+
 Time entries, workday sources, approvals, work products and invoices are covered in [Time tracking and billing](time-tracking.md).

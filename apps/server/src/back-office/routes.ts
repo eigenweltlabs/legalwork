@@ -58,6 +58,7 @@ import {
   BackOfficeHistoryExportSchema,
 } from "./schema.js";
 import { verifyBackOfficeHistoryExport } from "./history-export.js";
+import { eraseRecord, eraseRefusal } from "./erase.js";
 import { workspaceContentPath } from "../project-storage-paths.js";
 import { readProjectDetails } from "../project-store.js";
 import { linkedProjects, localProjectWorkspaces, projectWork, syncProjectRecords } from "./project-records.js";
@@ -643,6 +644,10 @@ export function registerBackOfficeRoutes(options: {
   // Access (docs/back-office.md, "Access"): a record's sharing, and a type's rule for new records.
   route("GET", "/records/:id/sharing", async (ctx, store, { scope, actor }) => recordSharing(store, scope, actor, ctx.params.id));
   route("GET", "/members", async (_ctx, _store, { scope, actor }) => ({ members: await firmMembers(options.config, scope, actor) }));
+  // Erase (docs/back-office.md, "Erase"): whether the record's panel offers it, and the erase.
+  route("GET", "/records/:id/erase", async (ctx, store, { scope, actor }) =>
+    ({ erasable: !actor.agentId && !(await eraseRefusal(options.config, store, scope, actor, ctx.params.id)).refusal }));
+  route("POST", "/records/:id/erase", async (ctx, store, { scope, actor }) => ({ record: await eraseRecord(options.config, store, scope, actor, ctx.params.id) }));
   route("PUT", "/records/:id/sharing", async (ctx, store, { scope, actor }) => {
     const body = z.object({ revision: z.number().int().positive(), sharing: BackOfficeSharingSchema }).parse(await input(ctx));
     const record = store.raw(scope, ctx.params.id);

@@ -123,6 +123,9 @@ export class CalendarStore {
   static async open(path: string, tasks?: TaskStore) {
     const store = CalendarStore.over(tasks ?? await TaskStore.open(path, join(dirname(path), "task-attachments")));
     openStores.set(store.records, store);
+    // An erased entry (docs/back-office.md, "Erase"): what Calendar keeps of it goes in the erase's transaction; at a start, what an earlier one left.
+    store.records.onErase((scope, id) => store.forgetErased(id, scope));
+    for (const row of store.db.all("SELECT e.scope, e.id FROM bo_erasures e JOIN calendar_items c ON c.id = e.id")) store.forgetErased(String(row.id), String(row.scope));
     store.migrateOld();
     store.migrateLinks();
     return store;
@@ -188,14 +191,14 @@ export class CalendarStore {
   private icalFile(scope: string, value: BackOfficeValue | undefined): string | null {
     const file = BackOfficeFilesSchema.safeParse(value).data?.[0];
     if (!file) return null;
-    const known = this.icals.get(file.id);
+    const known = this.icals.get(`${file.recordId}:${file.id}`);
     if (known !== undefined) return known;
     let bytes: Uint8Array | null = null;
     try { bytes = cachedFileIn(this.root, file, this.records, scope, this.actorOf(scope)); } catch { return null; }
     if (!bytes) return null;
     const ical = new TextDecoder().decode(bytes);
     if (this.icals.size >= 100) this.icals.clear();
-    this.icals.set(file.id, ical);
+    this.icals.set(`${file.recordId}:${file.id}`, ical);
     return ical;
   }
   /** iCal files of the directory's entries not on this computer yet: what calendar/records.ts downloads. */
@@ -321,8 +324,8 @@ export class CalendarStore {
     const bytes = new TextEncoder().encode(item.ical);
     const file: BackOfficeFile = { id: randomUUID(), recordId: item.id, fieldId: "icalFile", name: "calendar.ics", size: bytes.byteLength,
       sha256: createHash("sha256").update(bytes).digest("hex"), contentType: "text/plain" };
-    cacheFileIn(this.root, file, bytes, this.records, scope, this.actorOf(scope));
-    this.icals.set(file.id, item.ical);
+    cacheFileIn(this.root, file, bytes, this.records, scope, this.actorOf(scope), OBJECT);
+    this.icals.set(`${file.recordId}:${file.id}`, item.ical);
     return { ical: null, icalFile: [file] };
   }
   /** Write an entry's record in `scope`: what differs from `existing`, its sharing derived as the firm derives it. `more`: fields no entry holds (its links, the firm's own). */
@@ -487,6 +490,8 @@ export class CalendarStore {
           journal.verify();
           recorded = journal.evidence(at.scope).entries.filter(entry => entry.payload.entityId === id).reverse()
             .flatMap(entry => BackOfficeRecordSchema.safeParse(entry.payload.after).data ?? []);
+          // Since step 10 a calendar entry keeps plain versions after its signed entries (docs/back-office.md, "Version history").
+          recorded = [...this.records.versions(at.scope, id).reverse().flatMap(version => BackOfficeRecordSchema.safeParse(version.data).data ?? []), ...recorded];
           this.db.exec("COMMIT");
         } catch (error) { this.db.exec("ROLLBACK"); throw error; }
       } finally { journal.storage.release(); }
@@ -657,7 +662,7 @@ export class CalendarStore {
     if (this.scope === "local" || (this.db.get("SELECT 1 FROM bo_models WHERE scope = 'local'") && !builtInBackOfficeObject(this.records.model("local"), OBJECT))) return 0;
     const ids = this.db.all(`SELECT r.id FROM bo_records r WHERE r.scope = 'local' AND r.object_id = ?
       AND NOT EXISTS (SELECT 1 FROM calendar_kept_local k WHERE k.item_id = r.id) AND NOT EXISTS (SELECT 1 FROM calendar_firm_copies c WHERE c.item_id = r.id)
-      AND NOT EXISTS (SELECT 1 FROM bo_records f WHERE f.scope = ? AND f.id = r.id) ORDER BY json_extract(r.data, '$.createdAt'), r.id`, [OBJECT, this.scope]);
+      AND NOT EXISTS (SELECT 1 FROM bo_erasures e WHERE e.id = r.id) AND NOT EXISTS (SELECT 1 FROM bo_records f WHERE f.scope = ? AND f.id = r.id) ORDER BY json_extract(r.data, '$.createdAt'), r.id`, [OBJECT, this.scope]);
     let moved = 0;
     for (const row of ids) {
       const local = this.records.raw("local", String(row.id));
@@ -667,6 +672,8 @@ export class CalendarStore {
   }
   /** A `local` entry becomes a new record of the firm's directory, same id, once its project's record is there. */
   private moveIntoFirm(local: BackOfficeRecord): boolean {
+    // Nothing of an erased entry moves between directories.
+    if (this.records.erasedAnywhere(local.id)) return false;
     const projectId = this.workspaceOf(local), recordId = projectId && this.tasks.recordOfWorkspace(projectId);
     if (!projectId || !recordId || this.records.raw(this.scope, recordId)?.objectId !== "projects") return false;
     const item = this.itemOf("local", local, projectId);
@@ -693,6 +700,15 @@ export class CalendarStore {
       const id = String(row.item_id), local = this.records.raw("local", id);
       if (local?.objectId !== OBJECT) {
         this.db.run("DELETE FROM calendar_firm_copies WHERE item_id = ?", [id]);
+        continue;
+      }
+      // Erased meanwhile (by its owner, on any computer): the copy kept here goes.
+      if (this.records.isErased(this.scope, id) || this.records.isErased("local", id)) {
+        this.transaction(() => {
+          this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
+          this.forgetErased(id, this.scope);
+        });
+        done += 1;
         continue;
       }
       const changed = Number(row.taken_revision) < 0 || local.revision > Number(row.taken_revision);
@@ -737,7 +753,7 @@ export class CalendarStore {
       this.transaction(() => {
         for (const record of records) {
           const projectId = this.workspaceOf(record);
-          if (this.records.raw("local", record.id) || !projectId) continue;
+          if (this.records.raw("local", record.id) || !projectId || this.records.erasedAnywhere(record.id)) continue;
           const mine = this.mine(scope, record.id), item = mine ?? this.itemOf(scope, record, projectId);
           if (!item) continue;
           const queued = this.db.all("SELECT json_extract(data, '$.baseRevision') AS base FROM bo_outbox WHERE scope = ? AND json_extract(data, '$.kind') = 'record' AND json_extract(data, '$.data.id') = ? ORDER BY seq", [scope, record.id]);
@@ -870,6 +886,21 @@ export class CalendarStore {
     this.db.run("DELETE FROM calendar_subscriptions WHERE account = ? AND scope = ?", [account, workspaceId ?? ""]);
   }
   enqueueReminder(key: string, data: unknown) { this.enqueueReminders([{ key, data }]); }
+  /** An erased entry (docs/back-office.md, "Erase"): what this computer keeps beside its record goes, its rows of the old calendar tables too. */
+  forgetErased(id: string, scope = "local") {
+    // Erased at the firm: a copy of it kept here goes too.
+    if (scope !== "local" && this.db.get("SELECT 1 FROM calendar_firm_copies WHERE item_id = ? AND org_id = ?", [id, scope])) this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
+    // The rows beside an entry know its id only: another directory's record under that id keeps them.
+    if (this.db.get(`SELECT 1 FROM bo_records r WHERE r.id = ?1 AND r.scope <> ?2 AND NOT EXISTS (SELECT 1 FROM bo_erasures e WHERE e.scope = r.scope AND e.id = r.id)
+        AND NOT (r.scope = 'local' AND EXISTS (SELECT 1 FROM calendar_firm_copies c WHERE c.item_id = r.id AND c.org_id = ?2))`, [id, scope])) return;
+    for (const table of ["calendar_history", "calendar_conflicts", "calendar_projects", "calendar_sessions", "calendar_firm_copies", "calendar_record_conflicts", "calendar_kept_local"])
+      this.db.run(`DELETE FROM ${table} WHERE item_id = ?`, [id]);
+    this.db.run("DELETE FROM calendar_items WHERE id = ?", [id]);
+    this.db.run("DELETE FROM calendar_reminders WHERE json_extract(data, '$.itemId') = ?", [id]);
+    // Nor in memory: its iCal and its parsed entry.
+    for (const key of this.icals.keys()) if (key.startsWith(`${id}:`)) this.icals.delete(key);
+    for (const [key, parsed] of this.parsedForReminders) if (parsed.item.id === id) this.parsedForReminders.delete(key);
+  }
   /** One write for a whole claim, and none for a reminder that is already queued unchanged. */
   enqueueReminders(reminders: { key: string; data: unknown }[]) {
     if (!reminders.length) return;

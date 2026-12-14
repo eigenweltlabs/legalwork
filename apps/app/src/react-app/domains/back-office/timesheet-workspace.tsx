@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, ClipboardCheck, FileText, SlidersHorizontal } from "lucide-react";
@@ -7,10 +7,11 @@ import { periodDates, type TimePeriod } from "./timesheet-row";
 import { Button as AppButton } from "@/components/ui/button";
 
 import {
-  assignedTimeReviewer, resolveTimePolicy, TimesheetStateSchema,
+  assignedTimeReviewer, resolveTimePolicy, TimesheetStateSchema, TimesheetWindowSchema, timesheetInWindow, timesheetWindowQuery,
   type TimesheetCommand,
   type TimeInvoice,
   type TimesheetState,
+  type TimesheetWindow,
 } from "@legalwork/types/timesheet";
 import { CalendarDaySchema } from "@legalwork/types/calendar";
 import type { PrivateBookingRevision } from "@legalwork/types/time-capture";
@@ -38,8 +39,18 @@ import { BackOfficeSurface } from "./twenty-controls";
 import { TimeSetting, TimeSettingsGroup } from "./time-settings-controls";
 import { LayoutStack } from "../settings/settings-layout";
 import { HubTabs } from "../settings/segmented-tabs";
+import { keepWithin, withBooking } from "./timesheet-window";
 
 export type InvoiceRegister = { scope: string; userId: string; invoices: readonly TimeInvoice[] };
+
+/** The whole timesheet, read when a billing view beside the daily ones is opened. */
+function WholeTimesheet({ queryKey, read, children }: {
+  queryKey: readonly unknown[]; read: () => Promise<TimesheetState | BackOfficeReadFailure>; children: (state: TimesheetState) => ReactNode;
+}) {
+  const data = useQuery({ queryKey, queryFn: () => read(), retry: false, refetchInterval: 30000 }).data;
+  if (data && "loadError" in data) return <div className="bo-empty" role="alert">{data.loadError.message}</div>;
+  return data ? children(data) : <div className="bo-loading">{t("timesheets.loading")}</div>;
+}
 
 export function TimesheetWorkspace({
   client,
@@ -89,8 +100,9 @@ export function TimesheetWorkspace({
       return next;
     });
   }
-  async function request(command?: TimesheetCommand, draft?: PrivateBookingRevision) {
+  async function request(command?: TimesheetCommand, draft?: PrivateBookingRevision, window?: TimesheetWindow) {
     const identity = new URLSearchParams({ expectedUserId: userId });
+    if (window) for (const [field, value] of timesheetWindowQuery(window)) identity.set(field, value);
     if (directory.directoryId) identity.set("directoryId", directory.directoryId);
     if (principalKey) identity.set("expectedPrincipalKey", principalKey);
     if (directory.captureProfileId && command?.type === "create" && (command.source === "suggestion" || draft))
@@ -113,15 +125,34 @@ export function TimesheetWorkspace({
       throw new LegalworkServerError(409, "back_office_account_changed", t("timesheets.account_changed"));
     return state;
   }
+  async function read(window?: TimesheetWindow): Promise<TimesheetState | BackOfficeReadFailure> {
+    try { return await request(undefined, undefined, window); }
+    catch (error) {
+      // A firm that refuses this window is read whole, as before windows.
+      if (window && error instanceof LegalworkServerError && [400, 404, 422].includes(error.status) && !isBackOfficeAccessError(error)) return read();
+      return backOfficeReadFailure(error);
+    }
+  }
+  async function readBookings(window?: TimesheetWindow) {
+    const result = await read(window);
+    if ("loadError" in result) throw result.loadError;
+    return result;
+  }
+  const timekeepingPage = page !== "billing-settings";
+  // The daily views read their period (an older firm answers everything); the billing views the whole timesheet.
+  const dates = periodDates(date, period);
+  const window = { from: dates[0], to: dates.at(-1) };
+  const mainKey = timekeepingPage ? [...key, "window", window] : key;
   const query = useQuery({
-    queryKey: key,
-    queryFn: async () => {
-      try { return await request(); }
-      catch (error) { return backOfficeReadFailure(error); }
-    },
+    queryKey: mainKey,
+    queryFn: () => read(timekeepingPage ? window : undefined),
+    placeholderData: timekeepingPage ? keepWithin([...key, "window"]) : undefined,
     retry: false,
     refetchInterval: 30000,
   });
+  // The bookings made here, shown beside the day even when they lie beyond the period.
+  const [created, setCreated] = useState<string[]>([]);
+  useEffect(() => setCreated([]), [date]);
   const [dateLocked, setDateLocked] = useState(false);
   const outcome = query.data;
   const blocked = outcome && "loadError" in outcome ? outcome.loadError : undefined;
@@ -132,18 +163,33 @@ export function TimesheetWorkspace({
   const recordsOnly = state?.service === "records";
   const firmReview = team && state?.service === "workflow";
   const recordsGrid = team || recordsOnly;
-  const queryFilter = { queryKey: key, exact: true };
+  const queryFilter = { queryKey: mainKey, exact: true };
   async function send(command: TimesheetCommand, draft?: PrivateBookingRevision) {
     const activeQuery = cache.getQueryCache().find(queryFilter);
     const isCurrent = () => activeQuery && cache.getQueryCache().find(queryFilter) === activeQuery;
     try {
       const next = await request(command, draft);
       if (!isCurrent()) throw new Error(t("timesheets.account_changed"));
-      await cache.cancelQueries(queryFilter);
+      await cache.cancelQueries({ queryKey: key });
       if (!isCurrent()) throw new Error(t("timesheets.account_changed"));
-      const latest = cache.getQueryData<TimesheetState | BackOfficeReadFailure>(key);
+      const latest = cache.getQueryData<TimesheetState | BackOfficeReadFailure>(mainKey);
       if (latest && "loadError" in latest) throw latest.loadError;
-      cache.setQueryData(key, next);
+      // A command answers the whole timesheet: every loaded period, booking check and billing view takes its part.
+      const booking = command.type === "create" ? command.requestId : undefined;
+      for (const [queryKey, data] of cache.getQueriesData({ queryKey: key })) {
+        const [kind, period, asked] = queryKey.slice(key.length);
+        if (kind === undefined) cache.setQueryData(queryKey, next);
+        // A firm that answers a period with everything keeps doing so.
+        else if (kind === "window") cache.setQueryData(queryKey, data && typeof data === "object" && "entries" in data && !("window" in data)
+          ? next : timesheetInWindow(next, TimesheetWindowSchema.parse(period)));
+        else if (kind === "bookings") {
+          const checked = asked === "whole" ? undefined : TimesheetWindowSchema.parse(asked);
+          if (!booking && checked && !checked.groupIds && !checked.proposalDigests) continue;
+          const bookings = booking ? withBooking(checked, booking) : checked;
+          cache.setQueryData(queryKey, { period, window: bookings, state: bookings ? timesheetInWindow(next, bookings) : next });
+        }
+      }
+      if (booking) setCreated(ids => [...ids, booking]);
       // The time entries the sheet reads by query (record-pages.ts) change with the command.
       void cache.invalidateQueries({ queryKey: ["back-office", client.baseUrl, "records"] }, { cancelRefetch: false });
       if (command.type === "createInvoice")
@@ -151,16 +197,18 @@ export function TimesheetWorkspace({
       return next;
     } catch (error) {
       if (isCurrent() && isBackOfficeAccessError(error)) {
-        await cache.cancelQueries(queryFilter);
-        if (isCurrent()) cache.setQueryData(key, backOfficeReadFailure(error));
+        await cache.cancelQueries({ queryKey: key });
+        if (isCurrent()) {
+          cache.setQueryData(mainKey, backOfficeReadFailure(error));
+          cache.removeQueries({ queryKey: key, predicate: item => item !== activeQuery });
+        }
       }
-      if (isCurrent()) void query.refetch();
+      if (isCurrent()) void cache.invalidateQueries({ queryKey: key });
       throw error;
     }
   }
   const workdayScope = JSON.stringify([...calendarClientScope(client), directory.directoryId,
     directory.scope, principalKey, userId, directory.captureProfileId]);
-  const timekeepingPage = page !== "billing-settings";
   const localBilling = !timekeepingPage && isLoopbackLegalworkServerUrl(client.baseUrl);
   const requestedBillingTab = params.get("tab");
   const billingTab = localBilling && requestedBillingTab === "guidelines" ? "guidelines"
@@ -172,24 +220,24 @@ export function TimesheetWorkspace({
   const canOpenInvoices = state && (team || recordsOnly ? directory.permissions.finance : state.canReview || state.canManage);
   const invoices = canOpenInvoices && state ? (
     recordsOnly ? renderRecords("invoices") : <BackOfficeSurface>
-      <BillingReview invoiceViews={team} canEdit={directory.permissions.edit} initialDate={initialDate} initialMode={!team && page === "billing-review" ? "submitted" : "invoices"}
+      <WholeTimesheet queryKey={key} read={read}>{whole => <BillingReview invoiceViews={team} canEdit={directory.permissions.edit} initialDate={initialDate} initialMode={!team && page === "billing-review" ? "submitted" : "invoices"}
         directory={directory} columnScope={workdayScope + ":unbilled"} onSaveView={onSaveView}
-        invoiceRegister={renderRecords("invoices", { scope: state.scope, userId: state.userId, invoices: state.invoices })}
+        invoiceRegister={renderRecords("invoices", { scope: whole.scope, userId: whole.userId, invoices: whole.invoices })}
         initialMatterId={!params.has("directory") || params.get("directory") === directory.directoryId ? params.get("matter") ?? "" : ""}
         renderRecordHistory={team ? (entry, close) => <RecordHistorySidebar key={entry.id}
           client={client} directory={directory} record={entry} onClose={close}
           onOpen={record => navigate("/back-office/" + record.objectId + "?record=" + encodeURIComponent(record.id))} /> : undefined}
-        client={client} state={state} onCommand={send} />
+        client={client} state={whole} onCommand={send} />}</WholeTimesheet>
     </BackOfficeSurface>
   ) : undefined;
   const review = firmReview && state?.canReview ? <FirmTimeReview client={client} state={state} directory={directory}
     reviewEntryId={page === "billing-review" ? params.get("reviewEntry") : null}
-    dates={periodDates(date, period)} onCommand={send} columnScope={workdayScope + ":review"} onSaveView={onSaveView} /> : undefined;
+    dates={dates} onCommand={send} columnScope={workdayScope + ":review"} onSaveView={onSaveView} /> : undefined;
   const requestedTab = page === "billing-review" ? (review ? "review" : !team && invoices ? "invoices" : "entries")
     : location.state?.timeWorkspaceTab === "entries" ? "entries" : undefined;
   const submit = !firmReview ? undefined : async (ids: readonly string[]) => {
     await client.backOffice("/sync", { team: true, method: "POST", body: {} });
-    const latest = await request();
+    const latest = await request(undefined, undefined, window);
     const idSet = new Set(ids);
     const entries = latest.entries.filter(entry => idSet.has(entry.id) && entry.workerId === userId && entry.status === "confirmed" &&
       assignedTimeReviewer(resolveTimePolicy(latest.policies, entry.clientId, entry.matterId, entry.date, entry.projectId), entry.workerId));
@@ -202,7 +250,7 @@ export function TimesheetWorkspace({
         <div className={state ? "mx-4 my-2 flex shrink-0 flex-wrap items-center gap-2 text-sm" : "bo-empty"} role="alert">
           {loadError.message}{" "}
           <AppButton size="sm" variant="outline" disabled={query.isFetching || directoryRefresh?.fetching} onClick={() => {
-            if (timesheetError) void query.refetch();
+            if (timesheetError) void cache.invalidateQueries({ queryKey: key });
             directoryRefresh?.retry();
           }}>
             {t("timesheets.retry")}
@@ -226,10 +274,12 @@ export function TimesheetWorkspace({
       {state && timekeepingPage && (
         <div className="time-ledger-pane">
           <TimesheetWorkday key={workdayScope} visible={timekeepingPage} dateLocked={dateLocked}
-            client={client} directory={directory} state={state} initialDate={date} initialPeriod={period} onDateChange={selectPeriod}
+            client={client} directory={directory} state={state} periodReady={!query.isPlaceholderData}
+            // An answer without its window (an older firm, the records service) holds every booking already.
+            bookings={state.window ? { key: [...key, "bookings"], read: readBookings, created } : undefined} initialDate={date} initialPeriod={period} onDateChange={selectPeriod}
             invoices={invoices} review={review} requestedTab={requestedTab}>
-            {(capture, workspace) => recordsGrid
-              ? <TimeRecordSheet onSaveView={onSaveView} client={client} directory={directory} state={state} capture={capture} workspace={workspace}
+            {(capture, workspace, daily) => recordsGrid
+              ? <TimeRecordSheet onSaveView={onSaveView} client={client} directory={directory} state={daily} capture={capture} workspace={workspace}
                   firmCommand={firmReview ? send : undefined} submit={submit}
                   reviewLink={review && page !== "billing-review" ? timeRoutes["billing-review"] + "?" + params : undefined} />
               : workspace(
@@ -239,9 +289,9 @@ export function TimesheetWorkspace({
                       scope: directory.scope, user: userId, principal: principalKey ?? "",
                       ...(directory.captureProfileId ? { profileId: directory.captureProfileId } : {}),
                     }) : undefined}
-                  canEdit={directory.permissions.edit} state={state} onCommand={send} columnScope={workdayScope}
+                  canEdit={directory.permissions.edit} state={daily} onCommand={send} columnScope={workdayScope}
                   onEditingChange={(_, locked) => setDateLocked(locked)} initialDate={date} onDateChange={selectPeriod} />,
-                proposal => <TimeWorkflowProposal key={proposal.digest} proposal={proposal} state={state}
+                proposal => <TimeWorkflowProposal key={proposal.digest} proposal={proposal} state={daily}
                   capture={capture} onCommand={send} canEdit={directory.permissions.edit} />,
                 undefined, { save: async (requestId, entry) => { await send({ type: "create", requestId, entry, workerIds: [userId] }); } },
               )}

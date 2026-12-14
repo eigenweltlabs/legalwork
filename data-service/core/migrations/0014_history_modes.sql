@@ -11,8 +11,10 @@
 -- * Release on first write: a plain record's next write appends one signed
 --   `history.release` entry (before: the row as signed, after: none) for the
 --   record and one for each of its files, and adds its row to
---   back_office_history_releases; a new plain record is released at its insert (entries only
---   for files uploaded ahead of it). A released record and its files write no signed entries;
+--   back_office_history_releases; a new plain record is released at its insert, with no
+--   entry, or by the first file uploaded ahead of it (LegalWork sends a record's files first),
+--   which is never signed; a signed type's file is signed whatever comes first.
+--   A released record and its files write no signed entries;
 --   only a change of its access (`access`, `members`, `sharing`, `ownerId`) does:
 --   a `directory` entry `access:<id>`, action `access.change`. A released
 --   `versions` record keeps each insert and update in back_office_record_versions.
@@ -22,7 +24,7 @@
 --   row of a signed type it writes the same pending row. The old function and
 --   its triggers on back_office_models and back_office_operations stay.
 -- * A release row is written only in an audited transaction for a record of a
---   plain type, never changed, and deleted only once its record is gone or its
+--   plain type (one yet to come: its files ahead are of one plain type), never changed, and deleted only once its record is gone or its
 --   firm is erased (back_office_history_release_guard). A record cannot change
 --   its history mode.
 -- * An erased record (back-office/erase.ts) has its row in back_office_erasures, append-only;
@@ -81,7 +83,7 @@ CREATE FUNCTION public.back_office_history_capture() RETURNS trigger
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE previous_row jsonb; next_row jsonb; firm text; target text; kind text; actor_value jsonb;
-  mode text; released boolean := false; release_revision integer;
+  mode text; released boolean := false; release_revision integer; parent uuid;
 BEGIN
   -- As back_office_revision_capture() (0000), word for word.
   IF TG_OP <> 'INSERT' THEN previous_row := to_jsonb(OLD); END IF;
@@ -142,9 +144,26 @@ BEGIN
       IF TG_OP='DELETE' THEN RETURN OLD; END IF;
       RETURN NEW;
     END IF;
-  ELSIF kind = 'file' AND EXISTS (SELECT 1 FROM public.back_office_history_releases WHERE org_id = firm AND record_id = (COALESCE(next_row, previous_row)->>'record_id')::uuid) THEN
-    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
-    RETURN NEW;
+  ELSIF kind = 'file' THEN
+    parent := (COALESCE(next_row, previous_row)->>'record_id')::uuid;
+    released := EXISTS (SELECT 1 FROM public.back_office_history_releases WHERE org_id = firm AND record_id = parent);
+    -- The first file of a record yet to come (LegalWork sends a record's files first), of a plain type:
+    -- never signed; its record leaves the signed history with it, and its insert finds it released.
+    IF NOT released AND TG_OP = 'INSERT' AND public.back_office_history_mode(firm, next_row->>'object_id') <> 'signed'
+      AND NOT EXISTS (SELECT 1 FROM public.back_office_records r WHERE r.org_id = firm AND r.id = parent)
+      AND NOT EXISTS (SELECT 1 FROM public.back_office_files f WHERE f.org_id = firm AND f.record_id = parent AND f.id::text <> target) THEN
+      INSERT INTO public.back_office_history_releases(org_id, record_id) VALUES (firm, parent);
+      released := true;
+    END IF;
+    IF released THEN
+      -- A signed type's file is signed, whatever came first.
+      IF public.back_office_history_mode(firm, COALESCE(next_row, previous_row)->>'object_id') = 'signed'
+        AND NOT EXISTS (SELECT 1 FROM public.back_office_records r WHERE r.org_id = firm AND r.id = parent) THEN
+        RAISE EXCEPTION 'A record cannot change its history mode.';
+      END IF;
+      IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+      RETURN NEW;
+    END IF;
   END IF;
 
   -- A signed row: as back_office_revision_capture() (0000), word for word.
@@ -170,7 +189,9 @@ CREATE FUNCTION public.back_office_history_release_guard() RETURNS trigger
       OR nullif(current_setting('app.back_office_actor',true),'') IS NULL THEN
       RAISE EXCEPTION 'Back Office changes require an audited transaction';
     END IF;
-    IF public.back_office_history_mode(NEW.org_id, (SELECT r.object_id FROM public.back_office_records r WHERE r.org_id = NEW.org_id AND r.id = NEW.record_id)) = 'signed' THEN
+    -- A record yet to come: the type of the files ahead of it, one type.
+    IF public.back_office_history_mode(NEW.org_id, COALESCE((SELECT r.object_id FROM public.back_office_records r WHERE r.org_id = NEW.org_id AND r.id = NEW.record_id),
+      (SELECT min(f.object_id) FROM public.back_office_files f WHERE f.org_id = NEW.org_id AND f.record_id = NEW.record_id HAVING count(DISTINCT f.object_id) = 1))) = 'signed' THEN
       RAISE EXCEPTION 'Only a record of a type without signed history leaves it';
     END IF;
     RETURN NEW;

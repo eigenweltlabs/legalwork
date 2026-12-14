@@ -42,10 +42,10 @@ import { backOfficeModels } from "../db/schema.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 import { directoryProjectIds, directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
-import { accessRecords } from "./sync-page.ts";
+import { accessRecords, markErased } from "./sync-page.ts";
 import { verifyDirectoryRead } from "./revision-history.ts";
 import { applyDirectory, directoryActor } from "./service.ts";
-import { isInternalBillingObject } from "./timesheet-storage.ts";
+import { isInternalBillingObject, recordData } from "./timesheet-storage.ts";
 
 const BATCH = 1000;
 const UUID = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
@@ -64,17 +64,22 @@ const isStoredValue = (value: unknown): value is BackOfficeValue => value !== un
  * The candidates among a firm's index rows in `scope`, with who may read them as far as their
  * own index rows tell (the firm's actor reads billing): candidates leave out records only a
  * follower could read that do not follow, and the firm's internal types; `decided` are
- * readable for sure: a direct entry, no matter (or one read the same way), and not a time
- * entry (whose project decides too). The others the firm decides as it serves them
+ * readable for sure: a direct entry, no matter (or one read the same way), and for a time entry
+ * its project (its time state's, else its values') one of `projectIds` or none (migrations/0015; a time entry without a
+ * time state is not decided: its project is in its JSON). The others the firm decides as it serves them
  * (directorySnapshotRecords). `matter` is the index's (migrations/0010). The direct check
  * runs once per row, as a probe of the record's access rows (a scalar subquery: Postgres
  * neither hashes nor repeats it), so a scope costs what its rows cost.
  */
-function readable(caller: DataCaller, scope: SQL, { columns = sql``, record = false, filters = [] }: { columns?: SQL; record?: boolean; filters?: SQL[] } = {}) {
+function readable(caller: DataCaller, projectIds: ReadonlySet<string>, scope: SQL, { columns = sql``, record = false, filters = [] }: { columns?: SQL; record?: boolean; filters?: SQL[] } = {}) {
   const direct = (alias: string) => sql`(${sql.raw(alias)}.owner_id = ${caller.userId} OR (SELECT 1 FROM back_office_record_access a
     WHERE a.org_id = ${sql.raw(alias)}.org_id AND a.record_id = ${sql.raw(alias)}.record_id AND (a.kind = 'firm' OR a.kind = 'user' AND a.principal_id = ${caller.userId}) LIMIT 1) IS NOT NULL)`;
   const parent = sql`(SELECT 1 FROM back_office_record_index p WHERE p.org_id = i.org_id AND p.record_id = i.parent_id AND ${direct("p")} AND p.matter IS NULL LIMIT 1) IS NOT NULL`;
-  return sql`SELECT i.record_id AS id, (i.object_id <> 'timeEntries' AND i.direct AND (i.matter IS NULL OR ${parent})) AS decided${columns}
+  // The entry's project as recordData overlays it: the time state's, else one in its values (a jsonb path, not the parsed record).
+  const project = sql`EXISTS (SELECT 1 FROM back_office_time_states t JOIN back_office_records v ON v.org_id = t.org_id AND v.id = t.id
+    CROSS JOIN LATERAL (SELECT COALESCE(t.project_id, CASE WHEN jsonb_typeof(v.data #> '{values,projectId}') = 'string' THEN v.data #>> '{values,projectId}' END) AS id) p
+    WHERE t.org_id = i.org_id AND t.id = i.record_id AND t.kind = 'entry' AND (p.id IS NULL OR p.id = ANY(${sql.param([...projectIds])}::text[])))`;
+  return sql`SELECT i.record_id AS id, ((i.object_id <> 'timeEntries' OR ${project}) AND i.direct AND (i.matter IS NULL OR ${parent})) AS decided${columns}
     FROM (SELECT i.org_id, i.record_id, i.object_id, i.owner_id, i.created_at, i.updated_at, i.archived_at, i.follows, i.matter, i.name_value, ${direct("i")} AS direct,
         CASE WHEN i.matter ~ ${UUID} THEN i.matter::uuid END AS parent_id
       FROM back_office_record_index i WHERE ${scope} OFFSET 0) i
@@ -113,8 +118,8 @@ function sqlCondition(field: BackOfficeField, condition: BackOfficeFilterConditi
 async function readableRecords(tx: Tx, caller: DataCaller, actor: BackOfficeActor, model: BackOfficeModel, projectIds: ReadonlySet<string>, ids: Iterable<string>) {
   const found = new Map<string, BackOfficeRecord>(), all = [...new Set(ids)].filter(id => new RegExp(UUID).test(id));
   for (let start = 0; start < all.length; start += BATCH) {
-    const rows = await tx.execute(readable(caller, sql`i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(all.slice(start, start + BATCH))}::uuid[])`,
-      { columns: sql`, r.data`, record: true }));
+    const rows = await tx.execute(readable(caller, projectIds, sql`i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(all.slice(start, start + BATCH))}::uuid[])`,
+      { columns: sql`, ${recordData("r")} AS data`, record: true }));
     const undecided: BackOfficeRecord[] = [];
     for (const row of rows.rows) {
       const record = row.decided === true && isStoredRecord(row.data) ? row.data : parseDirectoryRecord(row.data);
@@ -186,7 +191,7 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
     // A decided record's name from the index, as readableBackOfficeRecord would leave it; the others as the firm serves them.
     const ids = wanted.filter(id => new RegExp(UUID).test(id)), undecided: string[] = [];
     for (let start = 0; start < ids.length; start += BATCH) {
-      const rows = await tx.execute(readable(caller, sql`i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(ids.slice(start, start + BATCH))}::uuid[])`,
+      const rows = await tx.execute(readable(caller, projectIds, sql`i.org_id = ${caller.orgId} AND i.record_id = ANY(${sql.param(ids.slice(start, start + BATCH))}::uuid[])`,
         { columns: sql`, i.object_id, i.owner_id, i.archived_at IS NOT NULL AS archived, i.name_value` }));
       for (const row of rows.rows) {
         const id = String(row.id), objectId = String(row.object_id);
@@ -219,7 +224,7 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   // the rows the firm decides as it serves them.
   const value = (fieldId: string) => sql`r.data->'values'->${fieldId}::text`;
   const record = filters.length > 0 || !everything && (sortField.id !== "name" || query.groupField !== null);
-  const rows = (await tx.execute(readable(caller, scope, { record, filters,
+  const rows = (await tx.execute(readable(caller, projectIds, scope, { record, filters,
     columns: sql`, i.created_at AS createdv, i.updated_at AS updatedv${everything ? sql`` : sql`, ${sortField.id === "name" ? sql`i.name_value` : value(sortField.id)} AS sortv, ${query.groupField ? value(query.groupField) : sql`NULL`} AS groupv`}` }))).rows
     .filter(row => !dates.length || backOfficeRecordDatesMatch(dates, { createdAt: indexDate(row.createdv), updatedAt: indexDate(row.updatedv) }));
   const decided: { id: string; values: Record<string, BackOfficeValue> }[] = [], read: string[] = [];
@@ -234,7 +239,7 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   for (let start = 0; start < decided.length; start += BATCH) await add(decided.slice(start, start + BATCH));
   const isDecided = new Set(rows.flatMap(row => row.decided === true ? [String(row.id)] : []));
   for (let start = 0; start < read.length; start += BATCH) {
-    const batch = (await tx.execute(sql`SELECT r.id, r.data FROM back_office_records r WHERE r.org_id = ${caller.orgId} AND r.id = ANY(${sql.param(read.slice(start, start + BATCH))}::uuid[])`)).rows;
+    const batch = (await tx.execute(sql`SELECT r.id, ${recordData("r")} AS data FROM back_office_records r WHERE r.org_id = ${caller.orgId} AND r.id = ANY(${sql.param(read.slice(start, start + BATCH))}::uuid[])`)).rows;
     const undecided = batch.filter(row => !isDecided.has(String(row.id))).map(row => parseDirectoryRecord(row.data));
     const served = new Map(undecided.length ? directorySnapshotRecords(model, undecided, actor, projectIds, await accessRecords(tx, caller.orgId, model, undecided)).map(item => [item.id, item]) : []);
     const candidates: { id: string; values: Record<string, BackOfficeValue> }[] = [];
@@ -251,7 +256,7 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   const byId = new Map(records.map(record => [record.id, record]));
   const ordered = page.ids.flatMap(id => byId.get(id) ?? []);
   return {
-    records: ordered,
+    records: await markErased(tx, caller.orgId, ordered),
     ...(await pageLinks(tx, caller, actor, model, projectIds, object, ordered)),
     total: pager.total,
     nextCursor: page.last && backOfficeQueryCursor(fingerprint, page.last),

@@ -16,6 +16,7 @@ import {
   index,
   integer,
   jsonb,
+  numeric,
   pgEnum,
   pgTable,
   pgView,
@@ -718,6 +719,28 @@ export const backOfficeHistoryReleases = pgTable("back_office_history_releases",
 export const backOfficeErasures = pgTable("back_office_erasures", {
   orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(),
 }, t => [primaryKey({ columns: [t.orgId, t.recordId] }), ...rowSecurityPolicies("back_office_erasures")]).enableRLS();
+/** A sealed access key of another system the firm's server calls (migrations/0016, back-office/external.ts). */
+export const backOfficeExternalSources = pgTable("back_office_external_sources", {
+  orgId: text("org_id").notNull(), sourceKey: uuid("source_key").notNull(),
+  ciphertext: text("ciphertext").notNull(), iv: text("iv").notNull(), authTag: text("auth_tag").notNull(), keyVersion: integer("key_version").notNull(),
+  updatedBy: text("updated_by").notNull(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, t => [primaryKey({ columns: [t.orgId, t.sourceKey] }), ...rowSecurityPolicies("back_office_external_sources")]).enableRLS();
+/** Which record of ours each record of another system is, and which pass last saw it (migrations/0016). */
+export const backOfficeExternalRecords = pgTable("back_office_external_records", {
+  orgId: text("org_id").notNull(), sourceKey: uuid("source_key").notNull(), objectId: text("object_id").notNull(), externalId: text("external_id").notNull(),
+  recordId: uuid("record_id").notNull(), seenPass: uuid("seen_pass").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.sourceKey, t.objectId, t.externalId] }), unique("back_office_external_records_org_id_record_id_key").on(t.orgId, t.recordId),
+  foreignKey({ columns: [t.orgId, t.recordId], foreignColumns: [backOfficeRecords.orgId, backOfficeRecords.id] }).onDelete("cascade"),
+  ...rowSecurityPolicies("back_office_external_records")]).enableRLS();
+/** The passes over another system's records, one at a time per source and type by lease (migrations/0016). */
+export const backOfficeExternalPasses = pgTable("back_office_external_passes", {
+  orgId: text("org_id").notNull(), sourceKey: uuid("source_key").notNull(), objectId: text("object_id").notNull(),
+  passId: uuid("pass_id"), full: boolean("full").notNull().default(false),
+  startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }), leaseUntil: timestamp("lease_until", { withTimezone: true, mode: "string" }),
+  cursor: text("cursor"), lastCompletedStart: timestamp("last_completed_start", { withTimezone: true, mode: "string" }),
+  lastFullAt: timestamp("last_full_at", { withTimezone: true, mode: "string" }), problem: text("problem"),
+  problemAt: timestamp("problem_at", { withTimezone: true, mode: "string" }), heldRemovals: integer("held_removals"),
+}, t => [primaryKey({ columns: [t.orgId, t.sourceKey, t.objectId] }), ...rowSecurityPolicies("back_office_external_passes")]).enableRLS();
 /** A released record's plain versions, each insert and update (migrations/0014). */
 export const backOfficeRecordVersions = pgTable("back_office_record_versions", {
   orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), version: integer("version").notNull(),
@@ -726,6 +749,17 @@ export const backOfficeRecordVersions = pgTable("back_office_record_versions", {
 }, t => [primaryKey({ columns: [t.orgId, t.recordId, t.version] }),
   foreignKey({ columns: [t.orgId, t.recordId], foreignColumns: [backOfficeRecords.orgId, backOfficeRecords.id] }).onDelete("cascade"),
   ...rowSecurityPolicies("back_office_record_versions")]).enableRLS();
+/** A record's billing state, once in hidden keys of its JSON, and the firm's last invoice number (migrations/0015). */
+export const backOfficeTimeStates = pgTable("back_office_time_states", {
+  orgId: text("org_id").notNull(), id: uuid("id").notNull(), kind: text("kind").notNull(), recordId: uuid("record_id"),
+  workerId: text("worker_id"), matterId: text("matter_id"), projectId: text("project_id"), serviceDate: date("service_date", { mode: "string" }),
+  status: text("status"), number: numeric("number", { mode: "number" }), data: jsonb("data").notNull(), revision: integer("revision").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.id] }), ...rowSecurityPolicies("back_office_time_states")]).enableRLS();
+
+/** The firm's invoices by number, as the timesheet counts them (migrations/0015, back_office_invoice_number). */
+export const backOfficeInvoiceNumbers = pgTable("back_office_invoice_numbers", {
+  orgId: text("org_id").notNull(), number: numeric("number").notNull(), invoices: integer("invoices").notNull(),
+}, t => [primaryKey({ columns: [t.orgId, t.number] }), ...rowSecurityPolicies("back_office_invoice_numbers")]).enableRLS();
 
 export const nativeRecordLinks = pgTable("native_record_links", {
   present: boolean("present").notNull().default(true), generation: uuid("generation"),

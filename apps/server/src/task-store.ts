@@ -5,7 +5,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { taskLinkValues } from "./back-office/task-links.js";
-import { BACK_OFFICE_TASK_SCREEN_FIELDS, backOfficeContentSharing, BACK_OFFICE_BUILT_IN_SINCE, BackOfficeModelSchema, backOfficeModelBlock, builtInBackOfficeObject, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
+import { BACK_OFFICE_ERASED, BACK_OFFICE_TASK_SCREEN_FIELDS, backOfficeContentSharing, BACK_OFFICE_BUILT_IN_SINCE, BackOfficeModelSchema, backOfficeModelBlock, builtInBackOfficeObject, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
 import { backOfficePrincipalKey } from "./back-office/principal.js";
 import { BackOfficeStore, backOfficeStoreAt } from "./back-office/store.js";
 import { timeMemberContactId, timeMemberUserId } from "./back-office/time-member-identity.js";
@@ -629,6 +629,8 @@ export class TaskStore {
     for (const statement of PROJECT_SYNC_SCHEMA) db.exec(statement);
     const store = new TaskStore(records, filesDir);
     openStores.set(records, store);
+    records.onErase((scope, id) => store.forgetErasedRows(scope, id));
+    await store.sweepErased();
     await store.migrateLocal();
     store.migrateLinks();
     // The first cut kept one link per task, the agent's filing session, in
@@ -844,6 +846,7 @@ export class TaskStore {
     now: number = Date.now(),
   ): Task {
     this.requireTask(taskId);
+    if (this.records.isErased(this.scope, taskId)) throw new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
     this.db.run(
       `INSERT INTO task_sessions (task_id, session_id, workspace_id, kind, workflow_name, started_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(task_id, session_id) DO UPDATE SET workspace_id = excluded.workspace_id, kind = excluded.kind, workflow_name = excluded.workflow_name`,
@@ -1241,6 +1244,8 @@ export class TaskStore {
       const existing = this.getTask(id);
       // A retried create (same id) is the same task, never a second one.
       if (existing) return existing;
+      // An erased item does not come back under its id, in any directory.
+      if (this.records.erasedAnywhere(id)) throw new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
       const project = this.placeIn(id, input.projectId ?? null);
       this.saveTask(id, {
         name: title,
@@ -1469,14 +1474,23 @@ export class TaskStore {
     options: { id?: string; now?: number; enqueue?: boolean } = {},
   ): Promise<Task> {
     this.requireTask(taskId);
+    // An erased task takes nothing: refused before a byte is written.
+    if (this.records.isErased(this.scope, taskId)) throw new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
     const id = options.id?.trim() || randomUUID();
     const now = options.now ?? Date.now();
     await this.writeAttachment(taskId, id, file, now);
-    this.transaction(() => {
-      this.touch(taskId, now);
-      if (options.enqueue !== false) this.queuePart(taskId, "attachment_add", id, now);
-      this.countParts(taskId, now);
-    });
+    try {
+      this.transaction(() => {
+        this.touch(taskId, now);
+        if (options.enqueue !== false) this.queuePart(taskId, "attachment_add", id, now);
+        this.countParts(taskId, now);
+      });
+    } catch (error) {
+      // Refused after the write: the file and its row go again.
+      this.db.run("DELETE FROM task_attachments WHERE id = ? AND task_id = ?", [id, taskId]);
+      await rm(this.attachmentPath(taskId, id), { force: true });
+      throw error;
+    }
     return this.requireTask(taskId);
   }
 
@@ -1714,7 +1728,7 @@ export class TaskStore {
     const ids = this.db.all(
       `SELECT r.id FROM bo_records r LEFT JOIN task_record_details d ON d.task_id = r.id
        WHERE r.scope = 'local' AND r.object_id = 'tasks' AND COALESCE(d.kept_local, 0) = 0
-         AND NOT EXISTS (SELECT 1 FROM task_firm_copies c WHERE c.task_id = r.id)
+         AND NOT EXISTS (SELECT 1 FROM task_firm_copies c WHERE c.task_id = r.id) AND NOT EXISTS (SELECT 1 FROM bo_erasures e WHERE e.id = r.id)
          AND NOT EXISTS (SELECT 1 FROM bo_records f WHERE f.scope = ? AND f.id = r.id) ORDER BY json_extract(r.data, '$.createdAt'), r.id`,
       [this.scope],
     ).map((row) => text(row.id));
@@ -1755,6 +1769,8 @@ export class TaskStore {
    */
   private moveIntoFirm(local: BackOfficeRecord, now: number, parts: boolean): boolean {
     const id = local.id;
+    // Nothing of an erased item moves between directories.
+    if (this.records.erasedAnywhere(id)) return false;
     const project = this.firmProjectOf(local);
     // In a project: its record first, so the task is shared as the project says.
     if (project === undefined) return false;
@@ -1804,7 +1820,7 @@ export class TaskStore {
     try {
       this.transaction(() => {
         for (const record of records) {
-          if (this.findRecord(record.id)) continue;
+          if (this.findRecord(record.id) || this.records.erasedAnywhere(record.id)) continue;
           const queued = this.db.all(
             "SELECT json_extract(data, '$.baseRevision') AS base FROM bo_outbox WHERE scope = ? AND json_extract(data, '$.kind') = 'record' AND json_extract(data, '$.data.id') = ? ORDER BY seq",
             [scope, record.id],
@@ -1862,6 +1878,7 @@ export class TaskStore {
     let held = 0;
     for (const row of rows) {
       const id = text(row.id);
+      if (this.records.erasedAnywhere(id)) continue;
       const ops = this.oldOps(id);
       await this.migrateRow(row, "local");
       const record = this.findRecord(id);
@@ -1917,6 +1934,12 @@ export class TaskStore {
       const local = this.records.raw("local", id);
       if (local?.objectId !== "tasks") {
         this.db.run("DELETE FROM task_firm_copies WHERE task_id = ?", [id]);
+        continue;
+      }
+      // Erased meanwhile (by its owner, on any computer): the copy kept here goes, with what waited for it.
+      if (this.records.isErased(this.scope, id) || this.records.isErased("local", id)) {
+        this.forgetKeptCopy(id);
+        done += 1;
         continue;
       }
       const taken = Number(row.taken_revision);
@@ -2265,6 +2288,41 @@ export class TaskStore {
       this.db.run("DELETE FROM task_flags WHERE key = ?", [`seen:${orgId}`]);
       this.db.run("INSERT OR REPLACE INTO task_flags (key, value) VALUES (?, ?)", [SIGNED_OUT_FLAG, String(now)]);
     });
+  }
+
+  /**
+   * Erased tasks (docs/back-office.md, "Erase"): what this computer keeps beside their records goes, in the erase's
+   * transaction (BackOfficeStore.onErase), and their row of the old task tables.
+   */
+  private forgetErasedRows(scope: string, id: string) {
+    const tables = ["task_notes", "task_attachments", "task_notifications", "task_record_details", "task_projects", "task_text_conflicts", "task_parts_outbox", "task_sessions"];
+    if (this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")) tables.push("tasks");
+    if (!this.heldElsewhere(scope, id)) for (const table of tables) this.db.run(`DELETE FROM ${table} WHERE ${table === "tasks" ? "id" : "task_id"} = ?`, [id]);
+  }
+  /**
+   * Whether another record lives under the id of a task erased in `scope`, in another directory, other than that task's
+   * copy kept in `local` (task_firm_copies of `scope`). The rows and files beside a task know its id only, not its
+   * directory: they then stay, as that record's.
+   */
+  private heldElsewhere(scope: string, id: string) {
+    return Boolean(this.db.get(
+      `SELECT 1 FROM bo_records r WHERE r.id = ?1 AND r.scope <> ?2 AND NOT EXISTS (SELECT 1 FROM bo_erasures e WHERE e.scope = r.scope AND e.id = r.id)
+         AND NOT (r.scope = 'local' AND EXISTS (SELECT 1 FROM task_firm_copies c WHERE c.task_id = r.id AND c.org_id = ?2))`, [id, scope]));
+  }
+  /** A firm's task kept here whose record was erased: the copy and what this computer keeps of it go (its files at the next sweepErased). */
+  private forgetKeptCopy(id: string) {
+    this.transaction(() => {
+      this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
+      this.db.run("DELETE FROM task_firm_copies WHERE task_id = ?", [id]);
+      this.forgetErasedRows(this.scope, id);
+    });
+  }
+  /** The attachment files of erased tasks, after the erase; at a start, also what an interrupted erase left. */
+  async sweepErased(): Promise<void> {
+    const erased = this.db.all("SELECT scope, id FROM bo_erasures").map((row) => ({ scope: text(row.scope), id: text(row.id) })).filter(({ scope, id }) => !this.heldElsewhere(scope, id));
+    const left = erased.filter(({ id }) => this.db.get("SELECT 1 FROM task_notes WHERE task_id = ? UNION ALL SELECT 1 FROM task_attachments WHERE task_id = ?", [id, id]));
+    if (left.length) this.transaction(() => { for (const { scope, id } of left) this.forgetErasedRows(scope, id); });
+    for (const { id } of erased) if (existsSync(join(this.filesDir, id))) await rm(join(this.filesDir, id), { recursive: true, force: true });
   }
 
   /** What this computer keeps beside the records of `taskIds`: notes, attachments and their files, notifications. */

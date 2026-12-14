@@ -10,6 +10,7 @@ import {
   TimesheetStateSchema,
   TimesheetWindowSchema,
   assignedTimeReviewer,
+  inTimesheetWindow,
   resolveTimePolicy,
   type TimePolicy,
   type TimeEntry,
@@ -162,38 +163,34 @@ export function timeDirectory(
 const serviceDay = z.iso.date();
 const clockInstant = z.iso.datetime({ offset: true });
 
-const windowFields = ["from", "to", "workerIds", "matterIds"] as const;
-/** The window a request names (`from`, `to`, comma-separated `workerIds` and `matterIds`); none: the whole timesheet. */
+/** The window a request names (`from`, `to`, comma-separated `workerIds`, `matterIds`, `groupIds`, `proposalDigests`); none: the whole timesheet. */
 export function timesheetWindow(query: URLSearchParams): TimesheetWindow | undefined {
-  if (!windowFields.some(field => query.has(field))) return undefined;
+  if (!TimesheetWindowSchema.keyof().options.some(field => query.has(field))) return undefined;
   const list = (field: string) => query.get(field)?.split(",");
   return TimesheetWindowSchema.parse({ from: query.get("from") ?? undefined, to: query.get("to") ?? undefined,
-    workerIds: list("workerIds"), matterIds: list("matterIds") });
+    workerIds: list("workerIds"), matterIds: list("matterIds"), groupIds: list("groupIds"), proposalDigests: list("proposalDigests") });
 }
-export function timesheetWindowQuery(window: TimesheetWindow) {
-  const query = new URLSearchParams();
-  for (const field of windowFields) {
-    const value = window[field];
-    if (value) query.set(field, [value].flat().join(","));
-  }
-  return query;
-}
-const inTimesheetWindow = (window: TimesheetWindow | undefined, entry: Pick<TimeEntry, "date" | "workerId" | "matterId">) => !window ||
-  ((!window.from || entry.date >= window.from) && (!window.to || entry.date <= window.to) &&
-  (!window.workerIds || window.workerIds.includes(entry.workerId)) && (!window.matterIds || window.matterIds.includes(entry.matterId)));
 
 function timeDocuments(store: BackOfficeStore, sql: string, params: (string | number)[]) {
   return store.db.all(sql, params).map((row) => DocumentSchema.parse(JSON.parse(String(row.data))));
 }
 /**
  * The documents a windowed timesheet needs, from the indexes: all but entries and requests, the entries
- * of the window's days, those this actor booked for others and an open invoice draft's. Each kind in id
- * order, as the whole timesheet reads them.
+ * of the window's days (or of its bookings), those this actor booked for others and an open invoice draft's. Each kind in id
+ * order, as the whole timesheet reads them. A read of bookings reads no invoices.
  */
 function windowDocuments(store: BackOfficeStore, scope: string, actor: BackOfficeActor, window: TimesheetWindow, draftId?: string) {
   const draft = draftId ? readTimeDocument(store, scope, draftId) : null;
+  const marks = (values: string[]) => values.map(() => "?").join(",");
   const entries = new Map([
-    ...timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.kind')='entry'
+    ...window.groupIds || window.proposalDigests ? [
+      // "+": by the booking's index, not every entry by kind.
+      ...window.groupIds ? timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND +json_extract(data,'$.kind')='entry'
+        AND json_extract(data,'$.value.groupId') IN (${marks(window.groupIds)})`, [scope, ...window.groupIds]) : [],
+      // Whoever booked it: a colleague or a delegate may book a person's suggestion for them.
+      ...window.proposalDigests ? timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND +json_extract(data,'$.kind')='entry'
+        AND json_extract(data,'$.value.proposalDigest') IN (${marks(window.proposalDigests)})`, [scope, ...window.proposalDigests]) : [],
+    ] : timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.kind')='entry'
       AND json_extract(data,'$.value.date') BETWEEN ? AND ?`, [scope, window.from ?? "0000-01-01", window.to ?? "9999-12-31"]),
     ...timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.kind')='entry'
       AND json_extract(data,'$.value.authorId')<>json_extract(data,'$.value.workerId') AND json_extract(data,'$.value.authorId')=?`, [scope, actor.userId]),
@@ -204,10 +201,11 @@ function windowDocuments(store: BackOfficeStore, scope: string, actor: BackOffic
   ].map(doc => [doc.id, doc]));
   return [
     ...timeDocuments(store, `SELECT data FROM bo_timesheets WHERE scope=?
-      AND json_extract(data,'$.kind') IN ('adjustment','policy','template','product','invoice')`, [scope]),
+      AND json_extract(data,'$.kind') IN ('adjustment','policy','template','product'${window.groupIds || window.proposalDigests ? "" : ",'invoice'"})`, [scope]),
     ...(draft ? [draft] : []),
     ...entries.values(),
-  ].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  // SQLite's order: by UTF-8 bytes.
+  ].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
 }
 
 export function legacyServiceDate(values: BackOfficeRecord["values"]) {
@@ -379,6 +377,7 @@ export function readTimesheet(
     snapshot: { ...draft.snapshot, template: { ...draft.snapshot.template, word: undefined } },
   } : undefined;
   return {
+    ...(window ? { window } : {}),
     scope,
     template: actor.finance ? docs.find((doc) => doc.kind === "template")?.value : undefined,
     userId: actor.userId,

@@ -1,5 +1,7 @@
 import { useTimeEntryRemoval } from "./time-entry-removal";
 import { useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { z } from "@legalwork/types/back-office";
 import {
   Archive,
   CalendarDays,
@@ -10,6 +12,7 @@ import {
   Pencil,
   MoreVertical,
   RotateCcw,
+  Trash2,
   X,
 } from "lucide-react";
 import { Button } from "twenty-ui/primitives/input";
@@ -19,13 +22,14 @@ import { Tabs } from "twenty-ui/primitives/navigation";
 import { Tag } from "twenty-ui/primitives/data-display";
 import { Popover } from "twenty-ui/primitives/surfaces";
 import type {
+  BackOfficeHistoryMode,
   BackOfficeObject,
   BackOfficeRecord,
   BackOfficeValue,
 } from "@legalwork/types/back-office";
 import { FieldIcon, ValueDisplay } from "./record-values";
 import { CellEditor } from "./cell-editor";
-import { DirectoryEditorPopup, DirectoryMenu } from "./twenty-controls";
+import { DirectoryDialog, DirectoryEditorPopup, DirectoryMenu } from "./twenty-controls";
 import { HistoryPanel } from "./history-panel";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
@@ -34,7 +38,7 @@ import { useLocale } from "@/i18n/use-locale";
 export function RecordDetail({
   client,
   team,
-  historyAccessKey, children, nativeHistory, readOnlyFields, share, source,
+  historyAccessKey, historyMode = "signed", children, nativeHistory, readOnlyFields, share, source,
   record,
   object,
   records,
@@ -51,6 +55,8 @@ export function RecordDetail({
   client: LegalworkServerClient;
   team: boolean;
   historyAccessKey: string;
+  /** How the record's type keeps its history (backOfficeHistoryMode): `versions` names the tab Version history and may offer Erase. */
+  historyMode?: BackOfficeHistoryMode;
   children?: React.ReactNode;
   /** Share, with who sees the record, at the panel's foot. */
   share?: React.ReactNode;
@@ -87,6 +93,28 @@ export function RecordDetail({
   const [edit, setEdit] = useState<{ field: string; base: BackOfficeRecord } | null>(null),
     [error, setError] = useState("");
   const [tab, setTab] = useState<"home" | "history">("home");
+  // Erase (docs/back-office.md, "Erase"): offered when the server says this person may erase this item.
+  const cache = useQueryClient();
+  const [erasing, setErasing] = useState<"ask" | "busy" | null>(null);
+  const erasable = useQuery({
+    queryKey: ["back-office", client.baseUrl, "erase", team, record.id, record.revision],
+    queryFn: async () => z.object({ erasable: z.boolean() }).parse(
+      await client.backOffice(`/records/${encodeURIComponent(record.id)}/erase`, { team })).erasable,
+    enabled: historyMode === "versions" && record.revision > 0 && record.ownerId === userId && !onReviewLocal,
+    retry: false,
+  }).data === true;
+  const erase = async () => {
+    setErasing("busy");
+    setError("");
+    try {
+      await client.backOffice(`/records/${encodeURIComponent(record.id)}/erase`, { method: "POST", body: {}, team });
+      await cache.invalidateQueries({ queryKey: ["back-office", client.baseUrl] });
+      onClose();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t("back_office.erase.failed"));
+      setErasing(null);
+    }
+  };
   const cancelName = useRef(false);
   const [nameDraft, setNameDraft] = useState<{ base: BackOfficeRecord; text: string } | null>(null);
   const savingName = useRef(false);
@@ -215,7 +243,7 @@ export function RecordDetail({
             disabled={record.revision === 0 || !!onReviewLocal}
             startIcon={<History size={14} />}
           >
-            {t("back_office.history.tab")}
+            {t(historyMode === "versions" ? "back_office.history.versions_tab" : "back_office.history.tab")}
           </Tabs.Tab>
           <Tabs.Indicator />
         </Tabs.List>
@@ -371,11 +399,22 @@ export function RecordDetail({
               >
                 {record.archivedAt ? t("back_office.restore_record") : t("back_office.archive_record")}
               </Dropdown.ActionItem>
+              {erasable && <Dropdown.ActionItem startIcon={<Trash2 size={14} />} onClick={() => setErasing("ask")}>
+                {t("back_office.erase.action")}
+              </Dropdown.ActionItem>}
             </DirectoryMenu>}
           </div>
         </>
       )}
       {removal.dialog}
+      {erasing && <DirectoryDialog title={t("back_office.erase.title", { name: String(record.values.name) })} onClose={() => erasing === "ask" && setErasing(null)}>
+        <p>{t("back_office.erase.hint")}</p>
+        <p>{t("back_office.erase.kept")}</p>
+        <div className="bo-modal-footer">
+          <Button size="sm" variant="ghost" autoFocus disabled={erasing === "busy"} onClick={() => setErasing(null)}>{t("common.cancel")}</Button>
+          <Button size="sm" color="danger" variant="solid" disabled={erasing === "busy"} onClick={() => void erase()}>{t("back_office.erase.confirm")}</Button>
+        </div>
+      </DirectoryDialog>}
     </aside>
   );
 }

@@ -14,15 +14,17 @@ import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, TestRunner, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeHistoryPageSchema, BackOfficeVersionedHistoryPageSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { z, BackOfficeContainerPageSchema, BackOfficeFileSchema, BackOfficeHistoryPageSchema, BackOfficeVersionedHistoryPageSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, DATA_EXPORT_TABLES, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeExternal, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import { backOfficeAuditEntityKey, newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back-office/audit-integrity";
 import { matterProjectId } from "@teameigenweltlabs/data-service-core/back-office/matter-projects";
-import { memberContactId, memberSource } from "@teameigenweltlabs/data-service-core/back-office/timesheet-storage";
+import { externalRecordId } from "@teameigenweltlabs/data-service-core/back-office/external-ids";
+import { invoiceSequenceObject, memberContactId, memberSource } from "@teameigenweltlabs/data-service-core/back-office/timesheet-storage";
 import { BACKFILL } from "@teameigenweltlabs/data-service-core/back-office/task-records";
-import { withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
+import { SEQUENCE_ID } from "@teameigenweltlabs/data-service-core/back-office/time-states";
+import { readBackOfficeRevisions, withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
 import { backOfficeModels, backOfficeRecords } from "@teameigenweltlabs/data-service-core/db/schema";
 import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
 import { resetHeldBackForTest } from "../eigenwelt/directory";
@@ -37,7 +39,7 @@ import { resetTokens } from "../auth/data-tokens";
 import { resetUpdatesForTest } from "../updates/updater-api";
 import type { DmsAuditEntry, DmsFile, DmsFolder, DmsListing, DmsTrashItem } from "@teameigenweltlabs/data-service-core/dms/wire";
 import { resetIntakeRateLimits } from "@teameigenweltlabs/data-service-core/http/errors";
-import { applyTriage, collectCloudCalendarReminders, deleteAttachmentsOfEndpoint, eraseHostedCopy, processObjectDeletions, removeMemberFromFirmData, taskForRetriage, taskOfSubmission } from "@teameigenweltlabs/data-service-core/api";
+import { applyTriage, collectCloudCalendarReminders, deleteAttachmentsOfEndpoint, eraseHostedCopy, exportFirmRows, processObjectDeletions, removeMemberFromFirmData, taskForRetriage, taskOfSubmission } from "@teameigenweltlabs/data-service-core/api";
 import { putAttachment } from "@teameigenweltlabs/data-service-core/tasks/attachment-storage";
 
 // No object storage, as a data service without one runs; a test that needs one turns this on.
@@ -54,6 +56,13 @@ vi.mock("@teameigenweltlabs/data-service-core/storage/object-store", async (impo
     downloadLink: async (key: string) => `${storage.base}/__fixture/objects/${encodeURIComponent(key)}`,
   };
   return { ...actual, objectStore: () => (storage.on ? memory : actual.objectStore()) };
+});
+
+// Counts the records the firm parses from their JSON (the record query's undecided rows), for the time states' test.
+const parsed = vi.hoisted(() => ({ count: 0 }));
+vi.mock("@teameigenweltlabs/data-service-core/back-office/permissions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@teameigenweltlabs/data-service-core/back-office/permissions")>();
+  return { ...actual, parseDirectoryRecord: (data: unknown) => { parsed.count++; return actual.parseDirectoryRecord(data); } };
 });
 
 const orgId = `org_${randomUUID()}`;
@@ -1824,6 +1833,651 @@ describe("Back Office access at the firm", () => {
       sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false } });
   });
 
+  describe("the timesheet's billing state as rows of back_office_time_states (migrations/0015)", () => {
+    const owner = <T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values: unknown[] = []) =>
+      ownerTransaction(async (client) => (await client.query<T>(text, values)).rows);
+    type Sheet = { entries: { id: string; revision: number; date: string; workerId: string; matterId: string; status: string; narrative: string;
+      authorId?: string; groupId?: string; proposalDigest?: string }[];
+      invoices: { id: string; number: number; issuedAt: string; entries: { id: string }[] }[]; canInvoice: boolean; window?: unknown };
+    const sheet = async (bearer: string, query = "", body?: unknown, status = 200): Promise<Sheet> => {
+      resetIntakeRateLimits();
+      const response = await call(body === undefined ? "GET" : "POST", `/api/back-office/timesheet${query}`, bearer, body);
+      expect(response.status, await response.clone().text()).toBe(status);
+      // In no order, as the firm reads the rows (no answer ever had one).
+      const answer: Sheet = await response.json();
+      const byId = (x: { id: string }, y: { id: string }) => x.id.localeCompare(y.id);
+      return status === 200 ? { ...answer, entries: answer.entries.sort(byId), invoices: answer.invoices.sort(byId) } : answer;
+    };
+    const keyed = async () => Number((await owner<{ n: string }>(`SELECT count(*) AS n FROM back_office_records WHERE org_id = $1
+      AND data ?| ARRAY['timesheet', 'issuedInvoice', 'invoiceCreateDigest', 'timePolicy']`, [orgId]))[0].n);
+    const queried = async (bearer: string) => {
+      resetIntakeRateLimits();
+      parsed.count = 0;
+      const response = await call("POST", "/api/back-office/query", bearer, { objectId: "timeEntries" });
+      expect(response.status, await response.clone().text()).toBe(200);
+      const page = await response.json();
+      return { parsed: parsed.count, page };
+    };
+
+    it("moves the billing state into signed rows, reads the same before, during and after the move, windows the timesheet, decides time entries without their JSON and numbers invoices once", async () => {
+      await ensureConnected();
+      await pollOnce();
+      const [adminToken, memberToken] = await Promise.all([token(admin), token(member)]);
+      await sync(adminToken);
+      const client = await saved(adminToken, create("clients", { name: "Mandantin Zeit" }));
+      const matter = await saved(adminToken, create("matters", { name: "Akte Zeit", clients: [client.id] }));
+      const other = await saved(adminToken, create("matters", { name: "Akte Anders", clients: [client.id] }));
+      await sheet(adminToken, "", { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2026-01-01", currency: "EUR", hourlyRate: 300 } });
+      const record = async (bearer: string, date: string, matterId = matter.id) => {
+        const state = await sheet(bearer, "", { type: "create", requestId: randomUUID(), entry: { date, matterId, clientId: client.id, activity: "TEL",
+          narrative: `Telefonat ${date}`, workedMinutes: 10, billableMinutes: 10, billable: true } });
+        const entry = state.entries.find((item) => item.date === date && item.matterId === matterId);
+        if (!entry) throw new Error("The entry is not served to its writer.");
+        const submitted = await sheet(bearer, "", { type: "submit", entries: [{ id: entry.id, revision: entry.revision }] });
+        return submitted.entries.find((item) => item.id === entry.id) ?? entry;
+      };
+      const dates = ["2026-03-01", "2026-03-02", "2026-03-03", "2026-03-04", "2026-03-05", "2026-03-06"];
+      const entries: Sheet["entries"] = [];
+      for (const date of dates) entries.push(await record(adminToken, date));
+      entries.push(await record(adminToken, "2026-03-03", other.id));
+      await record(memberToken, "2026-03-03");
+      const invoice = (entry: { id: string; revision: number; date: string; matterId: string }) => ({ type: "createInvoice", requestId: randomUUID(), invoice: {
+        matterId: entry.matterId, clientId: client.id, period: { from: entry.date, to: entry.date }, entries: [{ id: entry.id, revision: entry.revision }],
+        adjustmentVersions: [], wording: [], pricing: { mode: "hourly" } } });
+      expect((await sheet(adminToken, "", invoice(entries[0]))).invoices.map((item) => item.number)).toEqual([1]);
+
+      // Written as rows: no record keeps a key; each row's change is a signed revision of entity type `timesheet`.
+      expect(await keyed()).toBe(0);
+      expect(await owner("SELECT kind, count(*)::int AS n FROM back_office_time_states WHERE org_id = $1 GROUP BY kind ORDER BY kind", [orgId]))
+        .toEqual([{ kind: "entry", n: 8 }, { kind: "invoice", n: 1 }, { kind: "policy", n: 1 }, { kind: "sequence", n: 1 }]);
+      const [signed] = await owner<{ n: number }>(`SELECT count(*)::int AS n FROM back_office_revision_entries WHERE org_id = $1 AND proof->>'entityType' = 'timesheet'`, [orgId]);
+      expect(signed.n).toBeGreaterThan(0);
+      // Its capture is the record capture of migrations/0000 but for kind and target.
+      const [capture] = await owner<{ record: string; time: string }>(`SELECT (SELECT prosrc FROM pg_proc WHERE proname = 'back_office_revision_capture') AS record,
+        (SELECT prosrc FROM pg_proc WHERE proname = 'back_office_time_state_capture') AS time`);
+      expect(capture.time).toBe(capture.record
+        .replace(/kind := CASE TG_TABLE_NAME .*? END;/, "kind := 'timesheet';")
+        .replace("target := CASE WHEN kind='model' THEN 'model' ELSE COALESCE(next_row->>'id',previous_row->>'id') END;", "target := COALESCE(next_row->>'id',previous_row->>'id');"));
+
+      const full = await sheet(adminToken), memberFull = await sheet(memberToken);
+      expect(full.entries).toHaveLength(7);
+      expect(memberFull.entries).toHaveLength(1);
+      const served = (await sync(adminToken)).records;
+      const entryRecord = served.find((row) => row.id === entries[1].id), invoiceRecord = served.find((row) => row.id === full.invoices[0].id);
+      if (!entryRecord || !invoiceRecord) throw new Error("The billing records are not served.");
+      // The refusals, from the rows (and below from the keys), with their messages.
+      const refusals = async () => {
+        resetIntakeRateLimits();
+        expect((await one(adminToken, edit(entryRecord, { values: { name: "Umgangen" } }))).conflict).toBe("Edit this entry in the firm timesheet.");
+        expect((await one(adminToken, edit(invoiceRecord, { values: { name: "Umgangen" } }))).conflict).toBe("Issued invoices are backed by signed billing revisions.");
+      };
+      await refusals();
+
+      const moved = async () => (await owner("SELECT data FROM back_office_time_states WHERE org_id = $1 AND id = $2", [orgId, SEQUENCE_ID]))[0]?.data;
+      // Moved (nothing to move at the first sync): windows read by the rows.
+      expect(await moved()).toEqual({ moved: true });
+      // A window: the full answer's entries in it and its invoices issued in it for its matters.
+      const windows = async () => {
+        const issued = full.invoices[0].issuedAt.slice(0, 10);
+        for (const [query, window, keep, keepInvoice] of [
+          [`?from=2026-03-02&to=2026-03-04`, { from: "2026-03-02", to: "2026-03-04" }, (e: Sheet["entries"][number]) => e.date >= "2026-03-02" && e.date <= "2026-03-04", () => false],
+          [`?matterIds=${matter.id}&workerIds=${admin}`, { matterIds: [matter.id], workerIds: [admin] }, (e: Sheet["entries"][number]) => e.matterId === matter.id && e.workerId === admin, () => true],
+          [`?from=${issued}&matterIds=${other.id},${matter.id}`, { from: issued, matterIds: [other.id, matter.id] }, (e: Sheet["entries"][number]) => e.date >= issued, () => true],
+        ] as const) {
+          const answer = await sheet(adminToken, query);
+          expect(answer).toEqual({ ...full, entries: full.entries.filter(keep), invoices: full.invoices.filter(keepInvoice), canInvoice: answer.canInvoice, window });
+          expect(answer.canInvoice).toBe(full.entries.filter(keep).some((entry) => entry.status === "confirmed"));
+        }
+        await sheet(adminToken, "?from=März", undefined, 400);
+        await sheet(adminToken, "?workerIds=", undefined, 400);
+        // A window that ends before it starts.
+        await sheet(adminToken, "?from=2026-03-05&to=2026-03-01", undefined, 400);
+      };
+      await windows();
+
+      // The record query decides the moved time entries on the index and the rows: none parsed.
+      const decided = await queried(adminToken);
+      expect(decided.page.records.map((row: { id: string }) => row.id).sort()).toEqual(entries.map((entry) => entry.id).sort());
+      expect(decided.parsed).toBe(0);
+
+      // The layout before this migration: the keys in the records, no rows, the old sequence record at 7.
+      await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.legacy", async (tx) => {
+        await tx.execute(sql`UPDATE back_office_records r SET data = r.data || t.data FROM back_office_time_states t WHERE r.org_id = ${orgId} AND t.org_id = r.org_id AND t.id = r.id`);
+        await tx.execute(sql`DELETE FROM back_office_time_states WHERE org_id = ${orgId}`);
+        const sequence = BackOfficeRecordSchema.parse({ id: SEQUENCE_ID, objectId: invoiceSequenceObject, values: { number: 7 }, revision: 1, schemaRevision: model.revision,
+          ownerId: admin, access: "members", members: [], archivedAt: null, createdAt: now, updatedAt: now });
+        await tx.insert(backOfficeRecords).values({ orgId, id: SEQUENCE_ID, objectId: invoiceSequenceObject, data: sequence, revision: 1, seq: 1 });
+      }));
+      expect(await keyed()).toBe(10);
+      expect(await moved()).toBeUndefined();
+      expect(await sheet(adminToken)).toEqual(full);
+      expect(await sheet(memberToken)).toEqual(memberFull);
+      await windows();
+      const undecided = await queried(adminToken);
+      expect(undecided.page).toEqual(decided.page);
+      expect(undecided.parsed).toBeGreaterThanOrEqual(entries.length);
+
+      // Moved two records a sync; each step answers the same, and a move cut off resumes.
+      const limits = { ...BACKFILL };
+      Object.assign(BACKFILL, { batch: 2, ms: 0 });
+      try {
+        const left = [await keyed()];
+        while (left[left.length - 1] > 0) {
+          await sync(adminToken);
+          left.push(await keyed());
+          expect(await sheet(adminToken)).toEqual(full);
+          expect(await sheet(memberToken)).toEqual(memberFull);
+          await refusals();
+        }
+        // One batch a sync (the refusals' two syncs move two more each).
+        expect(left).toEqual([10, 8, 2, 0]);
+      } finally {
+        Object.assign(BACKFILL, limits);
+      }
+      await sync(adminToken);
+      expect(await moved()).toEqual({ moved: true });
+      await windows();
+      expect(await queried(adminToken)).toEqual(decided);
+
+      // Concurrent invoices: the next numbers after the old sequence record's, each once.
+      const open = (await sheet(adminToken)).entries.filter((entry) => entry.status === "confirmed" && entry.matterId === matter.id && entry.workerId === admin);
+      expect(open.length).toBeGreaterThanOrEqual(3);
+      resetIntakeRateLimits();
+      const issued = await Promise.all(open.slice(0, 3).map(async (entry) => {
+        const response = await call("POST", "/api/back-office/timesheet", adminToken, invoice(entry));
+        expect(response.status, await response.clone().text()).toBe(200);
+      }));
+      expect(issued).toHaveLength(3);
+      expect((await sheet(adminToken)).invoices.map((item) => item.number).sort((a, b) => a - b)).toEqual([1, 8, 9, 10]);
+      // Two writers of the same number at once: the unique index keeps one.
+      const duplicate = (id: string) => ownerTransaction(async (client) => {
+        await client.query("SET LOCAL session_replication_role = replica");
+        await client.query("INSERT INTO back_office_time_states (org_id, id, kind, record_id, number, data, revision) VALUES ($1, $2, 'invoice', $2, 4242, '{}', 1)", [orgId, id]);
+      });
+      const [a, b] = [randomUUID(), randomUUID()];
+      const raced = await Promise.allSettled([duplicate(a), duplicate(b)]);
+      expect(raced.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(raced.flatMap((result) => result.status === "rejected" ? [result.reason.code] : [])).toEqual(["23505"]);
+      await ownerTransaction(async (client) => {
+        await client.query("SET LOCAL session_replication_role = replica");
+        await client.query("DELETE FROM back_office_time_states WHERE org_id = $1 AND id = ANY($2::uuid[])", [orgId, [a, b]]);
+      });
+    }, 300_000);
+
+    it("shows a time entry's old version only to those who read its project then: by its key before the move, by its signed time state during and after it, never when that is unknown", async () => {
+      await ensureConnected();
+      await pollOnce();
+      const [adminToken, memberToken] = await Promise.all([token(admin), token(member)]);
+      await sync(memberToken);
+      const scope = { documents: true, notes: true, tasks: false, recordings: false, metadata: true };
+      const [a, b] = [randomUUID(), randomUUID()];
+      for (const [id, access, members] of [[a, "members", [{ userId: member, role: "viewer" }]], [b, "org", []]] as const) {
+        const response = await call("POST", "/api/projects", adminToken, { id, name: `Projekt ${id.slice(0, 4)}`, scope, access, members });
+        expect(response.status, await response.clone().text()).toBe(201);
+      }
+      const client = await saved(adminToken, create("clients", { name: "Mandantin Verlauf" }));
+      const matter = await saved(adminToken, create("matters", { name: "Akte Verlauf", clients: [client.id] }));
+      for (const projectId of [a, b]) await saved(adminToken, create("projectLinks", { name: "Verknüpfung", projectId, matter: matter.id }));
+      await sheet(adminToken, "", { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2026-01-01", currency: "EUR", hourlyRate: 300 } });
+      const draft = (projectId: string, narrative: string) => ({ date: "2026-04-01", matterId: matter.id, clientId: client.id, projectId, activity: "TEL",
+        narrative, workedMinutes: 10, billableMinutes: 10, billable: true });
+      const record = async (projectId: string, narrative: string) => {
+        const state = await sheet(memberToken, "", { type: "create", requestId: randomUUID(), entry: draft(projectId, narrative) });
+        const entry = state.entries.find((item) => item.narrative === narrative);
+        if (!entry) throw new Error("The entry is not served to its writer.");
+        return (await sheet(memberToken, "", { type: "submit", entries: [{ id: entry.id, revision: entry.revision }] })).entries.find((item) => item.id === entry.id) ?? entry;
+      };
+      const signed = (action: string, statement: ReturnType<typeof sql>) =>
+        withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: member }, action, async (tx) => { await tx.execute(statement); }));
+      // Written as LegalWork did before the move (the billing state in the record's keys), each edited once more so.
+      const moving = await record(a, "Auf A, dann B"), staying = await record(b, "Immer auf B");
+      await signed("test.legacy", sql`UPDATE back_office_records r SET data = r.data || t.data FROM back_office_time_states t WHERE r.org_id = ${orgId} AND t.org_id = r.org_id AND t.id = r.id`);
+      await signed("test.legacy", sql`DELETE FROM back_office_time_states WHERE org_id = ${orgId}`);
+      await signed("timesheet.update", sql`UPDATE back_office_records SET revision = revision + 1, data = jsonb_set(jsonb_set(jsonb_set(data, '{revision}', to_jsonb(revision + 1)),
+        '{timesheet,entry,revision}', to_jsonb(revision + 1)), '{values,name}', '"Vor dem Umzug bearbeitet"') WHERE org_id = ${orgId} AND id = ANY(${sql.param([moving.id, staying.id])}::uuid[])`);
+      expect(await keyed()).toBeGreaterThan(0);
+      // The move (during), then edits after it: the entry goes from project A to B.
+      await sync(memberToken);
+      expect(await keyed()).toBe(0);
+      const current = (await sheet(memberToken)).entries;
+      const now = (id: string) => current.find((entry) => entry.id === id) ?? moving;
+      await sheet(memberToken, "", { type: "update", id: moving.id, revision: now(moving.id).revision, entry: draft(b, "Auf A, dann B") });
+      await sheet(memberToken, "", { type: "update", id: staying.id, revision: now(staying.id).revision, entry: draft(b, "Immer auf B, bearbeitet") });
+      // A write that leaves the time state (its revision past the state's): the project stays the state's.
+      const unknown = await record(b, "Ohne Stand");
+      await signed("test.unknown", sql`UPDATE back_office_records SET revision = revision + 1, data = jsonb_set(jsonb_set(data, '{revision}', to_jsonb(revision + 1)),
+        '{values,name}', '"Ohne signierten Stand"') WHERE org_id = ${orgId} AND id = ${unknown.id}`);
+      // Signed states that disagree at one revision (the project changed, the revision not): that version's project is unknown.
+      const c = randomUUID();
+      const made = await call("POST", "/api/projects", adminToken, { id: c, name: "Projekt C", scope, access: "org", members: [] });
+      expect(made.status, await made.clone().text()).toBe(201);
+      const disputed = await record(b, "Strittig");
+      await signed("test.disputed", sql`UPDATE back_office_time_states SET project_id = ${c} WHERE org_id = ${orgId} AND id = ${disputed.id}`);
+      const later = (await sheet(memberToken)).entries.find((entry) => entry.id === disputed.id) ?? disputed;
+      await sheet(memberToken, "", { type: "update", id: disputed.id, revision: later.revision, entry: draft(b, "Strittig, bearbeitet") });
+
+      type Side = { revision: number; values: { name?: string } } | null;
+      type Item = { eventId: string; before: Side; after: Side };
+      const history = async (bearer: string, id: string) => {
+        resetIntakeRateLimits();
+        const read = async (query: string) => {
+          const response = await call("GET", `/api/back-office/history?type=record&id=${id}${query}`, bearer);
+          expect(response.status, await response.clone().text()).toBe(200);
+          return response.json();
+        };
+        const items: Item[] = (await read("")).items, versioned: (Item & { source: string })[] = (await read("&plainVersions=true")).items;
+        const exported: Item[] = (await read("&export=true")).body.items;
+        // Both shapes and the export answer the same.
+        expect(versioned.map(({ source, ...item }) => (expect(source).toBe("signed"), item))).toEqual(items);
+        expect(exported.map(({ eventId, before, after }) => ({ eventId, before, after }))).toEqual(items.map(({ eventId, before, after }) => ({ eventId, before, after })));
+        return { items, revisions: [...new Set(items.flatMap((item) => [item.before, item.after]).flatMap((side) => side ? [side.revision] : []))].sort((x, y) => x - y) };
+      };
+      const records = async (id: string) => (await owner<{ n: number }>(`SELECT count(*)::int AS n FROM back_office_revision_entries WHERE org_id = $1
+        AND proof->>'entityKey' = $2`, [orgId, backOfficeAuditEntityKey(orgId, "record", id)]))[0].n;
+
+      // Reading A, every version: those with keys (1, 2), the move's (2) and after it (3).
+      const all = await history(memberToken, moving.id);
+      expect(all.revisions).toEqual([1, 2, 3]);
+      expect(all.items).toHaveLength(await records(moving.id));
+      // No longer reading A: its versions under A are gone, the one under B stays.
+      await owner("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", [a, member]);
+      const hidden = await history(memberToken, moving.id);
+      expect(hidden.revisions).toEqual([3]);
+      expect(hidden.items).toEqual([expect.objectContaining({ before: null, after: expect.objectContaining({ revision: 3 }) })]);
+      // Reading A again: all of them again.
+      await owner("INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, 'viewer')", [a, member]);
+      expect(await history(memberToken, moving.id)).toEqual(all);
+      await owner("DELETE FROM project_members WHERE project_id = $1 AND user_id = $2", [a, member]);
+
+      // An entry that never changed project: every version, as signed, whether its project came from its key or its time state.
+      const kept = await history(memberToken, staying.id);
+      expect(kept.revisions).toEqual([1, 2, 3]);
+      expect(kept.items).toHaveLength(await records(staying.id));
+      expect(kept.items.slice(0, -1).every((item) => item.before !== null && item.after !== null)).toBe(true);
+
+      // The version past its time state is read under the state's project (B): shown.
+      const unknowns = await history(memberToken, unknown.id);
+      expect(unknowns.revisions).toEqual([1, 2]);
+      expect(unknowns.items[0]).toMatchObject({ before: expect.objectContaining({ revision: 1 }), after: expect.objectContaining({ revision: 2 }) });
+      // The disputed version is shown to nobody; the one after it, under its own state, is.
+      const disputes = await history(memberToken, disputed.id);
+      expect(disputes.revisions).toEqual([2]);
+      expect(disputes.items).toEqual([expect.objectContaining({ before: null, after: expect.objectContaining({ revision: 2 }) })]);
+
+      // "Apply to existing" on time entries: each record's revision goes past its state's; its new version is shown, under its project then.
+      await sync(adminToken);
+      const object = model.objects.find((item) => item.id === "timeEntries");
+      if (!object) throw new Error("The model has no time entries.");
+      resetIntakeRateLimits();
+      const applied = await call("POST", "/api/back-office/access-rule", adminToken, { objectId: "timeEntries", rule: object.accessRule ?? { newRecords: "everyone" }, apply: true });
+      expect(applied.status, await applied.clone().text()).toBe(200);
+      expect(await owner("SELECT r.revision AS record, t.revision AS state FROM back_office_records r JOIN back_office_time_states t ON t.org_id = r.org_id AND t.id = r.id WHERE r.org_id = $1 AND r.id = $2",
+        [orgId, staying.id])).toEqual([{ record: 4, state: 3 }]);
+      const shared = await history(memberToken, staying.id);
+      expect(shared.revisions).toEqual([1, 2, 3, 4]);
+      expect(shared.items[0]).toMatchObject({ before: expect.objectContaining({ revision: 3 }), after: expect.objectContaining({ revision: 4 }) });
+      expect(shared.items.slice(1)).toEqual(kept.items);
+      // The moved entry's new version is under B (shown); its versions under A stay hidden.
+      expect((await history(memberToken, moving.id)).revisions).toEqual([3, 4]);
+    }, 300_000);
+
+    it("answers a window of bookings on any date (groupIds, proposalDigests): by the keys the caller is shown, never an entry it may not see, as LegalWork's local timesheet", async () => {
+      await ensureConnected();
+      await pollOnce();
+      const [adminToken, memberToken] = await Promise.all([token(admin), token(member)]);
+      await sync(adminToken);
+      const scope = { documents: true, notes: true, tasks: false, recordings: false, metadata: true };
+      const [open, hidden] = [randomUUID(), randomUUID()];
+      for (const [id, access] of [[open, "org"], [hidden, "members"]] as const) {
+        const response = await call("POST", "/api/projects", adminToken, { id, name: `Projekt ${id.slice(0, 4)}`, scope, access, members: [] });
+        expect(response.status, await response.clone().text()).toBe(201);
+      }
+      const client = await saved(adminToken, create("clients", { name: "Mandantin Buchung" }));
+      const matter = await saved(adminToken, create("matters", { name: "Akte Buchung", clients: [client.id] }));
+      for (const projectId of [open, hidden]) await saved(adminToken, create("projectLinks", { name: "Verknüpfung", projectId, matter: matter.id }));
+      // The admin reviews what others submit: it reads the member's submitted entries, digests and all.
+      await sheet(adminToken, "", { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2025-01-01", currency: "EUR", hourlyRate: 300, reviewerId: admin } });
+      const entry = (date: string) => ({ date, clientId: client.id, matterId: matter.id, projectId: open, activity: "RES", narrative: "Gebucht " + date,
+        workedMinutes: 17, billable: true, billableMinutes: 20 });
+      const book = async (bearer: string, requestId: string, date: string, proposalDigest?: string) => {
+        const state = await sheet(bearer, "", { type: "create", requestId, entry: entry(date), ...proposalDigest ? { source: "suggestion", proposalDigest } : {} });
+        const made = state.entries.find((item) => item.groupId === requestId);
+        if (!made) throw new Error("The entry is not served to its writer.");
+        return made;
+      };
+      // As LegalWork's test (apps/server timesheet-window.test.ts): a suggestion of 10 March booked on 5 March, a booking, entries not asked for.
+      const proposal = randomUUID(), digest = "a".repeat(64), group = randomUUID(), theirs = randomUUID(), unreadable = randomUUID();
+      await book(adminToken, proposal, "2026-03-05", digest);
+      await book(adminToken, group, "2026-04-01");
+      for (let day = 1; day <= 20; day++) await book(adminToken, randomUUID(), new Date(Date.UTC(2025, 0, day)).toISOString().slice(0, 10));
+      // An invoice of the firm, which no window of bookings answers.
+      const billed = await book(adminToken, randomUUID(), "2025-02-01");
+      resetIntakeRateLimits();
+      const issued = await call("POST", "/api/back-office/timesheet", adminToken, { type: "createInvoice", requestId: randomUUID(), invoice: {
+        matterId: matter.id, clientId: client.id, period: { from: billed.date, to: billed.date }, entries: [{ id: billed.id, revision: billed.revision }],
+        adjustmentVersions: [], wording: [], pricing: { mode: "hourly" } } });
+      expect(issued.status, await issued.clone().text()).toBe(200);
+      // The member's own suggestion under the same digest, submitted to the admin, and a booking in a project the member can no longer read.
+      const suggested = await book(memberToken, theirs, "2026-03-06", digest);
+      await sheet(memberToken, "", { type: "submit", entries: [{ id: suggested.id, revision: suggested.revision }] });
+      const lost = await book(memberToken, unreadable, "2026-03-07");
+      await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.hidden", async (tx) => {
+        await tx.execute(sql`UPDATE back_office_time_states SET project_id = ${hidden}, data = jsonb_set(data, '{timesheet,entry,projectId}', to_jsonb(${hidden}::text))
+          WHERE org_id = ${orgId} AND id = ${lost.id}`);
+      }));
+      const adminFull = await sheet(adminToken), memberFull = await sheet(memberToken);
+      expect(adminFull.entries.some((item) => item.id === suggested.id)).toBe(true);
+      expect(adminFull.invoices).toHaveLength(1);
+      expect(memberFull.entries.some((item) => item.id === lost.id)).toBe(false);
+
+      /** The whole answer cut entry by entry as LegalWork's inTimesheetWindow (packages/types), by the keys as answered to this caller. */
+      const local = (state: Sheet, window: { [key: string]: string[] }) => ({ ...state, window, invoices: [], entries: state.entries.filter((item) =>
+        (!window.workerIds || window.workerIds.includes(item.workerId)) && (!!item.groupId && !!window.groupIds?.includes(item.groupId) ||
+          !!item.proposalDigest && !!window.proposalDigests?.includes(item.proposalDigest))) });
+      const query = (window: { [key: string]: string[] }) => "?" + new URLSearchParams(Object.entries(window).map(([key, value]) => [key, value.join(",")]));
+      const windows: { [key: string]: string[] }[] = [
+        { groupIds: [proposal, group, randomUUID()] },
+        { proposalDigests: [digest, "b".repeat(64)] },
+        { groupIds: [group], proposalDigests: [digest] },
+        { groupIds: [group], workerIds: [member] },
+        { groupIds: [theirs, unreadable] },
+        { proposalDigests: [digest], groupIds: [theirs] },
+      ];
+      for (const [bearer, full] of [[adminToken, adminFull], [memberToken, memberFull]] as const)
+        for (const window of windows) {
+          const answer = await sheet(bearer, query(window));
+          expect(answer).toEqual({ ...local(full, window), canInvoice: answer.canInvoice });
+        }
+      const ids = async (bearer: string, window: { [key: string]: string[] }) => (await sheet(bearer, query(window))).entries.map((item) => item.date).sort();
+      // Alone and together, on any date.
+      expect(await ids(adminToken, { groupIds: [proposal, group] })).toEqual(["2026-03-05", "2026-04-01"]);
+      // The member's entry, which the admin reads as its reviewer without its keys, is not found by them; the admin's is not the member's to see.
+      expect(adminFull.entries.find((item) => item.id === suggested.id)).not.toHaveProperty("groupId");
+      expect(await ids(adminToken, { proposalDigests: [digest] })).toEqual(["2026-03-05"]);
+      expect(await ids(adminToken, { groupIds: [group], proposalDigests: [digest] })).toEqual(["2026-03-05", "2026-04-01"]);
+      expect(await ids(adminToken, { groupIds: [theirs] })).toEqual([]);
+      expect(await ids(memberToken, { proposalDigests: [digest] })).toEqual(["2026-03-06"]);
+      // Never an entry the whole answer would not show.
+      expect(await ids(memberToken, { groupIds: [unreadable, theirs] })).toEqual(["2026-03-06"]);
+      // With dates, all of it together.
+      expect(await ids(adminToken, { groupIds: [proposal, group], from: ["2026-03-01"], to: ["2026-03-31"] })).toEqual(["2026-03-05"]);
+      // A window of dates still answers its invoices.
+      const day = adminFull.invoices[0].issuedAt.slice(0, 10);
+      expect((await sheet(adminToken, `?from=${day}&to=${day}`)).invoices).toEqual(adminFull.invoices);
+      // A part given twice is refused, not cut to its first.
+      for (const twice of [`groupIds=${group}&groupIds=${proposal}`, `proposalDigests=${digest}&proposalDigests=${"b".repeat(64)}`, `workerIds=${admin}&workerIds=${member}`,
+        `matterIds=${matter.id}&matterIds=${matter.id}`, "from=2026-03-01&from=2026-03-02", "to=2026-03-01&to=2026-03-02"])
+        expect((await sheet(adminToken, `?${twice}`, undefined, 400)) as unknown).toEqual({ code: "invalid_request", message: "Check the timesheet operation and the entry revisions." });
+      // More than 100, a malformed digest, an empty list: the existing 400.
+      for (const bad of [`?groupIds=${Array.from({ length: 101 }, () => randomUUID()).join(",")}`, `?proposalDigests=${"a".repeat(63)}`,
+        `?proposalDigests=${"A".repeat(64)}`, `?proposalDigests=${Array.from({ length: 101 }, (_, i) => i.toString(16).padStart(64, "0")).join(",")}`, "?groupIds="])
+        expect((await sheet(adminToken, bad, undefined, 400)) as unknown).toEqual({ code: "invalid_request", message: "Check the timesheet operation and the entry revisions." });
+      // From the indexes of the time states, not a scan of the firm's entries: planned over 2000 more of them, then removed.
+      const plans: string[] = [];
+      const signed = (action: string, statement: ReturnType<typeof sql>) =>
+        withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, action, async (tx) => { await tx.execute(statement); }));
+      await signed("test.plan", sql`INSERT INTO back_office_records (org_id, id, object_id, data, revision, seq)
+        SELECT ${orgId}, gen_random_uuid(), 'timeEntries', ${JSON.stringify(create("timeEntries", { name: "Plan" }).data)}::jsonb, 1, 1 FROM generate_series(1, 2000)`);
+      await signed("test.plan", sql`INSERT INTO back_office_time_states (org_id, id, kind, record_id, data, revision)
+        SELECT org_id, id, 'entry', id, jsonb_build_object('timesheet', jsonb_build_object('entry', jsonb_build_object('groupId', gen_random_uuid()::text,
+          'proposalDigest', md5(id::text) || md5(id::text)))), 1 FROM back_office_records WHERE org_id = ${orgId} AND data #>> '{values,name}' = 'Plan'`);
+      await owner("ANALYZE back_office_time_states");
+      // Each condition of windowRows' bookings is an index condition (an OR of them a BitmapOr).
+      for (const [path, values] of [["{timesheet,entry,groupId}", [group]], ["{timesheet,entry,proposalDigest}", [digest]]] as const)
+        plans.push((await owner<{ "QUERY PLAN": string }>(`EXPLAIN SELECT t.id FROM back_office_time_states t WHERE t.org_id = $1 AND t.kind = 'entry'
+          AND t.data #>> '${path}' = ANY($2::text[])`, [orgId, values])).map((row) => row["QUERY PLAN"]).join("\n"));
+      await signed("test.plan", sql`DELETE FROM back_office_records WHERE org_id = ${orgId} AND data #>> '{values,name}' = 'Plan'`);
+      expect(plans[0]).toMatch(/Index Scan using back_office_time_states_group[^]*Index Cond: .*groupId/);
+      expect(plans[1]).toMatch(/Index Scan using back_office_time_states_proposal[^]*Index Cond: .*proposalDigest/);
+      expect(await ids(adminToken, { groupIds: [proposal, group] })).toEqual(["2026-03-05", "2026-04-01"]);
+      // The invoice rows are not read: with the invoice's state unreadable, a window of bookings answers as before, one of dates fails.
+      await signed("test.unreadable", sql`UPDATE back_office_time_states SET data = jsonb_set(data, '{issuedInvoice}', '"unlesbar"') WHERE org_id = ${orgId} AND kind = 'invoice'`);
+      expect(await sheet(adminToken, query({ groupIds: [proposal, group] }))).toEqual({ ...local(adminFull, { groupIds: [proposal, group] }), canInvoice: expect.any(Boolean) });
+      await sheet(adminToken, `?from=${day}&to=${day}`, undefined, 400);
+    }, 300_000);
+
+    describe("invoice numbers as the timesheet always counted them", () => {
+      /** The old timesheet's reading of one invoice's number (1eb474c0b, timesheet.ts issueInvoice). */
+      const before = (value: unknown) => {
+        const text = (typeof value === "string" ? value : "").trim();
+        if (!/^\d+$/.test(text)) return "ignored";
+        const number = Number(text);
+        return !Number.isSafeInteger(number) || number < 1 ? "invalid" : number;
+      };
+      /** A number of `length` random digits: too long for an index row (54000), as no repetition compresses it. */
+      const digits = (length: number) => "1" + Array.from(randomBytes(length - 1), (byte) => byte % 10).join("");
+      const odd: unknown[] = ["50", " 50", "50 ", "\t50", "50\n", "\n90\n", "\r\n7\r\n", "\u00a050\u00a0", "\u2003\u20286\ufeff", "\u180e5", "\u200b5",
+        "007", "0", "000", "1", "123456789012345", "1234567890123456", "12345678901234567", String(Number.MAX_SAFE_INTEGER), "9007199254740992", "9007199254740993",
+        "99999999999999999999999", "", " ", "+5", "-5", "5.0", "5,0", "1e3", "0x10", "\u0661\u0662", "\uff11\uff12", "5 5", 50, null, true, ["5"],
+        // Long ones (the value schema takes strings up to 16000 characters), and the edge of the safe integers.
+        digits(6000), digits(16000), "1".repeat(6000), "0".repeat(16000), "0".repeat(15999) + "7", ` ${"0".repeat(9000)}12 `, "9007199254740990", "09007199254740991", "0009007199254740992"];
+      /** The firm's counts by number, and a fresh recount of its invoices: always equal. */
+      const counts = async () => {
+        const counted = await owner<{ number: string; invoices: number }>("SELECT number::text, invoices FROM back_office_invoice_numbers WHERE org_id = $1 ORDER BY number", [orgId]);
+        const recount = await owner<{ number: string; invoices: number }>(`SELECT n::text AS number, count(*)::int AS invoices FROM (SELECT back_office_invoice_number(data) AS n FROM back_office_records
+          WHERE org_id = $1 AND object_id = 'invoices') s WHERE n IS NOT NULL GROUP BY n ORDER BY 1`, [orgId]);
+        expect(counted).toEqual(recount);
+        return counted;
+      };
+
+      it("reads each odd number as the old timesheet did (back_office_invoice_number)", async () => {
+        const rows = await owner<{ value: string | null }>(`SELECT back_office_invoice_number(jsonb_build_object('values', jsonb_build_object('invoiceNumber', v)))::text AS value
+          FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS a(v, i) ORDER BY i`, [JSON.stringify(odd)]);
+        const now = rows.map(({ value }) => value === null ? "ignored" : BigInt(value) < 1n || BigInt(value) > BigInt(Number.MAX_SAFE_INTEGER) ? "invalid" : Number(value));
+        expect(now).toEqual(odd.map(before));
+      });
+
+      it("counts an invoice written with each of them, changed from one to the next and deleted, without failing the write (back_office_invoice_numbered)", async () => {
+        await ensureConnected();
+        await pollOnce();
+        const [first, second] = [randomUUID(), randomUUID()];
+        const write = (id: string, value: unknown) => withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.odd", async (tx) => {
+          const data = JSON.stringify({ ...create("invoices", { name: "Ungerade", invoiceNumber: "x" }).data, id });
+          await tx.execute(sql`INSERT INTO back_office_records (org_id, id, object_id, data, revision, seq) VALUES (${orgId}, ${id}, 'invoices', ${data}::jsonb, 1, 1)
+            ON CONFLICT (org_id, id) DO UPDATE SET data = jsonb_set(back_office_records.data, '{values,invoiceNumber}', ${JSON.stringify(value)}::jsonb), revision = back_office_records.revision + 1`);
+        }));
+        await sync(await token(admin));
+        await write(first, "x");
+        await write(second, digits(6000));
+        for (const value of [...odd, ...odd.slice().reverse()]) {
+          await write(first, value);
+          await counts();
+        }
+        await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.odd", async (tx) => {
+          await tx.execute(sql`DELETE FROM back_office_records WHERE org_id = ${orgId} AND id IN (${first}, ${second})`);
+        }));
+        expect(await counts()).toEqual([]);
+      }, 300_000);
+
+      it("refuses to issue while numbers are shared, out of range or used up, as before, and counts every way an invoice is written", async () => {
+        await ensureConnected();
+        await pollOnce();
+        const adminToken = await token(admin);
+        await sync(adminToken);
+        const client = await saved(adminToken, create("clients", { name: "Mandantin Nummern" }));
+        const matter = await saved(adminToken, create("matters", { name: "Akte Nummern", clients: [client.id] }));
+        await sheet(adminToken, "", { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2026-01-01", currency: "EUR", hourlyRate: 300 } });
+        let day = 0;
+        const issue = async () => {
+          const date = `2026-05-${String(++day).padStart(2, "0")}`;
+          const created = await sheet(adminToken, "", { type: "create", requestId: randomUUID(), entry: { date, matterId: matter.id, clientId: client.id, activity: "TEL",
+            narrative: `Nummer ${date}`, workedMinutes: 10, billableMinutes: 10, billable: true } });
+          const entry = created.entries.find((item) => item.date === date);
+          if (!entry) throw new Error("The entry is not served to its writer.");
+          resetIntakeRateLimits();
+          const response = await call("POST", "/api/back-office/timesheet", adminToken, { type: "createInvoice", requestId: randomUUID(), invoice: {
+            matterId: matter.id, clientId: client.id, period: { from: date, to: date }, entries: [{ id: entry.id, revision: entry.revision }],
+            adjustmentVersions: [], wording: [], pricing: { mode: "hourly" } } });
+          const body = await response.json();
+          return response.status === 200 ? Math.max(...body.invoices.map((item: { number: number }) => item.number)) : `${response.status} ${body.message}`;
+        };
+        const reconcile = "409 Reconcile duplicate or invalid numeric invoice numbers before issuing.", exhausted = "409 The invoice sequence is exhausted.";
+        // As an older desktop writes them: any record of `invoices`.
+        const manual = async (invoiceNumber: string) => saved(adminToken, create("invoices", { name: `Manuell ${invoiceNumber}`, invoiceNumber }));
+        const remove = (id: string) => withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.remove", async (tx) => {
+          await tx.execute(sql`DELETE FROM back_office_records WHERE org_id = ${orgId} AND id = ${id}`);
+        }));
+
+        expect(await issue()).toBe(1);
+        // Two with one number (record sync, protocol 1): stored, and issuing waits until they differ.
+        const fifty = await manual("50"), other = await manual("50");
+        expect(await issue()).toBe(reconcile);
+        await saved(adminToken, edit(other, { values: { invoiceNumber: "51" } }));
+        expect(await issue()).toBe(52);
+        // One with a number the firm issued; one with 0; one past the safe integers.
+        for (const value of ["52", "0", "9007199254740992"]) {
+          const invoice = await manual(value);
+          expect(await issue()).toBe(reconcile);
+          await remove(invoice.id);
+        }
+        // Spaces and line ends as JavaScript trims them; the highest number at the edge of the safe integers.
+        await manual("90\n");
+        expect(await issue()).toBe(91);
+        const top = await manual(` ${Number.MAX_SAFE_INTEGER}\u00a0`);
+        expect(await issue()).toBe(exhausted);
+        await remove(top.id);
+        // A number below the firm's last one, not issued: the next is after the last.
+        await manual("60");
+        expect(await issue()).toBe(92);
+        // Archived or not, deleted or renamed, as the trigger keeps them: the counts are those of the records.
+        await saved(adminToken, edit(fifty, { values: { invoiceNumber: "x" } }));
+        expect((await counts()).map((row) => row.number)).toEqual(["1", "51", "52", "60", "90", "91", "92"]);
+        // Thousands of digits (record sync): stored and counted as one invalid number, through every change.
+        let long = await manual(digits(6000));
+        expect(await issue()).toBe(reconcile);
+        const changes: [Parameters<typeof edit>[1], string[], boolean][] = [[{ values: { invoiceNumber: digits(16000) } }, [], true],
+          [{ archivedAt: now }, ["archive"], true], [{ archivedAt: null }, ["archive"], true], [{ values: { invoiceNumber: "93" } }, [], false],
+          [{ values: { invoiceNumber: digits(16000) } }, [], true]];
+        for (const [change, metadata, invalid] of changes) {
+          long = await saved(adminToken, edit(long, change, metadata));
+          expect((await counts()).some((row) => row.number === "0")).toBe(invalid);
+        }
+        // Present before the firm's counts are first made (the layout before this migration): counted, not failed.
+        const unseed = () => withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.unseed", async (tx) => {
+          await tx.execute(sql`DELETE FROM back_office_time_states WHERE org_id = ${orgId} AND id = ${SEQUENCE_ID}`);
+          await tx.execute(sql`DELETE FROM back_office_invoice_numbers WHERE org_id = ${orgId}`);
+        }));
+        await unseed();
+        expect(await issue()).toBe(reconcile);
+        // The refused issue made them in its transaction, undone with it; the move (sync) makes them for good.
+        await sync(adminToken);
+        expect((await counts()).some((row) => row.number === "0")).toBe(true);
+        await remove(long.id);
+        expect(await counts()).not.toContainEqual(expect.objectContaining({ number: "0" }));
+        // Just past the safe integers is invalid; just below them is the last number the firm can issue.
+        const past = await manual("9007199254740992");
+        await unseed();
+        expect(await issue()).toBe(reconcile);
+        await remove(past.id);
+        await manual("9007199254740990");
+        expect(await issue()).toBe(Number.MAX_SAFE_INTEGER);
+        expect(await issue()).toBe(exhausted);
+        await counts();
+      }, 300_000);
+
+      it("reads the old sequence record's number as the timesheet did (Number(number ?? 0)), before the firm's sequence row is made", async () => {
+        await ensureConnected();
+        await pollOnce();
+        const adminToken = await token(admin);
+        await sync(adminToken);
+        const client = await saved(adminToken, create("clients", { name: "Mandantin Folge" }));
+        const matter = await saved(adminToken, create("matters", { name: "Akte Folge", clients: [client.id] }));
+        await sheet(adminToken, "", { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2026-01-01", currency: "EUR", hourlyRate: 300 } });
+        let day = 0;
+        const issue = async () => {
+          const date = new Date(Date.UTC(2026, 0, ++day)).toISOString().slice(0, 10);
+          const created = await sheet(adminToken, "", { type: "create", requestId: randomUUID(), entry: { date, matterId: matter.id, clientId: client.id, activity: "TEL",
+            narrative: `Folge ${date}`, workedMinutes: 10, billableMinutes: 10, billable: true } });
+          const entry = created.entries.find((item) => item.date === date);
+          if (!entry) throw new Error("The entry is not served to its writer.");
+          resetIntakeRateLimits();
+          const response = await call("POST", "/api/back-office/timesheet", adminToken, { type: "createInvoice", requestId: randomUUID(), invoice: {
+            matterId: matter.id, clientId: client.id, period: { from: date, to: date }, entries: [{ id: entry.id, revision: entry.revision }],
+            adjustmentVersions: [], wording: [], pricing: { mode: "hourly" } } });
+          const body = await response.json();
+          return response.status === 200 ? Math.max(...body.invoices.map((item: { number: number }) => item.number)) : `${response.status} ${body.message}`;
+        };
+        const exhausted = "409 The invoice sequence is exhausted.";
+        // The layout before this migration: no sequence row, the old sequence record with `values` (none: no record).
+        const layout = (values?: Record["values"]) => withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.sequence", async (tx) => {
+          await tx.execute(sql`DELETE FROM back_office_time_states WHERE org_id = ${orgId} AND id = ${SEQUENCE_ID}`);
+          await tx.execute(sql`DELETE FROM back_office_records WHERE org_id = ${orgId} AND id = ${SEQUENCE_ID}`);
+          if (!values) return;
+          const sequence = BackOfficeRecordSchema.parse({ id: SEQUENCE_ID, objectId: invoiceSequenceObject, values, revision: 1, schemaRevision: model.revision,
+            ownerId: admin, access: "members", members: [], archivedAt: null, createdAt: now, updatedAt: now });
+          await tx.insert(backOfficeRecords).values({ orgId, id: SEQUENCE_ID, objectId: invoiceSequenceObject, data: sequence, revision: 1, seq: 1 });
+        }));
+        // The old timesheet's next number (1eb474c0b, timesheet.ts issueInvoice), after the firm's highest.
+        let high = await issue();
+        expect(high).toBe(1);
+        const old = (values?: Record["values"]) => {
+          const number = Math.max(Number(values?.number ?? 0) + 1, Number(high) + 1);
+          return Number.isSafeInteger(number) ? number : exhausted;
+        };
+        const cases: (Record["values"] | undefined)[] = [undefined, {}, { number: null }, { number: 3 }, { number: "7" }, { number: " 9 " }, { number: "" }, { number: "abc" },
+          { number: "0x10" }, { number: "1e1" }, { number: "Infinity" }, { number: "-Infinity" }, { number: -50 }, { number: 2.5 }, { number: 30.5 }, { number: true }, { number: false },
+          { number: ["40"] }, { number: ["1", "2"] }, { number: [] }, { number: { amountMinor: 5, currency: "EUR" } }, { number: "60.0" }, { number: 1e300 },
+          { number: "9007199254740989" }, { number: "9007199254740990" }, { number: 9007199254740991 }, { number: "1".repeat(400) }];
+        const got: unknown[] = [], expected: unknown[] = [];
+        for (const values of cases) {
+          await layout(values);
+          expected.push(old(values));
+          const answer = await issue();
+          got.push(answer);
+          if (typeof answer === "number") high = answer;
+        }
+        expect(got).toEqual(expected);
+        expect(got).toContain(exhausted);
+        expect(high).toBe(Number.MAX_SAFE_INTEGER);
+      }, 300_000);
+
+      it("moves a firm with two issued invoices under one number as it is, and refuses to issue until they differ", async () => {
+        await ensureConnected();
+        await pollOnce();
+        const adminToken = await token(admin);
+        await sync(adminToken);
+        const client = await saved(adminToken, create("clients", { name: "Mandantin Doppelt" }));
+        const matter = await saved(adminToken, create("matters", { name: "Akte Doppelt", clients: [client.id] }));
+        await sheet(adminToken, "", { type: "policy", policy: { scope: "firm", targetId: "firm", revision: 0, effectiveFrom: "2026-01-01", currency: "EUR", hourlyRate: 300 } });
+        const issue = async (date: string, status = 200) => {
+          const created = await sheet(adminToken, "", { type: "create", requestId: randomUUID(), entry: { date, matterId: matter.id, clientId: client.id, activity: "TEL",
+            narrative: `Doppelt ${date}`, workedMinutes: 10, billableMinutes: 10, billable: true } });
+          const entry = created.entries.find((item) => item.date === date);
+          if (!entry) throw new Error("The entry is not served to its writer.");
+          resetIntakeRateLimits();
+          const response = await call("POST", "/api/back-office/timesheet", adminToken, { type: "createInvoice", requestId: randomUUID(), invoice: {
+            matterId: matter.id, clientId: client.id, period: { from: date, to: date }, entries: [{ id: entry.id, revision: entry.revision }],
+            adjustmentVersions: [], wording: [], pricing: { mode: "hourly" } } });
+          expect(response.status, await response.clone().text()).toBe(status);
+          return response.json();
+        };
+        await issue("2026-06-01");
+        const [, second] = (await issue("2026-06-02")).invoices.sort((x: { number: number }, y: { number: number }) => x.number - y.number);
+        // The layout before this migration, both issued as number 1 (as a firm may have them), no sequence row.
+        await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.legacy", async (tx) => {
+          await tx.execute(sql`UPDATE back_office_records r SET data = r.data || t.data FROM back_office_time_states t WHERE r.org_id = ${orgId} AND t.org_id = r.org_id AND t.id = r.id`);
+          await tx.execute(sql`DELETE FROM back_office_time_states WHERE org_id = ${orgId}`);
+          await tx.execute(sql`UPDATE back_office_records SET data = jsonb_set(jsonb_set(jsonb_set(data, '{issuedInvoice,number}', '1'), '{values,invoiceNumber}', '"1"'),
+            '{values,name}', '"Invoice 1"') WHERE org_id = ${orgId} AND id = ${second.id}`);
+        }));
+        const full = await sheet(adminToken);
+        expect(full.invoices.map((item) => item.number)).toEqual([1, 1]);
+        // The move completes: every record moved, nothing renumbered, one of the two holds number 1 in the index.
+        await sync(adminToken);
+        expect(await keyed()).toBe(0);
+        expect(await sheet(adminToken)).toEqual(full);
+        expect((await owner<{ number: string | null }>("SELECT number::text FROM back_office_time_states WHERE org_id = $1 AND kind = 'invoice' ORDER BY number", [orgId]))
+          .map((row) => row.number)).toEqual(["1", null]);
+        expect((await issue("2026-06-03", 409)).message).toBe("Reconcile duplicate or invalid numeric invoice numbers before issuing.");
+        // Told apart (here in the record, as a reconciliation would), issuing goes on after the highest.
+        await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "test.reconcile", async (tx) => {
+          await tx.execute(sql`UPDATE back_office_records SET data = jsonb_set(data, '{values,invoiceNumber}', '"2"') WHERE org_id = ${orgId} AND id = ${second.id}`);
+        }));
+        expect(Math.max(...(await issue("2026-06-04")).invoices.map((item: { number: number }) => item.number))).toBe(3);
+      }, 300_000);
+    });
+  });
+
   describe("by container (protocol 2)", () => {
     type Pulled = { records: number; removed: string[]; resets: string[]; accepted: string[]; conflicts: { id: string; message: string }[]; pages: number };
     /** A computer on protocol 2: what it holds, by container, and where. */
@@ -2915,7 +3569,8 @@ describe("Back Office access at the firm", () => {
             const erased = await json<BackOfficeRecord>(await erase(memberToken, id));
             expect(erased).toMatchObject({ values: { name: "Erased", project: placed }, archivedAt: expect.any(String) });
             expect(erased.values.itemKey).toBeUndefined();
-            expect((await records("notes")).get(id)).toEqual(erased);
+            // The marker is the firm's answer, not stored.
+            expect((await records("notes")).get(id)).toEqual({ ...erased, erased: undefined });
             expect(await owner("SELECT id FROM back_office_files WHERE org_id = $1 AND record_id = $2", [orgId, id])).toEqual([]);
             expect(await owner("SELECT object_key FROM object_deletions WHERE object_key = $1", [keyOf])).toHaveLength(1);
             expect(await owner("SELECT version FROM back_office_record_versions WHERE org_id = $1 AND record_id = $2", [orgId, id])).toHaveLength(1);
@@ -3067,7 +3722,7 @@ describe("Back Office access at the firm", () => {
             const answer = await sync(memberToken, [revive, again, task, beside]);
             expect(answer.conflicts).toEqual([revive, again, task].map((change) => ({ id: change.id, message: "This item was erased." })));
             expect(answer.records.some((record) => record.id === beside.data.id)).toBe(true);
-            expect((await records("notes")).get(made.id)).toEqual(tombstone);
+            expect((await records("notes")).get(made.id)).toEqual({ ...tombstone, erased: undefined });
             expect(await owner("SELECT version FROM back_office_record_versions WHERE org_id = $1 AND record_id = $2", [orgId, made.id])).toHaveLength(1);
             // No file, no note of a task.
             const bytes = Buffer.from("Vertraulich");
@@ -3082,6 +3737,67 @@ describe("Back Office access at the firm", () => {
             expect(await json(await call("PUT", `/api/projects/${placed}/folders/${closed}`, memberToken, { kind: "cloud", position: 1, name: "Acme", remote: JSON.parse(remote) }), 403))
               .toMatchObject({ message: "This item was erased." });
             expect((await records("folderConnections")).get(hidden.id)?.values).toEqual({ name: "Erased", project: placed, position: 1, connectionId: closed, kind: "Cloud storage" });
+          } finally {
+            storage.on = false;
+          }
+        });
+
+        it("marks what its owner erased with erased: true in every answer and nothing else: the sync, its pages, a computer's containers, the record query and the erase; a sent marker is dropped and kept nowhere", async () => {
+          storage.on = true;
+          try {
+            const [, memberToken] = await connect("everyone");
+            const placed = await project(memberToken);
+            resetIntakeRateLimits();
+            await json(await call("PATCH", `/api/projects/${placed}`, memberToken, { scope: { ...scope, notes: false, reviews: false, tasks: false } }));
+            // A task and a review with an earlier run, erased; a task its owner archived under the name "Erased", and nothing else.
+            const todo = await saved(memberToken, create("tasks", { name: "Frist", project: placed, status: "Open", priority: "No priority", origin: "Desktop" }));
+            const review = randomUUID(), reviewKey = `${review}.json`, reviewId = projectItemRecordId(placed, "review", reviewKey);
+            const reviewFile = await upload(memberToken, "reviews", reviewId, "reviewFile", "review.json.gz", "application/octet-stream", gzipSync(Buffer.from("{}")));
+            await saved(memberToken, create("reviews", { name: "Prüfung", status: "Draft", documentCount: 1, columnCount: 1, project: placed, itemKey: reviewKey, reviewFile: [reviewFile] }, { id: reviewId }));
+            const runKey = `history/${review}-${randomUUID()}.json`, runId = projectItemRecordId(placed, "run", runKey);
+            const runFile = await upload(memberToken, "reviewRuns", runId, "runFile", "review.json.gz", "application/octet-stream", gzipSync(Buffer.from("{}")));
+            await saved(memberToken, create("reviewRuns", { name: "Prüfung", project: placed, itemKey: runKey, review: reviewId, runFile: [runFile] }, { id: runId }));
+            const lookalike = await saved(memberToken, create("tasks", { name: "Erased", project: placed }, { archivedAt: now }));
+            const erase = (target: string) => call("POST", `/api/back-office/records/${target}/erase`, memberToken);
+            expect(await json(await erase(todo.id))).toMatchObject({ id: todo.id, erased: true });
+            expect(await json(await erase(reviewId))).toMatchObject({ id: reviewId, erased: true });
+            resetIntakeRateLimits();
+            // Erased already: the same answer.
+            expect(await json(await erase(todo.id))).toMatchObject({ id: todo.id, erased: true });
+
+            // A member sends the marker on an ordinary record, at its create and at an edit: dropped.
+            const matter = await saved(memberToken, create("matters", { name: "Akte" }, { erased: true }));
+            expect(matter.erased).toBeUndefined();
+            const renamed = edit(matter, { values: { name: "Akte 2" } }), sent = { ...renamed, data: { ...renamed.data, erased: true } };
+            expect((await saved(memberToken, sent)).erased).toBeUndefined();
+            // By protocol 2 too: written, without the marker.
+            const laptop = computer(memberToken), renamedAgain = edit({ ...matter, revision: matter.revision + 1 }, { values: { name: "Akte 3" } });
+            expect((await laptop.pull([{ ...renamedAgain, data: { ...renamedAgain.data, erased: true } }])).conflicts).toEqual([]);
+            expect(laptop.records.get(matter.id)?.record).toMatchObject({ values: { name: "Akte 3" } });
+            expect(laptop.records.get(matter.id)?.record).not.toHaveProperty("erased");
+
+            const marked = [todo.id, reviewId, runId].sort();
+            const flagged = (rows: readonly { id: string; erased?: true }[]) => rows.filter((row) => row.erased).map((row) => row.id).sort();
+            expect(flagged((await sync(memberToken)).records)).toEqual(marked);
+            const paged = await call("POST", "/api/back-office", memberToken, { protocol: 1, orderedListFields: true, cursor: 0, changes: [], page: { access: null } });
+            expect(flagged(BackOfficeSnapshotSchema.parse(await json(paged)).records)).toEqual(marked);
+            // The owner's other computer, from nothing.
+            const desk = computer(memberToken);
+            await desk.pull();
+            expect([...desk.records].filter(([, kept]) => typeof kept.record === "object" && kept.record !== null && "erased" in kept.record).map(([id]) => id).sort()).toEqual(marked);
+            const query = async (body: unknown) => flagged((await json<{ records: BackOfficeRecord[] }>(await call("POST", "/api/back-office/query", memberToken, body))).records);
+            expect(await query({ objectId: "tasks", archived: true })).toEqual([todo.id]);
+            expect(await query({ objectId: "tasks", archived: true, ids: [todo.id, lookalike.id] })).toEqual([todo.id]);
+            expect(await query({ objectId: "reviews", archived: true })).toEqual([reviewId]);
+
+            // The lookalike is an ordinary archived task: back and renamed.
+            const back = await saved(memberToken, edit(lookalike, { values: { name: "Erledigt" }, archivedAt: null }, ["archive"]));
+            expect(back).toMatchObject({ values: { name: "Erledigt" }, archivedAt: null });
+            expect(back.erased).toBeUndefined();
+            // Kept nowhere: not in a record, its plain versions or the signed history.
+            expect(await owner(`SELECT 1 FROM back_office_records r WHERE org_id = $1 AND r.data ? 'erased'`, [orgId])).toEqual([]);
+            expect(await owner(`SELECT 1 FROM back_office_record_versions v WHERE org_id = $1 AND v::text LIKE '%"erased"%'`, [orgId])).toEqual([]);
+            expect(await owner(`SELECT 1 FROM back_office_revision_entries e WHERE org_id = $1 AND e::text LIKE '%"erased"%'`, [orgId])).toEqual([]);
           } finally {
             storage.on = false;
           }
@@ -3186,6 +3902,133 @@ describe("Back Office access at the firm", () => {
             storage.on = false;
           }
         }, 600_000);
+
+        it("syncs folder connections between computers: shared to a colleague, unshared to the owner's other computer, stopped, removed, a refused Legal storage folder, a viewer's change, an old change, the old folder route (apps/server project connection records, project-items.fixture.ts)", async () => {
+          storage.on = true;
+          try {
+            await connect("everyone");
+            await runFixture("./project-items.fixture.ts", { part: "connections" });
+          } finally {
+            storage.on = false;
+          }
+        }, 600_000);
+
+        it("erases what a computer made privately, a note, a review with its run, a task with its parts and an entry with its iCal: nothing of them stays at the firm, in a table, the signed history, the object store, an export or a reader (erase.fixture.ts)", async () => {
+          storage.on = true;
+          try {
+            const [, memberToken] = await connect("everyone");
+            const marker = `Zq${randomBytes(6).toString("hex")}`;
+            await runFixture("./erase.fixture.ts", { marker });
+            const made = await owner<{ id: string; object_id: string }>("SELECT id, object_id FROM back_office_records WHERE org_id = $1 AND data::text LIKE $2", [orgId, `%${marker}%`]);
+            expect(made.map((row) => row.object_id).sort()).toEqual(["calendarEntries", "notes", "reviewRuns", "reviews", "tasks"]);
+            const ids = made.map((row) => row.id);
+            // What else names the content: the files' hashes (also in their object keys) and those of the task's attachments.
+            const hashes = [...(await owner<{ sha: string }>("SELECT data->>'sha256' AS sha FROM back_office_files WHERE org_id = $1 AND record_id = ANY ($2)", [orgId, ids])),
+              ...(await owner<{ sha: string }>("SELECT sha256 AS sha FROM intake_attachments WHERE task_id = ANY ($1)", [ids]))].map((row) => row.sha);
+            expect(hashes.length).toBeGreaterThanOrEqual(5);
+            const fileIds = (await owner<{ id: string }>("SELECT id FROM back_office_files WHERE org_id = $1 AND record_id = ANY ($2)", [orgId, ids])).map((row) => row.id);
+            const needles = [marker, Buffer.from(marker).toString("hex"), ...hashes];
+            const found = (text: string) => needles.filter((needle) => text.includes(needle));
+            const erase = (target: string) => call("POST", `/api/back-office/records/${target}/erase`, memberToken);
+            for (const row of made.filter((row) => row.object_id !== "reviewRuns")) {
+              resetIntakeRateLimits();
+              expect((await json<BackOfficeRecord>(await erase(row.id))).values.name, row.object_id).toBe("Erased");
+            }
+            await withServiceDatabase("test", () => processObjectDeletions());
+
+            // Every table of the database (what a backup and the hosted copy hold), bytes as hex.
+            const tables = (await owner<{ name: string }>("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'")).map((row) => row.name);
+            for (const table of tables)
+              expect(found(JSON.stringify(await owner(`SELECT to_jsonb(t)::text AS row FROM public."${table}" t`))), table).toEqual([]);
+            // The signed history, opened: no entry holds any of it.
+            const chain = await withServiceDatabase("test", () => db.transaction(async (tx) => (await readBackOfficeRevisions(tx, orgId))?.entries ?? []));
+            expect(chain.length).toBeGreaterThan(0);
+            expect(found(JSON.stringify(chain))).toEqual([]);
+            // The object store, gzipped files opened.
+            for (const [key, bytes] of storage.objects) {
+              const text = bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes).toString("utf8") : bytes.toString("utf8");
+              expect(found(key + text), key).toEqual([]);
+            }
+            // The hosted copy's export of each table.
+            const { publicKey } = createMoveKey();
+            for (const table of DATA_EXPORT_TABLES)
+              for (let offset: number | null = 0; offset !== null;) {
+                const page = await exportFirmRows(orgId, table, offset, publicKey);
+                expect(found(JSON.stringify(page)), table).toEqual([]);
+                offset = page.nextOffset;
+              }
+            // The readers: the history of each record in both shapes and as an export, sync by protocol 1 and 2, its former files.
+            for (const id of ids)
+              for (const query of ["", "&plainVersions=true", "&export=true"]) {
+                resetIntakeRateLimits();
+                expect(found(JSON.stringify(await json(await call("GET", `/api/back-office/history?type=record&id=${id}${query}`, memberToken)))), query).toEqual([]);
+              }
+            expect(found(JSON.stringify(await sync(memberToken)))).toEqual([]);
+            const own = computer(memberToken);
+            await own.pull();
+            expect([...own.records.values()].filter((kept) => ids.includes(z.object({ id: z.string() }).parse(kept.record).id))).toHaveLength(5);
+            expect(found(JSON.stringify([...own.records.values()]))).toEqual([]);
+            for (const id of fileIds) {
+              resetIntakeRateLimits();
+              expect((await call("POST", "/api/back-office/files", memberToken, { action: "download", id, recordId: ids[0], fieldId: "bodyFile" })).status).toBe(404);
+            }
+          } finally {
+            storage.on = false;
+          }
+        }, 600_000);
+
+        it("refuses to erase an item whose content the signed history holds, one signed before its release and one whose file alone was signed, and changes nothing", async () => {
+          storage.on = true;
+          const superuser = new pg.Client({ connectionString: process.env.DATABASE_URL });
+          await superuser.connect();
+          /** As before migrations/0014: 0000's capture on records and files. */
+          const signedAsBefore = async <T>(run: () => Promise<T>) => {
+            for (const table of ["back_office_records", "back_office_files"])
+              await superuser.query(`ALTER TABLE public.${table} DISABLE TRIGGER back_office_history_capture;
+                CREATE TRIGGER test_revision_capture AFTER INSERT OR DELETE OR UPDATE ON public.${table} FOR EACH ROW EXECUTE FUNCTION public.back_office_revision_capture()`);
+            try {
+              return await run();
+            } finally {
+              for (const table of ["back_office_records", "back_office_files"])
+                await superuser.query(`DROP TRIGGER test_revision_capture ON public.${table}; ALTER TABLE public.${table} ENABLE TRIGGER back_office_history_capture`);
+            }
+          };
+          try {
+            const [, memberToken] = await connect("everyone");
+            const placed = await project(memberToken);
+            resetIntakeRateLimits();
+            await json(await switched(memberToken, placed, { notes: false, reviews: false }));
+            const signedOf = async (entityType: "record" | "file", entityId: string) => (await owner("SELECT 1 FROM back_office_revision_entries WHERE org_id = $1 AND proof->>'entityKey' = $2",
+              [orgId, backOfficeAuditEntityKey(orgId, entityType, entityId)])).length;
+            // Signed as before the migration, released at its next write.
+            const old = await signedAsBefore(() => saved(memberToken, note(placed, "Alt-1a2b3c4d.md", { name: "Alt", body: "Alt" })));
+            await saved(memberToken, edit(old, { values: { body: "Neu" } }));
+            expect(await signedOf("record", old.id)).toBe(2);
+            // New, its file signed before it came: the record has no signed entry, its file has.
+            const key = "Datei-1a2b3c4d.md", id = projectItemRecordId(placed, "note", key);
+            const file = await signedAsBefore(() => upload(memberToken, "notes", id, "bodyFile", key, "text/markdown", Buffer.from("Datei ".repeat(3000))));
+            resetIntakeRateLimits();
+            await saved(memberToken, note(placed, key, { name: "Datei", bodyFile: [file] }));
+            expect([await signedOf("record", id), await signedOf("file", file.id)]).toEqual([0, 3]);
+            const state = async () => [
+              ...(await owner("SELECT to_jsonb(t) AS row FROM back_office_records t WHERE org_id = $1 AND id = ANY ($2)", [orgId, [old.id, id]])),
+              ...(await owner("SELECT to_jsonb(t) AS row FROM back_office_record_versions t WHERE org_id = $1 ORDER BY record_id, version", [orgId])),
+              ...(await owner("SELECT to_jsonb(t) AS row FROM back_office_files t WHERE org_id = $1 ORDER BY id", [orgId])),
+              ...(await owner("SELECT to_jsonb(t) AS row FROM back_office_erasures t WHERE org_id = $1", [orgId])),
+              ...(await owner("SELECT count(*) AS n FROM back_office_revision_entries WHERE org_id = $1", [orgId])),
+              ...(await owner("SELECT count(*) AS n FROM object_deletions")),
+            ];
+            const before = await state();
+            for (const target of [old.id, id]) {
+              resetIntakeRateLimits();
+              expect(await json(await call("POST", `/api/back-office/records/${target}/erase`, memberToken), 409)).toMatchObject({ message: "Only a private record without signed history can be erased." });
+            }
+            expect(await state()).toEqual(before);
+          } finally {
+            storage.on = false;
+            await superuser.end();
+          }
+        });
 
         describe("the rows of project_items as records", () => {
           /** A row of LegalWork's old item sync. */
@@ -3831,6 +4674,424 @@ describe("Back Office access at the firm", () => {
       } finally {
         await listener.end();
       }
+    });
+
+    describe("records from another system (LegalWork docs/back-office.md, \"Records from other systems\")", () => {
+      const key = "8a4f2c1e-3b5d-4e6f-9a7b-0c1d2e3f4a5b";
+      /** Made up: it may appear nowhere the firm keeps or answers. */
+      const ACCESS_KEY = "made-up-access-key-7Qx2-Kanzleisystem";
+      const source: BackOfficeExternal = { key, system: "Kanzleisystem", kind: "http-json", runner: "computer", address: "https://records.example.test/v1" };
+      const EXTERNAL = "/api/back-office/external", PASS = "/api/back-office/external/pass";
+      type Uploaded = { written: number; unchanged: number; archived: number; restored: number; refused: { id: string; message: string }[]; heldRemovals: number | null; message?: string };
+      type Started = { pass: string | null; full?: boolean; changedSince?: string | null };
+      const answers: string[] = [];
+      /** A call and its answer as JSON, its text kept to look for the key in. */
+      const ask = async <T = { [key: string]: unknown }>(method: string, path: string, bearer: string, body?: unknown, status = 200): Promise<T> => {
+        const response = await call(method, path, bearer, body);
+        const text = await response.text();
+        answers.push(text);
+        expect(response.status, text).toBe(status);
+        return JSON.parse(text);
+      };
+      const owner = <T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values: unknown[] = []) =>
+        ownerTransaction(async (client) => (await client.query<T>(text, values)).rows);
+      const stored = async (id: string) => (await owner<{ data: BackOfficeRecord }>("SELECT data FROM back_office_records WHERE org_id = $1 AND id = $2", [orgId, id]))[0]?.data;
+      const connect = (bearer: string, objectId = "matters", external: BackOfficeExternal | null = source, status = 200) =>
+        ask<{ model: BackOfficeModel; source: { count: number } | null; message?: string }>("PUT", EXTERNAL, bearer, { objectId, revision: model.revision, external }, status);
+      const start = (bearer: string, now = false, objectId = "matters", extra: { full?: true } = {}) =>
+        ask<Started>("POST", PASS, bearer, { key, objectId, start: true, now, ...extra });
+      const upload = (bearer: string, pass: string | null, items: unknown[], done = false, extra: { [key: string]: unknown } = {}, status = 200) =>
+        ask<Uploaded>("POST", PASS, bearer, { key, objectId: "matters", pass, items, done, ...extra }, status);
+      const item = (id: string, name = `Akte ${id}`) => ({ id, name, fileNumber: `F-${id}` });
+      /** One whole pass of `items`, in pages of 200; what its last page answered. */
+      const passOf = async (bearer: string, items: unknown[], { now = true, objectId = "matters", confirmRemovals = false } = {}) => {
+        const { pass } = await start(bearer, now, objectId);
+        expect(pass).not.toBeNull();
+        let last: Uploaded | null = null;
+        for (let at = 0; at === 0 || at < items.length; at += 200) {
+          resetIntakeRateLimits();
+          last = await ask<Uploaded>("POST", PASS, bearer, { key, objectId, pass, items: items.slice(at, at + 200), done: at + 200 >= items.length,
+            ...(confirmRemovals ? { confirmRemovals } : {}) });
+        }
+        if (!last) throw new Error("no page");
+        return last;
+      };
+      /** A day later: a full pass is due again. */
+      const dayLater = () => owner("UPDATE back_office_external_passes SET last_full_at = last_full_at - interval '25 hours', started_at = started_at - interval '25 hours' WHERE org_id = $1", [orgId]);
+      const marked = (objectId = "matters") => model.objects.find((object) => object.id === objectId)?.external;
+      /** The record index equals the one rebuilt from the records, and the signed history verifies. */
+      const verified = async () => {
+        const [kept, rebuilt] = await ownerTransaction(async (client) => {
+          const read = async () => JSON.stringify([
+            (await client.query("SELECT record_id, object_id, owner_id, container, archived_at, matter, name_value FROM back_office_record_index WHERE org_id = $1 ORDER BY 1", [orgId])).rows,
+            (await client.query("SELECT record_id, field_id, target_id FROM back_office_record_relations WHERE org_id = $1 ORDER BY 1, 2, 3", [orgId])).rows,
+            (await client.query("SELECT record_id, kind, principal_id, role FROM back_office_record_access WHERE org_id = $1 ORDER BY 1, 2, 3, 4", [orgId])).rows]);
+          const before = await read();
+          await client.query("SAVEPOINT rebuilt");
+          await client.query("SELECT back_office_index_records($1, NULL)", [orgId]);
+          const after = await read();
+          await client.query("ROLLBACK TO SAVEPOINT rebuilt");
+          return [before, after];
+        });
+        expect(kept).toEqual(rebuilt);
+        return withServiceDatabase("test", () => db.transaction(async (tx) => (await readBackOfficeRevisions(tx, orgId))?.entries ?? []));
+      };
+
+      it("connects a type for firm admins only and the computer runner only, keeps it out of model changes, and never holds or answers an access key", async () => {
+        const [adminToken, memberToken, thirdToken] = await withThird();
+        resetIntakeRateLimits();
+        expect(await ask("GET", EXTERNAL, memberToken)).toEqual({ sources: [], runners: ["computer"] });
+        const change = (extra: { [key: string]: unknown } = {}) => ({ objectId: "matters", revision: model.revision, external: source, ...extra });
+        expect((await ask("PUT", EXTERNAL, memberToken, change(), 403)).message).toBe("Only firm administrators may connect, change or disconnect another system.");
+        expect((await ask("PUT", EXTERNAL, adminToken, change({ agentId: "back-office" }), 403)).message)
+          .toBe("Only a person can connect, change or disconnect another system, or update its records: the type's Settings in Back Office > Data model.");
+        expect((await ask("PUT", EXTERNAL, adminToken, change({ external: { ...source, runner: "firm" } }), 400)).message)
+          .toBe("Your firm's server cannot call other systems yet. Choose \"From the computers in your office\".");
+        expect((await ask("PUT", EXTERNAL, adminToken, change({ accessKey: ACCESS_KEY }), 400)).message)
+          .toBe("The access key of a system your office's computers reach stays on each computer. Send the change without it.");
+        expect((await ask("PUT", EXTERNAL, adminToken, change({ objectId: "tasks" }), 400)).code).toBe("invalid_request");
+        expect((await ask("PUT", EXTERNAL, adminToken, change({ revision: model.revision + 1 }), 409)).message).toBe("The shared model changed. Refresh and review the change.");
+        // A creator's rule would give their records no reader.
+        expect((await sync(adminToken, [modelChange(withRule("matters", { newRecords: "creator" }))])).conflicts).toEqual([]);
+        expect((await connect(adminToken, "matters", source, 409)).message).toBe("Records from another system have no creator in LegalWork. Choose who sees new matters first.");
+        expect((await sync(adminToken, [modelChange(withRule("matters", { newRecords: "everyone" }))])).conflicts).toEqual([]);
+        resetIntakeRateLimits();
+
+        const connected = await connect(adminToken);
+        expect(connected.model.objects.find((object) => object.id === "matters")?.external).toEqual(source);
+        expect(connected.source).toMatchObject({ key, objectId: "matters", system: "Kanzleisystem", runner: "computer", keySaved: false, count: 0, problem: null, heldRemovals: null, passActive: false });
+        // Every computer gets it with the model, by protocol 1 and 2.
+        await sync(memberToken);
+        expect(marked()).toEqual(source);
+        await computer(thirdToken).pull();
+        // A model change by sync never sets, changes or removes it; an older version's save (without it) keeps it.
+        const renamed = { ...model, objects: model.objects.map((object) => object.id === "matters" ? { ...object, external: { ...source, system: "Anders" } } : object) };
+        expect((await sync(adminToken, [modelChange(renamed)])).conflicts.map((conflict) => conflict.message)).toEqual(["Connect or disconnect another system in the type's Settings."]);
+        const older = { ...model, objects: model.objects.map(({ external: _unknown, ...object }) => object) };
+        expect((await sync(adminToken, [modelChange(older)])).conflicts).toEqual([]);
+        expect(marked()).toEqual(source);
+        // Changed in its Settings: the name every refusal says.
+        resetIntakeRateLimits();
+        await connect(adminToken, "matters", { ...source, system: "Kanzleisystem Neu" });
+        await sync(memberToken);
+        expect(marked()?.system).toBe("Kanzleisystem Neu");
+        await connect(adminToken);
+        await sync(memberToken);
+
+        // A pass, and failures: a lost lease, a page too large, a pass of a type not connected.
+        expect((await passOf(memberToken, [item("A-1")])).written).toBe(1);
+        resetIntakeRateLimits();
+        expect((await upload(memberToken, randomUUID(), [item("A-2")], false, {}, 409)).message).toBe("Another computer is updating these records.");
+        expect((await upload(memberToken, randomUUID(), Array.from({ length: 201 }, (_, index) => item(`B-${index}`)), false, {}, 400)).message)
+          .toBe("Send a pass to start, a page of at most 200 records of it, or why it failed.");
+        expect((await ask("POST", PASS, memberToken, { key, objectId: "clients", start: true }, 409)).message).toBe("This system is not connected to this record type. Refresh the data model.");
+        expect((await ask("POST", PASS, memberToken, { key, objectId: "matters", start: true, agentId: "back-office" }, 403)).code).toBe("forbidden");
+        const [state] = (await ask<{ sources: { count: number; lastUpdatedAt: string | null }[] }>("GET", EXTERNAL, memberToken)).sources;
+        expect(state.count).toBe(1);
+        expect(state.lastUpdatedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+
+        // Nothing holds it: no answer, table, history entry, sync page or export.
+        resetIntakeRateLimits();
+        const pages = [JSON.stringify(await sync(memberToken)), JSON.stringify([...(await (async () => { const desk = computer(memberToken); await desk.pull(); return desk.records; })()).values()])];
+        const tables = (await owner<{ name: string }>("SELECT table_name AS name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'")).map((row) => row.name);
+        for (const table of tables) expect(JSON.stringify(await owner(`SELECT to_jsonb(t)::text AS row FROM public."${table}" t`)).includes(ACCESS_KEY), table).toBe(false);
+        expect(JSON.stringify(await verified()).includes(ACCESS_KEY)).toBe(false);
+        const { publicKey } = createMoveKey();
+        for (const table of DATA_EXPORT_TABLES)
+          for (let offset: number | null = 0; offset !== null;) {
+            const page = await exportFirmRows(orgId, table, offset, publicKey);
+            expect(JSON.stringify(page).includes(ACCESS_KEY), table).toBe(false);
+            offset = page.nextOffset;
+          }
+        expect([...answers, ...pages].filter((text) => text.includes(ACCESS_KEY))).toEqual([]);
+      });
+
+      it("indexes a computer's pages as signed records every computer receives: adopts an imported matter, gives a new one its automatic project, archives what a full pass missed within the guard, restores what returns", async () => {
+        const [adminToken, memberToken, thirdToken] = await withThird();
+        expect((await sync(adminToken, [modelChange({ ...model, objects: model.objects.map((object) => object.id === "matters" ? { ...object, createProjects: true } : object) })])).conflicts).toEqual([]);
+        // A matter imported earlier with their id as its source ID, and a project linking it.
+        const imported = await saved(memberToken, create("matters", { name: "Muster ./. Beispiel", fileNumber: "12/26" }, { sourceId: "A-1" }));
+        const linking = await saved(memberToken, create("projects", { name: "Eigenes Projekt", matters: [imported.id] }));
+        resetIntakeRateLimits();
+        await connect(adminToken);
+        await sync(memberToken);
+        const desk = computer(thirdToken);
+        await desk.pull();
+
+        // A full pass: another computer gets none meanwhile; its pages are idempotent.
+        const first = await start(memberToken);
+        expect(first).toEqual({ pass: expect.any(String), full: true, changedSince: null });
+        expect(await start(thirdToken, true)).toEqual({ pass: null });
+        const page = [item("A-1", "Muster ./. Beispiel GmbH"), item("A-2"), item("A-3")];
+        expect(await upload(memberToken, first.pass, page)).toEqual({ written: 3, unchanged: 0, archived: 0, restored: 0, refused: [], heldRemovals: null });
+        expect(await upload(memberToken, first.pass, page, true)).toEqual({ written: 0, unchanged: 3, archived: 0, restored: 0, refused: [], heldRemovals: null });
+        // Not due again; at once (Update now) an incremental pass from 5 minutes before the last one began.
+        expect(await start(memberToken)).toEqual({ pass: null });
+        const incremental = await start(memberToken, true);
+        expect(incremental).toMatchObject({ full: false, changedSince: expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/) });
+        expect((await upload(memberToken, incremental.pass, [], true)).archived).toBe(0);
+
+        // Adopted: its id, its project link and the firm's other fields kept; the index and the marker the source's.
+        const adopted = await stored(imported.id);
+        expect(adopted).toMatchObject({ id: imported.id, ownerId: member, sourceId: `external:${key}:A-1`, values: { name: "Muster ./. Beispiel GmbH", fileNumber: "F-A-1" } });
+        expect((await stored(linking.id))?.values.matters).toEqual([imported.id]);
+        // New: under its derived id, owned by no member, shared by the type's rule, with its automatic project.
+        const second = externalRecordId(key, "matters", "A-2");
+        expect(await stored(second)).toMatchObject({ ownerId: "firm:external", sourceId: `external:${key}:A-2`, values: { name: "Akte A-2", fileNumber: "F-A-2" },
+          sharing: { entries: [{ kind: "firm", role: "edit" }], follows: false }, archivedAt: null });
+        expect(await stored(matterProjectId(second))).toMatchObject({ ownerId: "firm:external", values: { name: "Akte A-2", matters: [second] }, sharing: { entries: [], follows: true } });
+        // Every computer receives them: protocol 2 and 1.
+        await desk.pull();
+        expect(desk.ids()).toEqual(expect.arrayContaining([imported.id, second, matterProjectId(second), externalRecordId(key, "matters", "A-3")]));
+        expect((await sync(thirdToken)).records.find((row) => row.id === second)?.values.fileNumber).toBe("F-A-2");
+
+        // A full pass without A-2: archived with its untouched project; back in the next one: restored.
+        await dayLater();
+        expect((await passOf(memberToken, [page[0], page[2]], { now: false })).archived).toBe(1);
+        expect((await stored(second))?.archivedAt).not.toBeNull();
+        expect((await stored(matterProjectId(second)))?.archivedAt).not.toBeNull();
+        await desk.pull();
+        expect((desk.records.get(second)?.record as BackOfficeRecord).archivedAt).not.toBeNull();
+        await dayLater();
+        expect(await passOf(memberToken, page, { now: false })).toMatchObject({ written: 0, unchanged: 2, restored: 1, archived: 0 });
+        expect((await stored(second))?.archivedAt).toBeNull();
+        expect((await stored(matterProjectId(second)))?.archivedAt).toBeNull();
+
+        // The removal guard: an emptied list would archive more than max(20, 10 %): nothing is, the state says how many.
+        const many = Array.from({ length: 30 }, (_, index) => item(`M-${index}`));
+        await passOf(memberToken, [...page, ...many]);
+        await dayLater();
+        expect(await passOf(memberToken, [], { now: false })).toMatchObject({ archived: 0, heldRemovals: 33 });
+        const [held] = (await ask<{ sources: { heldRemovals: number | null; problem: { reason: string } | null; count: number }[] }>("GET", EXTERNAL, memberToken)).sources;
+        expect(held).toMatchObject({ heldRemovals: 33, problem: { reason: "removals_held" }, count: 33 });
+        // Only a firm admin removes them, with the next full pass ("Remove 33 matters": at once, a full one).
+        resetIntakeRateLimits();
+        const confirmed = await start(memberToken, true, "matters", { full: true });
+        expect(confirmed.full).toBe(true);
+        expect((await upload(memberToken, confirmed.pass, [], true, { confirmRemovals: true }, 403)).message).toBe("Only firm administrators may remove records the other system no longer has.");
+        expect(await upload(adminToken, confirmed.pass, [], true, { confirmRemovals: true })).toMatchObject({ archived: 33, heldRemovals: null });
+        expect((await ask<{ sources: { count: number; problem: null }[] }>("GET", EXTERNAL, memberToken)).sources[0]).toMatchObject({ count: 0, problem: null });
+
+        // Signed as the member who uploaded: indexed, removed; the index and the history verify.
+        const chain = await verified();
+        const actions = new Set(chain.filter((entry) => entry.payload.entityId === second).map((entry) => `${entry.payload.action}:${entry.payload.actor.id}`));
+        // A-2: indexed and restored, archived by a full pass, and archived again when the admin confirmed the emptied list.
+        expect([...actions].sort()).toEqual([`external.index:${member}`, `external.removed:${admin}`, `external.removed:${member}`]);
+
+        // Disconnected: ordinary records again, editable, no longer updated; reconnected, found again under their ids.
+        resetIntakeRateLimits();
+        await connect(adminToken, "matters", null);
+        await sync(memberToken);
+        const kept = (await sync(memberToken)).records.find((row) => row.id === imported.id);
+        if (!kept) throw new Error("The adopted matter is not served.");
+        expect((await saved(memberToken, edit(kept, { values: { fileNumber: "Eigene" } }))).values.fileNumber).toBe("Eigene");
+        await connect(adminToken);
+        await sync(memberToken);
+        // All three were removed with the emptied list: back, and A-1's file number the source's again.
+        expect(await passOf(memberToken, page)).toMatchObject({ written: 0, unchanged: 0, restored: 3 });
+        expect((await stored(imported.id))?.values.fileNumber).toBe("F-A-1");
+      });
+
+      /** Matters connected and indexed: A-1 (its record), and the member's computer's record of it from before. */
+      const indexed = async () => {
+        const [adminToken, memberToken, thirdToken] = await withThird();
+        const plain = await saved(memberToken, create("matters", { name: "Eigene Akte" }));
+        const before = await saved(memberToken, create("matters", { name: "Alt" }, { sourceId: "A-1" }));
+        // Queued on the member's computer while the type was its own: a change of the file number, and a new matter.
+        const queuedEdit = edit(before, { values: { fileNumber: "Geändert" } });
+        const queuedCreate = create("matters", { name: "Neu von Hand" });
+        resetIntakeRateLimits();
+        await connect(adminToken);
+        await sync(memberToken);
+        await passOf(memberToken, [item("A-1")]);
+        const record = (await sync(memberToken)).records.find((row) => row.id === before.id);
+        if (!record) throw new Error("The matter is not served.");
+        return { adminToken, memberToken, thirdToken, plain, record, queuedEdit, queuedCreate };
+      };
+
+      it("refuses a member's change of what another system fills, by protocol 1 and 2 and from an older desktop, never of the firm's own fields or its records from before", async () => {
+        const { memberToken, thirdToken, plain, record } = await indexed();
+        const desk = computer(thirdToken);
+        await desk.pull();
+        const conflicts = async (change: { data: { id: string } }) => [(await one(memberToken, change)).conflict, (await desk.pull([{ ...change, id: randomUUID() }])).conflicts[0]?.message ?? null];
+        expect(await conflicts(edit(record, { values: { fileNumber: "X" } }))).toEqual(Array(2).fill("File number comes from Kanzleisystem. Change it there."));
+        expect(await conflicts(edit(record, { archivedAt: new Date().toISOString() }, ["archive"]))).toEqual(Array(2).fill("Matters from Kanzleisystem are removed in Kanzleisystem."));
+        const cleared = edit(record, {}, ["sourceId"]), unmarked = { ...cleared, data: { ...cleared.data, sourceId: null } };
+        expect(await conflicts(unmarked)).toEqual(Array(2).fill("Matters from Kanzleisystem are removed in Kanzleisystem."));
+        resetIntakeRateLimits();
+        // An older desktop sends the whole record, without what changed: only what differs counts.
+        const whole = (values: BackOfficeRecord["values"]) => ({ id: randomUUID(), kind: "record", baseRevision: record.revision, schemaRevision: model.revision,
+          data: { ...record, values: { ...record.values, ...values } } });
+        expect((await one(memberToken, whole({ fileNumber: "Alt" }))).conflict).toBe("File number comes from Kanzleisystem. Change it there.");
+        // The firm's own fields stay editable, and so do its matters from before.
+        const status = await saved(memberToken, whole({ subject: "Mietrecht" }));
+        expect(status.values).toMatchObject({ subject: "Mietrecht", fileNumber: "F-A-1" });
+        expect((await saved(memberToken, edit(plain, { values: { fileNumber: "Eigen" } }))).values.fileNumber).toBe("Eigen");
+        expect(desk.ids()).toContain(record.id);
+        await verified();
+      });
+
+      it("refuses a change queued before the type was marked and sent later (the computer's rebase path)", async () => {
+        const { memberToken, thirdToken, queuedEdit, queuedCreate } = await indexed();
+        expect((await one(memberToken, queuedEdit)).conflict).toBe("File number comes from Kanzleisystem. Change it there.");
+        expect((await computer(thirdToken).pull([{ ...queuedEdit, id: randomUUID() }])).conflicts[0]?.message).toBe("File number comes from Kanzleisystem. Change it there.");
+        expect((await one(memberToken, queuedCreate)).conflict).toBe("Matters come from Kanzleisystem. Add the matter there; it appears here at the next update.");
+      });
+
+      it("refuses the computer's version sent again on the current record, and a create, also by protocol 2 (the computer's keep-mine path)", async () => {
+        const { memberToken, thirdToken, record, queuedCreate } = await indexed();
+        // Rebased onto the record as it is now, its own file number kept: still the source's.
+        const mine = edit(record, { values: { fileNumber: "Geändert" } });
+        expect((await one(memberToken, mine)).conflict).toBe("File number comes from Kanzleisystem. Change it there.");
+        const desk = computer(thirdToken);
+        expect((await desk.pull([{ ...mine, id: randomUUID() }])).conflicts[0]?.message).toBe("File number comes from Kanzleisystem. Change it there.");
+        expect((await desk.pull([{ ...queuedCreate, id: randomUUID() }])).conflicts[0]?.message).toBe("Matters come from Kanzleisystem. Add the matter there; it appears here at the next update.");
+        expect((await stored(record.id))?.values.fileNumber).toBe("F-A-1");
+      });
+
+      it("lets one computer at a time update a type by lease: another gets no pass, a lost lease is refused and the next computer takes over", async () => {
+        const [adminToken, memberToken, thirdToken] = await withThird();
+        await connect(adminToken);
+        await sync(memberToken);
+        const { pass } = await start(memberToken);
+        expect(await start(thirdToken, true)).toEqual({ pass: null });
+        expect((await upload(memberToken, pass, [item("A-1")])).written).toBe(1);
+        // Its computer went: the lease runs out.
+        await owner("UPDATE back_office_external_passes SET lease_until = now() - interval '1 second' WHERE org_id = $1", [orgId]);
+        const taken = await start(thirdToken);
+        expect(taken).toMatchObject({ pass: expect.any(String), full: true });
+        expect((await upload(memberToken, pass, [item("A-2")], true, {}, 409)).message).toBe("Another computer is updating these records.");
+        expect(await upload(thirdToken, taken.pass, [item("A-1"), item("A-2")], true)).toMatchObject({ written: 1, unchanged: 1, archived: 0 });
+
+        // A pass the source failed: it ends uncompleted, nothing archived, the lease free, the problem shown until a pass completes.
+        await dayLater();
+        const broken = await start(thirdToken);
+        expect(broken.full).toBe(true);
+        const problem = (pass: string | null, status = 200) => ask<{ message?: string }>("POST", PASS, thirdToken, { key, objectId: "matters", pass, problem: "unreachable" }, status);
+        expect((await problem(randomUUID(), 409)).message).toBe("Another computer is updating these records.");
+        await problem(broken.pass);
+        const state = async () => (await ask<{ sources: { problem: { reason: string; at: string } | null; passActive: boolean; count: number; lastFullAt: string | null }[] }>("GET", EXTERNAL, memberToken)).sources[0];
+        const failed = await state();
+        expect(failed).toMatchObject({ problem: { reason: "unreachable", at: expect.any(String) }, passActive: false, count: 2 });
+        expect((await upload(thirdToken, broken.pass, [], true, {}, 409)).message).toBe("Another computer is updating these records.");
+        const next = await start(memberToken);
+        expect(next.full).toBe(true);
+        await upload(memberToken, next.pass, [item("A-1"), item("A-2")]);
+        await upload(memberToken, next.pass, [], true);
+        expect(await state()).toMatchObject({ problem: null, count: 2 });
+        // A pass with a problem it does not know is no request.
+        expect((await call("POST", PASS, memberToken, { key, objectId: "matters", pass: next.pass, problem: "removals_held" })).status).toBe(400);
+      });
+
+      it("removes what a full pass did not see by the pass, not the clock; holds removing a whole index; counts a refused item as seen; never adopts another source's record; keeps a sealed key to its address", async () => {
+        const [adminToken, memberToken] = await withThird();
+        await connect(adminToken);
+        await sync(memberToken);
+        const state = async () => (await ask<{ sources: { problem: { reason: string } | null; heldRemovals: number | null; count: number }[] }>("GET", EXTERNAL, memberToken)).sources[0];
+        /** A full pass at once ("Remove N"), its items in pages, then its closing request, as the computer sends them. */
+        const full = async (items: ReturnType<typeof item>[], confirmRemovals = false) => {
+          resetIntakeRateLimits();
+          const { pass } = await start(memberToken, true, "matters", { full: true });
+          for (let at = 0; at < items.length; at += 200) await upload(memberToken, pass, items.slice(at, at + 200));
+          return upload(confirmRemovals ? adminToken : memberToken, pass, [], true, confirmRemovals ? { confirmRemovals } : {});
+        };
+        expect(await full([item("A-1"), item("A-2"), item("A-3")])).toMatchObject({ archived: 0, heldRemovals: null });
+
+        const [a1, a2, a3] = ["A-1", "A-2", "A-3"].map((id) => externalRecordId(key, "matters", id));
+        // The clock steps back during a pass: its start reads later than when it saw A-1 and A-2. Only A-3 goes.
+        resetIntakeRateLimits();
+        const { pass } = await start(memberToken, true, "matters", { full: true });
+        await upload(memberToken, pass, [item("A-1"), item("A-2")]);
+        await owner("UPDATE back_office_external_passes SET started_at = now() + interval '1 hour' WHERE org_id = $1", [orgId]);
+        expect(await upload(memberToken, pass, [], true)).toMatchObject({ archived: 1, heldRemovals: null });
+        expect([(await stored(a1))?.archivedAt, (await stored(a2))?.archivedAt, (await stored(a3))?.archivedAt === null]).toEqual([null, null, false]);
+
+        // A refused item counts as seen in its pass. (A record still in the index is never refused today: the firm's model check keeps its
+        // values valid, and only a private record of a project type is erased. A-3, archived, is erased here as the erase route would.)
+        await ownerTransaction(async (client) => {
+          await client.query("SELECT set_config('app.back_office_org', $1, true), set_config('app.back_office_actor', '{\"id\":\"test\"}', true)", [orgId]);
+          await client.query("INSERT INTO back_office_erasures (org_id, record_id) VALUES ($1, $2)", [orgId, a3]);
+        });
+        resetIntakeRateLimits();
+        const again = await start(memberToken, true, "matters", { full: true });
+        expect((await upload(memberToken, again.pass, [item("A-1"), item("A-2"), item("A-3")])).refused).toEqual([{ id: "A-3", message: "This item was erased." }]);
+        expect(await owner("SELECT external_id FROM back_office_external_records WHERE org_id = $1 AND seen_pass = $2 ORDER BY 1", [orgId, again.pass]))
+          .toEqual([{ external_id: "A-1" }, { external_id: "A-2" }, { external_id: "A-3" }]);
+        expect(await upload(memberToken, again.pass, [], true)).toMatchObject({ archived: 0, heldRemovals: null });
+
+        // The whole index (2 of 2) is held, whatever its size; an incremental pass keeps it held, and a failed pass's problem gives way to it again.
+        expect(await full([])).toMatchObject({ archived: 0, heldRemovals: 2 });
+        const incremental = async () => {
+          resetIntakeRateLimits();
+          const started = await start(memberToken, true);
+          expect(started.full).toBe(false);
+          return started.pass;
+        };
+        expect(await upload(memberToken, await incremental(), [], true)).toMatchObject({ archived: 0, heldRemovals: 2 });
+        expect(await state()).toMatchObject({ problem: { reason: "removals_held" }, heldRemovals: 2 });
+        await ask("POST", PASS, memberToken, { key, objectId: "matters", pass: await incremental(), problem: "timeout" });
+        expect(await state()).toMatchObject({ problem: { reason: "timeout" }, heldRemovals: 2 });
+        await upload(memberToken, await incremental(), [], true);
+        expect(await state()).toMatchObject({ problem: { reason: "removals_held" }, heldRemovals: 2, count: 2 });
+        // 20 of 20 held; a full pass that holds nothing clears it; 1 of 30 goes.
+        const twenty = [item("A-1"), item("A-2"), ...Array.from({ length: 18 }, (_, index) => item(`M-${index}`))];
+        expect(await full(twenty)).toMatchObject({ heldRemovals: null });
+        expect(await state()).toMatchObject({ problem: null, heldRemovals: null, count: 20 });
+        expect(await full([])).toMatchObject({ archived: 0, heldRemovals: 20 });
+        const thirty = [...twenty, ...Array.from({ length: 10 }, (_, index) => item(`N-${index}`))];
+        expect(await full(thirty)).toMatchObject({ archived: 0, heldRemovals: null });
+        expect(await full(thirty.slice(0, 29))).toMatchObject({ archived: 1, heldRemovals: null });
+
+        // Another source: its item named with the first one's marker takes nothing of it, even without the first one's rows.
+        await connect(adminToken, "matters", null);
+        await sync(memberToken);
+        await owner("DELETE FROM back_office_external_records WHERE org_id = $1 AND source_key = $2", [orgId, key]);
+        const other: BackOfficeExternal = { ...source, key: "1f0e2d3c-4b5a-4968-8776-a5b4c3d2e1f0", system: "Anderes System" };
+        await connect(adminToken, "matters", other);
+        await sync(memberToken);
+        resetIntakeRateLimits();
+        const taken = await ask<Started>("POST", PASS, memberToken, { key: other.key, objectId: "matters", start: true, now: true });
+        const theirs = `external:${key}:A-1`;
+        await ask("POST", PASS, memberToken, { key: other.key, objectId: "matters", pass: taken.pass, items: [item(theirs)], done: false });
+        await ask("POST", PASS, memberToken, { key: other.key, objectId: "matters", pass: taken.pass, items: [], done: true });
+        expect((await stored(a1))?.sourceId).toBe(`external:${key}:A-1`);
+        expect((await stored(externalRecordId(other.key, "matters", theirs)))?.sourceId).toBe(`external:${other.key}:${theirs}`);
+
+        // A sealed key (made up here: F1 keeps none yet) belongs to its address: a new address without the key is refused; the name may change; it goes with its source.
+        await owner("INSERT INTO back_office_external_sources (org_id, source_key, ciphertext, iv, auth_tag, key_version, updated_by) VALUES ($1, $2, 'x', 'x', 'x', 1, $3)", [orgId, other.key, admin]);
+        resetIntakeRateLimits();
+        expect((await connect(adminToken, "matters", { ...other, address: "https://elsewhere.example.test/v1" }, 409)).message)
+          .toBe("The access key was saved for the old address. Enter it again for the new address.");
+        await connect(adminToken, "matters", { ...other, system: "Anderes System 2" });
+        await sync(memberToken);
+        expect(await owner("SELECT 1 FROM back_office_external_sources WHERE org_id = $1", [orgId])).toHaveLength(1);
+        await connect(adminToken, "matters", null);
+        expect(await owner("SELECT 1 FROM back_office_external_sources WHERE org_id = $1", [orgId])).toEqual([]);
+        await verified();
+      });
+
+      it("takes a full pass of many records in pages of at most 200, clients before matters, linked by their ids, and stays verifiable", async () => {
+        const [adminToken, memberToken] = await withThird();
+        await connect(adminToken);
+        await sync(memberToken);
+        await connect(adminToken, "clients");
+        await sync(memberToken);
+        const clients = Array.from({ length: 50 }, (_, index) => ({ id: `K-${index}`, name: `Mandant ${index}`, clientNumber: `${1000 + index}` }));
+        expect((await passOf(memberToken, clients, { objectId: "clients" })).refused).toEqual([]);
+        const matters = Array.from({ length: 450 }, (_, index) => ({ ...item(`A-${index}`), clientIds: [`K-${index % 50}`] }));
+        const last = await passOf(memberToken, matters);
+        expect(last).toMatchObject({ written: 50, refused: [] });
+        const first = await stored(externalRecordId(key, "matters", "A-0"));
+        expect(first?.values.clients).toEqual([externalRecordId(key, "clients", "K-0")]);
+        expect(await stored(externalRecordId(key, "clients", "K-0"))).toMatchObject({ values: { name: "Mandant 0", clientNumber: "1000" } });
+        const states = (await ask<{ sources: { objectId: string; count: number }[] }>("GET", EXTERNAL, memberToken)).sources;
+        expect(states.map((state) => [state.objectId, state.count]).sort()).toEqual([["clients", 50], ["matters", 450]]);
+        // A matter's clients now come from the source too.
+        const record = (await sync(memberToken)).records.find((row) => row.id === first?.id);
+        if (!record) throw new Error("The matter is not served.");
+        expect((await one(memberToken, edit(record, { values: { clients: [] } }))).conflict).toBe("Clients comes from Kanzleisystem. Change it there.");
+        expect((await verified()).length).toBeGreaterThan(500);
+      }, 120_000);
     });
 
     /** A fixture of apps/server run against the data service over HTTP, as LegalWork reaches it, with records and directory sync on for all three. */

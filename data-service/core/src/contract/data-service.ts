@@ -321,6 +321,11 @@ export const DATA_EXPORT_TABLES = [
   "back_office_history_releases",
   "back_office_erasures",
   "back_office_record_versions",
+  "back_office_time_states",
+  "back_office_invoice_numbers",
+  "back_office_external_sources",
+  "back_office_external_records",
+  "back_office_external_passes",
 ] as const;
 export type DataExportTable = (typeof DATA_EXPORT_TABLES)[number];
 

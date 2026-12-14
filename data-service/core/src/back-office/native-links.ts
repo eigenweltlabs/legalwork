@@ -17,6 +17,7 @@ import { projectVisible } from "../projects/access.ts";
 import { directoryActor } from "./service.ts";
 import { canReadDirectoryRecord, directoryProjectIds, parseDirectoryRecord } from "./permissions.ts";
 import { accessRecords } from "./sync-page.ts";
+import { recordData } from "./timesheet-storage.ts";
 import { taskQuery, visibilityPredicate } from "../tasks/wire.ts";
 import { type DataCaller } from "../host/contract.ts";
 
@@ -84,12 +85,12 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
         );
       for (const row of rows) sources.add("deadline:" + row.project + ":" + row.id);
     }
-    const objects = new Set(model.objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id)).map((o) => o.id));
+    const objects = new Set(model.objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id, model)).map((o) => o.id));
     const getRecords = async (ids: string[]) =>
       ids.length
         ? (
             await tx
-              .select({ data: backOfficeRecords.data })
+              .select({ data: recordData() })
               .from(backOfficeRecords)
               .where(and(eq(backOfficeRecords.orgId, caller.orgId), sql`${backOfficeRecords.id} = ANY(${sql.param(ids)}::uuid[])`))
           ).map((r) => parseDirectoryRecord(r.data))
