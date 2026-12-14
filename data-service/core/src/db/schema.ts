@@ -721,7 +721,7 @@ export const backOfficeErasures = pgTable("back_office_erasures", {
 }, t => [primaryKey({ columns: [t.orgId, t.recordId] }), ...rowSecurityPolicies("back_office_erasures")]).enableRLS();
 /** A sealed access key of another system the firm's server calls (migrations/0016, back-office/external.ts). */
 export const backOfficeExternalSources = pgTable("back_office_external_sources", {
-  orgId: text("org_id").notNull(), sourceKey: uuid("source_key").notNull(),
+  orgId: text("org_id").notNull(), sourceKey: uuid("source_key").notNull(), address: text("address").notNull(),
   ciphertext: text("ciphertext").notNull(), iv: text("iv").notNull(), authTag: text("auth_tag").notNull(), keyVersion: integer("key_version").notNull(),
   updatedBy: text("updated_by").notNull(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, t => [primaryKey({ columns: [t.orgId, t.sourceKey] }), ...rowSecurityPolicies("back_office_external_sources")]).enableRLS();
@@ -737,7 +737,7 @@ export const backOfficeExternalPasses = pgTable("back_office_external_passes", {
   orgId: text("org_id").notNull(), sourceKey: uuid("source_key").notNull(), objectId: text("object_id").notNull(),
   passId: uuid("pass_id"), full: boolean("full").notNull().default(false),
   startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }), leaseUntil: timestamp("lease_until", { withTimezone: true, mode: "string" }),
-  cursor: text("cursor"), lastCompletedStart: timestamp("last_completed_start", { withTimezone: true, mode: "string" }),
+  sliceUntil: timestamp("slice_until", { withTimezone: true, mode: "string" }), cursor: text("cursor"), lastCompletedStart: timestamp("last_completed_start", { withTimezone: true, mode: "string" }),
   lastFullAt: timestamp("last_full_at", { withTimezone: true, mode: "string" }), problem: text("problem"),
   problemAt: timestamp("problem_at", { withTimezone: true, mode: "string" }), heldRemovals: integer("held_removals"),
 }, t => [primaryKey({ columns: [t.orgId, t.sourceKey, t.objectId] }), ...rowSecurityPolicies("back_office_external_passes")]).enableRLS();

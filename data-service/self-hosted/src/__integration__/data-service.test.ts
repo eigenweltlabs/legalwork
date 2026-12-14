@@ -4737,16 +4737,16 @@ describe("Back Office access at the firm", () => {
         return withServiceDatabase("test", () => db.transaction(async (tx) => (await readBackOfficeRevisions(tx, orgId))?.entries ?? []));
       };
 
-      it("connects a type for firm admins only and the computer runner only, keeps it out of model changes, and never holds or answers an access key", async () => {
+      it("connects a type for firm admins only, keeps it out of model changes, and never holds or answers an access key", async () => {
         const [adminToken, memberToken, thirdToken] = await withThird();
         resetIntakeRateLimits();
-        expect(await ask("GET", EXTERNAL, memberToken)).toEqual({ sources: [], runners: ["computer"] });
+        expect(await ask("GET", EXTERNAL, memberToken)).toEqual({ sources: [], runners: ["computer", "firm"] });
         const change = (extra: { [key: string]: unknown } = {}) => ({ objectId: "matters", revision: model.revision, external: source, ...extra });
         expect((await ask("PUT", EXTERNAL, memberToken, change(), 403)).message).toBe("Only firm administrators may connect, change or disconnect another system.");
         expect((await ask("PUT", EXTERNAL, adminToken, change({ agentId: "back-office" }), 403)).message)
           .toBe("Only a person can connect, change or disconnect another system, or update its records: the type's Settings in Back Office > Data model.");
         expect((await ask("PUT", EXTERNAL, adminToken, change({ external: { ...source, runner: "firm" } }), 400)).message)
-          .toBe("Your firm's server cannot call other systems yet. Choose \"From the computers in your office\".");
+          .toBe("Enter the access key for this system: your firm's server calls it with that key.");
         expect((await ask("PUT", EXTERNAL, adminToken, change({ accessKey: ACCESS_KEY }), 400)).message)
           .toBe("The access key of a system your office's computers reach stays on each computer. Send the change without it.");
         expect((await ask("PUT", EXTERNAL, adminToken, change({ objectId: "tasks" }), 400)).code).toBe("invalid_request");
@@ -5057,8 +5057,9 @@ describe("Back Office access at the firm", () => {
         expect((await stored(a1))?.sourceId).toBe(`external:${key}:A-1`);
         expect((await stored(externalRecordId(other.key, "matters", theirs)))?.sourceId).toBe(`external:${other.key}:${theirs}`);
 
-        // A sealed key (made up here: F1 keeps none yet) belongs to its address: a new address without the key is refused; the name may change; it goes with its source.
-        await owner("INSERT INTO back_office_external_sources (org_id, source_key, ciphertext, iv, auth_tag, key_version, updated_by) VALUES ($1, $2, 'x', 'x', 'x', 1, $3)", [orgId, other.key, admin]);
+        // A sealed key (made up here) belongs to its address: a new address without the key is refused; the name may change; it goes with its source.
+        await owner("INSERT INTO back_office_external_sources (org_id, source_key, address, ciphertext, iv, auth_tag, key_version, updated_by) VALUES ($1, $2, $3, 'x', 'x', 'x', 1, $4)",
+          [orgId, other.key, other.address, admin]);
         resetIntakeRateLimits();
         expect((await connect(adminToken, "matters", { ...other, address: "https://elsewhere.example.test/v1" }, 409)).message)
           .toBe("The access key was saved for the old address. Enter it again for the new address.");

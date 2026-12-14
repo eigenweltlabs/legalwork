@@ -73,7 +73,7 @@ const CONTEXTS: Record<string, (row: Row) => SecretContext> = {
     orgId: text(row, "org_id"), hubItemId: `storage:${text(row, "id")}`, createdByUserId: text(row, "created_by_user_id"),
   }),
   back_office_external_sources: (row) => ({
-    orgId: text(row, "org_id"), hubItemId: `external:${text(row, "source_key")}`, createdByUserId: text(row, "updated_by"),
+    orgId: text(row, "org_id"), hubItemId: `external:${text(row, "source_key")}\n${text(row, "address")}`, createdByUserId: text(row, "updated_by"),
   }),
 };
 

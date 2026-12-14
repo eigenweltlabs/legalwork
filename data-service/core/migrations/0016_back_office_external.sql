@@ -5,14 +5,16 @@
 -- in the signed history; these tables are not signed and hold no record content.
 --
 -- * back_office_external_sources: the access key of a source the firm's server
---   calls (runner "firm"), sealed with the firm's key ring (secrets/crypto.ts,
---   bound to `external:<source_key>` and `updated_by`); never returned. A source
---   the office computers call has no row: each computer keeps its own key.
+--   calls (runner "firm") and the address it was entered for, sealed with the
+--   firm's key ring (secrets/crypto.ts, bound to `external:<source_key>`, the
+--   address and `updated_by`); never returned. A source the office computers
+--   call has no row: each computer keeps its own key.
 -- * back_office_external_records: which record of ours each of their records is,
 --   and which pass last saw it (`seen_pass`: a pass's id, never a clock, decides
 --   what a full pass removes). A record that goes takes its row with it.
 -- * back_office_external_passes: one pass at a time per source and type, by
---   lease (`lease_until`), and what the last ones did.
+--   lease (`lease_until`), and what the last ones did; for the firm runner, where
+--   its pass is at the source (`cursor`) and which request runs it now (`slice_until`).
 --
 -- New tables only: no function, trigger or policy of an earlier migration changes.
 --
@@ -22,6 +24,7 @@
 CREATE TABLE public.back_office_external_sources (
     org_id text NOT NULL REFERENCES public.data_dir_firms(org_id) ON DELETE CASCADE,
     source_key uuid NOT NULL,
+    address text NOT NULL,
     ciphertext text NOT NULL,
     iv text NOT NULL,
     auth_tag text NOT NULL,
@@ -51,6 +54,7 @@ CREATE TABLE public.back_office_external_passes (
     "full" boolean NOT NULL DEFAULT false,
     started_at timestamp with time zone,
     lease_until timestamp with time zone,
+    slice_until timestamp with time zone,
     cursor text,
     last_completed_start timestamp with time zone,
     last_full_at timestamp with time zone,
