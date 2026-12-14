@@ -216,10 +216,10 @@ export function registerBackOfficeRoutes(options: {
           let result = await action(ctx, store, granted);
           // A sync round that ran meanwhile may have started this computer's copy anew. One that only let billing copies
           // go (a billing switch, held copies the firm has) leaves the answer standing. One that reduced access to
-          // records (a record's sharing revoked): a read runs again on the new copy, a write is refused as before (the
-          // app reads again on back_office_replica_changed). Account and permissions are checked again as they are now.
-          if (store.revokedSince(access.scope, access.actor.replicaId, revocations)) {
-            if (!readOnly) throw new ApiError(409, "back_office_replica_changed", "The directory is updating.");
+          // records (a record's sharing revoked): a read runs again on the new copy, so its rows are never of the copy
+          // retired. A write stands: it is saved, and a 409 would tell the member it was not (the app sends /records
+          // again on it). Its answer is what it wrote or a status. Account and permissions are checked again as they are now.
+          if (readOnly && store.revokedSince(access.scope, access.actor.replicaId, revocations)) {
             const again = store.revocations(access.scope);
             await refreshBackOfficeActor(options.config, access.scope, access.actor);
             store.restrictTeamAccess(access.scope, access.actor);
