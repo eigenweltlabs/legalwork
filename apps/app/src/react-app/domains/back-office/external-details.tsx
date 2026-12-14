@@ -47,12 +47,12 @@ export function ExternalRecordDetails({ client, team, record, source }: {
           {t("back_office.external.refresh")}
         </Button>
       </div>
-      {!data ? <p className="bo-muted">{details.isError ? externalFailure(details.error) : t("projects.loading")}</p> : <>
+      {!data ? <p className="bo-muted">{details.isError ? externalFailure(details.error, source.runner) : t("projects.loading")}</p> : <>
         {data.problem === "not_connected" ? <div className="space-y-1">
           <p className="bo-muted">{t("back_office.external.details_connect", { system })}</p>
           <Button size="sm" onClick={() => setConnecting(true)}>{t("back_office.external.connect")}</Button>
         </div> : data.problem === "gone" ? <p className="bo-muted">{t("back_office.external.details_gone", { system })}</p>
-          : data.problem ? <p className="bo-error" role="status">{externalProblemText(data.problem)}</p> : null}
+          : data.problem ? <p className="bo-error" role="status">{externalProblemText(data.problem, source.runner)}</p> : null}
         {/* Up to 100 rows of up to 4,000 characters: they wrap anywhere and scroll inside the panel. */}
         {data.details.length ? <dl className="bo-external-details grid max-h-96 min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-2 gap-y-1 overflow-y-auto">
           {data.details.map((item, index) => <div key={index} className="contents">

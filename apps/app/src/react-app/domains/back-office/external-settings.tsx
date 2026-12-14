@@ -27,11 +27,12 @@ export const ExternalStateSchema = z.object({
 type ExternalState = z.infer<typeof ExternalStateSchema>;
 
 /** What a problem means, in the words the server uses too. */
-export const externalProblemText = (reason: z.infer<typeof ExternalProblemSchema>) => t(`back_office.external.problem.${reason}`);
+export const externalProblemText = (reason: z.infer<typeof ExternalProblemSchema>, runner?: BackOfficeExternal["runner"]) =>
+  t(runner === "firm" && (reason === "address" || reason === "unreachable") ? `back_office.external.problem_firm.${reason}` : `back_office.external.problem.${reason}`);
 /** A failed call to the system in this screen's words; other refusals as the server words them, as the neighbouring settings show them. */
-export const externalFailure = (error: unknown) => {
+export const externalFailure = (error: unknown, runner?: BackOfficeExternal["runner"]) => {
   const reason = error instanceof LegalworkServerError ? ExternalProblemSchema.safeParse(z.object({ reason: z.unknown() }).safeParse(error.details).data?.reason) : null;
-  if (reason?.success) return externalProblemText(reason.data);
+  if (reason?.success) return externalProblemText(reason.data, runner);
   return error instanceof Error ? error.message : t("back_office.model_failed");
 };
 export const externalStateKey = (client: LegalworkServerClient, team: boolean, objectId: string) => ["back-office-external", client.baseUrl, team, objectId];
@@ -42,6 +43,8 @@ export function useExternalTime() {
 }
 /** An address the source schema takes: https or http, nothing secret in it. */
 const validAddress = (address: string) => BackOfficeExternalSchema.shape.address.safeParse(address).success;
+/** The firm's server calls only https:// on port 443. */
+const firmAddress = (address: string) => address.startsWith("https://") && ["", "443"].includes(new URL(address).port);
 
 /** This computer's own access key for a system its computers call (any member). */
 export function ConnectComputerDialog({ client, team, objectId, system, onClose, onDone }: {
@@ -101,7 +104,9 @@ function ConnectSystemDialog({ client, team, model, object, current, keyHere, re
     const name = system.trim(), at = address.trim();
     if (!name) return setError(t("back_office.external.system_required"));
     if (!validAddress(at)) return setError(t("back_office.external.address_invalid"));
+    if (runner === "firm" && !firmAddress(at)) return setError(t("back_office.external.problem_firm.address"));
     if (keyNeeded && !accessKey) return setError(t("back_office.external.key_required"));
+    if (runner === "firm" && accessKey && accessKey.length < 8) return setError(t("back_office.external.key_short"));
     setBusy(true);
     setError("");
     try {
@@ -110,7 +115,7 @@ function ConnectSystemDialog({ client, team, model, object, current, keyHere, re
         ...(accessKey ? { accessKey } : {}), ...(object.id === "matters" ? { alsoClients } : {}),
       } })));
     } catch (cause) {
-      setError(externalFailure(cause));
+      setError(externalFailure(cause, runner));
       setBusy(false);
     }
   };
@@ -139,7 +144,7 @@ function ConnectSystemDialog({ client, team, model, object, current, keyHere, re
         <label>
           {t("back_office.external.address")}
           <Input value={address} inputMode="url" autoComplete="off" onChange={event => setAddress(event.target.value)} disabled={busy} />
-          <span className="bo-muted">{t("back_office.external.address_hint")}</span>
+          <span className="bo-muted">{t(runner === "firm" ? "back_office.external.address_hint_firm" : "back_office.external.address_hint")}</span>
           {moved ? <span className="bo-muted" role="status">{t("back_office.external.address_changed")}</span> : null}
         </label>
         <label>
@@ -182,6 +187,8 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
   const [dialog, setDialog] = useState<"connect" | "computer" | "remove" | "disconnect" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // How many the last "Remove" archived, as the answer says (at the firm only those this admin may read).
+  const [removed, setRemoved] = useState<number | null>(null);
   const time = useExternalTime();
   const data = state.data;
   if (!data) return state.isError ? <p className="bo-muted">{externalFailure(state.error)}</p> : null;
@@ -197,6 +204,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
   const act = async (run: () => Promise<unknown>, changed = false) => {
     setBusy(true);
     setError("");
+    setRemoved(null);
     try {
       const next = ExternalStateSchema.parse(await run());
       setDialog(null);
@@ -205,14 +213,18 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
     } catch (cause) {
       // The records to remove changed since they were shown: say so and show them as they are now.
       const changedHeld = cause instanceof LegalworkServerError && cause.status === 409 && dialog === "remove";
-      setError(changedHeld ? t("back_office.external.remove_changed") : externalFailure(cause));
+      setError(changedHeld ? t("back_office.external.remove_changed") : externalFailure(cause, source?.runner));
       if (changedHeld) { setDialog(null); await state.refetch(); }
     } finally {
       setBusy(false);
     }
   };
   const update = () => act(() => client.backOffice(path(object.id, "/update"), { method: "POST", team, body: {} }));
-  const remove = () => act(() => client.backOffice(path(object.id, "/removals"), { method: "POST", team, body: { heldPass: status?.heldPass, heldRemovals: status?.heldRemovals } }));
+  const remove = () => act(async () => {
+    const answer = await client.backOffice(path(object.id, "/removals"), { method: "POST", team, body: { heldPass: status?.heldPass, heldRemovals: status?.heldRemovals } });
+    setRemoved(z.object({ archived: z.number() }).safeParse(answer).data?.archived ?? null);
+    return answer;
+  });
   const disconnect = () => act(() => client.backOffice(path(object.id), { method: "PUT", team, body: { revision: data.revision, external: null } }), true);
   const held = status?.heldRemovals ?? 0;
 
@@ -233,7 +245,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
           { plural: shown.plural, system: source.system })}</p>
           <p className={status?.problem ? "bo-error" : "bo-muted"} role="status">
             {status?.problem
-              ? `${status.problem.reason === "removals_held" ? t("back_office.external.held", { count: held, name: named(held), system: source.system }) : externalProblemText(status.problem.reason)} ${t("back_office.external.since", { time: time(status.problem.at) })}`
+              ? `${status.problem.reason === "removals_held" ? t("back_office.external.held", { count: held, name: named(held), system: source.system }) : externalProblemText(status.problem.reason, source.runner)} ${t("back_office.external.since", { time: time(status.problem.at) })}`
               : status?.passActive ? t("back_office.external.updating")
               : status?.lastUpdatedAt ? t("back_office.external.status", { time: time(status.lastUpdatedAt), count: status.count, name: named(status.count) })
               : status ? t("back_office.external.not_updated") : null}
@@ -259,6 +271,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
           </div>
         </>
       )}
+      {removed !== null ? <p className="bo-muted" role="status">{t("back_office.external.removed", { count: removed, name: named(removed) })}</p> : null}
       {error && !dialog ? <p className="bo-error" role="alert">{error}</p> : null}
       {dialog === "connect" ? <ConnectSystemDialog client={client} team={team} model={model} object={object} current={source} keyHere={data.here === "connected"} revision={data.revision} onClose={() => setDialog(null)} onDone={done} /> : null}
       {dialog === "computer" && source ? <ConnectComputerDialog client={client} team={team} objectId={object.id} system={source.system} onClose={() => setDialog(null)} onDone={next => { setDialog(null); show(next); }} /> : null}

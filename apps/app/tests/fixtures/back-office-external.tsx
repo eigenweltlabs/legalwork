@@ -66,7 +66,9 @@ const client = {
         state = state.status ? { ...state, status: { ...state.status, heldRemovals: 5, heldPass: 8 } } : state;
         throw new LegalworkServerError(409, "conflict", "Words of the server, in English");
       }
+      // The firm archives what this admin may read (4 of the 5); one more stays held for others.
       state = state.status ? { ...state, status: { ...state.status, heldRemovals: null, heldPass: null, problem: null } } : state;
+      return { ...state, archived: 4 };
     }
     if (path.startsWith("/objects/matters/external")) return state;
     if (path === `/records/${fromSystem.id}/external`) return details;
@@ -186,6 +188,31 @@ try {
   await click(button("Remove 5 matters"));
   await click(button("Remove"));
   assert.deepEqual(sent.at(-1), { path: "/objects/matters/external/removals", method: "POST", body: { heldPass: 8, heldRemovals: 5 } });
+  // The screen says what the answer archived, not what was asked.
+  assert.ok(text().includes("4 matters were archived.") && !text().includes("5 matters were archived."), text());
+  // From your firm's server: port 443 only and a key of at least 8 characters, checked before sending.
+  await status({});
+  await click(button("Change connection"));
+  const firmChoice = [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.closest("label")?.textContent?.includes("From your firm's server"));
+  assert.ok(firmChoice);
+  await click(firmChoice);
+  assert.ok(dialog().includes("Starts with https:// and uses no port other than 443"), dialog());
+  const before = sent.length;
+  await type("Address", "https://records.example.test:8443/v1");
+  await type("Access key", "made-up-key");
+  await click(button("Save"));
+  assert.equal(alert(), "Your firm's server calls only public https:// addresses on port 443. Check the address.");
+  await type("Address", "https://records.example.test/v1");
+  await type("Access key", "short7!");
+  await click(button("Save"));
+  assert.equal(alert(), "An access key has at least 8 characters.");
+  assert.equal(sent.length, before);
+  await click(button("Cancel"));
+  // A problem the firm's server met is said for the firm's server.
+  state = { ...state, external: { ...source, runner: "firm", address: "https://records.example.test/v1" }, here: "not_needed",
+    status: { lastUpdatedAt: at, count: 1, heldRemovals: null, passActive: false, problem: { reason: "address", at } } };
+  await settings(marked);
+  assert.ok(text().includes("Your firm's server calls only public https:// addresses on port 443. Check the address. (since "), text());
   // This computer without a key (also after the address was changed): its own key, any member.
   await status({}, "not_connected");
   assert.ok(text().includes("This computer: Not connected") && text().includes("If the address was changed, enter the access key again to keep this computer updating."), text());
