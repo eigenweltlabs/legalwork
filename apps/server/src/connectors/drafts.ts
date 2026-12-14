@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { rename, rm, stat, writeFile } from "node:fs/promises";
 import { z } from "zod";
 import { EmailDraftInputSchema, EmailDraftAccountSchema, EmailDraftSchema, emailAddressSpecs, type EmailDraft } from "../email-drafts/schema.js";
 import { CalendarEventDraftInputSchema, CalendarEventDraftSchema, type CalendarEventDraft } from "../calendar-event-drafts/schema.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { ApiError } from "../errors.js";
 import { withFileWriteLocks } from "../file-write-lock.js";
-import { draftPaths, readDraft, saveDraftFiles, saveEmailDraft, readEmailDraftMime, prepareEmailDraftReload } from "../email-drafts/store.js";
+import { draftPaths, readDraft, saveDraftFiles, saveEmailDraft, readEmailDraftMime, prepareEmailDraftReload, MAX_DRAFT_BYTES } from "../email-drafts/store.js";
 import { eventDraftTimes, renderEventDraft } from "../calendar-event-drafts/ics.js";
 import { savedConnectorConnections } from "./broker.js";
 import { requireConnectorConnectSlot, requireSingleConnectorAccount } from "./single-connection.js";
@@ -137,6 +137,19 @@ async function draftOperation<T extends EmailDraft | CalendarEventDraft>(workspa
   });
 }
 
+// Each mailbox's default size limit for a whole email; organizations can set their own. How a provider refuses
+// a larger email is not documented, so any refusal of an email above it, or any "too large" answer, says so.
+// https://learn.microsoft.com/office365/servicedescriptions/exchange-online-service-description/exchange-online-limits
+// https://support.google.com/mail/answer/6584
+const DEFAULT_EMAIL_BYTES = { gmail: 25 * 1024 * 1024, outlook: 35 * 1024 * 1024 };
+
+function sizeRefusal(error: unknown, connectorId: "gmail" | "outlook", size: number) {
+  if (!(error instanceof ApiError) || error.code !== "connector_request_rejected") return error;
+  const providerStatus = z.object({ providerStatus: z.number() }).safeParse(error.details).data?.providerStatus;
+  if (providerStatus !== 413 && size <= DEFAULT_EMAIL_BYTES[connectorId]) return error;
+  return new ApiError(413, "connector_email_size", `${connectorId === "gmail" ? "Gmail" : "Outlook"} may not accept emails this large from your mailbox. Remove attachments or share large files as a link. Your IT administrator can tell you the limit.`);
+}
+
 async function attempt<T extends EmailDraft | CalendarEventDraft>(draft: T, state: "saving" | "sending", persist: (draft: T) => Promise<void>, perform: () => Promise<T>) {
   await persist({ ...draft, delivery: { ...draft.delivery, state } });
   try { const result = await perform(); await persist(result); return result; }
@@ -162,10 +175,11 @@ export async function deliverConnectorEmailDraft(config: ServerConfig, workspace
       await requireLocalOAuthSendAccess(config, target.connectorId, target.connectionId);
     }
     const request = await createConnectorRequest(config, target.connectorId, target.connectionId);
+    const size = (await stat((await draftPaths(workspace.path, initial.id)).artifact)).size;
+    const refused = (error: unknown) => { throw sizeRefusal(error, target.connectorId, size); };
     let draft = initial;
     if (!draft.delivery) {
-      // Outlook's default message limit is 35 MB; larger drafts upload attachments separately.
-      const mime = await readEmailDraftMime(workspace.path, draft, (target.connectorId === "outlook" ? 35 : 25) * 1024 * 1024);
+      const mime = await readEmailDraftMime(workspace.path, draft, MAX_DRAFT_BYTES);
       const gmailAccount = target.connectorId === "gmail" ? parseNative(z.object({ emailAddress: z.string() }), await request("/gmail/v1/users/me/profile?fields=emailAddress")).emailAddress : null;
       draft = await attempt(draft, "saving", persist, async () => {
         if (target.connectorId === "gmail") {
@@ -175,7 +189,7 @@ export async function deliverConnectorEmailDraft(config: ServerConfig, workspace
         }
         const saved = await saveOutlookDraft(request, draft, mime);
         return { ...draft, revision: randomUUID(), delivery: { state: "saved", id: saved.id, version: saved.changeKey, webUrl: providerLink(saved.webLink, ["outlook.office.com", "outlook.office365.com", "outlook.live.com"], "https://outlook.office.com/mail/drafts") } };
-      });
+      }).catch(refused);
     }
     if (operation === "save") return draft;
     const delivery = draft.delivery;
@@ -197,7 +211,7 @@ export async function deliverConnectorEmailDraft(config: ServerConfig, workspace
       }
       await request(`/v1.0/me/messages/${encodeURIComponent(providerId)}/send`, { method: "POST", send: true, empty: true, headers: { Prefer: 'IdType="ImmutableId"' } });
       return { ...draft, revision: randomUUID(), delivery: { ...delivery, state: "sent" } };
-    });
+    }).catch(refused);
   });
 }
 
@@ -218,8 +232,8 @@ export async function reloadConnectorEmailDraft(config: ServerConfig, workspace:
     const versionSchema = z.object({ isDraft: z.boolean(), changeKey: z.string().min(1) });
     const before = parseNative(versionSchema, await request(`${path}?$select=isDraft,changeKey`, { headers }));
     if (!before.isDraft) throw new ApiError(409, "connector_draft_changed", "This email is no longer an Outlook draft. Check the mail app before continuing.");
-    // An Outlook draft may be up to 35 MB, more than a connector download.
-    const mime = await boundedDownload(await request.response(`${path}/$value`, { headers, bytes: true }), 35 * 1024 * 1024);
+    // An Outlook draft may be far larger than a connector download.
+    const mime = await boundedDownload(await request.response(`${path}/$value`, { headers, bytes: true }), MAX_DRAFT_BYTES);
     const after = parseNative(versionSchema, await request(`${path}?$select=isDraft,changeKey`, { headers }));
     if (!after.isDraft || before.changeKey !== after.changeKey) throw new ApiError(409, "connector_draft_changed", "This draft changed while reloading from Outlook. Try reloading again.");
     return prepareEmailDraftReload(workspace.path, { ...initial, delivery: { ...delivery, version: after.changeKey } }, Buffer.from(mime.dataBase64, "base64"));

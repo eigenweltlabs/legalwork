@@ -1,7 +1,7 @@
 import { bootstrapRuntimeOpencodeConfig } from "../runtime-opencode-config-store.js";
 import { prepareConnectorStorage } from "./store.js";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -14,6 +14,7 @@ import { writeConnectorConnections } from "./store.js";
 import { recordConnectorActivation, saveConnectorWriteSetting } from "./settings.js";
 import { prepareConnectorEmailDraft, prepareConnectorCalendarDraft, prepareConnectorCalendarUpdate, deliverConnectorEmailDraft, deliverConnectorCalendarDraft, refreshConnectorCalendarDraft, reloadConnectorEmailDraft } from "./drafts.js";
 import { readDraft, saveEmailDraft, readEmailDraftMime } from "../email-drafts/store.js";
+import { renderEml } from "../email-drafts/eml.js";
 import { callConnectorExtensionAction } from "./index.js";
 import { connectorRuntimeCapability } from "./capability.js";
 
@@ -22,7 +23,7 @@ const prior = new Map(["EIGENWELT_PLATFORM_URL", "LEGALWORK_RUNTIME_DB", "LEGALW
 let root: string, config: ServerConfig;
 let requests: { url: URL; method: string; body: string; headers: Headers }[];
 let googleEvent: Record<string, unknown>, meetAllowed: boolean, calendarRole: string;
-let changed = false, failSend = false, failReload = false, rejectDraft = false, editDuringReload = false, gmailMime = "", outlookMime = "", reloadPadding = 0;
+let sendStatus = 0, changed = false, failSend = false, failReload = false, rejectDraft = false, editDuringReload = false, gmailMime = "", outlookMime = "", reloadPadding = 0;
 let outlookAttachments: { name: string; contentType: string; data: Buffer }[] = [], uploadFailures: number[] = [], upload: { name: string; contentType: string; chunks: Buffer[] } | undefined;
 const stops: (() => Promise<unknown> | unknown)[] = [];
 const owner = JSON.stringify(["https://draft-broker.test", "firm", "user"]);
@@ -44,7 +45,7 @@ beforeEach(async () => {
   for (const id of ["gmail", "outlook", "google-calendar"]) await writeConnectorConnections(config, owner, id, [{ id: `${id}-account`, nangoConnectionId: `${id}-private`, createdAt: null, needsReconnect: false }]);
   for (const id of ["gmail", "outlook", "google-calendar", "outlook-calendar"]) await saveConnectorWriteSetting(config, id, { writeAccess: true });
   for (const id of ["outlook", "outlook-calendar"]) await recordConnectorActivation(config, id, "outlook-account", true);
-  requests = []; changed = false; failSend = false; failReload = false; rejectDraft = false; editDuringReload = false; gmailMime = ""; outlookMime = ""; reloadPadding = 0;
+  requests = []; sendStatus = 0; changed = false; failSend = false; failReload = false; rejectDraft = false; editDuringReload = false; gmailMime = ""; outlookMime = ""; reloadPadding = 0;
   outlookAttachments = []; uploadFailures = []; upload = undefined;
   meetAllowed = true; calendarRole = "owner";
   googleEvent = { id: "existing-event", etag: '"original-version"', summary: "Original meeting", description: "Original description", location: "Original room", start: { dateTime: "2026-10-14T16:00:00+02:00", timeZone: "Europe/Berlin" }, end: { dateTime: "2026-10-14T17:00:00+02:00", timeZone: "Europe/Berlin" }, attendees: [{ email: "guest@example.com", responseStatus: "accepted" }], organizer: { email: "fixture@example.com" }, reminders: { useDefault: true }, extendedProperties: { private: { fixture: "preserve" } }, htmlLink: "https://calendar.google.com/calendar/event?eid=fixture" };
@@ -95,7 +96,7 @@ beforeEach(async () => {
       return new Response(null, { status: 201, headers: { Location: "https://outlook.office.com/api/v2.0/Users('fixture')/Messages('outlook-draft')/Attachments('large')" } });
     }
     if (url.hostname === "graph.microsoft.com") {
-      if (url.pathname.endsWith("/send")) return failSend ? new Response(null, { status: 500 }) : new Response(null, { status: 202 });
+      if (url.pathname.endsWith("/send")) return sendStatus ? Response.json({ error: { code: "ErrorMessageSizeExceeded", message: "Too large" } }, { status: sendStatus }) : failSend ? new Response(null, { status: 500 }) : new Response(null, { status: 202 });
       if (url.pathname.endsWith("/permanentDelete")) { outlookAttachments = []; return new Response(null, { status: 204 }); }
       if (url.pathname.endsWith("/attachments/createUploadSession")) {
         const item = z.object({ AttachmentItem: z.object({ attachmentType: z.literal("file"), name: z.string(), size: z.number(), contentType: z.string() }) }).parse(JSON.parse(body)).AttachmentItem;
@@ -312,7 +313,7 @@ test("a failed Outlook attachment upload removes the incomplete draft and keeps 
     await writeFile(join(root, "large.pdf"), Buffer.alloc(4 * 1024 * 1024, 7));
     const { draft } = await prepareConnectorEmailDraft(config, "outlook", { ...email, attachments: [{ path: "large.pdf", contentType: "application/pdf" }] }, { directory: root });
     uploadFailures = [400];
-    await expect(deliverConnectorEmailDraft(config, workspace(), draft.id, draft.revision, "save")).rejects.toMatchObject({ status: 409, code: "connector_attachment_upload_failed" });
+    await expect(deliverConnectorEmailDraft(config, workspace(), draft.id, draft.revision, "save")).rejects.toMatchObject({ status: 400, code: "connector_request_rejected", message: expect.stringContaining("Outlook rejected an attachment") });
     expect(requests.filter(item => item.method === "POST" && item.url.pathname.endsWith("/permanentDelete")).map(item => item.url.pathname)).toEqual(["/v1.0/me/messages/outlook-draft/permanentDelete"]);
     expect(EmailDraftSchema.parse(await readDraft(root, draft.id))).toEqual(draft);
     const saved = await deliverConnectorEmailDraft(config, workspace(), draft.id, draft.revision, "save");
@@ -390,6 +391,48 @@ test("provider edits stop sends, and an ambiguous send failure persists across r
     expect(requests).toHaveLength(before);
   }
   expect(requests.filter(item => item.url.pathname.endsWith("/send"))).toHaveLength(2);
+});
+
+test("drafts take attachments up to 150 MB; Outlook drafts past 20 MB save and reload, and the mailbox decides below 150 MB", async () => {
+  const big = Buffer.alloc(30 * 1024 * 1024, 3), attachments = [{ path: "big.pdf", contentType: "application/pdf" }];
+  await writeFile(join(root, "big.pdf"), big);
+  const { draft } = await prepareConnectorEmailDraft(config, "outlook", { ...email, attachments }, { directory: root });
+  const saved = await deliverConnectorEmailDraft(config, workspace(), draft.id, draft.revision, "save");
+  expect(outlookAttachments.map(item => item.data.equals(big))).toEqual([true]);
+  // Edited in Outlook, the mailbox copy carries the attachment: over 35 MB once encoded.
+  outlookMime = Buffer.from(renderEml(EmailDraftInputSchema.parse(saved.draft), [{ name: "big.pdf", contentType: "application/pdf", data: big }])).toString("base64");
+  changed = true;
+  const reloaded = await reloadConnectorEmailDraft(config, workspace(), draft.id, saved.draft.revision);
+  expect(reloaded.draft.subject).toBe("Changed by another editor");
+  expect((await readFile(join(root, reloaded.draft.attachments[0].path))).equals(big)).toBe(true);
+  await writeFile(join(root, "huge.pdf"), ""); await truncate(join(root, "huge.pdf"), 150 * 1024 * 1024 + 1);
+  for (const id of ["gmail", "outlook"]) await expect(prepareConnectorEmailDraft(config, id, { ...email, attachments: [{ path: "huge.pdf", contentType: "application/pdf" }] }, { directory: root }))
+    .rejects.toMatchObject({ code: "email_attachment_size", message: "Attachments must total 150 MB or less." });
+});
+
+test("a mailbox that refuses a large email, or answers that it is too large, gets a clear size message", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const size = { status: 413, code: "connector_email_size" };
+  try {
+    // Gmail refuses a draft above its default limit with an ordinary rejection.
+    await writeFile(join(root, "big.pdf"), Buffer.alloc(30 * 1024 * 1024, 3));
+    const gmail = await prepareConnectorEmailDraft(config, "gmail", { ...email, attachments: [{ path: "big.pdf", contentType: "application/pdf" }] }, { directory: root });
+    rejectDraft = true;
+    await expect(deliverConnectorEmailDraft(config, workspace(), gmail.draft.id, gmail.draft.revision, "save")).rejects.toMatchObject({ ...size, message: expect.stringContaining("Gmail may not accept emails this large") });
+    expect(EmailDraftSchema.parse(await readDraft(root, gmail.draft.id))).toEqual(gmail.draft);
+    rejectDraft = false;
+    // Outlook answers "too large" for an attachment range of a smaller email; nothing stays in the mailbox.
+    await writeFile(join(root, "large.pdf"), Buffer.alloc(4 * 1024 * 1024, 7));
+    const outlook = await prepareConnectorEmailDraft(config, "outlook", { ...email, attachments: [{ path: "large.pdf", contentType: "application/pdf" }] }, { directory: root });
+    uploadFailures = [413];
+    await expect(deliverConnectorEmailDraft(config, workspace(), outlook.draft.id, outlook.draft.revision, "save")).rejects.toMatchObject({ ...size, message: expect.stringContaining("Outlook may not accept emails this large") });
+    expect(requests.some(item => item.url.pathname.endsWith("/permanentDelete"))).toBe(true);
+    // Outlook answers "too large" when sending: the draft stays saved and is not marked as sent.
+    const saved = await deliverConnectorEmailDraft(config, workspace(), outlook.draft.id, outlook.draft.revision, "save");
+    sendStatus = 413;
+    await expect(deliverConnectorEmailDraft(config, workspace(), outlook.draft.id, saved.draft.revision, "send")).rejects.toMatchObject(size);
+    expect(EmailDraftSchema.parse(await readDraft(root, outlook.draft.id)).delivery?.state).toBe("saved");
+  } finally { warn.mockRestore(); }
 });
 
 test("an Outlook draft larger than a connector download still reloads", async () => {

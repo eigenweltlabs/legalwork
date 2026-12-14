@@ -28,6 +28,11 @@ export function parseEmailDraftCard(output: unknown) {
   } catch { return null; }
 }
 
+/** Many mail servers refuse emails over 25 MB. Gmail even accepts them and bounces them a moment later. */
+export function largeEmailNote(bytes: number) {
+  return bytes > 25 * 1024 * 1024 ? "Your attachments exceed 25 MB, so some mail servers may refuse to send or receive this email." : null;
+}
+
 export function EmailDraftToolCard({ part }: { part: ToolUIPart | DynamicToolUIPart }) {
   if (part.state !== "output-available" && part.state !== "output-error") return <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Preparing email draft…</p>;
   const initial = part.state === "output-available" ? parseEmailDraftCard(part.output) : null;
@@ -63,6 +68,12 @@ function EmailDraftCard({ initial }: { initial: EmailDraft }) {
     load: async () => { if (!client) throw new Error("The draft is unavailable."); return (await client.emailDraft(workspaceId, initial.id)).draft; },
     setDraft, setError, setBaseline: saved => { setBaseline(saved); cache.setQueryData(key, { draft: saved }); },
   });
+  const attachmentPaths = draft?.connectorTarget ? draft.attachments.map(item => item.path) : [];
+  const attachmentBytes = useQuery({ queryKey: ["email-draft-attachment-bytes", client?.baseUrl, workspaceId, attachmentPaths], enabled: available && attachmentPaths.length > 0, queryFn: async () => {
+    if (!client) return 0;
+    const files = await Promise.all(attachmentPaths.map(path => client.statWorkspaceFile(workspaceId, path)));
+    return files.reduce((sum, file) => sum + (file.size ?? 0), 0);
+  } });
   useEffect(() => registerUnsavedDocument(artifactDocumentKey(workspaceId, sessionId, `${initial.id}:${fieldId}`), initial.subject || "Email draft", () => dirtyRef.current), [workspaceId, sessionId, initial.id, initial.subject, fieldId]);
   useEffect(() => {
     if (query.data && !dirty) { setDraft(query.data.draft); setBaseline(query.data.draft); }
@@ -76,6 +87,7 @@ function EmailDraftCard({ initial }: { initial: EmailDraft }) {
   const actionable = available && !query.isError && !busy;
   const editable = actionable && !draft.delivery;
   const current = draft;
+  const largeNote = largeEmailNote(attachmentBytes.data ?? 0);
   const change = (patch: Partial<EmailDraft>) => { setDraft(previous => previous && { ...previous, ...patch }); setError(null); };
 
   const reload = async () => {
@@ -120,7 +132,7 @@ function EmailDraftCard({ initial }: { initial: EmailDraft }) {
           for (const item of saved.attachments) {
             const file = await client.downloadWorkspaceFile(workspaceId, item.path);
             total += file.data.byteLength;
-            if (total > 20 * 1024 * 1024) throw new Error("Attachments must total 20 MB or less.");
+            if (total > 150 * 1024 * 1024) throw new Error("Attachments must total 150 MB or less.");
             attachments.push({ name: item.name || item.path.split("/").pop() || "attachment", data: new Uint8Array(file.data) });
           }
           const compose = action === "outlook-app" ? composeOutlookDraft : composeAppleMailDraft;
@@ -144,12 +156,13 @@ function EmailDraftCard({ initial }: { initial: EmailDraft }) {
     if (!client || !editable || busyRef.current) return;
     busyRef.current = true; setBusy(true); setError(null);
     try {
-      if (files.length + current.attachments.length > 20 || files.reduce((sum, file) => sum + file.size, 0) > 20 * 1024 * 1024) throw new Error("Choose at most 20 attachments, totaling 20 MB or less.");
+      // No mailbox takes more than 150 MB; below that, the mailbox's own limit decides.
+      if (files.length + current.attachments.length > 20 || files.reduce((sum, file) => sum + file.size, 0) > 150 * 1024 * 1024) throw new Error("Choose at most 20 attachments, totaling 150 MB or less.");
       // Keep each successful upload if a later file fails.
       for (const file of files) {
         const name = file.name.replace(/[\\/\r\n\u0000]/g, "_");
         const path = `.legalwork/email-drafts/attachments/${crypto.randomUUID()}/${name}`;
-        await client.writeWorkspaceBinaryFile(workspaceId, { path, data: await file.arrayBuffer() });
+        await client.writeWorkspaceBinaryFile(workspaceId, { path, data: file });
         setDraft(previous => previous ? { ...previous, attachments: [...previous.attachments, { path, name, contentType: file.type || "application/octet-stream" }] } : previous);
       }
     } catch (problem) { setError(problem instanceof Error ? problem.message : "Could not attach the file."); }
@@ -185,6 +198,7 @@ function EmailDraftCard({ initial }: { initial: EmailDraft }) {
     </fieldset>
     {!current.connectorTarget && nativeMail && (current.html || current.replyTo) && <p className="px-5 pb-3 text-xs text-muted-foreground">Apple Mail and Outlook use the message text. HTML and custom Reply-To are included in the .eml download.</p>}
     {!current.connectorTarget && !nativeMail && current.attachments.length > 0 && <p className="px-5 pb-3 text-xs text-muted-foreground">Attach files in your mail app, or download .eml to keep attachments.</p>}
+    {largeNote && <p className="px-5 pb-3 text-xs text-muted-foreground">{largeNote}</p>}
     {error && <div role="alert" className="mx-5 mb-4 rounded-lg bg-destructive/5 px-3 py-2 text-xs text-destructive">{error}<Button size="xs" variant="ghost" className="mt-1 text-destructive" disabled={busy} onClick={() => void reload()}>Discard edits and reload</Button></div>}
     {autosave.replaced && <DraftReplacedNotice onUseAssistant={autosave.takeAssistantVersion} onKeepMine={autosave.keepMine} />}
     <InlineCardFooter>
