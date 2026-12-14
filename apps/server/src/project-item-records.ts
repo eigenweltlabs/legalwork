@@ -247,7 +247,7 @@ class ProjectItems {
     const file = (bytes: Buffer, contentType: BackOfficeFile["contentType"], name: string, here: string): BackOfficeValue => {
       if (existing && this.bodyFile(existing, kind)?.sha256 === sha256(bytes)) return existing.values[FILE_FIELD[kind]] ?? null;
       const made: BackOfficeFile = { id: randomUUID(), recordId: id, fieldId: FILE_FIELD[kind], name, size: bytes.byteLength, sha256: sha256(bytes), contentType };
-      cacheFileIn(dirname(runtimeDbPath(this.config)), made, bytes, this.records, this.scope, this.actor);
+      cacheFileIn(dirname(runtimeDbPath(this.config)), made, bytes, this.records, this.scope, this.actor, OBJECT[kind]);
       this.texts.set(made.id, here);
       return [made];
     };

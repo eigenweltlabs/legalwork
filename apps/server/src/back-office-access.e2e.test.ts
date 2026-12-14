@@ -6,6 +6,7 @@ import { z } from "zod";
 import { BackOfficeRecordSchema } from "./back-office/schema.js";
 import { startServer } from "./server.js";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
+import { ANONYMOUS_ACTOR, taskStore } from "./task-store.js";
 
 test("the screens read and change a record's sharing and a type's rule, and apply it to existing records", async () => {
   const root = await mkdtemp(join(tmpdir(), "legalwork-back-office-access-e2e-"));
@@ -34,6 +35,41 @@ test("the screens read and change a record's sharing and a type's rule, and appl
     expect(await json(await request("/back-office/objects/clients/access-rule/apply", { apply: true }))).toEqual({ changed: 1, privateToOthers: 0, applied: true });
     expect(await json(await request(`/back-office/records/${client.id}/sharing`))).toMatchObject({ entries: [], follows: false });
     expect(z.object({ code: z.string() }).parse(await (await request("/back-office/objects/unknown/access-rule")).json()).code).toBe("back_office_object");
+  } finally {
+    await server.stop();
+    for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an owner erases a private task here: offered only where allowed, its notes go with it", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-back-office-erase-e2e-"));
+  const previous = { LEGALWORK_DATA_DIR: process.env.LEGALWORK_DATA_DIR, LEGALWORK_TOKEN_STORE: process.env.LEGALWORK_TOKEN_STORE };
+  process.env.LEGALWORK_DATA_DIR = join(root, "data"); process.env.LEGALWORK_TOKEN_STORE = join(root, "tokens.json");
+  const config = backOfficeTestConfig(root, { token: "owner", projectsDirectory: join(root, "projects"), corsOrigins: ["*"], authorizedRoots: [root] });
+  const server = await startServer(config), url = `http://127.0.0.1:${server.port}`;
+  const request = (path: string, body?: unknown, headers: Record<string, string> = {}) => fetch(`${url}${path}`, { method: body === undefined ? "GET" : "POST",
+    headers: { authorization: "Bearer owner", "x-legalwork-host-token": "host", "content-type": "application/json", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const json = async (response: Response) => { expect(response.status, await response.clone().text()).toBeLessThan(300); return response.json(); };
+  try {
+    const id = crypto.randomUUID();
+    await json(await request("/back-office/records", { id, create: true, objectId: "tasks", revision: 0, values: { name: "Synthetic private task" } }));
+    const tasks = await taskStore(config);
+    tasks.patchTask(id, { note: "Synthetic note" }, ANONYMOUS_ACTOR);
+    expect(tasks.listNotes(id)).toHaveLength(1);
+    const client = BackOfficeRecordSchema.parse((await json(await request("/back-office/records", { objectId: "clients", revision: 0, values: { name: "Acme AG" } }))).record);
+    expect(await json(await request(`/back-office/records/${id}/erase`))).toEqual({ erasable: true });
+    expect(await json(await request(`/back-office/records/${client.id}/erase`))).toEqual({ erasable: false });
+    expect((await request(`/back-office/records/${client.id}/erase`, {})).status).toBe(409);
+    expect((await request(`/back-office/records/${id}/erase`, {}, { "x-legalwork-agent": "1" })).status).toBe(403);
+    const erased = BackOfficeRecordSchema.parse((await json(await request(`/back-office/records/${id}/erase`, {}))).record);
+    expect(erased).toMatchObject({ values: { name: "Erased" } });
+    expect(erased.archivedAt).toBeTruthy();
+    expect(await json(await request(`/back-office/records/${id}/erase`))).toEqual({ erasable: false });
+    expect(tasks.listNotes(id)).toEqual([]);
+    expect(JSON.stringify(tasks.getTask(id))).not.toContain("Synthetic");
+    const history = await json(await request(`/back-office/history/record/${id}`));
+    expect(history.items.map((item: { source: string }) => item.source)).toEqual(["versions"]);
   } finally {
     await server.stop();
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }

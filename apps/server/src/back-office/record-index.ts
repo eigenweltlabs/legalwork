@@ -72,9 +72,12 @@ function indexRecords(db: SqliteHandle, scope: string | null, ids: string[] | nu
  * as the journal captured them. A changed model re-indexes its whole scope.
  */
 export function refreshRecordIndex(db: SqliteHandle) {
-  const changed = db.all("SELECT scope,max(kind='model') AS model,json_group_array(target) AS ids FROM bo_journal_pending WHERE kind IN ('record','model') GROUP BY scope");
+  // A released record's changes are not signed (journal.ts, migration 6): bo_history_changed names them.
+  const changed = db.all(`SELECT scope,max(model) AS model,json_group_array(target) AS ids FROM (SELECT scope,kind='model' AS model,target FROM bo_journal_pending
+    WHERE kind IN ('record','model') UNION ALL SELECT scope,0,id FROM bo_history_changed) GROUP BY scope`);
   for (const row of changed)
     indexRecords(db, String(row.scope), Number(row.model) ? null : JSON.parse(String(row.ids)));
+  db.run("DELETE FROM bo_history_changed");
 }
 
 /** The whole index again from the JSON: once per index version, and to repair it. */
