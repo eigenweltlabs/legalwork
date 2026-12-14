@@ -9676,7 +9676,7 @@ export default {
   "back_office.external.details_gone": "{system} no longer has this record, or does not show it to you.",
   "back_office.external.details_connect": "Connect this computer to {system} to see details here.",
   "back_office.external.open_in": "Open in {system}",
-  "back_office.external.empty": "{plural} come from {system}. New ones appear within 15 minutes, or choose Update now in Settings.",
+  "back_office.external.empty": "{plural} come from {system}. New ones are added in {system} and usually appear within 15 minutes, or choose Update now in Settings.",
   "back_office.external.problem.unreachable": "The system could not be reached. Check the address and that this computer is in your office network.",
   "back_office.external.problem.refused": "The system refused the access key.",
   "back_office.external.problem.invalid_answer": "The system answered in a way LegalWork does not understand.",

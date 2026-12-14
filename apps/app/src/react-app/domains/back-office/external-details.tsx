@@ -40,8 +40,9 @@ export function ExternalRecordDetails({ client, team, record, source }: {
   const time = useExternalTime();
   const data = details.data, link = externalLink(data?.url ?? null), system = source.system;
   return (
-    <section className="bo-property min-w-0 space-y-1" aria-label={t("back_office.external.details_title", { system })}>
-      <div className="flex items-center justify-between gap-2">
+    // A block of its own across the panel, as Projects and Tasks and deadlines below it: heading and Refresh in one row.
+    <section className="bo-native-links bo-external-block min-w-0 space-y-1" aria-label={t("back_office.external.details_title", { system })}>
+      <div className="bo-schema-heading">
         <strong>{t("back_office.external.details_title", { system })}</strong>
         <Button size="sm" variant="ghost" disabled={details.isFetching} startIcon={<RefreshCw size={13} />} onClick={() => void details.refetch()}>
           {t("back_office.external.refresh")}
@@ -53,10 +54,10 @@ export function ExternalRecordDetails({ client, team, record, source }: {
           <Button size="sm" onClick={() => setConnecting(true)}>{t("back_office.external.connect")}</Button>
         </div> : data.problem === "gone" ? <p className="bo-muted">{t("back_office.external.details_gone", { system })}</p>
           : data.problem ? <p className="bo-error" role="status">{externalProblemText(data.problem, source.runner)}</p> : null}
-        {/* Up to 100 rows of up to 4,000 characters: they wrap anywhere and scroll inside the panel. */}
+        {/* Up to 100 rows of up to 4,000 characters: labels wrap between words (inside one only when it is too long), values anywhere; the list scrolls inside the panel. */}
         {data.details.length ? <dl className="bo-external-details grid max-h-96 min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-2 gap-y-1 overflow-y-auto">
           {data.details.map((item, index) => <div key={index} className="contents">
-            <dt className="bo-muted min-w-0 [overflow-wrap:anywhere]">{item.label}</dt><dd className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{item.value}</dd>
+            <dt className="bo-muted min-w-0 [overflow-wrap:break-word]">{item.label}</dt><dd className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{item.value}</dd>
           </div>)}
         </dl> : data.problem ? null : <p className="bo-muted">{t("back_office.external.details_none", { system })}</p>}
         {data.fetchedAt ? <p className="bo-muted">{t("back_office.external.as_of", { time: time(data.fetchedAt) })}</p> : null}

@@ -10023,7 +10023,7 @@ const de = {
   "back_office.external.details_gone": "{system} führt diesen Datensatz nicht mehr oder zeigt ihn Ihnen nicht.",
   "back_office.external.details_connect": "Verbinden Sie diesen Computer mit {system}, um hier Details zu sehen.",
   "back_office.external.open_in": "In {system} öffnen",
-  "back_office.external.empty": "{plural} kommen aus {system}. Neue erscheinen innerhalb von 15 Minuten, oder wählen Sie in den Einstellungen Jetzt aktualisieren.",
+  "back_office.external.empty": "{plural} kommen aus {system}. Neue werden in {system} angelegt und erscheinen meist innerhalb von 15 Minuten, oder wählen Sie in den Einstellungen Jetzt aktualisieren.",
   "back_office.external.problem.unreachable": "Das System war nicht erreichbar. Prüfen Sie die Adresse und ob dieser Computer im Netzwerk Ihrer Kanzlei ist.",
   "back_office.external.problem.refused": "Das System hat den Zugangsschlüssel abgelehnt.",
   "back_office.external.problem.invalid_answer": "Das System hat in einer Form geantwortet, die LegalWork nicht versteht.",

@@ -312,6 +312,12 @@ try {
     details: Array.from({ length: 100 }, (_, index) => ({ label: `Feld ${index}`, value: index ? "kurz" : "x".repeat(4000) })) };
   await render(<BackOfficePage client={client} />, `/back-office/matters?record=${fromSystem.id}`);
   const values = [...document.querySelectorAll<HTMLElement>("aside.bo-detail .bo-external-details dd")];
+  // A block across the panel, not a field row: heading and Refresh in one row, a direct child of the section.
+  const block = document.querySelector<HTMLElement>('aside.bo-detail section[aria-label="Details from Kanzleisystem"]');
+  assert.ok(block && !block.classList.contains("bo-property") && block.classList.contains("bo-native-links"), block?.className);
+  const heading = [...block.children].find(child => child.classList.contains("bo-schema-heading"));
+  assert.ok(heading?.querySelector("strong")?.textContent === "Details from Kanzleisystem" && [...heading.querySelectorAll("button")].some(item => item.textContent?.trim() === "Refresh"), heading?.outerHTML);
+  assert.ok([...document.querySelectorAll<HTMLElement>("aside.bo-detail .bo-external-details dt")].every(label => label.className.includes("[overflow-wrap:break-word]")));
   assert.equal(values.length, 100);
   assert.ok(values.every(value => value.className.includes("[overflow-wrap:anywhere]") && value.className.includes("min-w-0")), values[0]?.className);
   assert.ok(document.querySelector(".bo-external-details")?.className.includes("overflow-y-auto"));
@@ -325,11 +331,12 @@ try {
   // The table and pickers: nothing to add.
   assert.equal(creatableRecordObject({ ...{ model: store.model("firm") }, permissions: { ...admin, replicaId: "first" }, scope: "firm", directoryId: "firm:fixture", views: [], sync: { enabled: true, cursor: 0, pending: 0, error: null } }, "matters"), undefined);
   await render(<BackOfficePage client={client} />, "/back-office/matters");
-  assert.ok(!buttons().some(label => label === "Add new" || label.startsWith("New ")), buttons().join(" | "));
+  assert.ok(!buttons().some(label => label === "Add new" || label.startsWith("New ") || label === "Create" || label.startsWith("Create ")), buttons().join(" | "));
   // Empty: where new ones come from.
   store.receive("firm", { protocol: 1, model: marked, records: [{ ...fromSystem, revision: 2, archivedAt: at }], views: [], cursor: 2, accepted: [], conflicts: [] }, admin);
   await render(<BackOfficePage client={client} />, "/back-office/matters");
-  assert.ok(text().includes("Matters come from Kanzleisystem. New ones appear within 15 minutes, or choose Update now in Settings."), text().slice(-800));
+  assert.ok(text().includes("Matters come from Kanzleisystem. New ones are added in Kanzleisystem and usually appear within 15 minutes, or choose Update now in Settings."), text().slice(-800));
+  assert.ok(!buttons().some(label => label === "Create" || label.startsWith("Create ")), buttons().join(" | "));
 
   console.log("Back Office external flow passed");
 } finally {

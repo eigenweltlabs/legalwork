@@ -663,7 +663,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 </h1>
                 <div className="bo-object-actions">
                   {/* A project's record comes with its project, a calendar entry is made in the project's Calendar, a note or review in its project. */}
-                  {object.id !== "projects" && object.id !== "calendarEntries" && !projectItem(object.id) && <Button
+                  {/* Records from another system are added there: no Create (the empty table says so). */}
+                  {object.id !== "projects" && object.id !== "calendarEntries" && !projectItem(object.id) && !object.external && <Button
                     size="sm"
                     variant="solid"
                     color="accent"
