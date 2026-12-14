@@ -11,6 +11,11 @@ import { BackOfficeContainerSyncSchema, BackOfficeRecordSchema, defaultBackOffic
 import { syncBackOffice } from "./back-office/sync.js";
 import { startServer } from "./server.js";
 import { BackOfficeRecordQuerySchema, type BackOfficeRecordPage } from "@legalwork/types/back-office-query";
+import { TimesheetStateSchema } from "@legalwork/types/timesheet";
+import type { CaptureProposal } from "@legalwork/types/time-capture";
+import { chatEntries } from "./time-capture/chat-entries.js";
+import { validateReconcileTarget } from "./time-capture/reconcile.js";
+import { changeStopwatch, emptyStopwatch } from "./time-capture/stopwatch.js";
 import { writeEigenweltConnection, closeEigenweltConnectionForTests } from "./eigenwelt-connection-store.js";
 import { resetOrgPolicyRuntimeForTests, scheduleOrgPolicySync } from "./org-policy.js";
 
@@ -119,9 +124,10 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
   const firmModel = { ...model, objects: model.objects.map(object => object.id !== "matters" ? object : { ...object, fields: [...object.fields,
     { id: "feeAgreement", label: "Fee agreement", type: "relation" as const, protected: false, required: false, target: "feeAgreements", multiple: false, options: [], visibility: "normal" as const }] }) };
   const fee = record("feeAgreements", "colleague", "Fee"), invoice = record("invoices", "colleague", "Invoice 7"),
-    mine = record("timeEntries", "worker", "My time"), matter = { ...record("matters", "colleague", "Matter"), values: { name: "Matter", feeAgreement: fee.id } },
+    lease = record("matters", "colleague", "Lease"), day = "2026-11-17",
+    mine = { ...record("timeEntries", "worker", "My time"), values: { name: "My time", serviceDate: day, startedAt: day, matter: lease.id, recordedMinutes: 20 } }, matter = { ...record("matters", "colleague", "Matter"), values: { name: "Matter", feeAgreement: fee.id } },
     theirs = { ...record("timeEntries", "colleague", "Their time"), values: { name: "Their time", matter: matter.id } };
-  const records = new Map([matter, fee, invoice, theirs, mine].map(each => [each.id, each]));
+  const records = new Map([matter, lease, fee, invoice, theirs, mine].map(each => [each.id, each]));
   // The firm: `echo` honours billing online; `down` answers as a gateway without the firm; `finance` off: no billing but own time;
   // `big`: a type of more entries than a report reads.
   // `stale`: the next cursor is refused once, as after a finance change.
@@ -199,7 +205,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(ids(await page("feeAgreements"))).toEqual([fee.id]);
     const before = queries.length;
     const matters = await page("matters");
-    expect(ids(matters)).toEqual([matter.id]);
+    expect(ids(matters)).toEqual([matter.id, lease.id].sort());
     // The matter's fee agreement is named from the firm, by id.
     expect(matters.body.links).toContainEqual(expect.objectContaining({ id: fee.id, title: "Fee" }));
     expect(matters.body.restricted).toEqual([]);
@@ -208,7 +214,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     // Reports: calculated here as before, over the rows the firm sends; linked billing names from the firm.
     const entries = await report("timeEntries", ["name"], { sort: [{ field: "name", direction: "asc" }] });
     expect(entries.body.rows?.map(row => row.name)).toEqual(["My time", "Their time"]);
-    expect((await report("matters", ["name", "feeAgreement"])).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Fee" });
+    expect((await report("matters", ["name", "feeAgreement"], { filters: [{ field: "name", op: "eq", value: "Matter" }] })).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Fee" });
     // A cursor refused midway (finance changed): the walk starts again once, the report is whole.
     stale = true;
     expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name).sort()).toEqual(["My time", "Their time"]);
@@ -237,7 +243,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(ids(time)).toEqual([mine.id]);
     expect(time.body.billingOffline).toBe(true);
     const shown = await page("matters");
-    expect(ids(shown)).toEqual([matter.id]);
+    expect(ids(shown)).toEqual([matter.id, lease.id].sort());
     expect(shown.body.restricted).toEqual([fee.id]);
     expect(await named(fee.id)).toEqual([]);
     const offlineReport = await report("invoices", ["name"]);
@@ -246,6 +252,20 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     const ownReport = await report("timeEntries", ["name"]);
     expect(ownReport.body.rows?.map(row => row.name)).toEqual(["My time"]);
     expect(ownReport.body.billingOffline).toBe("Billing is read online. Connect to see invoices, rates and colleagues' time.");
+    // Without the firm, timer, chat's list of the day's entries (dedupe) and reconcile work on what is held here.
+    const access = await backOfficeAccess(config);
+    const saved: Parameters<typeof changeStopwatch>[0] = { days: {}, originals: {}, stopwatch: emptyStopwatch() };
+    const timer = crypto.randomUUID();
+    changeStopwatch(saved, { type: "start", matterId: lease.id, id: timer }, new Date(day + "T10:00:00Z"), "UTC");
+    changeStopwatch(saved, { type: "stop", id: timer }, new Date(day + "T10:20:00Z"), "UTC");
+    expect(saved.stopwatch.stoppedIds).toContain(timer);
+    const state = TimesheetStateSchema.parse({ service: "records", userId: "worker", scope: "firm", canManage: false, canReview: false,
+      entries: [], matters: [], clients: [], people: [], products: [], projects: [], policies: [], invoices: [] });
+    expect((await chatEntries(config, state, access, day)).map(entry => entry.id)).toEqual([mine.id]);
+    const proposal: CaptureProposal = { key: crypto.randomUUID(), digest: "d", date: day, source: "stopwatch", projectId: null, matterId: lease.id, activity: "",
+      narrative: "Stopwatch", startAt: null, endAt: null, workedMinutes: 20, dismissed: false };
+    expect(() => validateReconcileTarget(store, "firm", access.actor, { type: "reconcile", key: proposal.key, digest: proposal.digest, recordId: mine.id, recordRevision: mine.revision },
+      proposal, { matter: undefined, values: undefined }, [], "UTC")).not.toThrow();
     // A member without finance: no billing rows through any reader, only their own time.
     down = false;
     finance = false;
@@ -256,7 +276,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect((await page("matters")).body.restricted).toEqual([fee.id]);
     expect((await report("invoices", ["name"])).status).toBe(403);
     expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name)).toEqual(["My time"]);
-    expect((await report("matters", ["name", "feeAgreement"])).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Restricted" });
+    expect((await report("matters", ["name", "feeAgreement"], { filters: [{ field: "name", op: "eq", value: "Matter" }] })).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Restricted" });
     expect(store.db.all("SELECT id FROM bo_records WHERE scope='firm' AND object_id IN ('invoices','feeAgreements','billingItems')")).toEqual([]);
   } finally {
     await server.stop();
