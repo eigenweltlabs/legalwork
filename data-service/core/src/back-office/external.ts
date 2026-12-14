@@ -219,9 +219,9 @@ export async function changeExternalSource(caller: DataCaller, raw: unknown) {
     const object = model.objects.find(item => item.id === input.objectId && !item.archived);
     if (!object) throw new IntakeError(409, "conflict", UNAVAILABLE);
     const { external: before, ...rest } = object;
-    // A sealed key belongs to its source and address: never sent on to another one.
+    // A sealed key belongs to its source and address: never sent on to another one (handed to the computers, it goes).
     const sealed = input.external && await sealedRow(tx, caller.orgId, input.external.key);
-    if (sealed && input.external && sealed.address !== input.external.address && input.accessKey === undefined)
+    if (firm && sealed && sealed.address !== firm.address && input.accessKey === undefined)
       throw new IntakeError(409, "conflict", KEY_FOR_ADDRESS);
     if (firm && input.accessKey === undefined && !sealed) throw new IntakeError(400, "invalid_request", KEY_NEEDED);
     const changed: BackOfficeObject = input.external ? { ...rest, external: input.external } : rest;

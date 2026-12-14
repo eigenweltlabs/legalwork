@@ -5065,11 +5065,11 @@ describe("Back Office access at the firm", () => {
         expect((await stored(a1))?.sourceId).toBe(`external:${key}:A-1`);
         expect((await stored(externalRecordId(other.key, "matters", theirs)))?.sourceId).toBe(`external:${other.key}:${theirs}`);
 
-        // A sealed key (made up here) belongs to its address: a new address without the key is refused; the name may change; it goes with its source.
+        // A sealed key (made up here) belongs to its address: the firm's server at a new address without the key is refused; the name may change; it goes with its source.
         await owner("INSERT INTO back_office_external_sources (org_id, source_key, address, ciphertext, iv, auth_tag, key_version, updated_by) VALUES ($1, $2, $3, 'x', 'x', 'x', 1, $4)",
           [orgId, other.key, other.address, admin]);
         resetIntakeRateLimits();
-        expect((await connect(adminToken, "matters", { ...other, address: "https://elsewhere.example.test/v1" }, 409)).message)
+        expect((await connect(adminToken, "matters", { ...other, runner: "firm", address: "https://elsewhere.example.test/v1" }, 409)).message)
           .toBe("The access key was saved for the old address. Enter it again for the new address.");
         await connect(adminToken, "matters", { ...other, system: "Anderes System 2" });
         await sync(memberToken);
@@ -5438,7 +5438,8 @@ describe("Back Office access at the firm", () => {
           expect((await ask("POST", PASS, memberToken, { key, objectId: "matters", start: true, now: true }, 409)).message).toBe("Your firm's server updates these records.");
           expect((await connectFirm(adminToken, { ...source, system: "Kanzleisystem 2" }, ACCESS_KEY, 400)).message)
             .toBe("The access key of a system your office's computers reach stays on each computer. Send the change without it.");
-          await connectFirm(adminToken, { ...source, system: "Kanzleisystem 2" });
+          // Also at an address in the office network: the computers' key is theirs, the firm's goes.
+          await connectFirm(adminToken, { ...source, system: "Kanzleisystem 2", address: "http://192.168.1.20/v1" });
           expect(await sealed()).toEqual([]);
           expect((await refresh(memberToken, {}, 409)).message).toBe("The computers in your office update these records and read their details.");
           await scan(memberToken);
@@ -5660,6 +5661,8 @@ describe("Back Office access at the firm", () => {
       });
     });
 
+    /** The made-up source of external-records.fixture.ts, as the firm's server reaches it at records.example.test (the fixture says where). */
+    const relay = { address: null as string | null, ms: 10_000 };
     /** A fixture of apps/server run against the data service over HTTP, as LegalWork reaches it, with records and directory sync on for all three. */
     const runFixture = async (file: string, settings: { [key: string]: unknown } = {}, prepare?: () => Promise<void>) => {
       const tokens = await withThird();
@@ -5721,6 +5724,27 @@ describe("Back Office access at the firm", () => {
             res.end(req.method === "GET" ? bytes : undefined);
             return;
           }
+          // Records from another system (external-records.fixture.ts): where the firm's server reaches the made-up source,
+          // its time limits, and the firm's passes a minute (the 60-second rule) or a day (a full pass due) older.
+          if (req.url === "/__fixture/source") {
+            const body = z.object({ address: z.string(), ms: z.number(), slice: z.number() }).parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            Object.assign(relay, { address: body.address, ms: body.ms });
+            EXTERNAL_SOURCE.ms = body.slice;
+            res.end();
+            return;
+          }
+          if (req.url === "/__fixture/minute" || req.url === "/__fixture/day") {
+            const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+            await client.connect();
+            try {
+              await client.query(`UPDATE back_office_external_passes SET ended_at = ended_at - interval '61 seconds', started_at = started_at - interval '61 seconds'
+                ${req.url === "/__fixture/day" ? ", last_full_at = last_full_at - interval '25 hours'" : ""} WHERE org_id = $1`, [orgId]);
+            } finally {
+              await client.end();
+            }
+            res.end();
+            return;
+          }
           if (req.url === "/__fixture/memory") {
             res.end(JSON.stringify(process.memoryUsage()));
             return;
@@ -5772,6 +5796,50 @@ describe("Back Office access at the firm", () => {
     it("keeps LegalWork's desktops, by protocol 2 and by 1, as the firm serves each user (apps/server container-sync.fixture.ts)", async () => {
       await runFixture("container-sync.fixture.ts");
     }, 600_000);
+
+    describe("records from another system, end to end (apps/server external-records.fixture.ts)", () => {
+      const real = EXTERNAL_SOURCE.fetch, slice = EXTERNAL_SOURCE.ms;
+      beforeEach(() => {
+        Object.assign(relay, { address: null, ms: 10_000 });
+        // https://records.example.test, as fetchPublicJson answers: the source's status, a redirect, more than 2 MB, the time limit, JSON.
+        EXTERNAL_SOURCE.fetch = async (url, bearer) => {
+          if (url.hostname !== "records.example.test" || !relay.address) return real(url, bearer);
+          if (url.protocol !== "https:" || url.port) throw new PublicFetchError("url");
+          const target = new URL(relay.address);
+          target.pathname = url.pathname;
+          target.search = url.search;
+          let response: Response, bytes: Buffer;
+          try {
+            response = await fetch(target, { headers: { "x-firm-relay": "1", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) }, redirect: "manual", signal: AbortSignal.timeout(relay.ms) });
+            bytes = Buffer.from(await response.arrayBuffer());
+          } catch (error) {
+            throw new PublicFetchError(error instanceof Error && error.name === "TimeoutError" ? "timeout" : "network");
+          }
+          if (response.status >= 300 && response.status < 400) throw new PublicFetchError("redirect");
+          if (response.status < 200 || response.status >= 300) throw new PublicFetchError("status", response.status);
+          if (bytes.length > 2 * 1024 * 1024) throw new PublicFetchError("too_large");
+          try {
+            return JSON.parse(bytes.toString("utf8"));
+          } catch {
+            throw new PublicFetchError("json");
+          }
+        };
+      });
+      afterAll(() => {
+        Object.assign(EXTERNAL_SOURCE, { fetch: real, ms: slice });
+      });
+      for (const [part, what] of [["computers", "from the computers in the office: index, sync, details, incremental and full passes, removals held per reader and confirmed, restored, a waiting change"],
+        ["firm", "from the firm's server: connect with its refusals, Update now by slices, the 60-second rule, details with gone and the cached copy, removals"],
+        ["switch", "from the computers to the firm's server and back, and disconnected"],
+        ["assistant", "the assistant: details and save for both runners, refused at connect, keys and removals"]] as const)
+        it(`${what} (part ${part})`, async () => {
+          try {
+            await runFixture("external-records.fixture.ts", { part });
+          } finally {
+            EXTERNAL_SOURCE.ms = slice;
+          }
+        }, 900_000);
+    });
 
     it("answers the record query, page by page, as LegalWork's table shows what the firm serves each member (apps/server record-query.fixture.ts)", async () => {
       await runFixture("record-query.fixture.ts", { seeds: 4 });

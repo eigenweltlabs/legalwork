@@ -14,7 +14,7 @@ import { intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
 import { OAuthVault, oauthVaultPath, vaultLock } from "../file-storage/oauth/vault.js";
 import type { RequestContext } from "../routes/registry.js";
 import type { ServerConfig } from "../types.js";
-import { backOfficeAccess } from "./access.js";
+import { backOfficeAccess, refreshBackOfficeActor } from "./access.js";
 import { requireBackOfficePrincipal } from "./accounts.js";
 import { backOfficeStore, type BackOfficeStore } from "./store.js";
 import { scheduleBackOfficeSync, syncBackOffice } from "./sync.js";
@@ -546,7 +546,11 @@ export async function saveExternalSource(config: ServerConfig, store: BackOffice
         throw error;
       }
     }
-    if (!firm) await syncBackOffice(config);
+    // The model changed at the firm: this computer takes it now, and the route goes on with the directory as it is then.
+    if (!firm) {
+      await syncBackOffice(config);
+      await refreshBackOfficeActor(config, scope, actor);
+    }
   }
   const keys = externalKeys(config);
   if (external?.runner === "computer" && body.accessKey) await keys.set(scope, external, body.accessKey);

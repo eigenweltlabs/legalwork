@@ -11,11 +11,12 @@ export type SourceMode = "normal" | "invalid" | "large" | "slow" | "redirect" | 
 export function fakeSource(accessKey: string, pageSize = 2) {
   const records: Record<"matters" | "clients", Stored[]> = { matters: [], clients: [] };
   const details = new Map<string, { details: { label: string; value: string }[]; url?: string }>();
-  const state = { mode: "normal" as SourceMode, calls: [] as { path: string; query: Record<string, string>; authorized: boolean }[] };
+  // `firm`: the call came from the firm's server (relayed by the data service's integration test), not a computer.
+  const state = { mode: "normal" as SourceMode, calls: [] as { path: string; query: Record<string, string>; authorized: boolean; firm: boolean }[] };
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
     const url = new URL(request.url), [, , type, id] = url.pathname.split("/");
     const authorized = request.headers.get("authorization") === `Bearer ${accessKey}`;
-    state.calls.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), authorized });
+    state.calls.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), authorized, firm: request.headers.get("x-firm-relay") === "1" });
     if (!authorized) return Response.json({ error: "no" }, { status: 401 });
     if (state.mode === "invalid") return Response.json({ items: "none" });
     if (state.mode === "large") return new Response("x".repeat(3 * 1024 * 1024));
