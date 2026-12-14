@@ -3,14 +3,15 @@ import { useProjectTemplateCatalog } from "./project-template-catalog";
 import { ProjectTemplateSelect } from "./project-template-select";
 import { projectFieldsSchema, type ProjectField, type ProjectFolderInput, type ProjectRecordReference } from "@legalwork/types/workspace";
 import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
-import type { StorageRoot } from "@legalwork/types/file-storage";
-import { FolderKindIcon, driveOf, useFolderPicker, type PickedFolder } from "./project-folder-picker";
+import type { FolderLink, RecordFolder, StorageRoot } from "@legalwork/types/file-storage";
+import { FolderKindIcon, computerFolder, driveOf, useFolderPicker, type PickedFolder } from "./project-folder-picker";
 import { useProjectBackOffice } from "./project-record-field";
 import { useRecordsById } from "../back-office/record-pages";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueries } from "@tanstack/react-query";
 import { Briefcase, ChevronRight, Eye, Plus, Settings2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -76,11 +77,19 @@ export function CreateProjectModal(props: {
   const detailFields = fields.filter(field => !isProjectQuickAction(field));
   // The folders the user chose, main first. None: the project gets its own folder on this computer.
   const [chosen, setChosen] = useState<PickedFolder[]>([]);
+  // Folders added for linked matters (below): by folder, the matters they came for.
+  const addedFor = useRef(new Map<string, string[]>());
   const picker = useFolderPicker({
     client: props.client, workspaceId: props.workspaceId ?? null, enabled: props.open,
-    onPick: (folder) => setChosen([...chosen.filter((item) => JSON.stringify(item.input) !== JSON.stringify(folder.input)), folder]),
+    onPick: (folder) => {
+      addedFor.current.delete(folderKey(folder));
+      setChosen([...chosen.filter((item) => folderKey(item) !== folderKey(folder)), folder]);
+    },
   });
-  const remove = (folder: PickedFolder) => setChosen(chosen.filter((item) => item !== folder));
+  const remove = (folder: PickedFolder) => {
+    addedFor.current.delete(folderKey(folder));
+    setChosen(chosen.filter((item) => item !== folder));
+  };
   const canAdd = picker.available && chosen.length < 30;
   const folders: ProjectFolderInput[] | undefined = chosen.length ? chosen.map((folder) => folder.input) : undefined;
   // The main folder brings its matter and client: filled in live where the user picked none, and replaced when another folder becomes main.
@@ -119,6 +128,55 @@ export function CreateProjectModal(props: {
     });
     if (changed) setEditedFields(projectFieldsSchema.parse(next));
   }, [recordsKey, matterPage.data, selectedTemplate]);
+  // A linked matter brings its folders: those that name it in Legal storage, and on drives here as this computer knows them.
+  // - Only matters the user linked (picked or created here), not one filled in from the main folder above.
+  // - Each matter's folders are added once, when they are found: after the folders chosen so far, in the order found
+  //   (Legal storage first), so with no folder chosen the first one found is the main folder.
+  // - A folder chosen already is not added again; view-only folders come marked as such; at 30 folders the rest are left out.
+  // - Unlinking a matter takes away the folders added for it alone. A folder the user chose (or chose again) stays,
+  //   and one the user removed does not come back while its matter stays linked.
+  const workspaceId = props.workspaceId ?? null;
+  const linkedMatters = [...new Map(fields.flatMap((field) => {
+    const value = field.type === "backoffice" && field.objectId === "matters" && !filled.current[field.id] ? field.value : null;
+    return value ? value.recordIds.map((recordId): FolderLink => ({ directoryId: value.directoryId, objectId: "matters", recordId })) : [];
+  }).map((record) => [record.recordId, record])).values()];
+  const matterFolders = useQueries({ queries: linkedMatters.map((record) => ({
+    queryKey: ["record-folders", props.client?.baseUrl, workspaceId, record],
+    queryFn: () => props.client && workspaceId ? props.client.recordFolders(workspaceId, record).catch(() => ({ folders: [] })) : { folders: [] },
+    enabled: props.open && Boolean(props.client && workspaceId),
+  })) });
+  const doneMatters = useRef(new Set<string>());
+  const matterFoldersKey = JSON.stringify(linkedMatters.map((record, index) => [record.recordId, matterFolders[index]?.data?.folders ?? null]));
+  useEffect(() => {
+    const linked = new Set(linkedMatters.map((record) => record.recordId));
+    let next = chosen;
+    for (const matter of [...doneMatters.current].filter((id) => !linked.has(id))) {
+      doneMatters.current.delete(matter);
+      for (const [key, matters] of addedFor.current) {
+        const rest = matters.filter((id) => id !== matter);
+        if (rest.length) addedFor.current.set(key, rest);
+        else {
+          addedFor.current.delete(key);
+          next = next.filter((folder) => folderKey(folder) !== key);
+        }
+      }
+    }
+    linkedMatters.forEach((record, index) => {
+      const found = matterFolders[index]?.data?.folders;
+      if (!found || doneMatters.current.has(record.recordId)) return;
+      doneMatters.current.add(record.recordId);
+      for (const folder of found.map(pickedFolder)) {
+        const key = folderKey(folder), matters = addedFor.current.get(key);
+        if (next.some((item) => folderKey(item) === key)) {
+          if (matters) addedFor.current.set(key, [...matters, record.recordId]);
+        } else if (next.length < 30) {
+          next = [...next, folder];
+          addedFor.current.set(key, [record.recordId]);
+        }
+      }
+    });
+    if (next !== chosen) setChosen(next);
+  }, [matterFoldersKey]);
   const setValue = (id: string, value: ProjectField["value"]) => {
     delete filled.current[id];
     setEditedFields(current => projectFieldsSchema.parse((current ?? fields).map(field => field.id === id ? { ...field, value } : field)));
@@ -141,6 +199,8 @@ export function CreateProjectModal(props: {
       setTemplateError(null);
       setChosen([]);
       filled.current = {};
+      addedFor.current.clear();
+      doneMatters.current.clear();
     }
   }, [props.open]);
   // Setting up from existing files needs a folder that has them.
@@ -264,6 +324,18 @@ export function CreateProjectModal(props: {
     </Dialog>}
     </>
   );
+}
+
+const folderKey = (folder: PickedFolder) => JSON.stringify(folder.input);
+
+/** A folder found for a matter, as if the user had chosen it in the folder dialog. */
+function pickedFolder(folder: RecordFolder): PickedFolder {
+  if (folder.kind === "local") return computerFolder(folder.path);
+  return {
+    input: { kind: "legal-storage", folderId: folder.folderId }, kind: "legal-storage", name: folder.name,
+    location: [t("files.legalwork_storage"), ...folder.path.split("/").slice(0, -1)].join(" › "), storagePath: folder.path,
+    ...(folder.records ? { records: folder.records } : {}), ...(folder.readOnly ? { readOnly: true } : {}),
+  };
 }
 
 /** One of the new project's folders: what and where it is, Main on the first of several. */

@@ -68,6 +68,7 @@ something visible that the caller cannot see come back as **name only**
 | Route | Does |
 | --- | --- |
 | `GET /folders?parent=<id>` (no parent = top) | `{ folder?: DmsFolder, path: DmsCrumb[], folders: DmsFolder[], files: DmsFile[] }`. Top also returns name-only folders that lead to shared items. A name-only folder lists only its children that lead on. |
+| `GET /folders?recordKind=client\|matter&recordId=<id>` | `DmsRecordFolders`: `{ record, folders: { folder, path }[] }`, the live folders naming that record that the caller may open (never a name-only one), sorted by path, at most 100. An older service answers the top listing; the local server reads that as none. |
 | `GET /folders/:id` | `{ folder, path, inherited: DmsInherited[] }` |
 | `POST /folders` `{ id?, parentId, name }` | create (editor on parent; top: anyone) |
 | `PATCH /folders/:id` `{ name?, parentId?, access?, orgRole?, members?, record? }` | rename/move (editor; move needs editor on both), sharing and record (manager) |
@@ -291,6 +292,7 @@ New:
 
 | Route | Does |
 | --- | --- |
+| `GET /workspace/:id/storage/record-folders?directoryId=&objectId=&recordId=` | `{ folders: RecordFolder[] }`: the folders naming a client or matter, for the Create project dialog. Legal storage's (only for a record of the firm's directory; none when the firm is unreachable or older), then folders on drives here from `drive_folder_links` in runtime.sqlite (written by `folder-link`, noted when a drive listing shows a folder's `.legalwork-folder.json`; each row checked against that file before answering, stale rows dropped). Drives are never searched. |
 | `GET /workspace/:id/storage/firm/versions?path=` | `{ fileId, revisions: DmsRevision[] }` |
 | `POST /workspace/:id/storage/firm/versions/restore` `{ path, revision }` | `{ revision: DmsRevision }` |
 | `POST /workspace/:id/storage/firm/versions/open` `{ path, revision }` | saves that revision to a temp copy and returns `{ localPath }` for the app to open read-only |

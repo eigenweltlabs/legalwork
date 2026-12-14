@@ -2,6 +2,7 @@ import { answerRecordQuery } from "./back-office-query";
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import type { CreateProjectInput } from "../../src/react-app/domains/workspace/create-project-modal";
+import type { FolderLink, RecordFolder } from "@legalwork/types/file-storage";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
 import { openSqlite } from "../../../server/src/runtime-db";
 
@@ -49,8 +50,11 @@ let recordWrites = 0;
 const clientsFolderId = crypto.randomUUID();
 /** Folders made in the picker, by the path of the folder they are in. */
 const madeFolders = new Map<string, { path: string; name: string; kind: "folder"; size: null; modifiedAt: null; id: string }[]>();
+/** The folders that name a matter, by its id. */
+const recordFolders = new Map<string, RecordFolder[]>();
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
+  recordFolders: async (_workspaceId: string, record: FolderLink) => ({ folders: recordFolders.get(record.recordId) ?? [] }),
   getProjectTemplates: async () => catalog,
   projectFolderSources: async () => ({ sources: [] }),
   listWorkspaces: async () => ({ items: [] }),
@@ -387,6 +391,50 @@ try {
   assert.ok(document.body.textContent?.includes("Nextcloud"), "The folder shows where it is");
   await act(async () => button(t("projects.create")).click());
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten" }]);
+  // A linked matter brings the folders that name it; unlinking it takes them away again, never a folder the user chose.
+  recordFolders.set(alpha.id, [
+    { kind: "legal-storage", folderId: "alpha-files", name: "Alpha files", path: "Clients/Alpha files", readOnly: true },
+    { kind: "local", path: "/Users/test/Nextcloud/Akten/Alpha", name: "Alpha" },
+  ]);
+  recordFolders.set(beta.id, [{ kind: "legal-storage", folderId: clientsFolderId, name: "Clients", path: "Clients" }]);
+  catalog.templates[0] = defaultProjectTemplates()[0];
+  useProjectDefaultsStore.setState({ templates: [...catalog.templates] });
+  await render(false);
+  await render(true, null, "workspace-1");
+  await type(t("projects.name"), "Epsilon");
+  const folderNames = () => [...document.querySelectorAll("fieldset ul li span.flex > span.truncate")].map(item => item.textContent);
+  const linkMatter = async (name: string) => {
+    await act(async () => button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).click());
+    await type(t("projects.matters.search"), name);
+    await enter(t("projects.matters.search"));
+    await act(async () => input(t("projects.matters.search")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  };
+  const unlinkMatter = async (name: string) => {
+    await act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label="Remove: ${name}"]`)?.click());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  };
+  await linkMatter("Alpha");
+  assert.deepEqual(folderNames(), ["Alpha files", "Alpha"], "The matter's folders are added, the first found is the main folder");
+  assert.ok(document.body.textContent?.includes(t("project_folders.read_only")), "A view-only folder comes marked");
+  assert.ok(document.body.textContent?.includes(`${t("files.legalwork_storage")} › Clients`), "A found folder shows where it is");
+  await unlinkMatter("Alpha");
+  assert.deepEqual(folderNames(), [], "Unlinked, the matter's folders go again");
+  assert.ok(document.body.textContent?.includes(t("project_folders.none_chosen")));
+  await openLegalStorage(t("project_folders.add_first"));
+  await act(async () => button("Clients").click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  await act(async () => button(t("folders.use_named", { name: "Clients" })).click());
+  await linkMatter("Alpha");
+  await linkMatter("Beta");
+  assert.deepEqual(folderNames(), ["Clients", "Alpha files", "Alpha"], "A folder chosen already is not added twice; added ones follow the chosen");
+  await unlinkMatter("Beta");
+  assert.deepEqual(folderNames(), ["Clients", "Alpha files", "Alpha"], "The user's own folder stays when its matter is unlinked");
+  await act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label="${t("project_folders.remove_named", { name: "Alpha files" })}"]`)?.click());
+  await linkMatter("Beta");
+  assert.deepEqual(folderNames(), ["Clients", "Alpha"], "A folder the user removed does not come back while its matter stays linked");
+  await act(async () => button(t("projects.create")).click());
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }, { kind: "local", path: "/Users/test/Nextcloud/Akten/Alpha" }]);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

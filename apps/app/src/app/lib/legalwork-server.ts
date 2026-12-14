@@ -43,7 +43,7 @@ import type { DesktopActivitySample, CaptureAction, CaptureState, CaptureProposa
 import type { OcrServerInput, OcrSettingsView } from "@legalwork/types/ocr";
 import { serverSentEvents, syncPokeOf, type LiveSubscriptionRequest, type SyncPoke } from "@legalwork/types/sync-events";
 import { AppBundleSchema, AppListSchema, AppRegisterResultSchema, AppSecretListSchema, AppSummarySchema, FirmAppListSchema, type AppLogInput, type AppMountReport, type AppSecretInput } from "@legalwork/types/apps";
-import type { FolderLink, FolderSharing, FolderSharingInput, StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
+import type { FolderLink, FolderSharing, FolderSharingInput, RecordFolder, StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
 import type { DmsActivityEntry, DmsRevision, DmsTrashItem } from "@legalwork/types/legal-storage";
 import type { ConnectorStatus, ConnectorConnect, ConnectorFlow, ConnectorOAuthClient, ConnectorOAuthClientInput } from "@legalwork/types/connectors";
 import { storageTransferEventSchema, type StorageInput, type StorageTeamStatus, type StorageWorkingCopy, type StorageConnection, type StorageRoot, type StoragePage, type StorageFilenameSearch, type StorageFilenameSearchPage, type StorageFile, type StorageTransfer, type StorageTransferProgress } from "@legalwork/types/file-storage";
@@ -2792,6 +2792,9 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       requestStorageUpload(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/content?${new URLSearchParams({ path, ...(version ? { version } : {}) })}`, data, contentType, token, hostToken, version ? "PUT" : "POST"),
     setStorageFolderLink: (workspaceId: string, id: string, path: string, record: FolderLink | null) =>
       requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-link`, { token, hostToken, method: "PUT", body: { path, record }, timeoutMs: 90_000 }),
+    /** The folders that name a client or matter: in Legal storage, and on drives here. */
+    recordFolders: (workspaceId: string, record: FolderLink) =>
+      requestJson<{ folders: RecordFolder[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/record-folders?${new URLSearchParams(record)}`, { token, hostToken, timeoutMs: 60_000 }),
     folderSharing: (workspaceId: string, id: string, path: string) =>
       requestJson<FolderSharing>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-sharing?${new URLSearchParams({ path })}`, { token, hostToken, timeoutMs: 60_000 }),
     saveFolderSharing: (workspaceId: string, id: string, path: string, input: FolderSharingInput) =>
