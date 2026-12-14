@@ -140,7 +140,8 @@ export async function onlineReport(config: ServerConfig, store: BackOfficeStore,
   const here = (objectId: string) => [...readableRecordsOf(store, scope, actor, objectId), ...query.includeArchived ? readableRecordsOf(store, scope, actor, objectId, { archived: true }) : []];
   let rows: BackOfficeRecord[] | null = null, offline = false, down: unknown = null;
   // The type's own checks first (finance, an internal or unknown type), before anything is read at the firm.
-  queryDirectoryRecords(model, actor, () => [], { ...query, filters: [], metrics: [] });
+  // Only the type's: a report's own fields (an aggregate's metric names, its grouping) are checked when it runs.
+  queryDirectoryRecords(model, actor, () => [], { ...query, fields: [], filters: [], metrics: [], groupBy: undefined, sort: undefined });
   if (object && ONLINE_BILLING_OBJECTS.includes(object.id)) {
     // /dashboard-query synced before (a time entry made here is at the firm).
     // A linked record's name: the ids of the records of that name (held here, or at the firm for a billing type).

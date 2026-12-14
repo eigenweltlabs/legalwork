@@ -266,6 +266,8 @@ export function refuseExternalChange(current: BackOfficeModel, candidate: BackOf
   if (externalChanged(current, candidate)) throw new ApiError(409, "back_office_external", BACK_OFFICE_EXTERNAL_CHANGE);
 }
 
+/** How many replica restarts the store remembers (a request behind more is refused). */
+const REPLICA_HISTORY = 64;
 export class BackOfficeStore {
   private transactionDepth = 0;
   /** Committed changes since the store opened: reads remembered from the firm (billing-reads.ts) are not used across one. */
@@ -573,6 +575,9 @@ export class BackOfficeStore {
       this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...previous, position: undefined, held: undefined, replicaId }), scope]);
       this.replicaRevocations.set(replicaId, this.revocations(scope));
       if (previous.replicaId) this.replicaParents.set(replicaId, { from: previous.replicaId, revocation });
+      // Bounded: the oldest go (a request behind more restarts than are kept is refused, as before).
+      for (const map of [this.replicaRevocations, this.replicaParents])
+        for (const oldest of map.keys()) { if (map.size <= REPLICA_HISTORY) break; map.delete(oldest); }
     }
     this.journal.retire(scope);
   }
@@ -1568,9 +1573,20 @@ export class BackOfficeStore {
   private replicaRevocations = new Map<string, number>();
   /** Per replica started here: the one it replaced, and whether access was reduced then. */
   private replicaParents = new Map<string, { from: string; revocation: boolean }>();
+  /** At sign-out (suspendTeam): nothing of the account's copies and requests stays in memory. */
+  private forgetReplicaHistory() {
+    this.replicaRevocations.clear();
+    this.replicaParents.clear();
+    this.revocationCount.clear();
+    this.pins.clear();
+    this.heldAt.clear();
+    this.roundFrom.clear();
+  }
+  /** How many replicas the succession maps hold, and how many requests hold pins (tests). */
+  replicaHistorySize() { return { revocations: this.replicaRevocations.size, parents: this.replicaParents.size, pins: this.pins.size }; }
   /** Whether `current` follows `earlier` only through copies started anew to let billing copies go (no revocation). */
   private releasedOnlySince(current: string | null, earlier: string) {
-    for (let at = current, steps = 0; at && steps < 1000; steps++) {
+    for (let at = current, steps = 0; at && steps <= REPLICA_HISTORY; steps++) {
       if (at === earlier) return true;
       const parent = this.replicaParents.get(at);
       if (!parent || parent.revocation) return false;
@@ -1744,6 +1760,7 @@ export class BackOfficeStore {
       let revoked = Boolean(previousModel && canonicalBackOfficeAudit(BackOfficeModelSchema.parse(JSON.parse(String(previousModel.data)))) !== canonicalBackOfficeAudit(snapshot.model));
       // Billing copies let go (read online): the copy starts anew, but nobody's access was reduced.
       let released = false;
+      const withdrawnOwn = new Set<string>();
       const settledIds = new Set<string>();
       if (incremental || containers) for (const id of [...snapshot.accepted, ...snapshot.conflicts.map(item => item.id)]) {
         const entry=this.db.get("SELECT json_extract(data,'$.data.id') AS record FROM bo_outbox WHERE scope=? AND id=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.authorKey')=?",
@@ -1853,15 +1870,20 @@ export class BackOfficeStore {
       for (const row of missing) {
         const id = String(row.id);
         if (newDrafts.has(id) || waiting.has(id)) continue;
-        const kind = String(this.db.get("SELECT object_id FROM bo_records WHERE scope=? AND id=?", [scope, id])?.object_id);
+        const stored = this.db.get("SELECT object_id FROM bo_records WHERE scope=? AND id=?", [scope, id]);
+        // Listed as removed but never here: nothing goes, nobody's access changes.
+        if (!stored) continue;
+        const kind = String(stored.object_id);
         if (keepBilling && billingKinds.has(kind)) continue;
+        const gone = this.raw(scope, id);
         // Lacking from another copy of the firm's data is not deleted: it is kept and put back.
         if (rebase && (!incremental || id in rebase.held)) {
           rebase.held[id] ??= null;
           continue;
         }
-        // Read online, a billing record is read at the firm: its copy going here takes no one's access away.
-        if (readsOnline && billingKinds.has(kind)) released = true;
+        // Read online, a billing copy merely held going takes no one's access away; one kept by rule (the member's own
+        // time) or one a request is using (pinned) the firm took away: a revocation.
+        if (readsOnline && billingKinds.has(kind) && gone && !keptBillingRecord(scope, actor.userId, gone) && !this.heldForRequest(scope, id)) released = true;
         else revoked = true;
         this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, id]);
       }
@@ -1873,6 +1895,8 @@ export class BackOfficeStore {
         if (readsOnline && billingKinds.has(incoming.objectId) && !waiting.has(incoming.id) &&
             (incoming.objectId !== "timeEntries" || (echo !== "on" && !ownTimeEntry(actor.userId, incoming)))) continue;
         const previous = this.raw(scope, incoming.id);
+        // Kept by rule until this read (the member's own time) and no longer: if it goes below, the firm took it away.
+        if (readsOnline && previous && keptBillingRecord(scope, actor.userId, previous) && !keptBillingRecord(scope, actor.userId, incoming)) withdrawnOwn.add(incoming.id);
         // A record keeps its type: one of another type under an id held here is not taken, and the rest still is.
         const held = previous?.objectId ?? this.db.get("SELECT object_id FROM bo_history_releases WHERE scope=? AND id=?", [scope, incoming.id])?.object_id;
         if (held !== undefined && held !== incoming.objectId) {
@@ -1951,7 +1975,8 @@ export class BackOfficeStore {
       if (readsOnline && echo === "on") {
         const stale = this.releasableBilling(scope, actor, newDrafts);
         for (const record of stale) this.dropHeld(scope, record.id);
-        if (stale.length) released = true;
+        if (stale.some(record => withdrawnOwn.has(record.id))) revoked = true;
+        else if (stale.length) released = true;
       }
       if (!pending.some(entry => entry.change.kind === "view")) {
         const kept = new Set(snapshot.views.map(view => view.id));
@@ -2175,6 +2200,13 @@ export class BackOfficeStore {
     return this.cachedPolicyActor(scope) !== null;
   }
   suspendTeam(scope: string, message: string, keep = true) {
+    try {
+      this.suspendTeamNow(scope, message, keep);
+    } finally {
+      this.forgetReplicaHistory();
+    }
+  }
+  private suspendTeamNow(scope: string, message: string, keep: boolean) {
     this.transaction(() => {
       if (keep && this.db.get("SELECT id FROM bo_records WHERE scope=? LIMIT 1", [scope])) {
         for (const hook of BackOfficeStore.suspendHooks) {

@@ -110,8 +110,8 @@ export async function changeChatEntry(config: ServerConfig, state: TimesheetStat
     if (changes.billableMinutes !== undefined) values.billableMinutes = changes.billableMinutes;
     if (resetClock) { values.serviceDate = newDate; values.startedAt = newDate; values.endedAt = null; }
     // Read online, an entry of the firm's is held for the change (holdBilling).
-    await holdBilling(config, store, access.scope, actor, [row.id], ["timeEntries"]);
     try {
+      await holdBilling(config, store, access.scope, actor, [row.id], ["timeEntries"]);
       revision = store.transaction(() => {
         // The one-time confirmation is bound to the entire row the user reviewed.
         const current = store.raw(access.scope, row.id);
