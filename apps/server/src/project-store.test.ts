@@ -13,10 +13,12 @@ import type { ProjectDetails } from "@legalwork/types/workspace";
 import { basename, dirname, join } from "node:path";
 import {
   createDefaultProjectFolder,
+  ensureProjectId,
   projectLinkedFolders,
   readProjectDetails,
   updateProjectDetails,
   updateProjectFolders,
+  whileProjectStorageMoves,
 } from "./project-store.js";
 
 const roots: string[] = [];
@@ -215,3 +217,16 @@ test("a folder on a drive or in a sync app is a folder connection, never a stora
   expect(projectLinkedFolders(earlier).map((link) => link.id)).toEqual([online]);
 });
 
+
+test("while a project's storage is copied, it is given no id: the copy sees its files as listed; afterwards it gets one", async () => {
+  const root = await folder();
+  await updateProjectDetails(root, { revision: 0, fields: [] });
+  const before = await readFile(join(root, ".legalwork", "project.json"), "utf8");
+  const listed = await whileProjectStorageMoves([root], async () => {
+    expect((await ensureProjectId(root)).projectId).toBeUndefined();
+    return readdir(join(root, ".legalwork"));
+  });
+  expect(listed).toEqual(["project.json"]);
+  expect(await readFile(join(root, ".legalwork", "project.json"), "utf8")).toBe(before);
+  expect((await ensureProjectId(root)).projectId).toBeString();
+});

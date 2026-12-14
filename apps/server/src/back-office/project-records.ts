@@ -6,7 +6,7 @@ import { syncWork, syncWorkSignal } from "../sync-work.js";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField, ProjectRecordReference, ProjectSyncRole, ProjectSyncSettings } from "@legalwork/types/workspace";
-import { ensureProjectId, readProjectDetails, renameProjectFieldObjects, updateProjectDetails } from "../project-store.js";
+import { ensureProjectId, projectStorageMoving, readProjectDetails, renameProjectFieldObjects, updateProjectDetails } from "../project-store.js";
 import { projectSyncStore } from "../project-sync-store.js";
 import { noteProjectDetailsSaved, noteProjectRenamed } from "../project-sync.js";
 import { renameRegisteredWorkspace } from "../routes/workspaces.js";
@@ -154,8 +154,8 @@ function queued<T>(workspace: WorkspaceInfo, run: () => Promise<T>): Promise<T> 
 export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo, created: { templateId?: unknown } = {}): Promise<ProjectDetails> {
   return syncWork(config, "project record", queued(workspace, async () => {
     const details = await readProjectDetails(workspace.path);
-    // The server stopping: the project and its record come together at its next start.
-    if (syncWorkSignal(config).aborted) return details;
+    // The server stopping, or its storage being copied: the project and its record come together later.
+    if (syncWorkSignal(config).aborted || projectStorageMoving(workspace.path)) return details;
     // A folder out of reach (a disconnected drive) is left alone: it gets its id when it is back.
     if (!isProject(workspace) || !(await stat(workspace.path).then(entry => entry.isDirectory(), () => false))) return details;
     try {

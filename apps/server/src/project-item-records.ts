@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { projectStorageMoving } from "./project-store.js";
 import { onSyncWorkStop, syncWork, syncWorkSignal } from "./sync-work.js";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -657,6 +658,8 @@ async function pruneErasedQueue(config: ServerConfig) {
 
 /** One project: its directory, the settle step, then reviews and notes through the existing merge code. Answers whether a record was written. */
 async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, options: ProjectItemsOptions): Promise<boolean> {
+  // Its storage being copied (project-storage.ts): its notes and reviews pass once it is in its new place.
+  if (projectStorageMoving(workspace.path)) return false;
   const projectId = (await layoutTwo(workspace))?.projectId;
   if (!projectId) return false;
   const tasks = await taskStore(config), records = tasks.records, connection = await readEigenweltConnection(config);
