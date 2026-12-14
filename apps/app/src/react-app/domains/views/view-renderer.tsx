@@ -16,7 +16,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OpenUIView as OpenUIRenderer } from "@legalwork/openui";
 import "@legalwork/openui/styles.css";
 import type { ViewOwner, ViewPreview, ViewRecord, WikiDataResult } from "@legalwork/types/views";
-import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Download, Loader2, RefreshCw } from "lucide-react";
 import { downloadViewFile, resolveViewBinding } from "./view-file";
@@ -106,13 +106,17 @@ function ResolvedView({ client, view, refreshKey, openSource, readOnly, streamin
   }, [client, openSource, projectFiles, requestTab, results.data, view.owner]);
   const datasets: WikiDataResult[] = Object.values(results.data ?? {});
   return <>
-    {results.isPending ? <div className="lw-saved-view-loading" role="status"><Loader2 className="size-4 animate-spin" />{t("views.loading_data")}</div> : results.error ? <div role="alert" className="lw-saved-view-error">{results.error.message}<Button variant="ghost" size="sm" onClick={() => void results.refetch()}>{t("wiki.retry")}</Button></div> : <ViewBoundary key={view.revision} fallback={view.fallbackMarkdown}><OpenUIView key={`${view.revision}:${datasets.map(data => data.revision).join(":")}` } program={streamingProgram ?? view.program} streaming={streamingProgram !== undefined} query={query} openSource={navigate} openLink={openLink} boardActions={writable ? { canMove, move } : undefined} onError={setError} /></ViewBoundary>}
+    {results.isPending ? <div className="lw-saved-view-loading" role="status"><Loader2 className="size-4 animate-spin" />{t("views.loading_data")}</div> : results.error ? <div role="alert" className="lw-saved-view-error">{reportFailed(results.error)}<Button variant="ghost" size="sm" onClick={() => void results.refetch()}>{t("wiki.retry")}</Button></div> : <ViewBoundary key={view.revision} fallback={view.fallbackMarkdown}><OpenUIView key={`${view.revision}:${datasets.map(data => data.revision).join(":")}` } program={streamingProgram ?? view.program} streaming={streamingProgram !== undefined} query={query} openSource={navigate} openLink={openLink} boardActions={writable ? { canMove, move } : undefined} onError={setError} /></ViewBoundary>}
     {error && <details className="lw-saved-view-error"><summary>This view has an error</summary><pre>{error}</pre>{view.fallbackMarkdown && <pre>{view.fallbackMarkdown}</pre>}</details>}
+    {datasets.some(data => data.billingOffline) && <p className="lw-view-data-note">{t("back_office.billing_offline")}</p>}
     {datasets.some(data => data.truncated) && <p className="lw-view-data-note">Showing a limited set of records. Charts and local filters use the displayed data.</p>}
     {(!viewSourceAvailable(view, client.baseUrl) || datasets.some(data => !viewSourceAvailable(data, client.baseUrl))) && <p className="lw-view-data-note">{t("views.source_connection_unavailable")}</p>}
     {datasets.length > 0 && <details className="lw-view-provenance"><summary>{viewDataStatus(view).live ? t("views.data") : t("views.snapshot")} · {new Date(Math.min(...datasets.map(data => data.asOf))).toLocaleString()}</summary>{Object.entries(results.data ?? {}).flatMap(([binding, data]) => (data.sources ?? []).map(source => ({ ...source, binding, available: viewSourceAvailable(data, client.baseUrl), owner: data.sourceOwner ?? view.owner }))).slice(0, 50).map((source, i) => <button disabled={!source.available} key={`${source.path}:${i}`} onClick={() => navigate(source.path, source.owner, source.binding)}>{source.path}</button>)}</details>}
   </>;
 }
+/** Why a report has no data: billing read online without the firm, too many entries, or the server's own words. */
+const reportFailed = (error: Error) => error instanceof LegalworkServerError && error.code === "back_office_billing_offline" ? t("back_office.billing_offline")
+  : error instanceof LegalworkServerError && error.code === "back_office_report_too_large" ? t("back_office.report_too_large") : error.message;
 export function SavedView({ client, reference, inline = false, onTitle, openSource, readOnly }: { client: LegalworkServerClient | null; reference: ViewReference; inline?: boolean; readOnly?: boolean; onTitle?: (title: string) => void; openSource?: (path: string) => void }) {
   const metadataInterval = useMetadataPolling(client?.baseUrl, 15000);
   const [refreshKey, setRefreshKey] = useState(0);

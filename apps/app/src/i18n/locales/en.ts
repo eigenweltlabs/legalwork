@@ -715,6 +715,7 @@ export default {
   "back_office.loading_more": "Loading records…",
   "back_office.load_failed": "These records could not be loaded.",
   "back_office.billing_offline": "Billing is read online. Connect to see invoices, rates and colleagues' time.",
+  "back_office.report_too_large": "This report covers too many entries. Filter by matter, person or month.",
   "back_office.show_more": "Show more",
   "back_office.calendar_limit": "Only the first {count} entries of this period are shown. Use search or a filter to narrow the calendar.",
   "back_office.show_active": "Show active",

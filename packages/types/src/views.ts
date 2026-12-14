@@ -39,6 +39,8 @@ export const WikiDataResultSchema = z.object({
   sourceOwner: ViewOwnerSchema.optional(),
   /** Empty means the imported file's original server is unknown. Never rebind its links. */
   sourceServerUrl: z.string().max(4096).optional(),
+  /** Billing is read online and the firm could not be reached: the rows are the reader's own time entries; the sentence says so. */
+  billingOffline: z.string().max(200).optional(),
 }).strict();
 export const ViewInputSchema = z.object({
   version: z.literal(1),

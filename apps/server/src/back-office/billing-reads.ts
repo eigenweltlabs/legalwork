@@ -4,12 +4,14 @@ import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { intakeRequest, requireIntakeClient } from "../eigenwelt-intake.js";
 import type { ServerConfig } from "../types.js";
 import { connectedBackOfficePrincipal, requireBackOfficePrincipal } from "./accounts.js";
-import { queryBackOfficeRecords } from "./record-query.js";
-import { backOfficeRelationIds, type BackOfficeActor, type BackOfficeRecord } from "./schema.js";
+import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
+import { queryDirectoryRecords } from "./dashboard-query.js";
+import type { BackOfficeDataQuery } from "@legalwork/types/views";
+import { backOfficeRelationIds, type BackOfficeActor, type BackOfficeObject, type BackOfficeRecord } from "./schema.js";
 import type { BackOfficeStore } from "./store.js";
 import { syncBackOffice } from "./sync.js";
 import { ApiError } from "../errors.js";
-import { ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
+import { BILLING_OFFLINE, ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
 
 /** One page of the firm's record query (POST /api/back-office/query), as the signed-in member reads it. */
 export async function firmRecordPage(config: ServerConfig, query: BackOfficeRecordQuery): Promise<BackOfficeRecordPage> {
@@ -64,3 +66,73 @@ export async function onlineRecordQuery(config: ServerConfig, store: BackOfficeS
 }
 export const linkOf = (record: BackOfficeRecord) => ({ id: record.id, objectId: record.objectId,
   title: typeof record.values.name === "string" ? record.values.name : "", ...(record.archivedAt ? { archived: true as const } : {}) });
+
+/** At most this many entries of a billing type are read for one report. */
+export const REPORT_CAP = 5000;
+export const reportTooLarge = () => new ApiError(422, "back_office_report_too_large", "This report covers too many entries. Filter by matter, person or month.");
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A report's rows of a billing type, read at the firm page by page; above REPORT_CAP none are read. Of the report's
+ * filters only `eq` on a single relation with a record's id goes along (as "is"): the firm then keeps every entry the
+ * report keeps (and those whose linked record the member cannot read), and the report filters them again as before.
+ */
+async function firmReportRows(config: ServerConfig, object: BackOfficeObject, query: BackOfficeDataQuery) {
+  const conditions = (query.filters ?? []).flatMap(filter => {
+    const field = object.fields.find(item => item.id === filter.field);
+    return filter.op === "eq" && field?.type === "relation" && !field.multiple && typeof filter.value === "string" && UUID.test(filter.value)
+      ? [{ fieldId: field.id, operator: "is" as const, values: [filter.value] }] : [];
+  });
+  const base = { objectId: object.id, filterCriteria: conditions.length ? { mode: "all" as const, conditions } : null };
+  const states = query.includeArchived ? [false, true] : [false];
+  const totals = await Promise.all(states.map(archived => firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ ...base, archived, limit: 1 }))));
+  if (totals.reduce((sum, page) => sum + page.total, 0) > REPORT_CAP) throw reportTooLarge();
+  const rows: BackOfficeRecord[] = [];
+  for (const archived of states)
+    for (let cursor: string | null = null, first = true; first || cursor; first = false) {
+      const page = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ ...base, archived, limit: BACK_OFFICE_QUERY_MAX, cursor }));
+      rows.push(...page.records);
+      if (rows.length > REPORT_CAP) throw reportTooLarge();
+      cursor = page.nextCursor;
+    }
+  return rows;
+}
+
+/**
+ * A report (/dashboard-query) in a directory that reads billing online: calculated here as before (queryDirectoryRecords),
+ * with the rows of a billing type and the billing records others link to read at the firm. Offline: time entries as held
+ * here (the member's own), with the sentence in `billingOffline`; the other billing types refused with it.
+ */
+export async function onlineReport(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, query: BackOfficeDataQuery, links: boolean) {
+  const model = store.model(scope), object = model.objects.find(item => item.id === query.objectId && !item.archived);
+  const here = (objectId: string) => [...readableRecordsOf(store, scope, actor, objectId), ...query.includeArchived ? readableRecordsOf(store, scope, actor, objectId, { archived: true }) : []];
+  let rows: BackOfficeRecord[] | null = null, offline = false;
+  // The type's own checks first (finance, an internal or unknown type), before anything is read at the firm.
+  queryDirectoryRecords(model, actor, () => [], { ...query, filters: [], metrics: [] });
+  if (object && ONLINE_BILLING_OBJECTS.includes(object.id)) {
+    if (store.billingWaiting(scope)) await syncBackOffice(config);
+    rows = await firmReportRows(config, object, query).catch((error: unknown) => {
+      if (!isUnreachable(error)) throw error;
+      if (object.id !== "timeEntries") throw billingOffline();
+      offline = true;
+      return here(object.id);
+    });
+  }
+  // The billing records the rows link to: named from the firm by id (offline: as records this computer does not hold).
+  const firm = new Map<string, BackOfficeRecord>(), wanted = new Set<string>();
+  const run = () => queryDirectoryRecords(model, actor, objectId => objectId === query.objectId && rows ? rows : here(objectId), query, links, id => {
+    const target = store.raw(scope, id);
+    return !target || !store.canRead(scope, target, actor, model);
+  }, (objectId, ids) => {
+    if (!ONLINE_BILLING_OBJECTS.includes(objectId)) return readableRecordsById(store, scope, actor, ids, { archived: query.includeArchived }).filter(record => record.objectId === objectId);
+    for (const id of ids) if (!firm.has(id)) wanted.add(id);
+    return [...ids].flatMap(id => firm.get(id) ?? []).filter(record => record.objectId === objectId && (query.includeArchived || !record.archivedAt));
+  });
+  let result = run();
+  if (wanted.size && !offline) {
+    const found = await firmBillingRecords(config, [...wanted]).catch((error: unknown) => { if (isUnreachable(error)) return []; throw error; });
+    for (const record of found) firm.set(record.id, record);
+    if (found.length) result = run();
+  }
+  return offline ? { ...result, billingOffline: BILLING_OFFLINE } : result;
+}

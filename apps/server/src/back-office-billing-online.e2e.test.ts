@@ -119,11 +119,12 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
   const firmModel = { ...model, objects: model.objects.map(object => object.id !== "matters" ? object : { ...object, fields: [...object.fields,
     { id: "feeAgreement", label: "Fee agreement", type: "relation" as const, protected: false, required: false, target: "feeAgreements", multiple: false, options: [], visibility: "normal" as const }] }) };
   const fee = record("feeAgreements", "colleague", "Fee"), invoice = record("invoices", "colleague", "Invoice 7"),
-    theirs = record("timeEntries", "colleague", "Their time"), mine = record("timeEntries", "worker", "My time"),
-    matter = { ...record("matters", "colleague", "Matter"), values: { name: "Matter", feeAgreement: fee.id } };
+    mine = record("timeEntries", "worker", "My time"), matter = { ...record("matters", "colleague", "Matter"), values: { name: "Matter", feeAgreement: fee.id } },
+    theirs = { ...record("timeEntries", "colleague", "Their time"), values: { name: "Their time", matter: matter.id } };
   const records = new Map([matter, fee, invoice, theirs, mine].map(each => [each.id, each]));
-  // The firm: `echo` honours billing online; `down` answers as a gateway without the firm; `finance` off: no billing but own time.
-  let echo = false, down = false, finance = true;
+  // The firm: `echo` honours billing online; `down` answers as a gateway without the firm; `finance` off: no billing but own time;
+  // `big`: a type of more entries than a report reads.
+  let echo = false, down = false, finance = true, big = false;
   const queries: z.infer<typeof BackOfficeRecordQuerySchema>[] = [];
   const platform = Bun.serve({ port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
@@ -131,14 +132,14 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Test firm", revision: 1, role: "member", updatedAt: null,
       entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: ["worker"], billingMembers: ["worker"] } } } });
     if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
+    if (down && path.startsWith("/api/back-office")) return new Response("Bad gateway", { status: 502 });
     if (path === "/api/back-office/query") {
-      if (down) return new Response("Bad gateway", { status: 502 });
       const query = BackOfficeRecordQuerySchema.parse(await request.json());
       queries.push(query);
       if (!finance && query.objectId !== "timeEntries") return Response.json({ code: "forbidden", message: "This record type is unavailable." }, { status: 403 });
       const found = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id))
         && Boolean(each.archivedAt) === query.archived && (finance || each.ownerId === "worker"));
-      const page: BackOfficeRecordPage = { records: found, restricted: [], links: [], total: found.length, nextCursor: null };
+      const page: BackOfficeRecordPage = { records: found, restricted: [], links: [], total: big ? 5001 : found.length, nextCursor: null };
       return Response.json(page);
     }
     if (path !== "/api/back-office") return new Response(null, { status: 404 });
@@ -162,6 +163,12 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     return { status: response.status, body: z.object({ records: z.array(z.object({ id: z.string() })).optional(), restricted: z.array(z.string()).optional(),
       links: z.array(z.object({ id: z.string(), title: z.string() })).optional(), billingOffline: z.boolean().optional(), code: z.string().optional(), message: z.string().optional() })
       .passthrough().parse(await response.json()) };
+  };
+  const ReportSchema = z.object({ rows: z.array(z.record(z.string(), z.unknown())).optional(), billingOffline: z.string().optional(), code: z.string().optional(), message: z.string().optional() });
+  const report = async (objectId: string, fields: string[], extra: object = {}) => {
+    const { directoryId } = z.object({ directoryId: z.string() }).parse(await (await call("?schema=1")).json());
+    const response = await call("/dashboard-query", { source: "backOffice", directoryId, objectId, fields, ...extra });
+    return { status: response.status, body: ReportSchema.parse(await response.json()) };
   };
   const ids = (result: Awaited<ReturnType<typeof page>>) => (result.body.records ?? []).map(each => each.id).sort();
   const named = async (id: string) => z.object({ rows: z.array(z.object({ record: z.object({ id: z.string() }) })) }).parse(await (await call(`/record-page?ids=${id}`)).json()).rows.map(row => row.record.id);
@@ -190,6 +197,22 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(matters.body.restricted).toEqual([]);
     expect(queries.slice(before).every(query => query.ids?.includes(fee.id))).toBe(true);
     expect(await named(fee.id)).toEqual([fee.id]);
+    // Reports: calculated here as before, over the rows the firm sends; linked billing names from the firm.
+    const entries = await report("timeEntries", ["name"], { sort: [{ field: "name", direction: "asc" }] });
+    expect(entries.body.rows?.map(row => row.name)).toEqual(["My time", "Their time"]);
+    expect((await report("matters", ["name", "feeAgreement"])).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Fee" });
+    // A filter by matter goes along to the firm, and is applied here again.
+    const byMatter = await report("timeEntries", ["name"], { filters: [{ field: "matter", op: "eq", value: matter.id }] });
+    expect(byMatter.body.rows?.map(row => row.name)).toEqual(["Their time"]);
+    expect(queries.at(-1)?.filterCriteria).toEqual({ mode: "all", conditions: [{ fieldId: "matter", operator: "is", values: [matter.id] }] });
+    // More than 5,000 entries: nothing is read, the report is refused.
+    big = true;
+    const counted = queries.length;
+    const large = await report("invoices", ["name"]);
+    expect(large.status).toBe(422);
+    expect(large.body.message).toBe("This report covers too many entries. Filter by matter, person or month.");
+    expect(queries.slice(counted).every(query => query.limit === 1)).toBe(true);
+    big = false;
     // The firm cannot be reached: billing says so, time entries are the member's own, held here; the fee agreement's name is not held.
     down = true;
     const offline = await page("invoices");
@@ -205,6 +228,12 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(ids(shown)).toEqual([matter.id]);
     expect(shown.body.restricted).toEqual([fee.id]);
     expect(await named(fee.id)).toEqual([]);
+    const offlineReport = await report("invoices", ["name"]);
+    expect(offlineReport.status).toBe(503);
+    expect(offlineReport.body.message).toBe("Billing is read online. Connect to see invoices, rates and colleagues' time.");
+    const ownReport = await report("timeEntries", ["name"]);
+    expect(ownReport.body.rows?.map(row => row.name)).toEqual(["My time"]);
+    expect(ownReport.body.billingOffline).toBe("Billing is read online. Connect to see invoices, rates and colleagues' time.");
     // A member without finance: no billing rows through any reader, only their own time.
     down = false;
     finance = false;
@@ -213,6 +242,9 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(ids(await page("timeEntries"))).toEqual([mine.id]);
     expect(await named(fee.id)).toEqual([]);
     expect((await page("matters")).body.restricted).toEqual([fee.id]);
+    expect((await report("invoices", ["name"])).status).toBe(403);
+    expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name)).toEqual(["My time"]);
+    expect((await report("matters", ["name", "feeAgreement"])).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Restricted" });
     expect(store.db.all("SELECT id FROM bo_records WHERE scope='firm' AND object_id IN ('invoices','feeAgreements','billingItems')")).toEqual([]);
   } finally {
     await server.stop();

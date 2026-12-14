@@ -15,7 +15,7 @@ import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
 import { isUnreachable } from "./billing-online.js";
-import { firmBillingRecords, onlineRecordQuery } from "./billing-reads.js";
+import { firmBillingRecords, onlineRecordQuery, onlineReport } from "./billing-reads.js";
 import { projectFilePath } from "../project-file-schema.js";
 import { projectBackOfficeReferences, projectReferenceDirectory } from "./project-references.js";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -312,6 +312,8 @@ export function registerBackOfficeRoutes(options: {
       await syncBackOffice(options.config);
       await refreshBackOfficeActor(options.config, scope, actor);
     }
+    // Billing read online: the rows of a billing type and the billing records named are read at the firm.
+    if (store.billingOnline(scope)) return onlineReport(options.config, store, scope, actor, query, ctx.url.searchParams.get("links") === "1");
     const model = store.model(scope);
     // The type itself, read in pages (its rows are aggregated and sorted as a whole); of linked types only the records named.
     const result = queryDirectoryRecords(model, actor, (objectId) => [...readableRecordsOf(store, scope, actor, objectId),
