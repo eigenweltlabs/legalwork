@@ -384,6 +384,19 @@ try {
   assert.equal(saved.policy.scope, "firm");
   assert.equal(saved.policy.targetId, "firm");
   assert.equal(saved.policy.enforceIncrement, false);
+  assert.match(host.textContent ?? "", /Default hourly rate/);
+  // Without finance the firm sends no rates or currencies: no fees are shown, not even empty ones.
+  await render(
+    <BillingPreferences
+      key="without-finance"
+      section="rules"
+      finance={false}
+      state={{ ...actor, scope: "local", policies: [{ ...policy, hourlyRate: undefined, currency: undefined }] }}
+      onCommand={command}
+    />,
+  );
+  assert.doesNotMatch(host.textContent ?? "", /hourly rate|currency|Fees/i);
+  assert.ok(host.querySelector('[role="switch"][aria-label="Enforce billing increment"]'));
   const bound: TimePolicy = {
     scope: "client",
     targetId: "c",

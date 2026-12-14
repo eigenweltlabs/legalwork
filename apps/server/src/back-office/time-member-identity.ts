@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { BackOfficeRecord } from "./schema.js";
+import { backOfficeOwnTimeEntry, type BackOfficeRecord } from "./schema.js";
 
 const prefix = "eigenwelt-member:";
 export const memberSource = (userId: string) => prefix + userId;
@@ -16,8 +16,7 @@ export function timeMemberUserId(scope: string, contact: BackOfficeRecord | null
   if (userId && userId.length <= 200 && contact.id === timeMemberContactId(scope, userId)) return userId;
 }
 
-/** A time entry of this member: its timekeeper is the member's contact, or without one, the member made it. */
-export function ownTimeEntry(scope: string, userId: string, record: BackOfficeRecord) {
-  const contact = record.values.timekeeper;
-  return contact ? contact === timeMemberContactId(scope, userId) : record.ownerId === userId;
+/** A time entry of this member, as the firm decides it (the contract's backOfficeOwnTimeEntry): they own it and, where it names its worker, work it. */
+export function ownTimeEntry(userId: string, record: BackOfficeRecord) {
+  return backOfficeOwnTimeEntry(record, userId);
 }

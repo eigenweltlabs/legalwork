@@ -1491,7 +1491,7 @@ export class BackOfficeStore {
       const waiting = this.billingWaitingIds(scope);
       const held = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)])
         .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
-      const gone = held.filter(record => !waiting.has(record.id) && (record.objectId !== "timeEntries" || !ownTimeEntry(scope, actor.userId, record)));
+      const gone = held.filter(record => !waiting.has(record.id) && (record.objectId !== "timeEntries" || !ownTimeEntry(actor.userId, record)));
       for (const record of gone) this.dropHeld(scope, record.id);
       this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: true, billingSwitchedAt: this.now(), held: undefined }), scope]);
       if (gone.length) this.retireCache(scope, actor);
@@ -1713,7 +1713,7 @@ export class BackOfficeStore {
       for (const incoming of inbox ? inbox.records() : snapshot.records) {
         // Read online, billing stays at the firm: but the member's own time entries and copies with a change waiting.
         if (readsOnline && billingKinds.has(incoming.objectId) && !waiting.has(incoming.id) &&
-            (incoming.objectId !== "timeEntries" || !ownTimeEntry(scope, actor.userId, incoming))) continue;
+            (incoming.objectId !== "timeEntries" || !ownTimeEntry(actor.userId, incoming))) continue;
         const previous = this.raw(scope, incoming.id);
         // A record keeps its type: one of another type under an id held here is not taken, and the rest still is.
         const held = previous?.objectId ?? this.db.get("SELECT object_id FROM bo_history_releases WHERE scope=? AND id=?", [scope, incoming.id])?.object_id;
@@ -1793,7 +1793,7 @@ export class BackOfficeStore {
       if (readsOnline && echo === "on") {
         const stale = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)])
           .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))))
-          .filter(record => !waiting.has(record.id) && !newDrafts.has(record.id) && (record.objectId !== "timeEntries" || !ownTimeEntry(scope, actor.userId, record)));
+          .filter(record => !waiting.has(record.id) && !newDrafts.has(record.id) && (record.objectId !== "timeEntries" || !ownTimeEntry(actor.userId, record)));
         for (const record of stale) this.dropHeld(scope, record.id);
         if (stale.length) revoked = true;
       }

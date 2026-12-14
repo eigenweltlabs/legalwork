@@ -106,7 +106,10 @@ function PolicyForm({
   context,
   section,
   invoiceRateEditor,
+  finance = true,
 }: BillingProps & {
+  /** Without finance the firm sends no rates or currencies: the fees are not shown. */
+  finance?: boolean;
   scope: Scope;
   targetId: string;
   date: string;
@@ -427,7 +430,7 @@ function PolicyForm({
               />
             </Rule>
           </TimeSettingsGroup>}
-          {!review && <TimeSettingsGroup title={invoiceRateEditor ? undefined : t("back_office.billing.fees")}>
+          {!review && finance && <TimeSettingsGroup title={invoiceRateEditor ? undefined : t("back_office.billing.fees")}>
             <Rule name={t("back_office.billing.currency")}>
               <Input
                 maxLength={3}
@@ -489,7 +492,7 @@ function PolicyForm({
       </fieldset>
       {section !== "rates" && <BackOfficeTheme>
         <div className="bo-billing gap-4">
-          {section === "rules" && <EffectiveTerms state={state} context={context} />}
+          {section === "rules" && <EffectiveTerms state={state} context={context} finance={finance} />}
           <BillingImpact state={state} policy={policy} entries={entriesAffected} />
         </div>
       </BackOfficeTheme>}
@@ -527,7 +530,10 @@ export function BillingPreferences({
   initialDate,
   invoiceRateEditor,
   section,
+  finance = true,
 }: BillingProps & {
+  /** Without finance (the firm sends no money): no fees. */
+  finance?: boolean;
   accountScope?: string;
   initialProjectId?: string;
   initialMatterId?: string;
@@ -650,6 +656,7 @@ export function BillingPreferences({
           entriesAffected={affected}
           section={section}
           invoiceRateEditor={invoiceRateEditor}
+          finance={finance}
           context={{
             date,
             clientId: client?.id ?? "",

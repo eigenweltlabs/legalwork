@@ -163,6 +163,13 @@ export const BackOfficeStoredRecordSchema = z.object({
   updatedAt: z.string().datetime(),
   archivedAt: z.string().datetime().nullable(),
 });
+
+/** The caller's own time entry, as one without finance reads it: they own it and, where it names its worker (its time state's), work it. */
+export function backOfficeOwnTimeEntry(record: Pick<z.infer<typeof BackOfficeStoredRecordSchema>, "ownerId" | "values">, userId: string) {
+  const { workerId } = record.values;
+  return record.ownerId === userId && (typeof workerId !== "string" || workerId === userId);
+}
+
 /** Which copies hold a record: the firm core, one project or one user (backOfficeRecordContainer). */
 export const BackOfficeContainerSchema = z.union([
   z.literal("core"),

@@ -347,6 +347,7 @@ export function TimesheetWorkspace({
             key={[params.get("project"), billingMatterId, billingClientId, initialDate].join("/")}
             initialDate={initialDate}
             section={billingTab}
+            finance={directory.permissions.finance}
             state={state}
             onCommand={send}
             initialProjectId={params.get("project") ?? undefined}

@@ -5,6 +5,7 @@ import { openSqlite } from "../runtime-db.js";
 import { BackOfficeStore } from "./store.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { isUnreachable } from "./billing-online.js";
+import { ownTimeEntry, timeMemberContactId } from "./time-member-identity.js";
 import { ApiError } from "../errors.js";
 import { intakeRequest } from "../eigenwelt-intake.js";
 import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSnapshot } from "./schema.js";
@@ -42,4 +43,14 @@ test("no answer from the firm (a refused connection) is offline, as a gateway's 
   for (const status of [500, 501]) expect(isUnreachable(new ApiError(502, "back_office_sync_failed", "Firm", status))).toBe(false);
   expect(isUnreachable(new ApiError(429, "intake_rate_limited", "Busy"))).toBe(false);
   expect(isUnreachable(new ApiError(403, "intake_forbidden", "No"))).toBe(false);
+});
+
+test("own time entries are the firm's: owned by the member and, where it names its worker, worked by them", () => {
+  const entry = (ownerId: string, values: BackOfficeRecord["values"] = {}) => ({ ...record("timeEntries", ownerId), values: { name: "Time", ...values } });
+  expect(ownTimeEntry("me", entry("me"))).toBe(true);
+  expect(ownTimeEntry("me", entry("me", { workerId: "me" }))).toBe(true);
+  expect(ownTimeEntry("me", entry("me", { workerId: "colleague" }))).toBe(false);
+  // Recorded by a colleague for the member: the colleague's, as the firm decides it.
+  expect(ownTimeEntry("me", entry("colleague", { timekeeper: timeMemberContactId(scope, "me") }))).toBe(false);
+  expect(ownTimeEntry("me", entry("colleague"))).toBe(false);
 });

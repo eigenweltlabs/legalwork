@@ -18,7 +18,7 @@ type Access = Awaited<ReturnType<typeof backOfficeAccess>>;
 type EntryChange = Extract<z.infer<typeof chatWorkdayAction>, { action: "update_entry" | "remove_entry" }>;
 
 function ownRecord(access: Access, record: BackOfficeRecord) {
-  return ownTimeEntry(access.scope, access.actor.userId, record);
+  return ownTimeEntry(access.actor.userId, record);
 }
 
 function openRecord(record: BackOfficeRecord) {
