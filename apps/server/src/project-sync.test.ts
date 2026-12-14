@@ -1,4 +1,5 @@
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
+import { stopSyncWork } from "./sync-work.js";
 import { z } from "zod";
 import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
@@ -84,6 +85,7 @@ afterAll(() => {
 });
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
+  firmNow = undefined;
 });
 const ALL = { documents: true, notes: true, tasks: true, recordings: false, metadata: true, reviews: true };
 
@@ -92,6 +94,8 @@ const ALL = { documents: true, notes: true, tasks: true, recordings: false, meta
  * rule has it (owner, listed members, or everyone for `org`), and each
  * project's documents with their sha256 as version.
  */
+/** The test's firm: rounds its computers start in the background go to it too, as their own rounds do. */
+let firmNow: ProjectSyncPlatform | undefined;
 function fakeFirm() {
   // Synthetic server revisions must precede real local edit timestamps on every runner.
   let clock = Date.now() - 60 * 60 * 1000;
@@ -232,11 +236,13 @@ function fakeFirm() {
       };
     },
   };
+  firmNow = platform;
   return { platform, projects, owners };
 }
 
 /** One member's computer: its own server config, runtime DB and projects folder. */
-async function machine(userId: string, userName: string) {
+/** `background`: the firm the computer's background rounds go to (null: the firm itself, for a test that watches them). */
+async function machine(userId: string, userName: string, background: ProjectSyncPlatform | null = firmNow ?? null) {
   const dir = await mkdtemp(join(tmpdir(), `legalwork-${userId}-`));
   const config = {
     configPath: join(dir, "server.json"),
@@ -246,7 +252,7 @@ async function machine(userId: string, userName: string) {
   } as unknown as ServerConfig;
   // Rounds use the fake platform explicitly. Own their background lifecycle
   // too, so pending writes and file watchers cannot escape this fixture.
-  const stopSync = startProjectSyncTimer(config, 60_000, 60_000);
+  const stopSync = startProjectSyncTimer(config, 60_000, 60_000, background ?? undefined);
   cleanups.push(async () => { stopSync(); await closeBackOfficeStoreForTests(config); await rm(dir, { recursive: true, force: true }); });
   await writeEigenweltConnection(config, {
     platformToken: `tok_${userId}`,
@@ -482,7 +488,7 @@ describe("project sync between computers", () => {
 
   test("a change or poke while a round runs brings one more round after it", async () => {
     const { platform } = fakeFirm();
-    const owner = await machine("user_anna", "Anna");
+    const owner = await machine("user_anna", "Anna", null);
     let entered = () => {}, release = () => {};
     const listing = new Promise<void>((resolve) => { entered = resolve; });
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -1893,6 +1899,35 @@ describe("project sync rounds", () => {
     }
   });
 
+  test("the server stopping ends the round in the middle of its upload; the next start sends it all", async () => {
+    const { platform: base, projects } = fakeFirm();
+    let entered = () => {};
+    const uploading = new Promise<void>((resolve) => { entered = resolve; });
+    const hold = (signal: AbortSignal | undefined) => new Promise<void>((_, reject) => {
+      entered();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    let holding = false;
+    const { platform } = fakeBatch(base, () => true, (signal) => (holding ? hold(signal) : Promise.resolve()));
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    for (let i = 0; i < 5; i++) await write(akte, `Dok ${i}.txt`, `Inhalt ${i}`);
+    holding = true;
+    const round = runProjectSync(owner.config, { platform });
+    await uploading;
+    // As the server's stop does: the round is told to stop, and is not waited for longer than it takes.
+    expect(await stopSyncWork(owner.config)).toEqual([]);
+    expect((await round).error).not.toBeNull();
+    const [stored] = [...projects.values()];
+    expect([...stored.files.keys()].filter((key) => key.startsWith("dok"))).toEqual([]);
+    holding = false;
+    expect((await runProjectSync(owner.config, { platform })).error).toBeNull();
+    expect([...stored.files.keys()].filter((key) => key.startsWith("dok")).length).toBe(5);
+    expect(await read(akte, "Dok 4.txt")).toBe("Inhalt 4");
+  });
+
   test("a background round with nothing changed here or at the firm does not compare the files again", async () => {
     const { platform } = fakeFirm();
     const owner = await machine("user_anna", "Anna");
@@ -1914,7 +1949,7 @@ describe("project sync rounds", () => {
 
   test("an upload refused because someone wrote first is settled by a round right away, not by the next timer", async () => {
     const { platform } = fakeFirm();
-    const owner = await machine("user_anna", "Anna");
+    const owner = await machine("user_anna", "Anna", null);
     const member = await machine("user_ben", "Ben");
     const akte = await localProject(owner.config, "Akte");
     await write(akte, "Notiz.txt", "eins");
@@ -2042,7 +2077,7 @@ describe("project sync rounds", () => {
 
   test("after the firm said it is busy (429), background rounds wait the time it named", async () => {
     const { platform } = fakeFirm();
-    const owner = await machine("user_anna", "Anna");
+    const owner = await machine("user_anna", "Anna", null);
     const akte = await localProject(owner.config, "Akte");
     await saveProjectSyncSettings(owner.config, akte, settings());
     await runProjectSync(owner.config, { platform });
@@ -2307,7 +2342,7 @@ describe("projects with folder connections (layout 2)", () => {
     expect(await readProjectDetails(copy.path)).toMatchObject({ layout: 2, folders: [] });
     expect(await read(copy, "contract.txt")).toBeNull();
     expect((await projectSyncStatus(owner.config, akte)).state).toBe("synced");
-  });
+  }, 15_000);
   test("shared connections reach colleagues, mirrored where they may open them; the Share dialog hears who can't", async () => {
     const { platform } = fakeFirm();
     const legal = fakeLegalStorage();

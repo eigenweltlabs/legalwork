@@ -1,4 +1,5 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { syncWork, syncWorkSignal } from "./sync-work.js";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -308,7 +309,10 @@ async function pull(config: ServerConfig, runtime: Runtime, orgId: string): Prom
   await writeJson(join(hubDir(config), "catalog.json"), { orgId, items } satisfies Catalog);
   const want = wantedItems(items, await addedIds(config, orgId));
 
+  const stopping = syncWorkSignal(config);
   for (const item of want) {
+    // The server stopping: the rest come at the next pull; each item is written whole (writeJson).
+    if (stopping.aborted) return;
     try {
       const marker = item.kind === "skill" || item.kind === "workflow"
         ? await readJson(join(skillsDir(config), item.name, MARKER), MarkerSchema)
@@ -369,7 +373,7 @@ export function scheduleFirmHubSync(config: ServerConfig, options: { force?: boo
       runtime.running = null;
     }
   })();
-  return runtime.running;
+  return syncWork(config, "firm hub", runtime.running);
 }
 
 /** Hear what changed (`engine`: the engine config needs a rebuild); returns the unsubscribe. */

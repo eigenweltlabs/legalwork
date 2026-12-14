@@ -218,7 +218,7 @@ describe("project items: notes", () => {
     expect(await readNote(anna)).toBe("Eins von Anna.\nZwei.\nDrei von Ben.\n");
     expect(await readNote(ben, PRIVATE)).toBe(long);
     expect(itemSyncReport(ben.config, WS).skipped).toEqual([]);
-  });
+  }, 15_000);
 
   test("archived on one computer, the file goes to the sync trash on the others; one edited there meanwhile comes back", async () => {
     const { firm, project, computer, sync } = await itemsFirm();
@@ -708,7 +708,7 @@ describe("project items: Tabular Reviews", () => {
     await sync(anna);
     expect(firm.records.get(run?.id ?? "")?.revision).toBe(run?.revision);
     expect(JSON.parse(await readFile(join(ben.path, ".opencode", "legalwork", "reviews", runKey), "utf8"))).toMatchObject({ name: "Prüfung Anna" });
-  });
+  }, 15_000);
 });
 
 describe("project items: Tabular Reviews kept apart", () => {

@@ -1,8 +1,9 @@
 import { syncDesktopProfile } from "./time-capture/desktop-activity.js";
+import { stopSyncWork } from "./sync-work.js";
 import { workspaceContentPath, workspaceFileRoot } from "./project-storage.js";
 import { signOutBackOffice } from "./back-office/sync.js";
 import { withSignOutSync } from "./signout-sync.js";
-import { scheduleBackOfficeSync, cancelScheduledBackOfficeSync } from "./back-office/sync.js";
+import { scheduleBackOfficeSync } from "./back-office/sync.js";
 import { startExternalTimer } from "./back-office/external.js";
 import { followObjectMoves, syncProjectRecords } from "./back-office/project-records.js";
 import { taskFormLinks } from "./back-office/task-links.js";
@@ -1394,6 +1395,12 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     invalidateRawHttpTrust: () => rawHttpTransport?.rotate(),
     stop: async () => {
       for (const stop of backgroundStops.splice(0).reverse()) stop();
+      stopOrgPolicy();
+      stopFollowingFirmData();
+      stopReconnected();
+      stopFirmHub();
+      // Sync work is told to stop and none starts after; what runs is waited for a while, before anything it uses closes (sync-work.ts).
+      await stopSyncWork(config);
       await originalImageCleanup?.close();
       await agentSandbox.stop();
       await rawHttpTransport?.close();
@@ -1406,11 +1413,6 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       reviews.stop();
       preparation.stop();
       ocr.stop();
-      stopOrgPolicy();
-      stopFollowingFirmData();
-      stopReconnected();
-      cancelScheduledBackOfficeSync(config);
-      stopFirmHub();
       await wikiSync.stop();
       await wikiStore.close();
       stopWatchingEngineSessions(config);

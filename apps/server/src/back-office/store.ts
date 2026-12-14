@@ -1,4 +1,5 @@
 import type { SyncInbox } from "./sync-inbox.js";
+import { settleSyncWork } from "../sync-work.js";
 import type { DirectoryPosition } from "./paged-sync.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -2571,6 +2572,8 @@ export async function existingBackOfficeStore(config: ServerConfig): Promise<Bac
 }
 
 export async function closeBackOfficeStoreForTests(config: ServerConfig) {
+  // As the server's stop: what runs for this computer ends first, and nothing more starts.
+  await settleSyncWork(config);
   const path = runtimeDbPath(config), instance = instances.get(path);
   if (instance) { (await instance).close(); instances.delete(path); }
 }

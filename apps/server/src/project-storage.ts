@@ -11,7 +11,8 @@ import { canonicalFilePath, withFileWriteLock } from "./file-write-lock.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 import { projectPathKey } from "./workspace-path-match.js";
 import { migrationWork, updateMigrationProgress } from "./migration-progress.js";
-import { copyProjectSupport } from "./project-storage-copy.js";
+import { copyProjectSupport, gone } from "./project-storage-copy.js";
+import { whileProjectStorageMoves } from "./project-store.js";
 import { excludeProjectSupport, projectStorageExclusionsVersion } from "./project-storage-exclusions.js";
 
 export { workspaceContentPath, workspaceFileRoot };
@@ -44,8 +45,9 @@ async function fingerprint(root: string, observed?: (bytes: number, files: numbe
   const hash = createHash("sha256");
   const update = (data: string | Uint8Array) => { hash.update(data); comparison?.hash.update(data); };
   async function walk(path: string, name: string): Promise<void> {
-    const info = await lstat(path);
-    if (await excludeProjectSupport(path, info)) return;
+    // Gone since it was listed (an atomic write's temporary file): not part of the data.
+    const info = await lstat(path).catch(gone);
+    if (!info || await excludeProjectSupport(path, info)) return;
     update(JSON.stringify([name, info.mode]));
     if (info.isSymbolicLink()) {
       const link = await readlink(path);
@@ -182,23 +184,26 @@ export async function prepareLocalProject(config: ServerConfig, workspace: Works
       try {
         const fingerprints: Record<string, string> = {};
         let copiedBytes = 0;
-        for (const folder of folders) {
-          const primary = join(source, folder);
-          const original = await lstat(primary).then(() => primary, error => { if (missing(error)) return join(source, `${folder}.legalwork-migrated`); throw error; });
-          const destination = join(staging, folder);
-          const originalInfo = await lstat(original).catch(error => { if (missing(error)) return; throw error; });
-          if (originalInfo?.isSymbolicLink()) throw new Error("A project support folder is linked. Preserve it and resolve the link before migrating.");
-          const before = await observedFingerprint(progress, original, "inspecting");
-          copiedBytes += before.bytes;
-          if (before.hash !== "missing") {
-            const copying = migrationWork(progress, "copying", "files", before.files);
-            await copyProjectSupport(original, destination, () => copying.advance(1));
-            copying.finish();
-            if ((await observedFingerprint(progress, destination, "verifying", before.bytes)).hash !== before.hash
-              || (await observedFingerprint(progress, original, "verifying", before.bytes)).hash !== before.hash) throw new Error("Project support data changed during migration. Retry after pending work finishes.");
+        // Inspected, copied and compared while no background work of this server writes the project (project-store.ts).
+        await whileProjectStorageMoves([source, workspace.path], async () => {
+          for (const folder of folders) {
+            const primary = join(source, folder);
+            const original = await lstat(primary).then(() => primary, error => { if (missing(error)) return join(source, `${folder}.legalwork-migrated`); throw error; });
+            const destination = join(staging, folder);
+            const originalInfo = await lstat(original).catch(error => { if (missing(error)) return; throw error; });
+            if (originalInfo?.isSymbolicLink()) throw new Error("A project support folder is linked. Preserve it and resolve the link before migrating.");
+            const before = await observedFingerprint(progress, original, "inspecting");
+            copiedBytes += before.bytes;
+            if (before.hash !== "missing") {
+              const copying = migrationWork(progress, "copying", "files", before.files);
+              await copyProjectSupport(original, destination, () => copying.advance(1));
+              copying.finish();
+              if ((await observedFingerprint(progress, destination, "verifying", before.bytes)).hash !== before.hash
+                || (await observedFingerprint(progress, original, "verifying", before.bytes)).hash !== before.hash) throw new Error("Project support data changed during migration. Retry after pending work finishes.");
+            }
+            fingerprints[folder] = before.hash;
           }
-          fingerprints[folder] = before.hash;
-        }
+        });
         if (progress) updateMigrationProgress(progress, { phase: "references", work: undefined });
         await relocateSupportLinks(staging, source, target);
         const verifying = migrationWork(progress, "verifying", "bytes", copiedBytes);

@@ -1,4 +1,5 @@
 import { announceSyncChange } from "./app-sync-events.js";
+import { syncWork, syncWorkSignal } from "./sync-work.js";
 import { scheduleBackOfficeSync, syncBackOffice } from "./back-office/sync.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import {
@@ -51,7 +52,7 @@ export function syncTaskRecords(config: ServerConfig, options: { complete?: bool
   if (current) return current;
   const run = syncTaskRecordsNow(config, options.complete ?? false).finally(() => running.delete(key));
   running.set(key, run);
-  return run;
+  return syncWork(config, "tasks", run);
 }
 
 async function syncTaskRecordsNow(config: ServerConfig, complete: boolean): Promise<void> {
@@ -76,8 +77,10 @@ async function syncTaskRecordsNow(config: ServerConfig, complete: boolean): Prom
   let error: string | null = null;
   try {
     const client = await firmClient(config);
-    await pushParts(store, client);
-    for (const item of store.partsToFetch()) await fetchParts(store, client, item.taskId, item);
+    // The server stopping: the parts left go at the next pass.
+    const stopping = syncWorkSignal(config);
+    if (!stopping.aborted) await pushParts(store, client);
+    for (const item of store.partsToFetch()) if (!stopping.aborted) await fetchParts(store, client, item.taskId, item);
   } catch (caught) {
     error = caught instanceof Error ? caught.message : "The firm could not be reached.";
   }

@@ -1,4 +1,5 @@
 import { loadAttachedFile } from "../back-office/file-sync.js";
+import { syncWork, syncWorkSignal } from "../sync-work.js";
 import { scheduleBackOfficeSync } from "../back-office/sync.js";
 import type { ServerConfig } from "../types.js";
 import { calendarStore } from "./store.js";
@@ -18,7 +19,7 @@ export function syncCalendarRecords(config: ServerConfig, options: { complete?: 
   if (current) return current;
   const run = syncNow(config, options.complete ?? false).finally(() => running.delete(key));
   running.set(key, run);
-  return run;
+  return syncWork(config, "calendar", run);
 }
 
 async function syncNow(config: ServerConfig, complete: boolean): Promise<void> {
@@ -27,7 +28,10 @@ async function syncNow(config: ServerConfig, complete: boolean): Promise<void> {
   // An entry the firm did not deliver is given up only after a whole read.
   const moved = store.rejoinHeld(complete && store.records.rebaseState(store.scope) === null) + store.adoptLocal() + store.migrateLinks();
   store.noteRefusals();
+  const stopping = syncWorkSignal(config);
   for (const file of store.missingIcalFiles()) {
+    // The server stopping: the files left come at the next pass.
+    if (stopping.aborted) break;
     await loadAttachedFile(config, store.scope, file).catch((error: unknown) =>
       console.warn("[calendar] An entry's iCal file could not be downloaded", error instanceof Error ? error.message : "unknown error"));
   }

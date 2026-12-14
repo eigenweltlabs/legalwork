@@ -1,4 +1,5 @@
 import { watch, type FSWatcher } from "node:fs";
+import { onSyncWorkStop, syncWork } from "../sync-work.js";
 import { hashInWorker } from "../file-hash-worker.js";
 import { mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -249,6 +250,7 @@ export function rearrange(kind: MirrorKind, config: ServerConfig, demand: string
   }).catch((error: unknown) => {
     console.warn(`[${kind.name}] Mirrors could not be arranged.`, messageOf(error));
   });
+  void syncWork(config, "Legal storage mirrors", set.arranging);
 }
 
 function start(kind: MirrorKind, config: ServerConfig, set: MirrorSet, id: string, store: MirrorStore): void {
@@ -276,7 +278,7 @@ export function enqueue(kind: MirrorKind, config: ServerConfig, id: string): Pro
   });
   mirror.next = next;
   mirror.queue = next.catch(() => undefined);
-  return next;
+  return syncWork(config, "Legal storage mirror round", next);
 }
 
 /** Changes here start a round soon. */
@@ -459,6 +461,8 @@ export function mirrorCounts(kind: MirrorKind, config: ServerConfig, id: string)
   return mirror ? { pending: mirror.pending, held: mirror.held } : null;
 }
 
+// Its work settling (sync-work.ts), every mirror here stops too.
+onSyncWorkStop(stopAllMirrors);
 /** Stops every mirror of every kind here (server shutdown): running rounds end, timers and watchers too. Asking again starts them. */
 export function stopAllMirrors(config: ServerConfig): void {
   for (const [key, set] of sets) {

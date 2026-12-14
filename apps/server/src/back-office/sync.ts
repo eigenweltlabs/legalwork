@@ -1,4 +1,5 @@
 import { isSigningOut, syncDownloadSignal, syncUploadSignal } from "../signout-sync.js";
+import { onSyncWorkStop, syncWork, syncWorkSignal } from "../sync-work.js";
 import { SyncInbox } from "./sync-inbox.js";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { pullDirectory } from "./paged-sync.js";
@@ -97,14 +98,18 @@ export async function syncInRequest(config: ServerConfig, scope: string, actor: 
   await syncBackOffice(config);
   await refreshBackOfficeActor(config, scope, actor);
 }
-export async function syncBackOffice(config: ServerConfig, options: { uploadOnly?: boolean } = {}): Promise<void> {
+export function syncBackOffice(config: ServerConfig, options: { uploadOnly?: boolean } = {}): Promise<void> {
+  return syncWork(config, "Back Office sync", syncBackOfficeNow(config, options));
+}
+async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: boolean }): Promise<void> {
   if (isSigningOut(config) && !options.uploadOnly) return;
   const connection = await readEigenweltConnection(config);
   if (!connection.account || !connection.platformURL || !connection.platformToken) return;
   const initialPrincipal = backOfficePrincipalKey(connection.platformURL, connection.account.orgId, connection.account.userId);
   const key = `${config.configPath}:${initialPrincipal}`;
   if (options.uploadOnly) await rounds.wait(key);
-  const signal = options.uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config);
+  // The server stopping ends it too, its requests in flight included.
+  const signal = AbortSignal.any([options.uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config), syncWorkSignal(config)]);
   return rounds.run(key, async () => {
     if (!options.uploadOnly && signal?.aborted) return;
     let scope: string;
@@ -306,6 +311,7 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
   });
 }
 const retryDelay = new Map<string, number>();
+onSyncWorkStop(cancelScheduledBackOfficeSync);
 export function cancelScheduledBackOfficeSync(config: ServerConfig) {
   const key = config.configPath ?? "default";
   retryDelay.delete(key);

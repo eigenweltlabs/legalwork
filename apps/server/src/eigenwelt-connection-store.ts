@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { settleSyncWork } from "./sync-work.js";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { and, eq, sql } from "drizzle-orm";
@@ -292,6 +293,8 @@ const dbByPath = new Map<string, Promise<EigenweltConnectionDb>>();
 
 /** Release test profile handles before removing their files, including on Windows. */
 export async function closeEigenweltConnectionForTests(config: ServerConfig): Promise<void> {
+  // What the computer still runs ends before the sign-in it uses closes (sync-work.ts).
+  await settleSyncWork(config);
   const path = runtimeDbPath(config);
   const db = dbByPath.get(path);
   if (!db) return;

@@ -9,7 +9,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField, ProjectFolder, ProjectLocalFolder, ProjectSharedFolder, ProjectRemote, ProjectRemoteFolder } from "@legalwork/types/workspace";
 import { projectFolderSchema, SHARED_FOLDER_CONNECTION } from "./project-schema.js";
@@ -53,6 +53,22 @@ const patchSchema = z.object({
   fields: projectFieldsSchema,
 });
 const writes = new Map<string, Promise<unknown>>();
+
+/** Projects whose support data is copied to local storage now (project-storage.ts): background work leaves them alone. */
+const moving = new Set<string>();
+export const projectStorageMoving = (root: string) => moving.has(resolve(root));
+
+/** While `copy` runs, background work writes nothing of these folders' projects; a write under way ends first. */
+export async function whileProjectStorageMoves<T>(roots: string[], copy: () => Promise<T>): Promise<T> {
+  const keys = [...new Set(roots.map((root) => resolve(root)))];
+  for (const key of keys) moving.add(key);
+  try {
+    await Promise.all(roots.map((root) => writes.get(root)?.catch(() => undefined)));
+    return await copy();
+  } finally {
+    for (const key of keys) moving.delete(key);
+  }
+}
 
 function missing(error: unknown) {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -196,7 +212,8 @@ export async function setProjectSyncId(root: string, syncProjectId: string | nul
 /** The project's one id (ProjectDetails.projectId), given once: the firm's id when it has one already. */
 export async function ensureProjectId(root: string, id?: string): Promise<ProjectDetails> {
   const current = await readProjectDetails(root);
-  if (current.projectId && (!id || current.projectId === id)) return current;
+  // Its storage being copied: it gets its id once it is in its new place.
+  if (current.projectId && (!id || current.projectId === id) || projectStorageMoving(root)) return current;
   // Its details are as they were: a project without saved details still shows the current defaults (revision 0).
   return writeProjectDetails(root, (latest) => latest.projectId && (!id || latest.projectId === id) ? latest
     : { ...latest, projectId: id ?? latest.syncProjectId ?? randomUUID() }, false);
