@@ -13,7 +13,7 @@ import { BackOfficeTheme } from "../back-office/twenty-controls";
 import { ObjectIcon } from "../back-office/object-icon";
 import { ProjectRecordScope, projectReferenceObjects } from "./project-record-field";
 import { pageRecords, useDebounced, useRecordsById, useSearchedRecords, type RecordSource } from "../back-office/record-pages";
-import { projectQuickActionLabel } from "./project-connections";
+import { projectQuickActionLabel, relatedRecords } from "./project-connections";
 import { matterPickerOptions, recentMatterIds, rememberMatter } from "./matter-picker-options";
 
 export function ProjectCreationRecordPicker({ client, source, field, disabled, suggestedName, onChange, onCreated, onCreatingChange }: {
@@ -59,10 +59,14 @@ export function ProjectCreationRecordPicker({ client, source, field, disabled, s
     <div className={selected.length ? "w-full space-y-2" : "space-y-2"}>
       <div className="flex flex-wrap items-center gap-1.5">
         {selected.map(id => {
-          const name = currentDirectory ? [...chosen, ...records].find(record => record.id === id)?.values.name : undefined;
+          const record = currentDirectory ? [...chosen, ...records].find(record => record.id === id) : undefined;
+          const name = record?.values.name;
+          // A matter's clients, read-only: they belong to the matter.
+          const clients = isMatter && record ? relatedRecords(record.values.clients, chosen, "clients").map(client => String(client.values.name)).join(", ") : "";
           return <span key={id} className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/30 py-1 pl-2 text-xs">
             <ObjectIcon id={field.objectId} className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate">{String(name ?? t("projects.reference.unavailable"))}</span>
+            {clients && <span className="flex min-w-0 items-center gap-1 text-muted-foreground"><ObjectIcon id="clients" className="size-3.5 shrink-0" /><span className="truncate">{clients}</span></span>}
             <Button type="button" variant="ghost" size="icon-sm" className="size-5 shrink-0" disabled={disabled}
               aria-label={`${t("common.remove")}: ${name ?? t("projects.reference.unavailable")}`}
               onClick={() => { if (field.value) onChange(selected.length === 1 ? null : { directoryId: field.value.directoryId, recordIds: selected.filter(item => item !== id) }); }}><X className="size-3" /></Button>

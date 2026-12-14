@@ -86,9 +86,23 @@ test("an untouched matter-only preset upgrades once and an explicit quick action
   const previous = { ...legal, fields: legal.fields.slice(0, 1).map(field => ({ ...field, quickAction: undefined })) };
   const catalog = { revision: 5, defaultTemplateId: legal.id, templates: [previous] };
   expect(upgradeProjectTemplateReferences(catalog).templates[0].fields.map(field => [field.id, field.type === "backoffice" && field.quickAction]))
-    .toEqual([["matter", true], ["client", true]]);
+    .toEqual([["matter", true], ["client", undefined]]);
   const customized = { ...catalog, templates: [{ ...previous, fields: previous.fields.map(field => ({ ...field, quickAction: false })) }] };
   expect(upgradeProjectTemplateReferences(customized)).toEqual(customized);
+});
+
+test("the untouched Legal Matter preset with Link Client keeps only Link Matter; a changed one stays as it is", () => {
+  for (const locale of ["en", "de"] satisfies Array<"en" | "de">) {
+    const [legal] = defaultProjectTemplates(locale);
+    const previous = { ...legal, fields: legal.fields.map((field): ProjectField => field.type === "backoffice" ? { ...field, quickAction: true } : field) };
+    const catalog = { revision: 4, defaultTemplateId: legal.id, templates: [previous] };
+    expect(upgradeProjectTemplateReferences(catalog).templates[0]).toEqual({ ...legal, fields: defaultProjectTemplates().find(template => template.id === legal.id)!.fields });
+    expect(upgradeProjectTemplateReferences(catalog).revision).toBe(4);
+    const extended = { ...catalog, templates: [{ ...previous, fields: [...previous.fields, { id: "note", label: "Note", labelSource: "custom" satisfies "custom", type: "text" satisfies "text", value: null }] }] };
+    expect(upgradeProjectTemplateReferences(extended)).toEqual(extended);
+    const renamed = { ...catalog, templates: [{ ...previous, nameSource: "custom" satisfies "custom" }] };
+    expect(upgradeProjectTemplateReferences(renamed)).toEqual(renamed);
+  }
 });
 
 test("older starter templates gain their role-specific shortcuts while a firm's opt-out survives", () => {

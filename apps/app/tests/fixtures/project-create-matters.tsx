@@ -120,7 +120,8 @@ try {
   assert.ok(button(t("projects.customize_connections")));
   assert.ok(document.body.textContent?.includes("Template: Legal Matter"), "The active template is visible without expanding Advanced");
   await type(t("projects.name"), "My project draft");
-  for (const name of ["Link Matter", "Link Client", "Add Lead", "Add Supplier"]) assert.ok(button(name));
+  for (const name of ["Link Matter", "Add Lead", "Add Supplier"]) assert.ok(button(name));
+  assert.ok(![...document.querySelectorAll("button")].some(item => item.textContent?.trim() === "Link Client"), "Legal Matter links a client through its matter, not beside it");
   assert.equal(document.querySelector('input[aria-label="Search Clients…"]'), null, "Optional pickers start closed");
   assert.equal(button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).disabled, false);
   await act(async () => button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).click());
@@ -130,7 +131,8 @@ try {
   await act(async () => input(t("projects.matters.search")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })));
   await act(async () => input(t("projects.matters.search")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })));
   await enter(t("projects.matters.search"));
-  assert.ok(document.querySelector('button[aria-label="Remove: Alpha"]'));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  assert.ok(document.querySelector('button[aria-label="Remove: Alpha"]')?.parentElement?.textContent?.includes("ABC GmbH"), "A linked matter shows its clients");
   assert.equal(input(t("projects.matters.search")).value, "ABC");
   await type(t("projects.matters.search"), "Beta");
   await enter(t("projects.matters.search"));
@@ -188,9 +190,12 @@ try {
   assert.equal(created.values.fileNumber, "2026/043");
   assert.equal(created.values.subject, "Keep this optional description");
   assert.ok(document.querySelector('button[aria-label="Remove: New case"]'));
-  await act(async () => button("Link Client").click());
-  await type("Search Clients…", "ABC"); await enter("Search Clients…");
-  await act(async () => input("Search Clients…").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  // The client stays a detail of its own: a project can name one directly.
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit Client"]')?.click());
+  const abcOption = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.includes("ABC GmbH"));
+  assert.ok(abcOption, "The client detail offers the firm's clients");
+  await act(async () => abcOption.click());
+  await act(async () => abcOption.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
   await act(async () => button("Add Lead").click());
   await type("Search People…", "New colleague"); await enter("Search People…");
   assert.equal(button(t("projects.create")).disabled, true);

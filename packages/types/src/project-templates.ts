@@ -96,9 +96,12 @@ export const internalPeopleFilters = () => projectReferenceFiltersSchema.parse({
 export function defaultAkteFields(locale: Locale = "en"): ProjectField[] {
   return [
     { id: "matter", labelSource: "suggested", label: t("projects.schema.matter", locale), type: "backoffice", objectId: "matters", multiple: true, quickAction: true, value: null },
-    { id: "client", labelSource: "suggested", label: t("projects.schema.client", locale), type: "backoffice", objectId: "clients", multiple: true, quickAction: true, value: null },
+    { id: "client", labelSource: "suggested", label: t("projects.schema.client", locale), type: "backoffice", objectId: "clients", multiple: true, value: null },
   ];
 }
+
+/** The Legal Matter preset while it offered Link Client beside Link Matter: recognized untouched, to upgrade. */
+const linkClientAkteFields = () => defaultAkteFields().map((field): ProjectField => field.type === "backoffice" ? { ...field, quickAction: true } : field);
 
 /** Exact pre-normalization preset, used only to recognize untouched saved templates. */
 function legacyLegalMatterFields(locale: Locale = "en"): ProjectField[] {
@@ -276,6 +279,10 @@ export function upgradeProjectTemplateReferences(catalog: ProjectTemplateCatalog
   return { ...catalog, templates: catalog.templates.map(template => {
     const current = defaults.find(item => item.id === template.id);
     if (!current || template.nameSource !== "suggested") return template;
+    // Link Client is no quick action any more: the untouched preset that had it becomes the current one.
+    const quickSignature = (fields: ProjectField[]) => JSON.stringify(fields.map(field => [field.id, field.label, field.labelSource, field.type, field.options ?? null,
+      ...(field.type === "backoffice" ? [field.objectId, field.multiple, field.filters ?? null, field.quickAction ?? null] : [])]));
+    if (template.id === "legal_matter" && quickSignature(localizedTemplateFields(template.fields, "en")) === quickSignature(linkClientAkteFields())) return { ...template, fields: current.fields };
     // A saved setting (including false) marks a user choice.
     if (template.fields.some(field => field.type === "backoffice" && field.quickAction !== undefined)) return template;
     const previous = template.id === "legal_matter" ? legacyLegalMatterFields() : current.fields;
