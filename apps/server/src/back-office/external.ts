@@ -41,10 +41,12 @@ for (const [network, prefix] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.
   office.addSubnet(network, prefix, "ipv4");
 for (const [network, prefix] of [["::1", 128], ["fc00::", 7]] satisfies [string, number][]) office.addSubnet(network, prefix, "ipv6");
 /** Where an http:// address is called: resolved once and checked, then called at that address under its own name (Host). */
+/** How names are looked up (a seam for tests). */
+export const externalNames = { lookup: (host: string) => lookup(host, { all: true }) };
 async function pinned(url: URL) {
   if (url.protocol !== "http:") return { target: url, host: undefined };
   const host = url.hostname.replace(/^\[|\]$/g, "");
-  const addresses = isIP(host) ? [host] : await lookup(host, { all: true }).then(found => found.map(item => item.address), () => null);
+  const addresses = isIP(host) ? [host] : await externalNames.lookup(host).then(found => found.map(item => item.address), () => null);
   if (!addresses) throw new ExternalCallError("unreachable");
   if (!addresses.length || !addresses.every(address => office.check(address, isIP(address) === 6 ? "ipv6" : "ipv4"))) throw new ExternalCallError("address");
   const target = new URL(url), address = addresses.find(item => isIP(item) === 4) ?? addresses[0];
@@ -107,8 +109,8 @@ const invalid = () => new ExternalCallError("invalid_answer");
 function httpReader() {
   let raw = Buffer.alloc(16 * 1024), size = 0, at = 0, scanned = 0, interim = 0;
   let head: { status: number; length: number | null; chunked: boolean } | null = null;
-  const parts: Buffer[] = [];
-  let body = 0, chunk: number | null = null, trailers = 0;
+  // Chunk data is moved down into the bytes already read, so the body is one buffer, never larger than what came.
+  let start = 0, body = 0, chunk: number | null = null, trailers = 0;
   const find = (from: number, limit: number) => {
     const found = raw.subarray(0, size).indexOf("\r\n", from);
     if (found < 0 && size - from > limit) throw invalid();
@@ -152,6 +154,7 @@ function httpReader() {
         const length = lengths.length ? Number(lengths[0]) : null;
         if (length !== null && length > EXTERNAL_LIMITS.bytes) throw new ExternalCallError("too_large");
         head = { status, length, chunked: encodings.length > 0 };
+        start = at;
       }
       if (head.length !== null) {
         if (size - at >= head.length) return { status: head.status, body: Buffer.from(raw.subarray(at, at + head.length)) };
@@ -166,6 +169,7 @@ function httpReader() {
       if (chunk === null) {
         const line = find(at, LINE_LIMIT);
         if (line < 0) { if (part) return null; throw invalid(); }
+        if (line - at > LINE_LIMIT) throw invalid();
         const digits = raw.subarray(at, line).toString("latin1").split(";")[0].trim();
         if (!/^[0-9a-fA-F]{1,7}$/.test(digits)) throw invalid();
         chunk = parseInt(digits, 16);
@@ -180,12 +184,12 @@ function httpReader() {
           if (line < 0) { if (part) return null; throw invalid(); }
           const empty = line === at;
           at = line + 2;
-          if (empty) return { status: head.status, body: Buffer.concat(parts) };
+          if (empty) return { status: head.status, body: Buffer.from(raw.subarray(start, start + body)) };
         }
       }
       if (size - at < chunk + 2) { if (part) return null; throw invalid(); }
       if (raw[at + chunk] !== 13 || raw[at + chunk + 1] !== 10) throw invalid();
-      parts.push(Buffer.from(raw.subarray(at, at + chunk)));
+      raw.copy(raw, start + body, at, at + chunk);
       body += chunk;
       at += chunk + 2;
       chunk = null;
@@ -205,9 +209,12 @@ export function httpJsonConnector(source: Pick<BackOfficeExternal, "address">, a
     // An id such as ".." would name another path: it stays exactly one part of it, or nothing is called.
     if (url.pathname !== expected) throw new ExternalCallError("invalid_answer");
     for (const [name, value] of Object.entries(query)) if (value !== undefined) url.searchParams.set(name, value);
-    const { target, host } = await pinned(url);
+    // One limit for the whole call, the name lookup included.
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), EXTERNAL_LIMITS.ms);
+    const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+    aborted.catch(() => undefined);
     try {
+      const { target, host } = await Promise.race([pinned(url), aborted]);
       const headers = { authorization: `Bearer ${accessKey}`, accept: "application/json" };
       const response = host ? await directHttp(target, host, headers, controller.signal)
         : await fetch(target, { headers, redirect: "manual", signal: controller.signal }).then(answer => ({ status: answer.status, body: () => limitedText(answer) }));

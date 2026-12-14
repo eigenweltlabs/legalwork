@@ -1,6 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { createServer, type Server, type Socket } from "node:net";
-import { EXTERNAL_LIMITS, ExternalCallError, httpJsonConnector } from "./external.js";
+import { EXTERNAL_LIMITS, ExternalCallError, externalNames, httpJsonConnector } from "./external.js";
 
 // A hostile system on this computer: it answers each connection with `answer`, as raw bytes.
 const servers: Server[] = [];
@@ -57,6 +57,7 @@ test("a hostile answer ends within the limit with its problem, and the event loo
     ["a full answer on a socket left open", socket => socket.write(head([`Content-Length: ${PAGE.length}`]) + PAGE), "Muster"],
     ["bytes after the answer", socket => socket.end(head([`Content-Length: ${PAGE.length}`]) + PAGE + "HTTP/1.1 200 OK\r\n\r\ngarbage"), "Muster"],
     ["chunked with trailers", socket => socket.end(head(["Transfer-Encoding: chunked"]) + `${PAGE.length.toString(16)};x=1\r\n${PAGE}\r\n0\r\nX-T: 1\r\n\r\n`), "Muster"],
+    ["a complete chunk-size line over 1 KB", socket => socket.end(head(["Transfer-Encoding: chunked"]) + `${PAGE.length.toString(16)};${"e".repeat(1100)}\r\n${PAGE}\r\n0\r\n\r\n`), "invalid_answer"],
     ["endless trailers", socket => { socket.write(head(["Transfer-Encoding: chunked"]) + "0\r\n"); for (let n = 0; n < 3 && !socket.destroyed; n++) socket.write(`X-T: ${"y".repeat(4000)}\r\n`); }, "invalid_answer"],
   ];
   for (const [name, answer, expected] of cases) {
@@ -66,3 +67,29 @@ test("a hostile answer ends within the limit with its problem, and the event loo
     if (expected === "timeout") expect(ticks).toBeGreaterThan(10);
   }
 }, 60_000);
+
+test("an answer of a few hundred thousand one-byte chunks is read into one buffer, not one per chunk", async () => {
+  // A valid page padded to 200,000 bytes, every byte its own chunk (about 1.2 MB on the wire).
+  const body = PAGE + " ".repeat(200_000 - PAGE.length);
+  const wire = Array.from(body, char => `1\r\n${char}\r\n`).join("") + "0\r\n\r\n";
+  const address = await hostile(socket => socket.end(head(["Transfer-Encoding: chunked"]) + wire));
+  // Counted: every Buffer the reader can make (from, concat, alloc). Before the fix it made one per chunk.
+  const made = [spyOn(Buffer, "from"), spyOn(Buffer, "concat"), spyOn(Buffer, "alloc")];
+  try {
+    expect((await outcome(address)).result).toBe("Muster");
+    expect(made.reduce((sum, spy) => sum + spy.mock.calls.length, 0)).toBeLessThan(100);
+  } finally {
+    for (const spy of made) spy.mockRestore();
+  }
+}, 60_000);
+
+test("the time limit covers the name lookup: one that never answers ends as timeout", async () => {
+  EXTERNAL_LIMITS.ms = 200;
+  const lookup = spyOn(externalNames, "lookup").mockImplementation(() => new Promise(() => undefined));
+  try {
+    expect((await outcome("http://records.office.test/v1")).result).toBe("timeout");
+    expect(lookup).toHaveBeenCalled();
+  } finally {
+    lookup.mockRestore();
+  }
+});
