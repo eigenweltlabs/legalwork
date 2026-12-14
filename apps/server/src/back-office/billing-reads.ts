@@ -217,15 +217,21 @@ export async function holdBilling(config: ServerConfig, store: BackOfficeStore, 
   });
   store.holdBilling(scope, actor, found);
 }
-/** The billing records a save links to anew (a link it already has needs nothing): held first. */
-export async function holdLinkedBilling(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, body: unknown) {
+/**
+ * The billing records the saves of one request link to anew (a link a record already has needs nothing): held first,
+ * together, by the type their field links to (firmBillingRecords: up to 100 ids a request).
+ */
+export async function holdLinkedBilling(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, bodies: readonly unknown[]) {
   if (!store.billingOnline(scope)) return;
-  const draft = z.object({ id: z.string().optional(), objectId: z.string(), values: z.record(z.string(), z.unknown()).optional() }).safeParse(body);
-  if (!draft.success || !draft.data.values) return;
-  const existing = draft.data.id ? store.raw(scope, draft.data.id) : null;
-  for (const field of billingTargets(store, scope, draft.data.objectId)) {
-    const kept = new Set(backOfficeRelationIds(existing?.values[field.id]));
-    const added = backOfficeRelationIds(draft.data.values[field.id]).filter(id => !kept.has(id));
-    if (added.length && field.target) await holdBilling(config, store, scope, actor, added, [field.target]);
+  const added = new Map<string, Set<string>>();
+  for (const body of bodies) {
+    const draft = z.object({ id: z.string().optional(), objectId: z.string(), values: z.record(z.string(), z.unknown()).optional() }).safeParse(body);
+    if (!draft.success || !draft.data.values) continue;
+    const existing = draft.data.id ? store.raw(scope, draft.data.id) : null;
+    for (const field of billingTargets(store, scope, draft.data.objectId)) {
+      const kept = new Set(backOfficeRelationIds(existing?.values[field.id]));
+      for (const id of backOfficeRelationIds(draft.data.values[field.id])) if (!kept.has(id) && field.target) added.set(field.target, (added.get(field.target) ?? new Set()).add(id));
+    }
   }
+  for (const [type, ids] of added) await holdBilling(config, store, scope, actor, [...ids], [type]);
 }

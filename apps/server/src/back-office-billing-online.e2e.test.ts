@@ -407,13 +407,28 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     await syncBackOffice(config);
     expect(records.get(lease.id)?.values.feeAgreement).toBe(other.id);
     expect(heldHere(other.id)).toBe(false);
-    // A batch of new records linking to it: fetched and held for the batch too (holdLinkedBilling).
-    const batchId = crypto.randomUUID();
+    // A batch of new records linking to billing records: fetched and held for the batch too (holdLinkedBilling), all of
+    // one type in one request.
+    const batchId = crypto.randomUUID(), batchId2 = crypto.randomUUID(), third = record("feeAgreements", "colleague", "Third fee");
+    records.set(third.id, third);
     const batchDirectory = z.object({ directoryId: z.string() }).parse(await (await call("?schema=1")).json()).directoryId;
-    expect((await send("POST", "/records/batch", { directoryId: batchDirectory, records: [{ id: batchId, objectId: "matters", values: { name: "Batch matter", feeAgreement: other.id } }] })).status).toBe(200);
+    forgetFirmReads();
+    let holds = queries.length;
+    expect((await send("POST", "/records/batch", { directoryId: batchDirectory, records: [{ id: batchId, objectId: "matters", values: { name: "Batch matter", feeAgreement: other.id } },
+      { id: batchId2, objectId: "matters", values: { name: "Batch matter 2", feeAgreement: third.id } }] })).status).toBe(200);
+    expect(queries.length - holds).toBe(1);
+    // A selection changed one by one: its records are held together first, up to 100 ids a request.
+    await syncBackOffice(config);
+    holds = queries.length;
+    expect((await send("POST", "/billing-holds", { objectId: "feeAgreements", ids: [other.id, third.id] })).status).toBe(200);
+    expect([queries.length - holds, heldHere(other.id), heldHere(third.id)]).toEqual([1, true, true]);
+    const many = Array.from({ length: 150 }, () => crypto.randomUUID());
+    holds = queries.length;
+    expect((await send("POST", "/billing-holds", { objectId: "invoices", ids: many })).status).toBe(200);
+    expect(queries.slice(holds).map(query => query.ids?.length)).toEqual([100, 50, 100, 50]);
     await syncBackOffice(config);
     expect(records.get(batchId)?.values.feeAgreement).toBe(other.id);
-    expect((await send("POST", "/records", { id: batchId, objectId: "matters", revision: store.raw("firm", batchId)?.revision, values: {}, archived: true })).status).toBe(200);
+    for (const id of [batchId, batchId2]) expect((await send("POST", "/records", { id, objectId: "matters", revision: store.raw("firm", id)?.revision, values: {}, archived: true })).status).toBe(200);
     await syncBackOffice(config);
     // A copy is held only while billing is read online: the store refuses one otherwise.
     store.holdBilling("local", { userId: "worker", model: true, edit: true, finance: true }, [{ ...other, id: crypto.randomUUID() }]);

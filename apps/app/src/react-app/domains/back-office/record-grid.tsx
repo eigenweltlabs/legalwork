@@ -126,6 +126,8 @@ export type SaveBackOfficeView = (view: BackOfficeView, expected: BackOfficeView
 
 // Stable, so memoised rows are not re-rendered by a new handler on every scroll step.
 const showCellError = (message: string) => { if (message) toast.error(message); };
+/** The types a firm that reads billing online keeps there (the server's ONLINE_BILLING_OBJECTS). */
+const BILLING_TYPES = ["invoices", "billingItems", "feeAgreements", "timeEntries"];
 
 export function RecordGrid({
   object,
@@ -383,6 +385,9 @@ export function RecordGrid({
     try {
       if (object.id === "timeEntries" && !archived &&
           !await removal.confirm(selectedRecords.map(record => String(record.values.billingNarrative || record.values.name)))) return;
+      // Billing read online: the selected billing records are fetched from the firm together first, not once per save.
+      if (source && source.directory.scope !== "local" && selectedRecords.length > 1 && BILLING_TYPES.includes(object.id))
+        await source.client.backOffice("/billing-holds", { method: "POST", team: true, body: { objectId: object.id, ids: selectedRecords.map(record => record.id) } });
       for (const record of selectedRecords) {
         try {
           await onSave(record, {}, !archived);

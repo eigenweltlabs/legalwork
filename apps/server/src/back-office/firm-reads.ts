@@ -53,18 +53,20 @@ export async function firmRecordPage(config: ServerConfig, query: BackOfficeReco
   return page;
 }
 
+/** Ids asked of the firm in one request. */
+const FIRM_IDS = 100;
 /**
  * These records at the firm, of these billing types (default all): names other records link to. A type the member may not
  * read has none. One request per type and archive state asked (`archived`: only that state), stopping once all are found:
  * the firm's query takes one archive state, so a record of a known type costs at most 2 requests, one of an unknown type 8
- * (4 when the state is known). A firm that took `archived: "any"` with `ids` would halve both.
+ * (4 when the state is known), for up to 100 ids. A firm that took `archived: "any"` with `ids` would halve both.
  */
 export async function firmBillingRecords(config: ServerConfig, ids: readonly string[], types = ONLINE_BILLING_OBJECTS, archived?: boolean) {
   const found = new Map<string, BackOfficeRecord>();
   for (const state of archived === undefined ? [false, true] : [archived])
     for (const objectId of types)
-      for (let start = 0, rest = ids.filter(id => !found.has(id)); start < rest.length; start += BACK_OFFICE_QUERY_MAX) {
-        const page = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ objectId, archived: state, ids: rest.slice(start, start + BACK_OFFICE_QUERY_MAX), limit: BACK_OFFICE_QUERY_MAX }))
+      for (let start = 0, rest = ids.filter(id => !found.has(id)); start < rest.length; start += FIRM_IDS) {
+        const page = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ objectId, archived: state, ids: rest.slice(start, start + FIRM_IDS), limit: FIRM_IDS }))
           .catch((error: unknown) => { if (error instanceof ApiError && error.status === 403) return null; throw error; });
         for (const record of page?.records ?? []) found.set(record.id, record);
       }

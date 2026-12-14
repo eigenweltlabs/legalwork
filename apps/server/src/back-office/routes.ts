@@ -522,7 +522,7 @@ export function registerBackOfficeRoutes(options: {
       throw new ApiError(409, "back_office_replica_changed", "The directory is updating.");
     // Read online, a billing record and the billing records it links to anew are fetched and held first (holdBilling).
     if (typeof body.id === "string" && body.create !== true) await holdBilling(options.config, store, scope, actor, [body.id], typeof body.objectId === "string" ? [body.objectId] : undefined);
-    await holdLinkedBilling(options.config, store, scope, actor, body);
+    await holdLinkedBilling(options.config, store, scope, actor, [body]);
     // A task is written as the Tasks screen writes it (task-store.ts).
     if (body.objectId === "tasks") return { record: await saveTaskRecord(options.config, scope, body, ctx.actor?.type === "host" && !ctx.agentAccess) };
     // A calendar entry as the Calendar writes it (calendar/store.ts).
@@ -605,11 +605,18 @@ export function registerBackOfficeRoutes(options: {
     if (record.objectId === "projects") void syncProjectRecords(options.config, new Set([record.id])).catch(() => undefined);
     return { record };
   });
+  // Read online: the billing records a screen is about to change one by one (archive of a selection), fetched together
+  // from the firm and held first (holdBilling), so each save does not ask the firm again.
+  route("POST", "/billing-holds", async (ctx, store, { scope, actor }) => {
+    const body = z.object({ objectId: z.string(), ids: z.array(z.string().uuid()).max(1000) }).parse(await input(ctx));
+    await holdBilling(options.config, store, scope, actor, body.ids, [body.objectId]);
+    return { ok: true };
+  }, true);
   route("POST", "/records/batch", async (ctx, store, { scope, actor }) => {
     const { directoryId, records } = BackOfficeCreateBatchSchema.parse(await input(ctx));
     if (directoryId !== await directoryIdentity(options.config, scope, store))
       throw new ApiError(409, "back_office_directory_changed", "The active Back Office directory changed.");
-    for (const record of records) await holdLinkedBilling(options.config, store, scope, actor, record);
+    await holdLinkedBilling(options.config, store, scope, actor, records);
     const ids = new Set<string>();
     return store.transaction(() => {
       for (const [index, record] of records.entries()) {
