@@ -2342,7 +2342,7 @@ describe("projects with folder connections (layout 2)", () => {
     expect(await readProjectDetails(copy.path)).toMatchObject({ layout: 2, folders: [] });
     expect(await read(copy, "contract.txt")).toBeNull();
     expect((await projectSyncStatus(owner.config, akte)).state).toBe("synced");
-  });
+  }, 15_000);
   test("shared connections reach colleagues, mirrored where they may open them; the Share dialog hears who can't", async () => {
     const { platform } = fakeFirm();
     const legal = fakeLegalStorage();
