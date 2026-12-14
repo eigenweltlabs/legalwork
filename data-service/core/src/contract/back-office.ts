@@ -310,8 +310,6 @@ export const BackOfficeStoredRecordSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   archivedAt: z.string().datetime().nullable(),
-  /** Set only by the firm's server on a record its owner erased; never accepted from a client. */
-  erased: z.literal(true).optional(),
 });
 const storedTimeProject = z.object({
   timesheet: z.object({ entry: z.object({ projectId: z.string() }) }),
@@ -334,7 +332,10 @@ export function backOfficeProjectAllowed(
   return record.objectId !== "timeEntries" || typeof projectId !== "string" || projectIds.has(projectId);
 }
 
-export const BackOfficeRecordSchema = BackOfficeStoredRecordSchema.transform(
+export const BackOfficeRecordSchema = BackOfficeStoredRecordSchema.extend({
+  /** Set only by the firm's server on a record its owner erased; never accepted from a client. */
+  erased: z.literal(true).optional(),
+}).transform(
   (record) => {
     // Retire the preview template's provider-specific field without losing import identity.
     const { actaportId, ...values } = record.values;

@@ -3117,12 +3117,18 @@ describe("Back Office access at the firm", () => {
             expect(matter.erased).toBeUndefined();
             const renamed = edit(matter, { values: { name: "Akte 2" } }), sent = { ...renamed, data: { ...renamed.data, erased: true } };
             expect((await saved(memberToken, sent)).erased).toBeUndefined();
+            // By protocol 2 too: written, without the marker.
+            const laptop = computer(memberToken), renamedAgain = edit({ ...matter, revision: matter.revision + 1 }, { values: { name: "Akte 3" } });
+            expect((await laptop.pull([{ ...renamedAgain, data: { ...renamedAgain.data, erased: true } }])).conflicts).toEqual([]);
+            expect(laptop.records.get(matter.id)?.record).toMatchObject({ values: { name: "Akte 3" } });
+            expect(laptop.records.get(matter.id)?.record).not.toHaveProperty("erased");
 
             const marked = [todo.id, reviewId, runId].sort();
             const flagged = (rows: readonly { id: string; erased?: true }[]) => rows.filter((row) => row.erased).map((row) => row.id).sort();
             expect(flagged((await sync(memberToken)).records)).toEqual(marked);
             const paged = await call("POST", "/api/back-office", memberToken, { protocol: 1, orderedListFields: true, cursor: 0, changes: [], page: { access: null } });
             expect(flagged(BackOfficeSnapshotSchema.parse(await json(paged)).records)).toEqual(marked);
+            // The owner's other computer, from nothing.
             const desk = computer(memberToken);
             await desk.pull();
             expect([...desk.records].filter(([, kept]) => typeof kept.record === "object" && kept.record !== null && "erased" in kept.record).map(([id]) => id).sort()).toEqual(marked);
