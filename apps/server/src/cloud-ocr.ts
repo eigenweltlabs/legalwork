@@ -4,29 +4,29 @@ import { eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import { readCachedEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
-import { nativeCanvas } from "./document-preparation/lazy-assets.js";
-import { CLOUD_OCR_MODELS } from "./ocr/settings.js";
 import { limitedJson } from "./ocr/server-engine.js";
+import { imagePdf, pageTooLarge } from "./ocr/pdf-pages.js";
 import { OcrError } from "./ocr/types.js";
-import { cloudOcrStatusMessage, type CloudOcrRuntime, type CloudOcrStatus } from "./ocr/index.js";
-import type { OcrContent, OcrContext, OcrPage } from "./ocr/types.js";
+import { cloudOcrStatusMessage, type CloudOcrRuntime, type CloudOcrState } from "./ocr/index.js";
+import type { OcrContent, OcrPage } from "./ocr/types.js";
 import type { ServerConfig } from "./types.js";
 
-type CloudModel = (typeof CLOUD_OCR_MODELS)[number];
-
+const label = z.string().trim().min(1).max(120);
 const RemoteSchema = z.object({
   baseURL: z.url(),
+  // The platform offers its home region's model; it never needs interpreting, only sending back.
   models: z.array(z.object({
-    model: z.enum(CLOUD_OCR_MODELS), name: z.string(), region: z.enum(["EU", "US"]), enabled: z.boolean(), available: z.boolean(),
+    model: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,63}$/), name: label, provider: label, region: z.string().trim().min(1).max(32),
+    enabled: z.boolean(), available: z.boolean(),
   })).max(2),
 });
 const GatewayResponse = z.object({
-  model: z.enum(CLOUD_OCR_MODELS),
+  model: z.string(),
   pages: z.tuple([z.object({ index: z.literal(0), markdown: z.string().max(1024 * 1024) })]),
 });
 
-/** The gateway's limit for one inline PNG page. */
-export const CLOUD_OCR_MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+/** The gateway's limit for one decoded single-page PDF. */
+export const CLOUD_OCR_MAX_PDF_BYTES = 8 * 1024 * 1024;
 const CONFIGURATION_TTL_MS = 15_000;
 // The gateway cancels the reservation before answering these, so a retry is never charged twice.
 // A lost response (network error, 504) may follow a completed page and is not repeated.
@@ -35,21 +35,11 @@ const RETRIES = 2;
 
 const unavailable = () => new OcrError("server-failed", cloudOcrStatusMessage("unavailable"));
 
-/** PNG within the gateway's size limit. Rendered PDF pages already are; large or other images are re-encoded. */
-export async function gatewayPng(page: OcrPage, maxBytes = CLOUD_OCR_MAX_IMAGE_BYTES): Promise<Uint8Array> {
-  if (page.mimeType === "image/png" && page.data.byteLength <= maxBytes) return page.data;
-  const { createCanvas, loadImage } = await nativeCanvas();
-  const source = await loadImage(Buffer.from(page.data));
-  let scale = 1;
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const width = Math.max(1, Math.floor(source.width * scale)), height = Math.max(1, Math.floor(source.height * scale));
-    const canvas = createCanvas(width, height);
-    canvas.getContext("2d").drawImage(source, 0, 0, width, height);
-    const png = new Uint8Array(await canvas.encode("png"));
-    if (png.byteLength <= maxBytes) return png;
-    scale *= Math.min(0.9, Math.sqrt(maxBytes / png.byteLength) * 0.95);
-  }
-  throw new OcrError("invalid-input", "This page image is too large for cloud OCR.");
+/** The page as a single-page PDF within the gateway's limit. PDF pages are sent as they are; images are wrapped. */
+export async function gatewayPdf(page: OcrPage, maxBytes = CLOUD_OCR_MAX_PDF_BYTES): Promise<Uint8Array> {
+  if (page.mimeType !== "application/pdf") return imagePdf(page, maxBytes);
+  if (page.data.byteLength > maxBytes) throw pageTooLarge();
+  return page.data;
 }
 
 export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fetch): CloudOcrRuntime {
@@ -66,7 +56,7 @@ export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fe
     const key = JSON.stringify([token, orgId, connection.platformURL]);
     if (!cached || cached.key !== key || cached.until <= Date.now()) {
       const remote = (async () => {
-        const response = await request(`${eigenweltConnectionPlatformUrl(connection)}/api/desktop/ocr`, {
+        const response = await request(`${eigenweltConnectionPlatformUrl(connection)}/api/desktop/document-ocr`, {
           headers: { Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
         });
         // A platform without the route (not yet deployed) offers no cloud OCR.
@@ -92,34 +82,39 @@ export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fe
     return { remote, origin: gateway.origin, apiKey: manifest.apiKey };
   }
 
-  async function status(model: CloudModel): Promise<CloudOcrStatus> {
+  async function state(): Promise<CloudOcrState> {
     try {
       const value = await account();
-      if (!value) return "disconnected";
-      const selected = value.remote.models.find(item => item.model === model);
-      if (!selected) return "not-offered";
-      return !selected.available ? "unavailable" : selected.enabled ? "ready" : "disabled";
-    } catch { return "unavailable"; }
+      if (!value) return { status: "disconnected" };
+      const offered = value.remote.models[0];
+      if (!offered) return { status: "not-offered" };
+      const { model, name, provider, region } = offered;
+      return { status: !offered.available ? "unavailable" : offered.enabled ? "ready" : "disabled", model: { model, name, provider, region } };
+    } catch { return { status: "unavailable" }; }
   }
 
   return {
-    status,
+    state,
     async recognize(model, page, context): Promise<OcrContent> {
       context.signal.throwIfAborted();
       let value;
       try { value = await account(); } catch { throw unavailable(); }
       if (!value) throw new OcrError("server-failed", cloudOcrStatusMessage("disconnected"));
-      const selected = value.remote.models.find(item => item.model === model);
-      if (!selected) throw new OcrError("server-failed", cloudOcrStatusMessage("not-offered"));
-      if (!selected.available) throw unavailable();
-      if (!selected.enabled) throw new OcrError("server-failed", cloudOcrStatusMessage("disabled"));
-      const image = Buffer.from(await gatewayPng(page)).toString("base64");
-      const body = JSON.stringify({ model, document: { type: "image_url", image_url: `data:image/png;base64,${image}` } });
+      const offered = value.remote.models[0];
+      if (!offered) throw new OcrError("server-failed", cloudOcrStatusMessage("not-offered"));
+      // Pages of one read go to one model; the next read uses the one offered then.
+      if (model !== undefined && offered.model !== model)
+        throw new OcrError("server-failed", "Cloud OCR has changed to another model. Read the document again to use it.");
+      if (!offered.available) throw unavailable();
+      if (!offered.enabled) throw new OcrError("server-failed", cloudOcrStatusMessage("disabled"));
+      const pdf = Buffer.from(await gatewayPdf(page)).toString("base64");
+      context.signal.throwIfAborted();
+      const body = JSON.stringify({ model: offered.model, document: { type: "document_url", document_url: `data:application/pdf;base64,${pdf}` } });
       for (let attempt = 0; ; attempt++) {
         context.signal.throwIfAborted();
         let response: Response;
         try {
-          response = await request(`${value.origin}/v1/ocr/google-document-ai`, {
+          response = await request(`${value.origin}/v1/ocr/document`, {
             method: "POST", redirect: "error", signal: context.signal,
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${value.apiKey}` }, body,
           });
@@ -130,7 +125,7 @@ export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fe
         }
         if (response.ok) {
           const parsed = GatewayResponse.safeParse(await limitedJson(response));
-          if (!parsed.success || parsed.data.model !== model) throw new OcrError("invalid-response", "Cloud OCR returned an invalid result.");
+          if (!parsed.success || parsed.data.model !== offered.model) throw new OcrError("invalid-response", "Cloud OCR returned an invalid result.");
           return { text: parsed.data.pages[0].markdown, regions: [], truncated: false };
         }
         await response.body?.cancel();
@@ -143,7 +138,7 @@ export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fe
           throw new OcrError("server-failed", "Your Eigenwelt account cannot use cloud OCR right now. An administrator can check it on the Eigenwelt Models page.");
         }
         if (response.status === 402) throw new OcrError("server-failed", "Your Eigenwelt usage limit is reached. Cloud OCR resumes when usage is available again.");
-        if (response.status === 413) throw new OcrError("invalid-input", "This page image is too large for cloud OCR.");
+        if (response.status === 413) throw pageTooLarge();
         if (response.status === 429) throw new OcrError("server-failed", "Cloud OCR is busy. Try again in a minute.");
         throw new OcrError("server-failed", `Cloud OCR could not process this page (HTTP ${response.status}).`);
       }

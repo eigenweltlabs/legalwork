@@ -60,13 +60,14 @@ async function snapshot(ocr: OcrManager): Promise<Snapshot> {
   if (engine.kind === "local" && (ocr.runtime.busy || !await ocr.runtime.ready(engine.model)))
     throw new ApiError(400, "ocr_not_ready", "Download the selected OCR model in Settings → AI Providers, then retry the review.");
   if (engine.kind === "cloud-ocr") {
-    const status = await ocr.cloud?.status(engine.model) ?? "not-offered";
+    const { status } = await ocr.cloud?.state() ?? { status: "not-offered" as const };
     if (status !== "ready")
       throw new ApiError(400, "ocr_not_ready", `${cloudOcrStatusMessage(status)} To use another OCR model, choose it in Settings → AI Providers.`);
-    // The managed engine resolves the account for each page; no key is pinned here.
+    // The managed engine resolves the account for each page; no key is pinned here. The engine names the platform's model,
+    // which the run keeps. Pages go to it as PDFs of their own.
     return {
       service: createConfiguredOcrService({ ...settings, engines: [engine] }, { localRuntime: ocr.runtime.local, resolveApiKey: async () => undefined, cloudRuntime: ocr.cloud }),
-      fingerprint: digest(JSON.stringify(engine)),
+      fingerprint: digest(JSON.stringify(engine) + ":pdf-pages-1"),
     };
   }
   const key = engine.kind !== "local" && engine.apiKeyRef !== null ? await ocr.vault.get(engine.apiKeyRef) : undefined;

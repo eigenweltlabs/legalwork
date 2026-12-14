@@ -136,10 +136,10 @@ test("bounds workspace sources and output paths, rejects missing model and suppo
   // Cloud OCR turned off by the firm: the review falls back to the small local model and sends nothing.
   let status: "ready" | "disabled" = "ready";
   const cloud = new OcrManager(join(root, "cloud-ocr"), undefined, undefined, {
-    status: async () => status,
+    state: async () => ({ status }),
     recognize: async () => { throw new Error("no page may be sent"); },
   });
-  await cloud.setDefault("cloud-google-eu");
+  await cloud.setDefault("cloud-ocr");
   status = "disabled";
   expect((await cloud.memberSettings()).defaultEngineId).toBe("local-fast");
   await expect(new DocumentPreparation(cloud).start(root, { files: ["contract.pdf"] })).rejects.toThrow("Download the selected OCR model");

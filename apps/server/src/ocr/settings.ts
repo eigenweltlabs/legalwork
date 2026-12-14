@@ -12,15 +12,18 @@ export function isLoopbackOcrEndpoint(value: string): boolean {
 export const localEngineSchema = z.strictObject({
   ...identity, kind: z.literal("local"), model: z.enum(["pp-ocrv6-small", "paddleocr-vl-1.6"]),
 });
-/** Google Document OCR through the member's Eigenwelt gateway. No endpoint or key is stored. */
-export const CLOUD_OCR_MODELS = ["google-document-ocr-eu", "google-document-ocr-us"] as const;
+/**
+ * Cloud OCR through the member's Eigenwelt gateway, with the model the firm's platform names. Built in and never saved:
+ * no endpoint, key or model is stored. In memory, label and model are the platform's while it names one.
+ * Version 0.3.32 saved two regional engines of this kind (`cloud-google-eu`, `cloud-google-us`); reading drops them.
+ */
 export const cloudEngineSchema = z.strictObject({
-  ...identity, kind: z.literal("cloud-ocr"), model: z.enum(CLOUD_OCR_MODELS),
+  ...identity, kind: z.literal("cloud-ocr"), model: z.string().min(1).max(200).optional(),
 });
-export const cloudEngines: CloudEngineSettings[] = [
-  { id: "cloud-google-eu", label: "Google Document OCR (EU)", kind: "cloud-ocr", model: "google-document-ocr-eu" },
-  { id: "cloud-google-us", label: "Google Document OCR (US)", kind: "cloud-ocr", model: "google-document-ocr-us" },
-];
+export const CLOUD_OCR_ENGINE_ID = "cloud-ocr";
+export const cloudEngine: CloudEngineSettings = { id: CLOUD_OCR_ENGINE_ID, label: "Eigenwelt cloud OCR", kind: "cloud-ocr" };
+/** The firm's policy may still name a regional engine of version 0.3.32. */
+export const cloudEngineId = (id: string) => ["cloud-google-eu", "cloud-google-us"].includes(id) ? CLOUD_OCR_ENGINE_ID : id;
 export const serverEngineSchema = z.strictObject({
   ...identity, kind: z.enum(["chat-completions", "mistral-ocr", "paddleocr"]), model: z.string().trim().min(1).max(200),
   /** Full endpoint, not a provider base URL. HTTPS, or loopback HTTP for self-hosted services. */
@@ -64,8 +67,19 @@ export function defaultOcrSettings(): OcrSettings {
   return settingsSchema.parse({ version: 1, defaultEngineId: "local-fast", engines: [
     { id: "local-fast", label: "Fast · Local", kind: "local", model: "pp-ocrv6-small" },
     { id: "local-quality", label: "Higher quality · Local", kind: "local", model: "paddleocr-vl-1.6" },
-    ...cloudEngines,
+    cloudEngine,
   ] });
+}
+
+/** Saved settings with the built-in cloud engine, after the local ones, in place of saved ones. A default naming one of
+ * those meant: cloud OCR reads while offered, the small local model whenever it cannot. */
+function withCloudEngine(saved: OcrSettings): OcrSettings {
+  const cloudDefault = saved.engines.some((engine) => engine.id === saved.defaultEngineId && engine.kind === "cloud-ocr");
+  return settingsSchema.parse({
+    ...saved, ...(cloudDefault ? { defaultEngineId: FALLBACK_OCR_ENGINE_ID, automaticDefault: true } : {}),
+    engines: [...saved.engines.filter((engine) => engine.kind === "local"), cloudEngine,
+      ...saved.engines.filter((engine) => engine.kind !== "local" && engine.kind !== "cloud-ocr")],
+  });
 }
 
 /** No secrets in this file. The embedding host owns API-key storage and access control. */
@@ -73,10 +87,7 @@ export class OcrSettingsStore {
   constructor(readonly path: string) {}
   async read(): Promise<OcrSettings> {
     try {
-      const saved = settingsSchema.parse(JSON.parse(await readFile(this.path, "utf8")));
-      // Settings saved before cloud OCR existed gain the built-in cloud engines.
-      const missing = cloudEngines.filter(engine => !saved.engines.some(each => each.id === engine.id));
-      return missing.length ? settingsSchema.parse({ ...saved, engines: [...saved.engines, ...missing] }) : saved;
+      return withCloudEngine(settingsSchema.parse(JSON.parse(await readFile(this.path, "utf8"))));
     }
     catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return defaultOcrSettings();
@@ -84,7 +95,8 @@ export class OcrSettingsStore {
     }
   }
   async write(input: OcrSettings): Promise<void> {
-    const parsed = settingsSchema.safeParse(input);
+    // The built-in cloud engine is not saved, so version 0.3.32 still reads the file and adds its own.
+    const parsed = settingsSchema.safeParse({ ...input, engines: input.engines.filter((engine) => engine.kind !== "cloud-ocr") });
     if (!parsed.success) throw new OcrError("invalid-input", "Invalid OCR configuration.");
     await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
     const temporary = `${this.path}.${randomUUID()}.tmp`;
