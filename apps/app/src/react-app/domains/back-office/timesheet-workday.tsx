@@ -232,9 +232,13 @@ export function TimesheetWorkday({
   const lookup = useQuery({
     queryKey: lookupKey, enabled: Boolean(bookings) && periodReady && privateSettled && bookingKeys !== null,
     queryFn: async () => {
-      const read = bookings ? await bookings.read(bookingKeys ?? undefined) : periodState;
-      // Without its window (refused, or an older firm): the whole timesheet, which covers every proposal.
-      return { period: periodId, window: read.window, state: read };
+      const asked = bookingKeys ?? undefined, read = bookings ? await bookings.read(asked) : periodState;
+      // Without its window (refused, or an older firm): the whole timesheet, which covers every proposal. An answer
+      // for other bookings than asked is not trusted: the whole timesheet then.
+      const answered = !read.window || (JSON.stringify(read.window.groupIds) === JSON.stringify(asked?.groupIds) &&
+        JSON.stringify(read.window.proposalDigests) === JSON.stringify(asked?.proposalDigests));
+      const state = answered || !bookings ? read : await bookings.read();
+      return { period: periodId, window: state.window, state };
     },
     placeholderData: keepWithin(bookings?.key ?? []), retry: false, refetchInterval: 30000,
   });

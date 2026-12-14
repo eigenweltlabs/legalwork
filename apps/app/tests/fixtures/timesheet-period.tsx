@@ -93,7 +93,7 @@ const directory: BackOfficeDirectory = {
 
 type Answer = { window?: TimesheetWindow; entries: number };
 /** old: a server without windows; refuse-*: a firm that refuses those windows; fail-bookings: the bookings read fails once. */
-type Mode = "old" | "windowed" | "refuse-bookings" | "refuse-periods" | "fail-bookings" | "fail-periods";
+type Mode = "old" | "windowed" | "refuse-bookings" | "refuse-periods" | "fail-bookings" | "fail-periods" | "echo-empty" | "echo-other";
 async function run(mode: Mode) {
   const windows = mode !== "old";
   let failures = mode.startsWith("fail-") ? 1 : 0;
@@ -131,6 +131,9 @@ async function run(mode: Mode) {
       const answer = windows && asked ? timesheetInWindow(state, asked) : state;
       if (holdPeriods && asked?.from) await new Promise(() => {});
       answers.push({ window: asked, entries: answer.entries.length });
+      // A firm that takes the lists but echoes a window without them, or with other ones, answering everything.
+      if (bookingsRead && mode === "echo-empty") return { ...state, window: {} };
+      if (bookingsRead && mode === "echo-other") return { ...state, window: { groupIds: [uuid(99)] } };
       return answer;
     },
     calendarOccurrences: async () => ({ occurrences: [] }),
@@ -233,7 +236,7 @@ const bookingsAnswer = windowed.daily.find(answer => answer.window?.groupIds);
 assert.equal(bookingsAnswer?.entries, 6, "the entries of the proposals and drafts booked on other dates");
 assert.ok(windowed.daily.every(answer => answer.entries <= 6), "no daily answer holds more than its period or its bookings");
 // A firm that refuses a window is read whole for that part; a failed read is retried; each shows what the whole read shows.
-for (const mode of ["refuse-bookings", "refuse-periods", "fail-bookings", "fail-periods"] as const) {
+for (const mode of ["refuse-bookings", "refuse-periods", "fail-bookings", "fail-periods", "echo-empty", "echo-other"] as const) {
   const result = await run(mode);
   assert.deepEqual(result.week, old.week, mode + ": the week shows the same");
   assert.deepEqual(result.booked, old.booked, mode + ": after a booking both show the same");
