@@ -477,26 +477,30 @@ try {
   assert.deepEqual(folderLinks.at(-1), { workspaceId: "workspace-1", storageId: "firm", path: "Beta", record: { directoryId: "local:fixture", objectId: "matters", recordId: beta.id } }, "The new folder is linked to its matter");
   assert.equal(makeForMatter("Beta"), undefined, "Once the user chose a folder, nothing is offered");
   recordFolders.set(beta.id, betaFolders);
-  // A matter picked for a project without a name names it, and that name follows the matters until the user changes it.
+  // A matter picked for a project without a name names it, unless the matter has a project already;
+  // and that name follows the matters until the user changes it.
+  store.saveRecord("local", actor, { objectId: "projects", revision: 0, values: { name: "Beta's project", matters: [beta.id] } });
   await render(false);
   await render();
   const projectNameNow = () => input(t("projects.name")).value;
+  await linkMatter("Beta");
+  assert.equal(projectNameNow(), "", "A matter that has a project does not name another one");
   await linkMatter("Alpha");
-  assert.equal(projectNameNow(), "Alpha", "A selected matter names a project without a name");
+  assert.equal(projectNameNow(), "Alpha", "A selected matter without a project names a project without a name");
   await unlinkMatter("Alpha");
   assert.equal(projectNameNow(), "", "Unlinked, the name it gave goes again");
-  await linkMatter("Beta");
   await linkMatter("Alpha");
-  assert.equal(projectNameNow(), "Beta", "The first matter names the project");
-  await unlinkMatter("Beta");
-  assert.equal(projectNameNow(), "Alpha", "Another first matter replaces a name a matter gave");
-  await type(t("projects.name"), "Alpha claim");
+  await linkMatter("Shared name");
+  assert.equal(projectNameNow(), "Alpha", "The first matter that may names the project");
   await unlinkMatter("Alpha");
+  assert.equal(projectNameNow(), "Shared name", "Another first matter replaces a name a matter gave");
+  await type(t("projects.name"), "Alpha claim");
+  await unlinkMatter("Shared name");
   assert.equal(projectNameNow(), "Alpha claim", "An edited name stays");
   await render(false);
   await render();
   await type(t("projects.name"), "Typed name");
-  await linkMatter("Beta");
+  await linkMatter("Alpha");
   assert.equal(projectNameNow(), "Typed name", "A typed name stays");
   console.log("Project matter flow passed");
 } finally {

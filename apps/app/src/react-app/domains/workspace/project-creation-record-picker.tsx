@@ -25,8 +25,8 @@ export function ProjectCreationRecordPicker({ client, source, field, disabled, s
   /** The name a record created here starts with while nothing is searched for. */
   suggestedName?: string;
   onChange: (value: ProjectRecordReference | null) => void;
-  /** The user picked, created or removed a record here: the name of the first one now selected, null when none is. */
-  onSelected?: (name: string | null) => void;
+  /** The user picked, created or removed a record here: those now selected (by name, in order), the one just created marked. */
+  onSelected?: (records: { id: string; name: string; created: boolean }[]) => void;
   onCreatingChange: (fieldId: string, creating: boolean) => void;
 }) {
   const data = source?.directory;
@@ -56,8 +56,10 @@ export function ProjectCreationRecordPicker({ client, source, field, disabled, s
   const setSelection = (ids: string[], created?: BackOfficeRecord) => {
     if (!data?.directoryId) return;
     onChange(ids.length ? { directoryId: data.directoryId, recordIds: ids } : null);
-    const first = ids.length ? [created, ...chosen, ...records].find(record => record?.id === ids[0])?.values.name : null;
-    if (first === null || typeof first === "string") onSelected?.(first);
+    onSelected?.(ids.flatMap(id => {
+      const name = [created, ...chosen, ...records].find(record => record?.id === id)?.values.name;
+      return typeof name === "string" ? [{ id, name, created: id === created?.id }] : [];
+    }));
   };
   return <ProjectRecordScope client={client} source={source}>
     <div className={selected.length ? "w-full space-y-2" : "space-y-2"}>

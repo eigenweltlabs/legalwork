@@ -6,7 +6,7 @@ import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
 import type { FolderLink, RecordFolder, StorageRoot } from "@legalwork/types/file-storage";
 import { FolderKindIcon, computerFolder, driveOf, folderNameFrom, useFolderPicker, type PickedFolder } from "./project-folder-picker";
 import { useProjectBackOffice } from "./project-record-field";
-import { useRecordsById } from "../back-office/record-pages";
+import { queryRecords, useRecordsById } from "../back-office/record-pages";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMetadata } from "./project-metadata";
 import { isProjectQuickAction } from "./project-connections";
@@ -189,12 +189,23 @@ export function CreateProjectModal(props: {
     if (next !== chosen) setChosen(next);
   }, [matterFoldersKey]);
   // A project without a name takes the name of the first matter the user links here (picked or created; not one the main
-  // folder brings). That name follows the matters until the user edits it: another first matter replaces it, unlinking
-  // the last clears it. A name the user typed is never touched.
+  // folder brings) that has no project yet: a matter with a project the user can read would get a second one of its name.
+  // That name follows the matters until the user edits it: another first such matter replaces it, unlinking clears it.
+  // A name the user typed is never touched. While it is looked up whether a matter has a project, the name waits.
   const namedByMatter = useRef<string | null>(null);
-  const onMatterSelected = (matter: string | null) => {
+  const naming = useRef(0);
+  const onMatterSelected = async (matters: { id: string; name: string; created: boolean }[]) => {
     if (namedByMatter.current === null ? projectName : name !== namedByMatter.current) return;
-    const next = (matter ?? "").slice(0, 120);
+    const turn = ++naming.current;
+    const source = directory.source;
+    let next = "";
+    for (const matter of matters) {
+      const projects = matter.created ? 0 : source ? await queryRecords(source, { objectId: "projects", limit: 1,
+        filterCriteria: { mode: "all", conditions: [{ fieldId: "matters", operator: "is", values: [matter.id] }] } }).then((page) => page.total, () => null) : null;
+      if (turn !== naming.current) return;
+      if (projects === 0) { next = matter.name.slice(0, 120); break; }
+    }
+    if (!next && namedByMatter.current === null) return;
     namedByMatter.current = next || null;
     setName(next);
   };
@@ -277,7 +288,7 @@ export function CreateProjectModal(props: {
         >
           <InputGroup className="h-12 rounded-xl bg-background">
             <InputGroupAddon className="h-full border-r border-border px-4 text-foreground"><Briefcase className="size-5" /></InputGroupAddon>
-            <InputGroupInput autoFocus required={!setup} maxLength={120} aria-label={t("projects.name")} placeholder={t("projects.name")} value={name} disabled={props.submitting} className="h-full px-4 text-base" onChange={(event) => { namedByMatter.current = null; setName(event.target.value); }} />
+            <InputGroupInput autoFocus required={!setup} maxLength={120} aria-label={t("projects.name")} placeholder={t("projects.name")} value={name} disabled={props.submitting} className="h-full px-4 text-base" onChange={(event) => { namedByMatter.current = null; naming.current++; setName(event.target.value); }} />
           </InputGroup>
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -289,7 +300,7 @@ export function CreateProjectModal(props: {
               {quickFields.map(field => <ProjectCreationRecordPicker key={`${templateId}:${field.id}`} client={props.client} source={directory.source}
                 field={field} disabled={props.submitting || !catalog.ready} onCreatingChange={onCreatingChange}
                 suggestedName={field.objectId === "matters" ? projectName : undefined}
-                onSelected={field.objectId === "matters" ? onMatterSelected : undefined}
+                onSelected={field.objectId === "matters" ? (matters) => void onMatterSelected(matters) : undefined}
                 onChange={value => setValue(field.id, value)} />)}
             </div>}
             {detailFields.length > 0 && <details key={templateId} className="group">
