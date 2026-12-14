@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { stopManagedOpencodeService } from "./managed-opencode-service.js";
-import { completeProjectMigrationProgress, localProjectsDirectory, prepareLocalProjects } from "./project-storage.js";
+import { completeProjectMigrationProgress, localProjectsDirectory, moveLocalProjects } from "./project-storage.js";
 import { updateMigrationProgress } from "./migration-progress.js";
 import { projectSessionMovesPending } from "./project-storage-sessions.js";
 import { migrateLegacyProjects } from "./project-legacy-migration.js";
@@ -124,7 +124,7 @@ const server = await startServer(config, { onListening: async (port) => {
       managedLifecycle = await startManagedEngineLifecycle({ config, database, service, legacyMcpAuthPath: legacyMcpAuthPath(),
         ...(storageMigrationPending ? { migrateProjectFolders: async () => {
           await stopConfigRefresh?.(); stopConfigRefresh = null;
-          if (await prepareLocalProjects(config)) await persistServerWorkspaceState(config);
+          await moveLocalProjects(config, () => persistServerWorkspaceState(config));
           await writeLegalworkRuntimeConfigFile(config, workspace.id);
           stopConfigRefresh = keepLegalworkRuntimeConfigFileFresh(config, workspace.id);
         } } : {}), create: async (mode, beforeSpawn) => {

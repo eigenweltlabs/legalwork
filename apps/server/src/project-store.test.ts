@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import {
   mkdtemp,
@@ -15,6 +16,8 @@ import {
   createDefaultProjectFolder,
   ensureProjectId,
   projectLinkedFolders,
+  projectStorageMovedTo,
+  projectStorageMoving,
   readProjectDetails,
   updateProjectDetails,
   updateProjectFolders,
@@ -218,15 +221,55 @@ test("a folder on a drive or in a sync app is a folder connection, never a stora
 });
 
 
-test("while a project's storage is copied, it is given no id: the copy sees its files as listed; afterwards it gets one", async () => {
-  const root = await folder();
+test("a details write asked for while a project's storage moves is written after the move, which never waits for it", async () => {
+  const root = await folder(), firmProject = randomUUID();
   await updateProjectDetails(root, { revision: 0, fields: [] });
   const before = await readFile(join(root, ".legalwork", "project.json"), "utf8");
+  let identified: Promise<ProjectDetails> | undefined;
   const listed = await whileProjectStorageMoves([root], async () => {
-    expect((await ensureProjectId(root)).projectId).toBeUndefined();
+    // The user accepts the firm's project meanwhile: its id must become the firm's.
+    identified = ensureProjectId(root, firmProject);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(await readFile(join(root, ".legalwork", "project.json"), "utf8")).toBe(before);
     return readdir(join(root, ".legalwork"));
   });
   expect(listed).toEqual(["project.json"]);
-  expect(await readFile(join(root, ".legalwork", "project.json"), "utf8")).toBe(before);
-  expect((await ensureProjectId(root)).projectId).toBeString();
+  expect((await identified)?.projectId).toBe(firmProject);
+  expect((await readProjectDetails(root)).projectId).toBe(firmProject);
+});
+
+test("a write asked for during the move goes to the project's new place", async () => {
+  const from = await folder(), to = await folder(), firmProject = randomUUID();
+  await updateProjectDetails(from, { revision: 0, fields: [] });
+  let identified: Promise<ProjectDetails> | undefined;
+  await whileProjectStorageMoves([from, to], async () => {
+    identified = ensureProjectId(from, firmProject);
+    await mkdir(join(to, ".legalwork"), { recursive: true });
+    await writeFile(join(to, ".legalwork", "project.json"), await readFile(join(from, ".legalwork", "project.json")));
+    projectStorageMovedTo(from, to);
+  });
+  await identified;
+  expect((await readProjectDetails(to)).projectId).toBe(firmProject);
+  expect((await readProjectDetails(from)).projectId).toBeUndefined();
+});
+
+test("moves of the same folder overlap: it is free when the last ends, and the passes that left it alone are asked again once each", async () => {
+  const root = await folder();
+  const asked: string[] = [];
+  let firstDone = () => {};
+  const first = whileProjectStorageMoves([root], () => new Promise<void>((done) => { firstDone = done; }));
+  let secondDone = () => {};
+  const second = whileProjectStorageMoves([root], () => new Promise<void>((done) => { secondDone = done; }));
+  await new Promise((done) => setTimeout(done, 10));
+  expect(projectStorageMoving(root, "notes", () => asked.push("notes"))).toBe(true);
+  expect(projectStorageMoving(root, "notes", () => asked.push("notes"))).toBe(true);
+  expect(projectStorageMoving(root, "record", () => asked.push("record"))).toBe(true);
+  firstDone();
+  await first;
+  expect(projectStorageMoving(root)).toBe(true);
+  expect(asked).toEqual([]);
+  secondDone();
+  await second;
+  expect(projectStorageMoving(root)).toBe(false);
+  expect(asked).toEqual(["notes", "record"]);
 });

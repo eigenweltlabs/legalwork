@@ -98,10 +98,13 @@ export async function syncInRequest(config: ServerConfig, scope: string, actor: 
   await syncBackOffice(config);
   await refreshBackOfficeActor(config, scope, actor);
 }
-export function syncBackOffice(config: ServerConfig, options: { uploadOnly?: boolean } = {}): Promise<void> {
-  return syncWork(config, "Back Office sync", syncBackOfficeNow(config, options));
+/** `signal`: the server run of the work that asks for it (sync-work.ts); a run that ended starts none. */
+export function syncBackOffice(config: ServerConfig, options: { uploadOnly?: boolean; signal?: AbortSignal } = {}): Promise<void> {
+  const run = syncWorkSignal(config, options.signal);
+  if (run.aborted) return Promise.resolve();
+  return syncWork(config, "Back Office sync", syncBackOfficeNow(config, options, run));
 }
-async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: boolean }): Promise<void> {
+async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: boolean }, run: AbortSignal): Promise<void> {
   if (isSigningOut(config) && !options.uploadOnly) return;
   const connection = await readEigenweltConnection(config);
   if (!connection.account || !connection.platformURL || !connection.platformToken) return;
@@ -109,7 +112,7 @@ async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: b
   const key = `${config.configPath}:${initialPrincipal}`;
   if (options.uploadOnly) await rounds.wait(key);
   // The server stopping ends it too, its requests in flight included.
-  const signal = AbortSignal.any([options.uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config), syncWorkSignal(config)]);
+  const signal = AbortSignal.any([options.uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config), run]);
   return rounds.run(key, async () => {
     if (!options.uploadOnly && signal?.aborted) return;
     let scope: string;
@@ -235,7 +238,7 @@ async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: b
             if (replicaId) actor = { ...actor, replicaId };
             // Billing read online starts or ends at the end of a complete read whose pages agree, at most once in
             // ten minutes (switchBilling); every container is read again then, once.
-            if (store.switchBilling(scope, actor, echo)) { more = true; scheduleBackOfficeSync(config); }
+            if (store.switchBilling(scope, actor, echo)) { more = true; scheduleBackOfficeSync(config, undefined, run); }
             accepted ||= snapshot.accepted.length > 0;
             conflicted ||= snapshot.conflicts.length > 0;
             if (snapshot.conflicts.length || snapshot.accepted.length < chunk.length) break;
@@ -247,7 +250,7 @@ async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: b
             announceSyncChange(config,"backOffice");
           }, signal);
           const snapshot=result.snapshot;
-          if (result.more) { more = true; scheduleBackOfficeSync(config); }
+          if (result.more) { more = true; scheduleBackOfficeSync(config, undefined, run); }
           if (result.incremental && snapshot.cursor===position?.cursor && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields && !store.billingSwitchDue(scope, "off")) break;
           // A whole listing from before what this computer holds: the server went back (a restored
           // backup). Nothing it lacks is deleted here, and newer versions go back to it.
@@ -255,7 +258,7 @@ async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: b
           if (!result.position) snapshot.records.forEach(translate);
           const replicaId=store.receive(scope,snapshot,actor,result.position,result.incremental,result.position ? inbox : undefined);
           // Protocol 1 knows no billing online: a firm that went back to it ends it (switchBilling).
-          if (store.switchBilling(scope, replicaId ? { ...actor, replicaId } : actor, "off")) { more = true; scheduleBackOfficeSync(config); }
+          if (store.switchBilling(scope, replicaId ? { ...actor, replicaId } : actor, "off")) { more = true; scheduleBackOfficeSync(config, undefined, run); }
           if (replicaId) actor={...actor,replicaId};
           accepted ||= snapshot.accepted.length>0;
           conflicted ||= snapshot.conflicts.length>0;
@@ -267,19 +270,19 @@ async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: b
       store.requireAccount(scope, actor);
       const staged = stageFirstSync(store, scope, actor, new Set(links.links().filter(link => link.orgId === scope && link.state === "active").flatMap(link => [link.workspaceId, link.projectId])));
       if (staged || ((accepted || conflicted) && firstSyncBatch(store, scope, actor).length > 0))
-        scheduleBackOfficeSync(config);
+        scheduleBackOfficeSync(config, undefined, run);
       await connectFirstSyncProjects(config, store, scope, actor, backOfficeDirectoryKey(connection.platformURL!, scope));
       // Project records that came or changed: the projects here take them (and a project's own record is made).
-      if (staged || pulled || before.cursor !== store.syncState(scope, actor).cursor) void syncProjectRecords(config).catch(() => undefined);
+      if (staged || pulled || before.cursor !== store.syncState(scope, actor).cursor) void syncProjectRecords(config, undefined, run).catch(() => undefined);
       retryDelay.delete(config.configPath ?? "default");
       // Tasks: their parts, arrivals and what moves into the firm's directory (task-records.ts).
-      void syncTaskRecords(config, { complete: !more }).catch(error => console.warn("[tasks] Task sync failed", error instanceof Error ? error.message : "unknown error"));
+      void syncTaskRecords(config, { complete: !more, signal: run }).catch(error => console.warn("[tasks] Task sync failed", error instanceof Error ? error.message : "unknown error"));
       // Calendar entries: the same, without parts (calendar/records.ts).
-      void syncCalendarRecords(config, { complete: !more }).catch(error => console.warn("[calendar] Calendar sync failed", error instanceof Error ? error.message : "unknown error"));
+      void syncCalendarRecords(config, { complete: !more, signal: run }).catch(error => console.warn("[calendar] Calendar sync failed", error instanceof Error ? error.message : "unknown error"));
       // A layout 2 project's notes and Tabular Reviews: the same, with their files (project-item-records.ts).
-      void syncProjectItemRecords(config, { complete: !more }).catch(error => console.warn("[project-items] Notes and reviews sync failed", error instanceof Error ? error.message : "unknown error"));
+      void syncProjectItemRecords(config, { complete: !more, signal: run }).catch(error => console.warn("[project-items] Notes and reviews sync failed", error instanceof Error ? error.message : "unknown error"));
       // Records from another system: the passes that are due (external.ts).
-      void runExternalPasses(config, { access: { scope, actor } }).catch(error => console.warn("[back-office] Records from another system could not be updated", error instanceof Error ? error.message : "unknown error"));
+      void runExternalPasses(config, { access: { scope, actor }, signal: run }).catch(error => console.warn("[back-office] Records from another system could not be updated", error instanceof Error ? error.message : "unknown error"));
       const after = store.syncState(scope, actor);
       if (accepted || staged || pulled || before.cursor !== after.cursor || before.pending !== after.pending ||
           listFieldsBefore !== store.supportsOrderedListFields(scope) || before.enabled !== after.enabled || before.error !== after.error || replicaBefore !== store.replicaId(scope))
@@ -305,7 +308,7 @@ async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: b
         const key = config.configPath ?? "default";
         const delay = Math.min((retryDelay.get(key) ?? 1000) * 2, 60_000);
         retryDelay.set(key, delay);
-        scheduleBackOfficeSync(config, delay);
+        scheduleBackOfficeSync(config, delay, run);
       }
     }
   });
@@ -337,9 +340,10 @@ async function holdsAny(config: ServerConfig, named: string[]) {
   return held.some(group => group.containers.some(container =>
     names.has(container === "core" ? container : createHash("sha256").update(container).digest("hex").slice(0, 16))));
 }
-export function scheduleBackOfficeSync(config: ServerConfig, delay = 1000) {
+/** `signal`: the run of the work that asks (sync-work.ts); after its end no timer is set. */
+export function scheduleBackOfficeSync(config: ServerConfig, delay = 1000, signal?: AbortSignal) {
   const key = config.configPath ?? "default";
-  if (scheduled.has(key)) return;
+  if (scheduled.has(key) || syncWorkSignal(config, signal).aborted) return;
   const timer = setTimeout(() => {
     scheduled.delete(key);
     void syncBackOffice(config).catch(error => console.warn("[back-office] Background sync failed", error instanceof Error ? error.message : "unknown error"));

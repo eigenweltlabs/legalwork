@@ -12,7 +12,7 @@ import type { ServerConfig, WorkspaceInfo } from "./types.js";
 import { projectPathKey } from "./workspace-path-match.js";
 import { migrationWork, updateMigrationProgress } from "./migration-progress.js";
 import { copyProjectSupport, gone } from "./project-storage-copy.js";
-import { whileProjectStorageMoves } from "./project-store.js";
+import { projectStorageMovedTo, whileProjectStorageMoves } from "./project-store.js";
 import { excludeProjectSupport, projectStorageExclusionsVersion } from "./project-storage-exclusions.js";
 
 export { workspaceContentPath, workspaceFileRoot };
@@ -242,6 +242,19 @@ export async function markLocalProjectPublished(workspace: WorkspaceInfo): Promi
   });
 }
 
+/**
+ * The startup move of every project not local yet, from its first copy through `publish` (the registry
+ * cutover, which marks the receipts published). A prepared copy that is not published is checked against
+ * its source again at the next start, and a difference stops it there ("diverged"): so all along, nothing
+ * of this server writes the projects' details and its background passes leave them alone (project-store.ts).
+ */
+export async function moveLocalProjects(config: ServerConfig, publish: () => Promise<unknown>): Promise<void> {
+  const pending = config.workspaces.filter(workspace => !workspace.contentPath);
+  const roots = (await Promise.all(pending.map(async workspace => [workspace.path,
+    await realpath(workspace.path).catch(() => workspace.path), await (async () => canonicalFilePath(projectHome(config, workspace.id)))().catch(() => workspace.path)]))).flat();
+  await whileProjectStorageMoves(roots, async () => { if (await prepareLocalProjects(config)) await publish(); });
+}
+
 /** Owned registry updates are persisted by the startup caller after this batch. */
 export async function prepareLocalProjects(config: ServerConfig): Promise<boolean> {
   if (config.readOnly) return false;
@@ -272,6 +285,8 @@ export async function prepareLocalProjects(config: ServerConfig): Promise<boolea
         await writeLegalworkWorkspaceConfig(config, workspace.id, current => ({ ...current, nativeEngineProject: { ...native, directory: local.path, ...(projection ? { projection } : { projection: undefined }) } }));
       }
       config.workspaces[index] = local;
+      // A details write asked for during the move goes to the project's new place (project-store.ts).
+      projectStorageMovedTo(workspace.path, local.path);
       config.authorizedRoots = [...new Set([...config.authorizedRoots, local.path])];
       changed = true;
     } catch (error) {

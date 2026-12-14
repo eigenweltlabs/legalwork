@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { syncWork, syncWorkSignal } from "./sync-work.js";
+import { pauseFor, syncWork, syncWorkSignal } from "./sync-work.js";
 import { copyFile, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -474,15 +474,14 @@ const COPY_RUNS = 5;
  * firm, so an interrupted copy resumes (`resumeCopies`); it is done only when
  * nothing was left over and the connection is still that folder.
  */
-function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: ProjectFolder): Promise<void> {
+function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: ProjectFolder, stopping: AbortSignal): Promise<void> {
   const running = copies.get(folder.id);
   if (running || !folder.folderId || (!folder.path && !folder.remote)) return running ?? Promise.resolve();
   const { folderId, path, remote } = folder;
   if (copyErrors.has(folder.id)) return Promise.resolve();
   const job = (async () => {
     let downloaded = false;
-    // The server stopping: the copy goes on at its next start (resumeCopies), from what it holds now.
-    const stopping = syncWorkSignal(config);
+    // The server's run ended: the copy goes on at its next start (resumeCopies), from what it holds now, and this does not count as a try.
     for (let attempt = 0; attempt < 30 && !stopping.aborted; attempt++) {
       const mirror = await resolveMirror(config, folderId);
       if (mirror.state === "no-access" || mirror.state === "missing" || ("readOnly" in mirror && mirror.readOnly)) break;
@@ -503,13 +502,15 @@ function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: Project
           return;
         }
       }
-      await pause(2_000);
+      await pauseFor(2_000, stopping);
     }
+    if (stopping.aborted) return;
     // Still on its way: the next rounds go on, a few times.
     const runs = (copyRuns.get(folder.id) ?? 0) + 1;
     copyRuns.set(folder.id, runs);
     if (runs >= COPY_RUNS) copyErrors.set(folder.id, "The copy did not finish: files kept changing, or LegalStorage could not take them. Copy again to retry.");
   })().catch((error: unknown) => {
+    if (stopping.aborted) return;
     const runs = (copyRuns.get(folder.id) ?? 0) + 1;
     copyRuns.set(folder.id, runs);
     if (runs >= COPY_RUNS) copyErrors.set(folder.id, `The copy failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -531,7 +532,7 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
     if (current.kind === "legal-storage" && (current.path || current.remote)) {
       copyErrors.delete(id);
       copyRuns.delete(id);
-      void syncWork(config, "copy into Legal storage", runCopy(config, workspace, current));
+      copyNow(config, workspace, current);
       return workspace;
     }
     if (current.kind === "legal-storage" || (current.kind === "local" ? !current.path : !current.remote))
@@ -541,7 +542,7 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
     // Copied to be shared, it goes with the project at once, like any LegalStorage folder.
     const replaced: ProjectFolder = { id, kind: "legal-storage", name: created.name, folderId: created.id, ...(current.path ? { path: current.path } : {}), ...(current.remote ? { remote: current.remote } : {}), shared: true };
     const settled = await change(config, workspace, (folders) => folders.map((folder) => folder.id === id ? replaced : folder), [id]);
-    void syncWork(config, "copy into Legal storage", runCopy(config, settled, replaced));
+    copyNow(config, settled, replaced);
     return settled;
   });
   copyLocks.set(id, next);
@@ -550,10 +551,16 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
 }
 
 /** Each round, unfinished copies go on (a restart's too); a failed one waits for the user to copy again. */
-export async function resumeCopies(config: ServerConfig): Promise<void> {
+export async function resumeCopies(config: ServerConfig, signal?: AbortSignal): Promise<void> {
   for (const workspace of config.workspaces) {
-    for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.kind === "legal-storage" && (folder.path || folder.remote)) void syncWork(config, "copy into Legal storage", runCopy(config, workspace, folder));
+    for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.kind === "legal-storage" && (folder.path || folder.remote)) copyNow(config, workspace, folder, signal);
   }
+}
+
+/** A copy of this server run (sync-work.ts): none once it ended. */
+function copyNow(config: ServerConfig, workspace: WorkspaceInfo, folder: ProjectFolder, signal?: AbortSignal): void {
+  const run = syncWorkSignal(config, signal);
+  if (!run.aborted) void syncWork(config, "copy into Legal storage", runCopy(config, workspace, folder, run));
 }
 
 // --- Review documents between computers ------------------------------------------------

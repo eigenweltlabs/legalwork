@@ -46,16 +46,19 @@ const running = new Map<string, Promise<void>>();
  * here become conflicts to decide, arrivals are noted, the parts queue goes
  * up and changed parts come down. One run at a time per computer.
  */
-export function syncTaskRecords(config: ServerConfig, options: { complete?: boolean } = {}): Promise<void> {
+export function syncTaskRecords(config: ServerConfig, options: { complete?: boolean; signal?: AbortSignal } = {}): Promise<void> {
   const key = config.configPath ?? "default";
+  const signal = syncWorkSignal(config, options.signal);
+  // The server's run ended: the next start's first record round.
+  if (signal.aborted) return Promise.resolve();
   const current = running.get(key);
   if (current) return current;
-  const run = syncTaskRecordsNow(config, options.complete ?? false).finally(() => running.delete(key));
+  const run = syncTaskRecordsNow(config, options.complete ?? false, signal).finally(() => running.delete(key));
   running.set(key, run);
   return syncWork(config, "tasks", run);
 }
 
-async function syncTaskRecordsNow(config: ServerConfig, complete: boolean): Promise<void> {
+async function syncTaskRecordsNow(config: ServerConfig, complete: boolean, signal: AbortSignal): Promise<void> {
   const store = await taskStore(config);
   const scope = store.scope;
   if (scope === "local") return;
@@ -73,24 +76,24 @@ async function syncTaskRecordsNow(config: ServerConfig, complete: boolean): Prom
     const arrival = arrivalNotification(before, task, me);
     if (arrival) noteArrival(store, task, arrival, arrival === "assigned" ? task.updatedAt : "");
   }
-  if (rejoined || adopted || migrated || linked) scheduleBackOfficeSync(config);
+  if (rejoined || adopted || migrated || linked) scheduleBackOfficeSync(config, undefined, signal);
   let error: string | null = null;
   try {
-    const client = await firmClient(config);
-    // The server stopping: the parts left go at the next pass.
-    const stopping = syncWorkSignal(config);
-    if (!stopping.aborted) await pushParts(store, client);
-    for (const item of store.partsToFetch()) if (!stopping.aborted) await fetchParts(store, client, item.taskId, item);
+    // The server's run ending ends its requests; the parts left go at the next pass, as they were.
+    const client = await firmClient(config, signal);
+    if (!signal.aborted) await pushParts(store, client);
+    for (const item of store.partsToFetch()) if (!signal.aborted) await fetchParts(store, client, item.taskId, item);
   } catch (caught) {
+    if (signal.aborted) return;
     error = caught instanceof Error ? caught.message : "The firm could not be reached.";
   }
   lastSync.set(config.configPath ?? "default", { at: Date.now(), error });
   announceSyncChange(config, "tasks");
 }
 
-async function firmClient(config: ServerConfig): Promise<IntakeClient> {
+async function firmClient(config: ServerConfig, signal?: AbortSignal): Promise<IntakeClient> {
   await ensureFreshPlatformToken(config).catch(() => null);
-  return requireIntakeClient(await readEigenweltConnection(config));
+  return { ...requireIntakeClient(await readEigenweltConnection(config)), ...(signal ? { signal } : {}) };
 }
 
 /** Refusals the firm will give again: the part goes, and its task says why. */
@@ -120,6 +123,8 @@ async function pushParts(store: TaskStore, client: IntakeClient): Promise<void> 
       await pushPart(store, client, part);
       store.completePart(part);
     } catch (error) {
+      // Cut off by the server's run ending: not a failed attempt; it goes as it is at the next pass.
+      if (client.signal?.aborted) throw error;
       const message = error instanceof Error ? error.message : "The firm did not take this change.";
       if (error instanceof ApiError && (REFUSED.includes(error.status) || (error.status === 403 && mayNotEdit(store, part.taskId)))) {
         store.dropPart(part, message);
@@ -180,7 +185,12 @@ const REFRESH_MS = 30_000;
  * when it is the firm's and the firm answers. The task screen hears of it
  * when something changed.
  */
-export async function refreshTaskParts(config: ServerConfig, taskId: string, now: number = Date.now()): Promise<void> {
+export function refreshTaskParts(config: ServerConfig, taskId: string, now: number = Date.now()): Promise<void> {
+  const signal = syncWorkSignal(config);
+  if (signal.aborted) return Promise.resolve();
+  return syncWork(config, "a task's notes and attachments", refreshTaskPartsNow(config, taskId, now, signal));
+}
+async function refreshTaskPartsNow(config: ServerConfig, taskId: string, now: number, signal: AbortSignal): Promise<void> {
   const store = await taskStore(config);
   const key = `${config.configPath ?? "default"}:${store.scope}:${taskId}`;
   if (!store.atFirm(taskId) || now - (refreshedAt.get(key) ?? -Infinity) < REFRESH_MS) return;
@@ -189,7 +199,7 @@ export async function refreshTaskParts(config: ServerConfig, taskId: string, now
   const before = held();
   try {
     const submission = store.partsToFetch().find((item) => item.taskId === taskId)?.submission ?? false;
-    await fetchParts(store, await firmClient(config), taskId, { notes: true, attachments: true, submission });
+    await fetchParts(store, await firmClient(config, signal), taskId, { notes: true, attachments: true, submission });
   } catch {
     // Offline or refused: what this computer holds is shown.
     return;

@@ -13,28 +13,30 @@ const running = new Map<string, Promise<void>>();
  * refused changes become conflicts to decide, iCal files not on this
  * computer yet come down. One run at a time per computer.
  */
-export function syncCalendarRecords(config: ServerConfig, options: { complete?: boolean } = {}): Promise<void> {
+export function syncCalendarRecords(config: ServerConfig, options: { complete?: boolean; signal?: AbortSignal } = {}): Promise<void> {
   const key = config.configPath ?? "default";
+  const signal = syncWorkSignal(config, options.signal);
+  // The server's run ended: the next start's first record round.
+  if (signal.aborted) return Promise.resolve();
   const current = running.get(key);
   if (current) return current;
-  const run = syncNow(config, options.complete ?? false).finally(() => running.delete(key));
+  const run = syncNow(config, options.complete ?? false, signal).finally(() => running.delete(key));
   running.set(key, run);
   return syncWork(config, "calendar", run);
 }
 
-async function syncNow(config: ServerConfig, complete: boolean): Promise<void> {
+async function syncNow(config: ServerConfig, complete: boolean, stopping: AbortSignal): Promise<void> {
   const store = await calendarStore(config);
   if (store.scope === "local") return;
   // An entry the firm did not deliver is given up only after a whole read.
   const moved = store.rejoinHeld(complete && store.records.rebaseState(store.scope) === null) + store.adoptLocal() + store.migrateLinks();
   store.noteRefusals();
-  const stopping = syncWorkSignal(config);
   for (const file of store.missingIcalFiles()) {
-    // The server stopping: the files left come at the next pass.
+    // The server's run ended: the files left come at the next pass.
     if (stopping.aborted) break;
     await loadAttachedFile(config, store.scope, file).catch((error: unknown) =>
       console.warn("[calendar] An entry's iCal file could not be downloaded", error instanceof Error ? error.message : "unknown error"));
   }
   store.changed();
-  if (moved) scheduleBackOfficeSync(config);
+  if (moved) scheduleBackOfficeSync(config, undefined, stopping);
 }

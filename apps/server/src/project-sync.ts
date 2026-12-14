@@ -351,6 +351,8 @@ async function pushOutbox(
       store.completeOutbox(entry.seq);
       pushed += 1;
     } catch (error) {
+      // Cut off by the round's end (the server's run ending, sharing stopped): not a failed attempt; it stays as it was.
+      if (client.signal?.aborted) throw error;
       if (roundStopper(error)) {
         store.failOutbox(entry.seq, messageOf(error));
         throw error;
@@ -1139,9 +1141,12 @@ function localTree(config: ServerConfig, link: ProjectLink, workspace: Workspace
 /** One full round, now. Concurrent callers share the round in flight. */
 export function runProjectSync(
   config: ServerConfig,
-  options: { platform?: ProjectSyncPlatform; uploadOnly?: boolean; push?: boolean; tracked?: boolean; only?: ReadonlySet<string>; changed?: boolean } = {},
+  options: { platform?: ProjectSyncPlatform; uploadOnly?: boolean; push?: boolean; tracked?: boolean; only?: ReadonlySet<string>; changed?: boolean; signal?: AbortSignal } = {},
 ): Promise<ProjectSyncResult> {
   const key = keyOf(config);
+  // The server run it belongs to (sync-work.ts): once it ended, no round starts.
+  const run = syncWorkSignal(config, options.signal);
+  if (run.aborted) return Promise.resolve({ ran: false, pushed: 0, pulled: 0, arrived: 0, removed: 0, error: null });
   const inFlight = rounds.get(key);
   if (isSigningOut(config) && !options.uploadOnly) return inFlight?.promise ?? Promise.resolve({ ran: false, pushed: 0, pulled: 0, arrived: 0, removed: 0, error: null });
   if (inFlight) {
@@ -1157,13 +1162,13 @@ export function runProjectSync(
   pendingRounds.delete(key);
   const controller = new AbortController(), uploadOnly = options.uploadOnly === true;
   // The server stopping ends it too, uploads and downloads in flight included.
-  const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config), syncWorkSignal(config)]);
+  const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config), run]);
   const round = runRound(config, options.platform ?? REAL_PLATFORM, uploadOnly, signal, options.push === true, options.tracked === true, options.only, options.changed === true).finally(() => {
     if (rounds.get(key)?.promise === round) rounds.delete(key);
     const again = roundsAgain.get(key);
     roundsAgain.delete(key);
-    if (again) scheduleProjectSync(config, 0, false, again, true);
-    else if (again === null) scheduleProjectSync(config, 0);
+    if (again) scheduleProjectSync(config, 0, false, again, true, run);
+    else if (again === null) scheduleProjectSync(config, 0, false, undefined, false, run);
   });
   rounds.set(key, { promise: round, controller, uploadOnly });
   return syncWork(config, "project sync round", round);
@@ -1197,12 +1202,16 @@ async function refillNewDataset(config: ServerConfig, store: ProjectSyncStore, o
  * settled where their mirrors are. A problem here leaves
  * the projects' own sync be.
  */
-async function syncLegalStorage(config: ServerConfig): Promise<void> {
+async function syncLegalStorage(config: ServerConfig, signal: AbortSignal): Promise<void> {
   try {
     // The mirrors sync on their own timer; a round keeps what they are for, and where projects find them.
+    // The server's run ended: the steps left are the next start's.
+    if (signal.aborted) return;
     await refreshMirrorDemand(config);
+    if (signal.aborted) return;
     await settleProjects(config);
-    await resumeCopies(config);
+    if (signal.aborted) return;
+    await resumeCopies(config, signal);
   } catch (error) {
     console.warn("[legal-storage] LegalStorage could not sync this round.", messageOf(error));
   }
@@ -1285,7 +1294,7 @@ async function runRound(
     }
   }
   // Last, so the folders of projects that arrived this round are there already; also when the round failed.
-  if (!local && !only && !signal.aborted) await syncLegalStorage(config);
+  if (!local && !only && !signal.aborted) await syncLegalStorage(config, signal);
   if (platform === REAL_PLATFORM && !local && !only && !signal.aborted) {
     try { await syncCalendarSubscriptions(config); }
     catch (error) { result.error ??= messageOf(error); }
@@ -1340,8 +1349,10 @@ function cancelScheduledProjectSync(config: ServerConfig): void {
 }
 onSyncWorkStop(cancelScheduledProjectSync);
 
-export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHANGE_DEBOUNCE_MS, push = false, only?: ReadonlySet<string>, changed = false): void {
+export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHANGE_DEBOUNCE_MS, push = false, only?: ReadonlySet<string>, changed = false, signal?: AbortSignal): void {
   const key = keyOf(config);
+  // The run of the work that asks (sync-work.ts) ended: no timer.
+  if (syncWorkSignal(config, signal).aborted) return;
   const pending = pendingRounds.get(key);
   if (pending) clearTimeout(pending);
   pushOnly.set(key, push && (!pending || pushOnly.get(key) === true));
@@ -1478,7 +1489,8 @@ export function startProjectSyncTimer(
   timer.unref?.();
   scheduleProjectSync(config, firstRoundDelayMs);
   // The mirrors projects here connect start with the server, whether or not a round gets through.
-  void syncWork(config, "Legal storage", syncLegalStorage(config));
+  const run = syncWorkSignal(config);
+  if (!run.aborted) void syncWork(config, "Legal storage", syncLegalStorage(config, run));
   return () => {
     clearInterval(timer);
     const pending = pendingRounds.get(key);

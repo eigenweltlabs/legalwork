@@ -1,5 +1,5 @@
 import { syncDesktopProfile } from "./time-capture/desktop-activity.js";
-import { stopSyncWork } from "./sync-work.js";
+import { endSyncRun, openSyncRun, stopSyncWork } from "./sync-work.js";
 import { workspaceContentPath, workspaceFileRoot } from "./project-storage.js";
 import { signOutBackOffice } from "./back-office/sync.js";
 import { withSignOutSync } from "./signout-sync.js";
@@ -886,6 +886,9 @@ function startOriginalImageCleanup(config: ServerConfig) {
 }
 
 export async function startServer(config: ServerConfig, runtimeOptions: ServerRuntimeOptions = {}): Promise<StartedServer> {
+  // Sync work started from here on is this run's: the stop ends it (sync-work.ts).
+  openSyncRun(config);
+  let stopping = false;
   // Also cover callers embedding the HTTP server directly. These preflights
   // validate completed stores without reopening their retired sources.
   await bootstrapRuntimeOpencodeConfig(config);
@@ -917,7 +920,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     async (workspaceId, reasons) => { await watcherHandle?.refreshWorkspace(workspaceId, reasons); },
   );
   const restartReloadWatchers = () => {
-    if (!backgroundStarted) return;
+    if (!backgroundStarted || stopping) return;
     if (watcherHandle) watcherHandle.syncWorkspaces();
     else watcherHandle = startReloadWatchers({ config, reloadEvents, logger });
   };
@@ -1106,6 +1109,8 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     hostname: config.host,
     port: config.port,
     fetch: async (request: Request) => {
+      // Stopping: nothing new comes in; requests under way end as the listener closes.
+      if (stopping) return jsonResponse(formatError(new ApiError(503, "server_stopping", "LegalWork is stopping.")), 503);
       const url = new URL(request.url);
       const startedAt = Date.now();
       // One authorization snapshot per request, without retaining permissions across requests.
@@ -1394,12 +1399,17 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     setWordAddin,
     invalidateRawHttpTrust: () => rawHttpTransport?.rotate(),
     stop: async () => {
+      // First nothing new comes in: no request, no watcher event, and no sync work starts (its run ended).
+      stopping = true;
+      endSyncRun(config);
+      watcherHandle?.close();
+      watcherHandle = undefined;
       for (const stop of backgroundStops.splice(0).reverse()) stop();
       stopOrgPolicy();
       stopFollowingFirmData();
       stopReconnected();
       stopFirmHub();
-      // Sync work is told to stop and none starts after; what runs is waited for a while, before anything it uses closes (sync-work.ts).
+      // Then sync work running is waited for, at most 2 s, before anything it uses closes (sync-work.ts).
       await stopSyncWork(config);
       await originalImageCleanup?.close();
       await agentSandbox.stop();
@@ -1417,7 +1427,6 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       await wikiStore.close();
       stopWatchingEngineSessions(config);
       benchmarkRunner.dispose();
-      watcherHandle?.close();
       workspaceBootstrapPromises.delete(config);
       reloadBaselineRefreshers.delete(config);
       await wordAddinServer?.stop();

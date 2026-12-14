@@ -21,7 +21,9 @@ import type { WorkspaceInfo } from "./types.js";
 import * as items from "./project-item-records.js";
 import { moveExclusive } from "./project-item-erase.js";
 import { ITEM_NAME_TAKEN, ITEM_NOT_SHARED, itemSyncReport, syncProjectItemRecords, unsentItemChanges } from "./project-item-records.js";
-import { ensureProjectId, updateProjectFolders } from "./project-store.js";
+import { ensureProjectId, updateProjectFolders, whileProjectStorageMoves } from "./project-store.js";
+import { settleSyncWork } from "./sync-work.js";
+import { taskStore } from "./task-store.js";
 import { PROJECT_SYNC_SCHEMA, projectSyncStore } from "./project-sync-store.js";
 import { ReviewStore } from "./reviews/storage.js";
 import { startServer } from "./server.js";
@@ -1114,5 +1116,50 @@ describe("project items: erase", () => {
     await writeFile(file, saved);
     await sync(anna);
     expect(await reviewFiles(anna)).toEqual([]);
+  });
+});
+
+describe("project items when the server's run ends", () => {
+  test("a pass stops at the next project: the projects after it, and the erased files' queue, wait for the next start", async () => {
+    const root = await mkdtemp(join(tmpdir(), "legalwork-items-run-"));
+    cleanups.push(async () => { await closeBackOfficeStoreForTests(config); await rm(root, { recursive: true, force: true }); });
+    const config = backOfficeTestConfig(root);
+    const run = new AbortController();
+    const reached: string[] = [];
+    const project = (id: string, then?: () => void): WorkspaceInfo => ({ id, name: id, preset: "starter", workspaceType: "local",
+      get path() { reached.push(id); then?.(); return join(root, id); } });
+    // The run ends while the first project passes.
+    config.workspaces = [project("first", () => run.abort()), project("second")];
+    await syncProjectItemRecords(config, { signal: run.signal });
+    expect(reached.includes("first")).toBe(true);
+    expect(reached.includes("second")).toBe(false);
+    // Ended while the last project passes: the erased files' queue is not walked after it.
+    const last = new AbortController();
+    reached.length = 0;
+    let readAfterEnd = 0;
+    config.workspaces = [project("one", () => { if (last.signal.aborted) readAfterEnd += 1; }), project("two", () => last.abort())];
+    await syncProjectItemRecords(config, { signal: last.signal });
+    expect(reached.includes("two")).toBe(true);
+    expect(readAfterEnd).toBe(0);
+  });
+});
+
+describe("project items while a project's storage moves", () => {
+  test("the pass leaves the project alone, and passes it by itself once the move lets go", async () => {
+    const { firm, project, computer, sync, round, pass } = await itemsFirm();
+    const anna = await computer(ANNA, "Anna");
+    await sync(anna);
+    await writeNote(anna, "# Termin\n\nDer Mandant kommt am Montag.\n");
+    const recorded = async () => (await taskStore(anna.config)).records.raw(FIRM_ORG, noteId(project)) !== null;
+    await whileProjectStorageMoves([anna.path], async () => {
+      await pass(anna);
+      await settleSyncWork(anna.config);
+      expect(await recorded()).toBe(false);
+    });
+    // No round asks for it: the pass the move held back comes by itself.
+    for (let wait = 0; wait < 150 && !await recorded(); wait++) await new Promise((done) => setTimeout(done, 20));
+    expect(await recorded()).toBe(true);
+    await round(anna);
+    expect(firm.records.get(noteId(project))?.values).toMatchObject({ name: "Termin", project, itemKey: NOTE });
   });
 });
