@@ -704,6 +704,7 @@ const de = {
   "back_office.loading": "Back Office wird geladen…",
   "back_office.loading_more": "Datensätze werden geladen…",
   "back_office.load_failed": "Diese Datensätze konnten nicht geladen werden.",
+  "back_office.billing_offline": "Die Abrechnung wird online gelesen. Verbinden Sie sich, um Rechnungen, Stundensätze und die Zeiten Ihrer Kollegen zu sehen.",
   "back_office.show_more": "Mehr anzeigen",
   "back_office.calendar_limit": "Es werden nur die ersten {count} Einträge dieses Zeitraums angezeigt. Grenzen Sie den Kalender mit der Suche oder einem Filter ein.",
   "back_office.show_active": "Aktive anzeigen",

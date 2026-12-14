@@ -1,7 +1,7 @@
 import { useRecordDrag } from "./use-record-drag";
 import { memo, useEffect, useId, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { recordsPrefix, useRecordPages, type RecordQueryInput, type RecordSource } from "./record-pages";
+import { isBillingOffline, recordsPrefix, useRecordPages, type RecordQueryInput, type RecordSource } from "./record-pages";
 import {
   CalendarDays,
   ChevronDown,
@@ -59,6 +59,8 @@ type Props = {
   paged?: Paged;
 };
 type Paged = ReturnType<typeof useRecordPages>;
+/** Why records did not load: billing read online without the firm, or that they could not. */
+export const recordsFailed = (error: unknown) => t(isBillingOffline(error) ? "back_office.billing_offline" : "back_office.load_failed");
 
 /** The end of a paged list: loads the next page when it comes into view, shows that it loads, or why it did not. */
 export function RecordPageEnd({ paged, manual = false }: { paged: Paged; manual?: boolean }) {
@@ -75,7 +77,7 @@ export function RecordPageEnd({ paged, manual = false }: { paged: Paged; manual?
     return () => observer.disconnect();
   }, [ready, paged.rows.length]);
   if (paged.error) return <div className="bo-page-end" role="alert">
-    <span>{t("back_office.load_failed")}</span>
+    <span>{recordsFailed(paged.error)}</span>
     <Button size="sm" variant="ghost" onClick={() => void paged.retry()}>{t("timesheets.retry")}</Button>
   </div>;
   if (paged.pending || paged.fetchingMore) return <div className="bo-page-end" role="status">{t("back_office.loading_more")}</div>;
@@ -308,7 +310,7 @@ function QueriedKanban(props: Props & { field: BackOfficeField; source: RecordSo
   });
   return (
     <div className="bo-kanban-wrap">
-      {(error || counts.error) && <p role="alert" className="bo-error">{error || t("back_office.load_failed")}</p>}
+      {(error || counts.error) && <p role="alert" className="bo-error">{error || recordsFailed(counts.error)}</p>}
       <div {...drag.surfaceProps} className="bo-kanban" aria-label={field.label} aria-busy={Boolean(move) || counts.pending}>
         {values.map(value => <QueriedColumn key={value ?? "__empty"} {...props} value={value} label={value === null ? "" : label(value)}
           count={groups.find(group => group.value === value)?.count ?? 0} move={move} drag={drag} />)}
@@ -576,7 +578,8 @@ export function RecordCalendar({
           {error}
         </p>
       )}
-      {range?.error && <p role="alert" className="bo-error">{t("back_office.load_failed")}</p>}
+      {range?.error && <p role="alert" className="bo-error">{recordsFailed(range.error)}</p>}
+      {range?.billingOffline && <p role="status" className="bo-page-end">{t("back_office.billing_offline")}</p>}
       {range?.capped && <p role="status" className="bo-muted">{t("back_office.calendar_limit", { count: CALENDAR_LIMIT.toLocaleString(locale) })}</p>}
       <div
         className="bo-calendar-weekdays"
@@ -660,5 +663,5 @@ function useCalendarRange(props: Props, dateField: string, field: BackOfficeFiel
   const more = pages.hasMore && !pages.fetchingMore && !pages.error && pages.rows.length < CALENDAR_LIMIT;
   useEffect(() => { if (more) void pages.loadMore(); }, [more, pages.rows.length]);
   if (!props.source || !props.request) return null;
-  return { rows: and.length ? pages.rows.slice(0, CALENDAR_LIMIT) : [], error: pages.error, capped: pages.rows.length >= CALENDAR_LIMIT && (pages.hasMore || pages.rows.length > CALENDAR_LIMIT) };
+  return { rows: and.length ? pages.rows.slice(0, CALENDAR_LIMIT) : [], error: pages.error, billingOffline: pages.billingOffline, capped: pages.rows.length >= CALENDAR_LIMIT && (pages.hasMore || pages.rows.length > CALENDAR_LIMIT) };
 }

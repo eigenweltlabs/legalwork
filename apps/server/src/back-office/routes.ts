@@ -14,6 +14,8 @@ import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
+import { isUnreachable } from "./billing-online.js";
+import { firmBillingRecords, onlineRecordQuery } from "./billing-reads.js";
 import { projectFilePath } from "../project-file-schema.js";
 import { projectBackOfficeReferences, projectReferenceDirectory } from "./project-references.js";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -324,12 +326,15 @@ export function registerBackOfficeRoutes(options: {
   route("POST", "/query", async (ctx, store, { scope, actor, app }) => {
     if (scope !== "local") scheduleBackOfficeSync(options.config);
     const body = await input(ctx);
-    if (!app) return queryBackOfficeRecords(store, scope, actor, body);
+    // Billing read online: the billing types at the firm, the names of billing records others link to from there.
+    const read = (query: unknown) => store.billingOnline(scope) ? onlineRecordQuery(options.config, store, scope, actor, BackOfficeRecordQuerySchema.parse(query))
+      : queryBackOfficeRecords(store, scope, actor, query);
+    if (!app) return read(body);
     const query = AppQuerySchema.safeParse(body);
     if (!query.success) throw appRefused("Apps read the records of one type page by page, without search, filters or sorting.");
     app.requireRead(query.data.objectId);
     // To an app, records of a type it may not read are not there, not even by title.
-    const page = queryBackOfficeRecords(store, scope, actor, query.data);
+    const page = await read(query.data);
     return { ...page, links: page.links.filter(link => app.reads(link.objectId)) };
   }, true);
   // Records by id, at most 100: linked names, and an app's record by id.
@@ -338,7 +343,17 @@ export function registerBackOfficeRoutes(options: {
     const directoryId = await directoryIdentity(options.config, scope, store);
     const model = store.model(scope);
     const archivedObject = ctx.url.searchParams.get("archivedObject");
+    // Billing read online: a billing record this computer does not hold is looked up at the firm (offline: not there).
+    const online = store.billingOnline(scope) ? await firmBillingRecords(options.config, ids.filter(id => !store.raw(scope, id)))
+      .catch((error: unknown) => { if (isUnreachable(error)) return []; throw error; }) : [];
+    const firm = new Map(online.map(record => [record.id, record]));
     const rows = ids.flatMap(id => {
+      const held = firm.get(id);
+      if (held) {
+        if (app && !app.reads(held.objectId)) return [];
+        if (Boolean(held.archivedAt) !== Boolean(archivedObject) || (archivedObject && held.objectId !== archivedObject)) return [];
+        return [{ record: held }];
+      }
       const record = store.raw(scope, id);
       const object = record && model.objects.find(item => item.id === record.objectId);
       if (!record || !object || object.archived || !store.canRead(scope, record, actor)) return [];

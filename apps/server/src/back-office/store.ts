@@ -1432,20 +1432,24 @@ export class BackOfficeStore {
    * (invoices, billing items, fee agreements, other people's time entries) and the core is read again from
    * the start, so exactly what the firm sends stays. False: not yet (a billing change waits) or already.
    */
+  /** Whether a change of a billing type waits to be sent. */
+  billingWaiting(scope: string) {
+    return Boolean(this.db.get("SELECT 1 FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.objectId') IN (SELECT value FROM json_each(?)) LIMIT 1",
+      [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)]));
+  }
   takeBillingOnline(scope: string, actor: BackOfficeActor) {
     return this.transaction(() => {
       this.requireAccount(scope, actor);
       const bound = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
       const binding = bound ? ReplicaBindingSchema.parse(JSON.parse(String(bound.data))) : null;
       if (!binding || binding.billingOnline) return false;
+      if (this.billingWaiting(scope)) return false;
       const billing = JSON.stringify(ONLINE_BILLING_OBJECTS);
-      if (this.db.get("SELECT 1 FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.objectId') IN (SELECT value FROM json_each(?)) LIMIT 1",
-        [scope, billing])) return false;
       const held = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, billing])
         .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
       const gone = held.filter(record => record.objectId !== "timeEntries" || !ownTimeEntry(scope, actor.userId, record));
       for (const record of gone) this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, record.id]);
-            this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: true, held: withoutCore(binding.held ?? []) }), scope]);
+      this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: true, held: withoutCore(binding.held ?? []) }), scope]);
       if (gone.length) this.retireCache(scope, actor);
       return true;
     }, { actor, action: "sync.billingOnline" });

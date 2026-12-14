@@ -26,6 +26,8 @@ export async function queryRecords(source: RecordSource, input: BackOfficeRecord
   signal?.throwIfAborted();
   return BackOfficeRecordPageSchema.parse(await source.client.backOffice("/query", { method: "POST", body: input, team: source.directory.scope !== "local" }));
 }
+/** Billing is read online and the firm cannot be reached (invoices, billing items, fee agreements). */
+export const isBillingOffline = (error: unknown) => error instanceof LegalworkServerError && error.code === "back_office_billing_offline";
 /** A cursor from before a model change: start again from the first page. */
 export const isCursorRefused = (error: unknown) => error instanceof LegalworkServerError && error.code === "back_office_query_cursor";
 
@@ -60,6 +62,8 @@ export function useRecordPages(source: RecordSource | undefined, input: RecordQu
     /** The records the rows link to, by title (linkRecord). */
     linked: useMemo(() => pages.flatMap(page => page.links.map(linkRecord)), [query.data]),
     total: last?.total ?? 0, groups: last?.groups, sums: last?.sums,
+    /** Billing is read online and the firm cannot be reached: only the reader's own time entries, as this computer holds them. */
+    billingOffline: pages.some(page => page.billingOffline),
     pending: query.isPending && Boolean(source) && enabled, error: query.error, fetchingMore: query.isFetchingNextPage, hasMore: query.hasNextPage,
     fetching: query.isFetching,
     loadMore: () => nextRecordPage(cache, options.queryKey, query),

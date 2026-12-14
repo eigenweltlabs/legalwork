@@ -71,6 +71,8 @@ export const BackOfficeRecordPageSchema = z.object({
   groups: z.array(z.object({ value: z.string().nullable(), count: z.number().int().nonnegative() })).optional(),
   /** With `sumFields`: per field and currency, the total (major units) over every matching record. */
   sums: z.array(z.object({ fieldId: identifier, currency: z.string(), amount: z.number() })).optional(),
+  /** Billing is read online and the firm could not be reached: only what this computer holds (the reader's own time entries). */
+  billingOffline: z.literal(true).optional(),
 });
 export type BackOfficeRecordPage = z.infer<typeof BackOfficeRecordPageSchema>;
 

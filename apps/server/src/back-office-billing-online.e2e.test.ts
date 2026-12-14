@@ -9,6 +9,8 @@ import { backOfficeAccess } from "./back-office/access.js";
 import { backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { BackOfficeContainerSyncSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
 import { syncBackOffice } from "./back-office/sync.js";
+import { startServer } from "./server.js";
+import { BackOfficeRecordQuerySchema, type BackOfficeRecordPage } from "@legalwork/types/back-office-query";
 import { writeEigenweltConnection, closeEigenweltConnectionForTests } from "./eigenwelt-connection-store.js";
 import { resetOrgPolicyRuntimeForTests, scheduleOrgPolicySync } from "./org-policy.js";
 
@@ -101,6 +103,119 @@ test("billing read online: the held copies go once no billing change waits, and 
     expect(held()).toEqual(all);
     expect(() => store.checkIntegrity()).not.toThrow();
   } finally {
+    await closeBackOfficeStoreForTests(config);
+    await closeEigenweltConnectionForTests(config);
+    await resetOrgPolicyRuntimeForTests(config);
+    platform.stop(true);
+    if (oldURL === undefined) delete process.env.EIGENWELT_PLATFORM_URL; else process.env.EIGENWELT_PLATFORM_URL = oldURL;
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120000);
+
+test("billing read online: the readers ask the firm, say so when it cannot be reached, and read here before", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-billing-readers-"));
+  const config = backOfficeTestConfig(root);
+  // Matters may name their fee agreement: a name the computer looks up at the firm.
+  const firmModel = { ...model, objects: model.objects.map(object => object.id !== "matters" ? object : { ...object, fields: [...object.fields,
+    { id: "feeAgreement", label: "Fee agreement", type: "relation" as const, protected: false, required: false, target: "feeAgreements", multiple: false, options: [], visibility: "normal" as const }] }) };
+  const fee = record("feeAgreements", "colleague", "Fee"), invoice = record("invoices", "colleague", "Invoice 7"),
+    theirs = record("timeEntries", "colleague", "Their time"), mine = record("timeEntries", "worker", "My time"),
+    matter = { ...record("matters", "colleague", "Matter"), values: { name: "Matter", feeAgreement: fee.id } };
+  const records = new Map([matter, fee, invoice, theirs, mine].map(each => [each.id, each]));
+  // The firm: `echo` honours billing online; `down` answers as a gateway without the firm; `finance` off: no billing but own time.
+  let echo = false, down = false, finance = true;
+  const queries: z.infer<typeof BackOfficeRecordQuerySchema>[] = [];
+  const platform = Bun.serve({ port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/intake/members") return Response.json([{ userId: "worker", name: "Worker", email: null, role: "org:member" }]);
+    if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Test firm", revision: 1, role: "member", updatedAt: null,
+      entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: ["worker"], billingMembers: ["worker"] } } } });
+    if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
+    if (path === "/api/back-office/query") {
+      if (down) return new Response("Bad gateway", { status: 502 });
+      const query = BackOfficeRecordQuerySchema.parse(await request.json());
+      queries.push(query);
+      if (!finance && query.objectId !== "timeEntries") return Response.json({ code: "forbidden", message: "This record type is unavailable." }, { status: 403 });
+      const found = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id))
+        && Boolean(each.archivedAt) === query.archived && (finance || each.ownerId === "worker"));
+      const page: BackOfficeRecordPage = { records: found, restricted: [], links: [], total: found.length, nextCursor: null };
+      return Response.json(page);
+    }
+    if (path !== "/api/back-office") return new Response(null, { status: 404 });
+    const body = BackOfficeContainerSyncSchema.parse(await request.json());
+    const online = echo && body.billingOnline === true;
+    const sent = (each: BackOfficeRecord) => !online || (each.objectId === "timeEntries" ? each.ownerId === "worker" : !["invoices", "feeAgreements", "billingItems"].includes(each.objectId));
+    const reset = !body.held.some(group => group.containers.includes("core"));
+    return Response.json({ protocol: 2, ...(echo ? { billingOnline: online } : {}), model: firmModel, views: [], held: [{ position: "p1", containers: ["core"] }],
+      updates: [{ container: "core", reset, records: reset ? [...records.values()].filter(sent) : [], removed: [] }], more: false, cursor: 1, behind: false, accepted: [], conflicts: [] });
+  } });
+  const oldURL = process.env.EIGENWELT_PLATFORM_URL;
+  process.env.EIGENWELT_PLATFORM_URL = platform.url.origin;
+  await writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken: "test-platform", accessTokenExpiresAt: Date.now() + 3600000,
+    account: { userId: "worker", orgId: "firm", orgName: "Test firm", orgRole: "org:member", userName: "Worker", userEmail: null } });
+  await scheduleOrgPolicySync(config, { force: true });
+  const server = await startServer(config), base = `http://127.0.0.1:${server.port}`;
+  const call = (path: string, body?: unknown) => fetch(`${base}/back-office${path}${path.includes("?") ? "&" : "?"}scope=team`, { method: body === undefined ? "GET" : "POST",
+    headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const page = async (objectId: string, extra: object = {}) => {
+    const response = await call("/query", { objectId, ...extra });
+    return { status: response.status, body: z.object({ records: z.array(z.object({ id: z.string() })).optional(), restricted: z.array(z.string()).optional(),
+      links: z.array(z.object({ id: z.string(), title: z.string() })).optional(), billingOffline: z.boolean().optional(), code: z.string().optional(), message: z.string().optional() })
+      .passthrough().parse(await response.json()) };
+  };
+  const ids = (result: Awaited<ReturnType<typeof page>>) => (result.body.records ?? []).map(each => each.id).sort();
+  const named = async (id: string) => z.object({ rows: z.array(z.object({ record: z.object({ id: z.string() }) })) }).parse(await (await call(`/record-page?ids=${id}`)).json()).rows.map(row => row.record.id);
+  try {
+    const store = await backOfficeStore(config);
+    // An old firm: everything read here, the firm's query never asked.
+    await syncBackOffice(config);
+    expect(ids(await page("invoices"))).toEqual([invoice.id]);
+    expect(ids(await page("timeEntries"))).toEqual([mine.id, theirs.id].sort());
+    expect(await named(fee.id)).toEqual([fee.id]);
+    expect(queries).toEqual([]);
+    // Billing online: the four types at the firm, the query forwarded as asked; the others here.
+    echo = true;
+    await syncBackOffice(config);
+    await syncBackOffice(config);
+    expect(store.billingOnline("firm")).toBe(true);
+    expect(ids(await page("invoices", { sortField: "name", sortDirection: "desc", limit: 20 }))).toEqual([invoice.id]);
+    expect(queries.at(-1)).toMatchObject({ objectId: "invoices", sortDirection: "desc", limit: 20, cursor: null });
+    expect(ids(await page("timeEntries"))).toEqual([mine.id, theirs.id].sort());
+    expect(ids(await page("feeAgreements"))).toEqual([fee.id]);
+    const before = queries.length;
+    const matters = await page("matters");
+    expect(ids(matters)).toEqual([matter.id]);
+    // The matter's fee agreement is named from the firm, by id.
+    expect(matters.body.links).toContainEqual(expect.objectContaining({ id: fee.id, title: "Fee" }));
+    expect(matters.body.restricted).toEqual([]);
+    expect(queries.slice(before).every(query => query.ids?.includes(fee.id))).toBe(true);
+    expect(await named(fee.id)).toEqual([fee.id]);
+    // The firm cannot be reached: billing says so, time entries are the member's own, held here; the fee agreement's name is not held.
+    down = true;
+    const offline = await page("invoices");
+    expect(offline.status).toBe(503);
+    expect(offline.body).toMatchObject({ code: "back_office_billing_offline", message: "Billing is read online. Connect to see invoices, rates and colleagues' time." });
+    expect((await page("feeAgreements")).body.code).toBe("back_office_billing_offline");
+    expect((await page("billingItems")).body.code).toBe("back_office_billing_offline");
+    const time = await page("timeEntries");
+    expect(time.status).toBe(200);
+    expect(ids(time)).toEqual([mine.id]);
+    expect(time.body.billingOffline).toBe(true);
+    const shown = await page("matters");
+    expect(ids(shown)).toEqual([matter.id]);
+    expect(shown.body.restricted).toEqual([fee.id]);
+    expect(await named(fee.id)).toEqual([]);
+    // A member without finance: no billing rows through any reader, only their own time.
+    down = false;
+    finance = false;
+    expect((await page("invoices")).status).toBe(403);
+    expect((await page("feeAgreements")).status).toBe(403);
+    expect(ids(await page("timeEntries"))).toEqual([mine.id]);
+    expect(await named(fee.id)).toEqual([]);
+    expect((await page("matters")).body.restricted).toEqual([fee.id]);
+    expect(store.db.all("SELECT id FROM bo_records WHERE scope='firm' AND object_id IN ('invoices','feeAgreements','billingItems')")).toEqual([]);
+  } finally {
+    await server.stop();
     await closeBackOfficeStoreForTests(config);
     await closeEigenweltConnectionForTests(config);
     await resetOrgPolicyRuntimeForTests(config);
