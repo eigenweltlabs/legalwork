@@ -20,7 +20,7 @@ export const ExternalStateSchema = z.object({
   available: z.boolean(),
   here: z.enum(["not_needed", "connected", "not_connected"]),
   status: z.object({
-    lastUpdatedAt: z.string().nullable(), count: z.number(), heldRemovals: z.number().nullable(), passActive: z.boolean(),
+    lastUpdatedAt: z.string().nullable(), count: z.number(), heldRemovals: z.number().nullable(), heldPass: z.number().nullable().default(null), passActive: z.boolean(),
     problem: z.object({ reason: ExternalProblemSchema, at: z.string() }).nullable(),
   }).nullable(),
 });
@@ -203,12 +203,16 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
       show(next);
       if (changed) await onChanged();
     } catch (cause) {
-      setError(externalFailure(cause));
+      // The records to remove changed since they were shown: say so and show them as they are now.
+      const changedHeld = cause instanceof LegalworkServerError && cause.status === 409 && dialog === "remove";
+      setError(changedHeld ? t("back_office.external.remove_changed") : externalFailure(cause));
+      if (changedHeld) { setDialog(null); await state.refetch(); }
     } finally {
       setBusy(false);
     }
   };
-  const update = (confirmRemovals: boolean) => act(() => client.backOffice(path(object.id, "/update"), { method: "POST", team, body: confirmRemovals ? { confirmRemovals } : {} }));
+  const update = () => act(() => client.backOffice(path(object.id, "/update"), { method: "POST", team, body: {} }));
+  const remove = () => act(() => client.backOffice(path(object.id, "/removals"), { method: "POST", team, body: { heldPass: status?.heldPass, heldRemovals: status?.heldRemovals } }));
   const disconnect = () => act(() => client.backOffice(path(object.id), { method: "PUT", team, body: { revision: data.revision, external: null } }), true);
   const held = status?.heldRemovals ?? 0;
 
@@ -241,7 +245,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
             </div>
           ) : null}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" type="button" disabled={busy} onClick={() => void update(false)}>{t("back_office.external.update_now")}</Button>
+            <Button size="sm" type="button" disabled={busy} onClick={() => void update()}>{t("back_office.external.update_now")}</Button>
             {data.here !== "not_needed" ? (
               <Button size="sm" type="button" disabled={busy} onClick={() => setDialog("computer")}>
                 {t(data.here === "connected" ? "back_office.external.change_key" : "back_office.external.connect_computer")}
@@ -249,7 +253,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
             ) : null}
             {data.canChange ? <>
               <Button size="sm" type="button" disabled={busy} onClick={() => setDialog("connect")}>{t("back_office.external.change")}</Button>
-              {held > 0 ? <Button size="sm" type="button" disabled={busy} onClick={() => setDialog("remove")}>{t("back_office.external.remove", { count: held, name: named(held) })}</Button> : null}
+              {held > 0 && status?.heldPass ? <Button size="sm" type="button" disabled={busy} onClick={() => setDialog("remove")}>{t("back_office.external.remove", { count: held, name: named(held) })}</Button> : null}
               <Button size="sm" type="button" color="danger" disabled={busy} onClick={() => setDialog("disconnect")}>{t("back_office.external.disconnect")}</Button>
             </> : <p className="bo-muted">{t("back_office.external.admin_decides")}</p>}
           </div>
@@ -267,7 +271,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
             {error ? <p className="bo-error" role="alert">{error}</p> : null}
             <div className="bo-modal-footer">
               <Button size="sm" type="button" onClick={() => setDialog(null)}>{t("common.cancel")}</Button>
-              <Button size="sm" type="button" variant="solid" color="danger" disabled={busy} onClick={() => void (dialog === "remove" ? update(true) : disconnect())}>
+              <Button size="sm" type="button" variant="solid" color="danger" disabled={busy} onClick={() => void (dialog === "remove" ? remove() : disconnect())}>
                 {dialog === "remove" ? t("back_office.external.remove_confirm") : t("back_office.external.disconnect")}
               </Button>
             </div>

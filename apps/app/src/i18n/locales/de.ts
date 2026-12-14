@@ -9939,6 +9939,7 @@ const de = {
   "back_office.external.remove_body_one": "{count} {name} ist nicht mehr in {system}. Der Datensatz wird in LegalWork archiviert, nicht gelöscht, und kommt zurück, wenn {system} ihn wieder führt.",
   "back_office.external.remove_body_other": "{count} {name} sind nicht mehr in {system}. Sie werden in LegalWork archiviert, nicht gelöscht, und kommen zurück, wenn {system} sie wieder führt.",
   "back_office.external.remove_confirm": "Entfernen",
+  "back_office.external.remove_changed": "Die zu entfernenden Datensätze haben sich geändert. Bitte sehen Sie noch einmal nach.",
   "back_office.external.disconnect": "Trennen",
   "back_office.external.disconnect_title": "{system} trennen?",
   "back_office.external.disconnect_body": "{plural} bleiben in LegalWork und werden normale Datensätze, die Sie bearbeiten können. Sie werden nicht mehr aktualisiert.",

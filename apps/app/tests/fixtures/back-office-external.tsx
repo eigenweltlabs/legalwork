@@ -43,9 +43,9 @@ const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOffice
 store.receive("firm", { protocol: 1, model: marked, records: [fromSystem], views: [], cursor: 1, accepted: [], conflicts: [] }, admin);
 
 type State = { objectId: string; revision: number; external: BackOfficeExternal | null; canChange: boolean; available: boolean; here: "not_needed" | "connected" | "not_connected";
-  status: { lastUpdatedAt: string | null; count: number; heldRemovals: number | null; passActive: boolean; problem: { reason: string; at: string } | null } | null };
+  status: { lastUpdatedAt: string | null; count: number; heldRemovals: number | null; heldPass?: number | null; passActive: boolean; problem: { reason: string; at: string } | null } | null };
 let state: State = { objectId: "matters", revision: 1, external: null, canChange: true, available: true, here: "not_needed", status: null };
-let details: unknown = null, refuseNext = false;
+let details: unknown = null, refuseNext = false, removalsChanged = false;
 const sent: { path: string; method?: string; body?: unknown }[] = [];
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
@@ -60,7 +60,14 @@ const client = {
         status: body.external ? { lastUpdatedAt: null, count: 0, heldRemovals: null, passActive: false, problem: null } : null };
     }
     if (path === "/objects/matters/external/key") state = { ...state, here: "connected" };
-    if (path === "/objects/matters/external/update") state = state.status ? { ...state, status: { ...state.status, heldRemovals: null, problem: null } } : state;
+    if (path === "/objects/matters/external/removals") {
+      if (removalsChanged) {
+        removalsChanged = false;
+        state = state.status ? { ...state, status: { ...state.status, heldRemovals: 5, heldPass: 8 } } : state;
+        throw new LegalworkServerError(409, "conflict", "Words of the server, in English");
+      }
+      state = state.status ? { ...state, status: { ...state.status, heldRemovals: null, heldPass: null, problem: null } } : state;
+    }
     if (path.startsWith("/objects/matters/external")) return state;
     if (path === `/records/${fromSystem.id}/external`) return details;
     if (path.startsWith("?")) return { scope: "firm", directoryId: "firm:fixture", model: store.model("firm"), views: [], permissions: { ...admin, replicaId: "first" }, sync: { enabled: true, cursor: 0, pending: 0, error: null } };
@@ -165,12 +172,20 @@ try {
   assert.ok(text().includes("The system could not be reached. Check the address and that this computer is in your office network."), text());
   assert.ok(!buttons().some(label => label.startsWith("Remove")), "Remove only while removals are held");
   // Held removals: named, confirmed with what happens to them.
-  await status({ heldRemovals: 3, problem: { reason: "removals_held", at } });
+  await status({ heldRemovals: 3, heldPass: 7, problem: { reason: "removals_held", at } });
   assert.ok(text().includes("3 matters are no longer in Kanzleisystem. Nothing was removed."), text());
   await click(button("Remove 3 matters"));
   assert.ok(dialog().includes("3 matters are no longer in Kanzleisystem. They are archived in LegalWork, not deleted, and come back if Kanzleisystem lists them again."), dialog());
+  // They changed meanwhile: said in the screen's words, and shown as they are now.
+  removalsChanged = true;
   await click(button("Remove"));
-  assert.deepEqual(sent.at(-1), { path: "/objects/matters/external/update", method: "POST", body: { confirmRemovals: true } });
+  assert.deepEqual(sent.slice(-2), [{ path: "/objects/matters/external/removals", method: "POST", body: { heldPass: 7, heldRemovals: 3 } },
+    { path: "/objects/matters/external", method: undefined, body: undefined }]);
+  await wait();
+  assert.equal(document.querySelector('[role="alert"]')?.textContent, "The records to remove changed. Look again.");
+  await click(button("Remove 5 matters"));
+  await click(button("Remove"));
+  assert.deepEqual(sent.at(-1), { path: "/objects/matters/external/removals", method: "POST", body: { heldPass: 8, heldRemovals: 5 } });
   // This computer without a key (also after the address was changed): its own key, any member.
   await status({}, "not_connected");
   assert.ok(text().includes("This computer: Not connected") && text().includes("If the address was changed, enter the access key again to keep this computer updating."), text());

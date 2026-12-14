@@ -9592,6 +9592,7 @@ export default {
   "back_office.external.remove_body_one": "{count} {name} is no longer in {system}. It is archived in LegalWork, not deleted, and comes back if {system} lists it again.",
   "back_office.external.remove_body_other": "{count} {name} are no longer in {system}. They are archived in LegalWork, not deleted, and come back if {system} lists them again.",
   "back_office.external.remove_confirm": "Remove",
+  "back_office.external.remove_changed": "The records to remove changed. Look again.",
   "back_office.external.disconnect": "Disconnect",
   "back_office.external.disconnect_title": "Disconnect {system}?",
   "back_office.external.disconnect_body": "{plural} stay in LegalWork and become ordinary records you can edit. They are no longer updated.",
