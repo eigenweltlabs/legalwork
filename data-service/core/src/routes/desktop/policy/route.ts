@@ -27,6 +27,8 @@ async function GETWithDatabase(req: Request) {
     // Older desktops read only the keys before `records.sync`: each answers what applies now.
     const sync = recordSync(policy.entries, caller.plan.entitled);
     delete entries["sharing.projects"];
+    // Who has finance is the admins' to see; a member reads their own answer in backOffice.sync.billingMembers.
+    if (!caller.isAdmin) delete entries["backOffice.billing"];
     const legacySharing = policy.entries["records.sync"] ? undefined : policy.entries["sharing.projects"]?.value.allow;
     if (sync.projects !== "on" || legacySharing === false) entries["sharing.projects"] = { mode: "enforced", value: { allow: false } };
     const snapshot: OrgPolicySnapshot = {

@@ -13,6 +13,8 @@ export type IntakeErrorCode =
   | "too_large"
   | "rate_limited"
   | "not_entitled"
+  // A record query's cursor from another query, reader or model version (record-query.ts).
+  | "back_office_query_cursor"
   // The firm's policy (org-policy/service.ts) keeps members from sharing projects.
   | "org_policy_sharing_disabled"
   // A LegalWork too old for what the firm serves now (the old task sync once tasks are records).

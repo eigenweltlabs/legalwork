@@ -169,7 +169,7 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
   const fingerprint = createHash("sha256").update(backOfficeQueryFingerprint(query, [caller.orgId, caller.userId, ...actor.finance ? [] : [false]], model.revision)).digest("base64url");
   const after = query.cursor === null ? null : readBackOfficeQueryCursor(query.cursor, fingerprint);
   if (query.cursor !== null && !after)
-    throw new IntakeError(400, "invalid_request", "This page belongs to another query, reader or model version. Start again without a cursor.");
+    throw new IntakeError(400, "back_office_query_cursor", "This page belongs to another query, reader or model version. Start again without a cursor.");
   // One statement reads a whole type: compiling it (JIT) would cost more than running it.
   await tx.execute(sql`SET LOCAL jit = off`);
   const projectIds = await directoryProjectIds(tx, caller);
