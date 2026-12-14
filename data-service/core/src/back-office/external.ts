@@ -64,6 +64,13 @@ export const ExternalPassSchema = z.union([
   // A pass that failed at the source: it ends uncompleted, the index as it is.
   z.object({ key: z.uuid(), objectId: ObjectIdSchema, pass: z.uuid(), problem: SOURCE_PROBLEMS, ...agent }),
 ]);
+/**
+ * A page's answer, also the closing request's: what this request created or changed (`written`),
+ * archived and restored. A computer syncs after a pass only when one of them is above 0.
+ */
+export type ExternalPageAnswer = {
+  written: number; unchanged: number; archived: number; restored: number; refused: { id: string; message: string }[]; heldRemovals: number | null;
+};
 export type ExternalSourceState = {
   key: string; objectId: "matters" | "clients"; system: string; runner: BackOfficeExternal["runner"]; keySaved: boolean;
   lastUpdatedAt: string | null; lastFullAt: string | null; count: number; problem: { reason: ExternalProblem; at: string } | null;
@@ -212,7 +219,9 @@ export async function externalPass(caller: DataCaller, raw: unknown) {
     if (written.changed || finished?.archived)
       await tx.update(backOfficeModels).set({ cursor: seq }).where(eq(backOfficeModels.orgId, caller.orgId));
     const heldRemovals = finished ? finished.heldRemovals : (await sourceState(tx, caller.orgId, object, external)).heldRemovals;
-    return { written: written.written, unchanged: written.unchanged, archived: finished?.archived ?? 0, restored: written.restored, refused: written.refused, heldRemovals };
+    const answer: ExternalPageAnswer = { written: written.written, unchanged: written.unchanged, archived: finished?.archived ?? 0, restored: written.restored,
+      refused: written.refused, heldRemovals };
+    return answer;
   });
 }
 
