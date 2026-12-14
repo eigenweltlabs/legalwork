@@ -330,6 +330,8 @@ async function change(config: ServerConfig, workspace: WorkspaceInfo, update: (f
   // Noted first: a pass meanwhile leaves these connections in project.json as they are.
   await noteConnectionChanges(config, details.projectId, changed);
   await updateProjectFolders(workspace.path, update);
+  // And again once project.json has the change: a pass that read the first note with the folders as they were forgets only that one.
+  await noteConnectionChanges(config, details.projectId, changed);
   const settled = await connectionsChanged(config, workspace);
   if (changed.length) void syncProjectItemRecords(config, { workspaceId: workspace.id }).catch(() => undefined);
   return settled;
