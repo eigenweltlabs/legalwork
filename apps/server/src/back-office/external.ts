@@ -275,10 +275,10 @@ export function externalKeys(config: Pick<ServerConfig, "configPath">) {
 
 /** A call to the firm's routes (section C3); tests pass a fake firm. */
 export type FirmCall = (method: "GET" | "PUT" | "POST", path: string, body?: unknown) => Promise<unknown>;
-async function firmCall(config: ServerConfig, actor: BackOfficeActor): Promise<FirmCall> {
+async function firmCall(config: ServerConfig, actor: BackOfficeActor, signal?: AbortSignal): Promise<FirmCall> {
   if (!actor.principalKey) throw new ApiError(403, "back_office_firm", "Sign in to your firm to open team records.");
   await ensureFreshPlatformToken(config);
-  const client = requireIntakeClient(await requireBackOfficePrincipal(config, actor.principalKey));
+  const client = { ...requireIntakeClient(await requireBackOfficePrincipal(config, actor.principalKey)), ...(signal ? { signal } : {}) };
   return (method, path, body) => intakeRequest(client, method, path, body);
 }
 /** The firm's own code of a refusal (kept in the details by eigenwelt-intake.ts). */
@@ -299,14 +299,16 @@ const RefreshAnswerSchema = ChangedSchema.extend({ more: z.boolean(), source: Ex
 const FirmDetailsSchema = z.object({ fetchedAt: z.string(), details: ExternalDetailsSchema.shape.details, url: ExternalDetailsSchema.shape.url });
 const PASS = "/api/back-office/external/pass";
 
-type Run = { sync: () => void; scope: string; actor: BackOfficeActor; store: BackOfficeStore; firm: () => Promise<FirmCall>; at: () => string; now: boolean };
+type Run = { sync: () => void; scope: string; actor: BackOfficeActor; store: BackOfficeStore; firm: () => Promise<FirmCall>; at: () => string; now: boolean; signal: AbortSignal };
 const externalType = (objectId: string): objectId is BackOfficeExternalType => objectId === "matters" || objectId === "clients";
 
 /** Pages through the source: `take` gets each page and the cursor after it. */
-async function pageThrough(connector: ExternalConnector, type: BackOfficeExternalType, changedSince: string | null, take: (items: ExternalItem[], cursor: string | null) => Promise<void>) {
+async function pageThrough(connector: ExternalConnector, type: BackOfficeExternalType, changedSince: string | null, take: (items: ExternalItem[], cursor: string | null) => Promise<void>, signal?: AbortSignal) {
   const cursors = new Set<string>();
   let cursor: string | undefined;
   for (let page = 0; page < EXTERNAL_LIMITS.pages; page++) {
+    // The server's run ended: the pass ends here, with what it wrote; the next one goes on from its cursor.
+    signal?.throwIfAborted();
     const answer = await connector.search({ type, changedSince: changedSince ?? undefined, cursor, limit: EXTERNAL_LIMITS.pageSize });
     await take(answer.items, answer.nextCursor);
     if (!answer.nextCursor) return;
@@ -328,12 +330,12 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
       await pageThrough(connector, type, started.changedSince, async (items, cursor) => {
         if (!store.renewExternalPass(scope, source.key, type, started.pass, cursor, at())) throw new ApiError(409, "back_office_external_pass", "Another update of these records is running.");
         store.writeExternalItems(scope, actor, type, items, at(), started.pass);
-      });
+      }, run.signal);
       store.finishExternalPass(scope, actor, source.key, type, started.pass, at());
     } catch (error) {
       // Only the call to the system is the system's problem; anything else is LegalWork's, said once, and the status stays.
       store.endExternalPass(scope, source.key, type, started.pass, error instanceof ExternalCallError ? error.reason : null, at());
-      if (!(error instanceof ExternalCallError)) stopped(error);
+      if (!(error instanceof ExternalCallError) && !run.signal.aborted) stopped(error);
     }
     return;
   }
@@ -350,13 +352,13 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
   try {
     await pageThrough(connector, type, started.changedSince, async items => {
       for (let start = 0; start < items.length; start += EXTERNAL_LIMITS.upload) await send(items.slice(start, start + EXTERNAL_LIMITS.upload), false);
-    });
+    }, run.signal);
     await send([], true);
   } catch (error) {
     // The firm keeps the index and records why; another computer's lease (409) is no problem of this one. Anything else
     // ends the pass without done (so nothing is removed) and its lease runs out.
     if (error instanceof ExternalCallError) await firm("POST", PASS, { key: source.key, objectId: type, pass, problem: error.reason }).catch(() => undefined);
-    else if (!(error instanceof ApiError && error.status === 409)) stopped(error);
+    else if (!(error instanceof ApiError && error.status === 409) && !run.signal.aborted) stopped(error);
   }
   if (wrote) run.sync();
 }
@@ -372,7 +374,10 @@ const continuing = new Set<string>();
 const stopped = (error: unknown) => console.warn("[back-office] Records from another system: the update stopped", error instanceof Error ? error.message : "unknown error");
 
 export async function runExternalPasses(config: ServerConfig, options: { only?: string; now?: boolean; at?: () => string; firm?: FirmCall;
-  access?: { scope: string; actor: BackOfficeActor }; sync?: () => void } = {}) {
+  access?: { scope: string; actor: BackOfficeActor }; sync?: () => void; signal?: AbortSignal } = {}) {
+  const stopping = syncWorkSignal(config, options.signal);
+  // The server's run ended: what is due is due at the next start.
+  if (stopping.aborted) return;
   return syncWork(config, "records from another system", vaultLock(`external-passes:${config.configPath ?? "default"}`, async () => {
     const { scope, actor } = options.access ?? await backOfficeAccess(config);
     const store = await backOfficeStore(config), keys = externalKeys(config);
@@ -380,9 +385,8 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
       ? [{ type: object.id, source: object.external }] : []).sort((a, b) => a.type === b.type ? 0 : a.type === "clients" ? -1 : 1);
     if (!sources.length) return;
     let firm: Promise<FirmCall> | null = null;
-    const run: Run = { sync: options.sync ?? (() => scheduleBackOfficeSync(config)), scope, actor, store, now: Boolean(options.now),
-      at: options.at ?? (() => new Date().toISOString()), firm: () => firm ??= options.firm ? Promise.resolve(options.firm) : firmCall(config, actor) };
-    const stopping = syncWorkSignal(config);
+    const run: Run = { sync: options.sync ?? (() => scheduleBackOfficeSync(config, undefined, stopping)), scope, actor, store, now: Boolean(options.now),
+      at: options.at ?? (() => new Date().toISOString()), firm: () => firm ??= options.firm ? Promise.resolve(options.firm) : firmCall(config, actor, stopping), signal: stopping };
     // One type's failure never stops the other. The server stopping stops them all: what is left is due at the next check.
     for (const { type, source } of sources) if (!stopping.aborted) try {
       if (source.runner === "computer") {
@@ -404,7 +408,7 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
         if (wrote) run.sync();
       }
     } catch (error) {
-      stopped(error);
+      if (!stopping.aborted) stopped(error);
     }
   }));
 }

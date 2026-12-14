@@ -16,6 +16,7 @@ import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord }
 import { fakeFirm, FIRM_ORG, type Computer } from "../task-records.test-support.js";
 import { itemCalendar } from "./ical.js";
 import { syncCalendarRecords } from "./records.js";
+import { endSyncRun, openSyncRun, settleSyncWork } from "../sync-work.js";
 import { calendarStore } from "./store.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -305,5 +306,36 @@ describe("deadline links of the old link table", () => {
     const revision = firm.records.get(deadline.id)?.revision;
     await sync(anna);
     expect(firm.records.get(deadline.id)?.revision).toBe(revision);
+  });
+});
+
+describe("calendar entries: when the server's run ends", () => {
+  test("the iCal files still to come stop at the next one; the next start brings them", async () => {
+    const { firm, computer, sync } = await calendarFirm();
+    const anna = await computer("user_anna"), ben = await computer("user_ben");
+    await sync(anna); await sync(ben);
+    const big = (uid: string) => `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:${uid}@test\r\nDTSTAMP:20260901T000000Z\r\nDTSTART:20261222T090000Z\r\nSUMMARY:Termin ${uid}\r\nDESCRIPTION:${"Sachverhalt ".repeat(160_000)}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+    const store = await calendarStore(anna.config);
+    store.import(WS, big("eins"), "eins.ics");
+    store.import(WS, big("zwei"), "zwei.ics");
+    await sync(anna);
+    expect(firm.files.size).toBe(2);
+    openSyncRun(ben.config);
+    const answer = firm.answer.bind(firm);
+    firm.answer = async (url, init, userId) => {
+      const answered = await answer(url, init, userId);
+      // The run ends while the first file comes.
+      if (url.pathname.startsWith("/files/") && (init?.method ?? "GET") === "GET") endSyncRun(ben.config);
+      return answered;
+    };
+    await sync(ben);
+    await settleSyncWork(ben.config);
+    expect(firm.fileReads.length).toBe(1);
+    firm.answer = answer;
+    openSyncRun(ben.config);
+    await sync(ben);
+    // Only the one that did not come.
+    expect(firm.fileReads.length).toBe(2);
+    expect((await calendarStore(ben.config)).list(WS).map((entry) => entry.ical.length > 1_900_000)).toEqual([true, true]);
   });
 });

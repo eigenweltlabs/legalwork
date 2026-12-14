@@ -796,3 +796,41 @@ test("whether the firm's server calls other systems comes from its answer; where
   // The key stays on this computer for a source the computers call.
   expect(JSON.stringify(firm.sent.filter(entry => entry.method === "PUT").at(-1))).not.toContain(ACCESS);
 }, 60_000);
+
+test("the server's run ending stops the passes at their next step: no other type, no next page, no next request to the firm; the next check goes on", async () => {
+  const fake = source(), t0 = at(), before = said.length;
+  fake.put("clients", { id: "K-1", name: "Musterfirma GmbH" }, t0);
+  for (let n = 1; n <= 3; n++) fake.put("matters", { id: `A-${n}`, name: `Akte ${n}` }, t0);
+  await connect(fake.address);
+  const matters = () => fake.state.calls.filter(call => call.path === "/v1/matters" && call.query.limit === "500").map(call => call.query.cursor ?? "");
+  // Ended while the clients are written: the matters are not asked.
+  let run = new AbortController(), endAt = "clients";
+  const write = store.writeExternalItems.bind(store);
+  spyOn(store, "writeExternalItems").mockImplementation((...args: Parameters<BackOfficeStore["writeExternalItems"]>) => {
+    if (args[2] === endAt) run.abort();
+    return write(...args);
+  });
+  await pass({ signal: run.signal });
+  expect(matters()).toEqual([]);
+  // Ended while the matters' first page is written: the second page is not asked.
+  run = new AbortController(); endAt = "matters";
+  await pass({ signal: run.signal, now: true });
+  expect(matters()).toEqual([""]);
+  expect(said.slice(before).join("\n")).not.toContain("the update stopped");
+  // The firm's server as the runner: ended after its third request, the pass goes on at the next check.
+  const { key } = firmDirectory("firm", "https://records.example.test/v1"), firm = fakeFirm(), access = { scope: "firm", actor: firmActor };
+  firm.state.listed = [{ key, objectId: "matters", runner: "firm" }];
+  firm.state.refreshes = 10;
+  const refreshes = () => firm.sent.filter(entry => entry.path === "/api/back-office/external/refresh").length;
+  run = new AbortController();
+  const call: FirmCall = async (method, path, body) => {
+    const answer = await firm.call(method, path, body);
+    if (path === "/api/back-office/external/refresh" && refreshes() === 3) run.abort();
+    return answer;
+  };
+  await runExternalPasses(config, { access, firm: call, at, sync: () => undefined, signal: run.signal });
+  expect(refreshes()).toBe(3);
+  later(EXTERNAL_CHECK_MS / 60_000);
+  await runExternalPasses(config, { access, firm: firm.call, at, sync: () => undefined });
+  expect(refreshes()).toBe(10);
+}, 60_000);

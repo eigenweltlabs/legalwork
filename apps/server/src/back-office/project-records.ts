@@ -151,11 +151,17 @@ function queued<T>(workspace: WorkspaceInfo, run: () => Promise<T>): Promise<T> 
  * project's (a new record gets its type's rule: here, its owner's alone). Best
  * effort: the details are returned regardless.
  */
-export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo, created: { templateId?: unknown } = {}): Promise<ProjectDetails> {
+export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo, created: { templateId?: unknown } = {},
+  options: { signal?: AbortSignal; background?: boolean } = {}): Promise<ProjectDetails> {
+  const run = syncWorkSignal(config, options.signal);
   return syncWork(config, "project record", queued(workspace, async () => {
+    // The server's run ended: the project and its record come together at its next start.
+    if (run.aborted) return readProjectDetails(workspace.path);
+    // Its storage being copied (project-storage.ts): in the background, it waits for its new place and passes then;
+    // asked for by the user, it is done once the copy ends (the details are written then: project-store.ts).
+    if (options.background && projectStorageMoving(workspace.path, "project record", () => void syncProjectRecords(config, undefined, undefined, workspace.id).catch(() => undefined)))
+      return readProjectDetails(workspace.path);
     const details = await readProjectDetails(workspace.path);
-    // The server stopping, or its storage being copied: the project and its record come together later.
-    if (syncWorkSignal(config).aborted || projectStorageMoving(workspace.path)) return details;
     // A folder out of reach (a disconnected drive) is left alone: it gets its id when it is back.
     if (!isProject(workspace) || !(await stat(workspace.path).then(entry => entry.isDirectory(), () => false))) return details;
     try {
@@ -276,11 +282,18 @@ export async function saveProjectRecordEdit(config: ServerConfig, workspace: Wor
 }
 
 /** The projects of this computer with these record ids (all: every project), brought together with their records. */
-export async function syncProjectRecords(config: ServerConfig, ids?: ReadonlySet<string>): Promise<void> {
-  for (const workspace of config.workspaces.filter(isProject)) {
-    if (ids && !ids.has((await readProjectDetails(workspace.path).catch(() => null))?.projectId ?? "")) continue;
-    await syncProjectRecord(config, workspace).catch(() => undefined);
-  }
+export function syncProjectRecords(config: ServerConfig, ids?: ReadonlySet<string>, signal?: AbortSignal, workspaceId?: string): Promise<void> {
+  const run = syncWorkSignal(config, signal);
+  if (run.aborted) return Promise.resolve();
+  return syncWork(config, "project records", (async () => {
+    for (const workspace of config.workspaces.filter(isProject)) {
+      // The server's run ended: the other projects at its next start.
+      if (run.aborted) return;
+      if (workspaceId !== undefined && workspace.id !== workspaceId) continue;
+      if (ids && !ids.has((await readProjectDetails(workspace.path).catch(() => null))?.projectId ?? "")) continue;
+      await syncProjectRecord(config, workspace, {}, { signal: run, background: true }).catch(() => undefined);
+    }
+  })());
 }
 
 /**

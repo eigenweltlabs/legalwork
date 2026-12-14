@@ -54,19 +54,55 @@ const patchSchema = z.object({
 });
 const writes = new Map<string, Promise<unknown>>();
 
-/** Projects whose support data is copied to local storage now (project-storage.ts): background work leaves them alone. */
-const moving = new Set<string>();
-export const projectStorageMoving = (root: string) => moving.has(resolve(root));
+/**
+ * Projects whose support data moves to local storage now (project-storage.ts), by folder: how many
+ * moves hold it, when it is free again, and the passes that left it alone meanwhile (asked again then).
+ */
+const moving = new Map<string, { holders: number; free: Promise<void>; release: () => void; again: Map<string, () => void> }>();
 
-/** While `copy` runs, background work writes nothing of these folders' projects; a write under way ends first. */
-export async function whileProjectStorageMoves<T>(roots: string[], copy: () => Promise<T>): Promise<T> {
+/**
+ * Whether a move holds the project in `root`. A background pass leaves it alone then: with `again`,
+ * under its `pass` name, it is asked again once the move lets go of the project.
+ */
+/** Projects that moved, by their old folder: a write asked for during the move goes to the new one. */
+const movedTo = new Map<string, string>();
+export function projectStorageMovedTo(from: string, to: string): void {
+  if (resolve(from) !== resolve(to)) movedTo.set(resolve(from), resolve(to));
+}
+
+export function projectStorageMoving(root: string, pass?: string, again?: () => void): boolean {
+  const held = moving.get(resolve(root));
+  if (held && pass && again) held.again.set(pass, again);
+  return held !== undefined;
+}
+
+/**
+ * While `move` runs, nothing writes these folders' project details: a write under way ends first, one
+ * asked for meanwhile is written after it (project.json, writeProjectDetails), and background passes
+ * leave the projects alone (projectStorageMoving). Moves of the same folders may overlap.
+ */
+export async function whileProjectStorageMoves<T>(roots: string[], move: () => Promise<T>): Promise<T> {
   const keys = [...new Set(roots.map((root) => resolve(root)))];
-  for (const key of keys) moving.add(key);
+  for (const key of keys) {
+    const held = moving.get(key);
+    if (held) held.holders += 1;
+    else {
+      let release = () => {};
+      const free = new Promise<void>((done) => { release = done; });
+      moving.set(key, { holders: 1, free, release, again: new Map() });
+    }
+  }
   try {
-    await Promise.all(roots.map((root) => writes.get(root)?.catch(() => undefined)));
-    return await copy();
+    await Promise.all(keys.map((key) => writes.get(key)?.catch(() => undefined)));
+    return await move();
   } finally {
-    for (const key of keys) moving.delete(key);
+    for (const key of keys) {
+      const held = moving.get(key);
+      if (!held || --held.holders > 0) continue;
+      moving.delete(key);
+      held.release();
+      for (const again of held.again.values()) again();
+    }
   }
 }
 
@@ -212,8 +248,7 @@ export async function setProjectSyncId(root: string, syncProjectId: string | nul
 /** The project's one id (ProjectDetails.projectId), given once: the firm's id when it has one already. */
 export async function ensureProjectId(root: string, id?: string): Promise<ProjectDetails> {
   const current = await readProjectDetails(root);
-  // Its storage being copied: it gets its id once it is in its new place.
-  if (current.projectId && (!id || current.projectId === id) || projectStorageMoving(root)) return current;
+  if (current.projectId && (!id || current.projectId === id)) return current;
   // Its details are as they were: a project without saved details still shows the current defaults (revision 0).
   return writeProjectDetails(root, (latest) => latest.projectId && (!id || latest.projectId === id) ? latest
     : { ...latest, projectId: id ?? latest.syncProjectId ?? randomUUID() }, false);
@@ -233,7 +268,15 @@ async function writeProjectDetails(
   change: (current: ProjectDetails) => ProjectDetails | Promise<ProjectDetails>,
   bump = true,
 ): Promise<ProjectDetails> {
-  const previous = writes.get(root) ?? Promise.resolve();
+  let key = resolve(root);
+  // Not while its storage moves: written once the move let go (it never waits for this write), in its new place.
+  for (;;) {
+    for (let to = movedTo.get(key); to; to = movedTo.get(key)) key = root = to;
+    const held = moving.get(key);
+    if (!held) break;
+    await held.free;
+  }
+  const previous = writes.get(key) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
     .then(async () => {
@@ -251,11 +294,11 @@ async function writeProjectDetails(
       }
       return updated;
     });
-  writes.set(root, next);
+  writes.set(key, next);
   try {
     return await next;
   } finally {
-    if (writes.get(root) === next) writes.delete(root);
+    if (writes.get(key) === next) writes.delete(key);
   }
 }
 

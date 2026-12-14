@@ -6,14 +6,15 @@ import type { ProjectField } from "@legalwork/types/workspace";
 import { openSqlite } from "../runtime-db.js";
 import { closeEigenweltConnectionForTests, writeEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { resetOrgPolicyRuntimeForTests, scheduleOrgPolicySync } from "../org-policy.js";
-import { readProjectDetails, setProjectSyncId, updateProjectDetails } from "../project-store.js";
+import { readProjectDetails, setProjectSyncId, updateProjectDetails, whileProjectStorageMoves } from "../project-store.js";
+import { settleSyncWork } from "../sync-work.js";
 import { projectSyncStore, type ProjectLink } from "../project-sync-store.js";
 import { registerLocalProject } from "../routes/workspaces.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
-import { archiveProjectRecord, linkedProjects, saveProjectRecordEdit, syncProjectRecord } from "./project-records.js";
+import { archiveProjectRecord, linkedProjects, saveProjectRecordEdit, syncProjectRecord, syncProjectRecords } from "./project-records.js";
 import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeSnapshot } from "./schema.js";
 import { BackOfficeStore, backOfficeStore, closeBackOfficeStoreForTests } from "./store.js";
 import { cancelScheduledBackOfficeSync } from "./sync.js";
@@ -302,4 +303,28 @@ test("a project.json written by an older version without the id field is still r
   const details = await syncProjectRecord(config, akte);
   expect(details.fields).toEqual([subject("x")]);
   expect(JSON.parse(await readFile(file, "utf8")).projectId).toBe(details.projectId);
+});
+
+test("while a project's storage moves, the background pass leaves it alone, and passes it by itself once the move lets go", async () => {
+  const { config, store } = await computer("moving");
+  const akte = await project(config, "Akte");
+  await whileProjectStorageMoves([akte.path], async () => {
+    await syncProjectRecords(config);
+    expect(projects(store)).toEqual([]);
+  });
+  await settleSyncWork(config);
+  expect(projects(store)).toHaveLength(1);
+  expect((await readProjectDetails(akte.path)).projectId).toBe(projects(store)[0]?.id);
+});
+
+test("a project's record asked for by the user while its storage moves is answered once the move lets go", async () => {
+  const { config, store } = await computer("moving-user");
+  const akte = await project(config, "Akte");
+  let asked: Promise<{ projectId?: string }> | undefined;
+  await whileProjectStorageMoves([akte.path], async () => {
+    asked = syncProjectRecord(config, akte);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(projects(store)).toEqual([]);
+  });
+  expect((await asked)?.projectId).toBe(projects(store)[0]?.id);
 });

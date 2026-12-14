@@ -22,6 +22,7 @@ import { resetFirmDatasetCacheForTests } from "./firm-dataset.js";
 import { Config } from "@opencode/schema/config";
 import { Schema } from "effect";
 import { buildOrgPolicyEngineLayer, orgPolicyEngineDir } from "./org-policy-engine.js";
+import { endSyncRun, openSyncRun } from "./sync-work.js";
 import type { ServerConfig } from "./types.js";
 
 const realFetch = globalThis.fetch;
@@ -260,5 +261,32 @@ describe("the firm's Knowledge Hub", () => {
     await signIn();
     await sync();
     expect(await readFirmHubView(config)).toEqual({ connected: false, items: [] });
+  });
+});
+
+describe("firm hub when the server's run ends", () => {
+  test("a pull stops at the next item; the next start pulls the rest", async () => {
+    const { config, hub, fetched, signIn, sync } = await setup();
+    hub.items = [
+      { id: "skill-1", kind: "skill", name: "citation-style", version: 1, installation: "automatic", payload: skillFiles("citation-style") },
+      { id: "set-1", kind: "review_set", name: "Lease review", version: 2, installation: "automatic", payload: { set: { name: "Lease review" } } },
+    ];
+    await signIn();
+    openSyncRun(config);
+    cleanups.push(() => { openSyncRun(config); });
+    const answer = globalThis.fetch;
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const answered = await answer(input, init);
+      // The run ends while the first item comes.
+      if (new URL(String(input)).pathname === "/api/hub/skill-1") endSyncRun(config);
+      return answered;
+    }, { preconnect: realFetch.preconnect });
+    await sync();
+    expect(fetched.filter((path) => path.startsWith("/api/hub/"))).toEqual(["/api/hub/skill-1"]);
+    expect(await firmHubPromptSets(config)).toEqual([]);
+    globalThis.fetch = answer;
+    openSyncRun(config);
+    await sync();
+    expect(await firmHubPromptSets(config)).toEqual([{ id: "set-1", version: 2, payload: { set: { name: "Lease review" } } }]);
   });
 });

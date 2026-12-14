@@ -1,5 +1,7 @@
+import { Database } from "bun:sqlite";
+import { runtimeDbPath } from "./runtime-db.js";
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
-import { stopSyncWork } from "./sync-work.js";
+import { endSyncRun, openSyncRun, settleSyncWork, stopSyncWork } from "./sync-work.js";
 import { z } from "zod";
 import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
@@ -31,7 +33,7 @@ import * as cloudConnections from "./file-storage/cloud-connections.js";
 import { buildLegalworkRuntimeSettings } from "./legalwork-runtime-config.js";
 import type { BackOfficeValue } from "./back-office/schema.js";
 import { connectionValues, mergeConnections } from "./project-connection-records.js";
-import { addConnection, chooseConnectionFolder, connectionsChanged, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, reviewDocumentPaths, setConnectionShared, settleProjects } from "./project-connections.js";
+import { addConnection, chooseConnectionFolder, connectionsChanged, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, resumeCopies, reviewDocumentPaths, setConnectionShared, settleProjects } from "./project-connections.js";
 import { syncExcluded } from "./project-file-sync.js";
 import { ensureProjectId, readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectFolders, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
 import * as eigenweltProjects from "./eigenwelt-projects.js";
@@ -1910,6 +1912,8 @@ describe("project sync rounds", () => {
     let holding = false;
     const { platform } = fakeBatch(base, () => true, (signal) => (holding ? hold(signal) : Promise.resolve()));
     const owner = await machine("user_anna", "Anna");
+    openSyncRun(owner.config);
+    cleanups.push(async () => { openSyncRun(owner.config); });
     const akte = await localProject(owner.config, "Akte");
     await saveProjectSyncSettings(owner.config, akte, settings());
     await runProjectSync(owner.config, { platform });
@@ -1918,14 +1922,47 @@ describe("project sync rounds", () => {
     const round = runProjectSync(owner.config, { platform });
     await uploading;
     // As the server's stop does: the round is told to stop, and is not waited for longer than it takes.
+    const stopped = Date.now();
     expect(await stopSyncWork(owner.config)).toEqual([]);
+    expect(Date.now() - stopped).toBeLessThan(1_000);
     expect((await round).error).not.toBeNull();
     const [stored] = [...projects.values()];
     expect([...stored.files.keys()].filter((key) => key.startsWith("dok"))).toEqual([]);
     holding = false;
+    // The next start: a run of its own.
+    openSyncRun(owner.config);
     expect((await runProjectSync(owner.config, { platform })).error).toBeNull();
     expect([...stored.files.keys()].filter((key) => key.startsWith("dok")).length).toBe(5);
     expect(await read(akte, "Dok 4.txt")).toBe("Inhalt 4");
+  });
+
+  test("an operation cut off by the server's run ending is no failed attempt: its count and error stay, and the next start sends it", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    openSyncRun(owner.config);
+    cleanups.push(async () => { openSyncRun(owner.config); });
+    const akte = await localProject(owner.config, "Akte");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    await changePrompt(owner.config, akte, "Neue Hinweise");
+    let entered = () => {};
+    const patching = new Promise<void>((resolve) => { entered = resolve; });
+    const held: ProjectSyncPlatform = { ...platform, patchProject: (client) => new Promise((_, reject) => {
+      entered();
+      client.signal?.addEventListener("abort", () => reject(client.signal?.reason), { once: true });
+    }) };
+    const round = runProjectSync(owner.config, { platform: held });
+    await patching;
+    endSyncRun(owner.config);
+    await round;
+    const queued = () => {
+      const db = new Database(runtimeDbPath(owner.config), { readonly: true });
+      try { return db.query("SELECT attempts, last_error FROM project_outbox").all(); } finally { db.close(); }
+    };
+    expect(queued()).toEqual([{ attempts: 0, last_error: null }]);
+    openSyncRun(owner.config);
+    expect((await runProjectSync(owner.config, { platform })).error).toBeNull();
+    expect(queued()).toEqual([]);
   });
 
   test("a background round with nothing changed here or at the firm does not compare the files again", async () => {
@@ -2466,6 +2503,43 @@ describe("projects with folder connections (layout 2)", () => {
     const copy = projectsOf(member.config).find((workspace) => workspace.name === "Gone")!;
     expect((await resolveProjectSync(member.config, copy, { action: "remove", force: true })).mode).toBe("local");
     expect(await stat(copy.path).catch(() => null)).toBeNull();
+  });
+
+  test("a copy into Legal storage stops when the server's run ends, at once and without counting as a try; the next start finishes it", async () => {
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    legal.signIn(owner.config, owner.userId);
+    const source = join(owner.dir, "Mandant");
+    await mkdir(source);
+    await writeFile(join(source, "Vollmacht.txt"), "Vollmacht");
+    const akte = await layoutTwoProject(owner.config, "Akte", [{ kind: "local", path: source }]);
+    const [local] = (await readProjectDetails(akte.path)).folders ?? [];
+    // Its upload does not get through: the copy tries again every 2 s.
+    let pending = 1, tries = 0;
+    const counting = spyOn(legalStorageMirrors, "mirrorPending").mockImplementation(() => { tries += 1; return pending; });
+    cleanups.push(async () => { counting.mockRestore(); openSyncRun(owner.config); });
+    await copyToLegalStorage(owner.config, akte, local.id, { parentId: null, name: "Mandant" });
+    for (let wait = 0; wait < 100 && tries === 0; wait++) await new Promise((done) => setTimeout(done, 10));
+    // As often as a copy is tried before it gives up: a stop is none of them.
+    for (let stop = 0; stop < 6; stop++) {
+      if (stop) {
+        openSyncRun(owner.config);
+        await resumeCopies(owner.config);
+      }
+      const ended = Date.now(), before = tries;
+      endSyncRun(owner.config);
+      await settleSyncWork(owner.config);
+      expect(Date.now() - ended).toBeLessThan(1_000);
+      expect(tries - before).toBeLessThanOrEqual(1);
+    }
+    const folder = async () => (await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders[0];
+    expect((await folder()).error).toBeUndefined();
+    expect((await readProjectDetails(akte.path)).folders?.[0].path).toBe(await realpath(source));
+    pending = 0;
+    openSyncRun(owner.config);
+    await resumeCopies(owner.config);
+    await settleSyncWork(owner.config);
+    expect((await readProjectDetails(akte.path)).folders?.[0].path).toBeUndefined();
   });
 
   test("copying into Legal storage: one folder for two requests, same files skipped, other content left and the copy not done", async () => {

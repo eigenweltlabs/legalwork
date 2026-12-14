@@ -6,7 +6,7 @@ import { backOfficeStore } from "./back-office/store.js";
 import { signOutBackOffice } from "./back-office/sync.js";
 import { recordDownloadAttachment, requireIntakeClient } from "./eigenwelt-intake.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
-import { firmTaskIds, forgetFirmTasks, taskSyncStatus, uploadTaskParts } from "./task-records.js";
+import { firmTaskIds, forgetFirmTasks, syncTaskRecords, taskSyncStatus, uploadTaskParts } from "./task-records.js";
 import { scheduleOrgPolicySync } from "./org-policy.js";
 import { fakeFirm, FIRM_ORG, oldTaskTables, type Computer } from "./task-records.test-support.js";
 import { taskStore } from "./task-store.js";
@@ -520,5 +520,39 @@ describe("task records: while sync is unavailable", () => {
     const after = await taskStore(anna.config);
     expect(after.scope).toBe("local");
     expect(after.listTasks().tasks.map((item) => item.id).sort()).toEqual([task.id, second.id].sort());
+  });
+});
+
+describe("task records: when the server's run ends", () => {
+  test("a pass asked for after the end does not start; one cut off at a part keeps the parts as they were, and the next pass sends them", async () => {
+    const { anna, task, firm: platform } = await twoComputers();
+    const mine = await taskStore(anna.config);
+    mine.patchTask(task.id, { note: "Angerufen." }, ANNA);
+    mine.patchTask(task.id, { note: "Zurückgerufen." }, ANNA);
+    const before = await taskSyncStatus(anna.config);
+    const asked = platform.partRequests.length;
+    const ended = new AbortController();
+    ended.abort();
+    await syncTaskRecords(anna.config, { signal: ended.signal });
+    expect(platform.partRequests.length).toBe(asked);
+    expect((await taskSyncStatus(anna.config)).lastSyncAt).toBe(before.lastSyncAt);
+    // The run ends while the first note is on its way: it is not a failed attempt, and the second does not go.
+    const run = new AbortController();
+    const answer = platform.answer.bind(platform);
+    platform.answer = async (url, init, userId) => {
+      if (url.pathname.endsWith("/notes") && init?.method === "POST") {
+        platform.partRequests.push(`POST ${url.pathname}`);
+        run.abort();
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
+      return answer(url, init, userId);
+    };
+    await syncTaskRecords(anna.config, { signal: run.signal });
+    expect(platform.partRequests.length).toBe(asked + 1);
+    expect(mine.pendingParts().map((part) => [part.attempts, part.lastError])).toEqual([[0, null], [0, null]]);
+    expect((await taskSyncStatus(anna.config)).lastSyncAt).toBe(before.lastSyncAt);
+    platform.answer = answer;
+    await syncTaskRecords(anna.config);
+    expect(platform.notes.get(task.id)?.map((note) => note.body)).toEqual(["Angerufen.", "Zurückgerufen."]);
   });
 });

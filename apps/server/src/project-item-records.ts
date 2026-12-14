@@ -559,6 +559,8 @@ function switchOf(records: BackOfficeStore, projectId: string, content: "notes" 
 export type ProjectItemsOptions = {
   /** The firm's directory was read whole in the record round before (as syncTaskRecords). */
   complete?: boolean;
+  /** The server run of the work that asks for the pass (sync-work.ts): a run that ended starts none. */
+  signal?: AbortSignal;
   /** Only this project. */
   workspaceId?: string;
   /** Before a sign-out takes the firm's records: what changed here goes into them, the sign-out's upload sends it. */
@@ -584,7 +586,9 @@ const reportKey = (config: ServerConfig, workspaceId: string) => `${config.confi
  * may have read before the change); a record round soon when anything was written.
  */
 export function syncProjectItemRecords(config: ServerConfig, options: ProjectItemsOptions = {}): Promise<void> {
-  return syncWork(config, "notes and Tabular Reviews", syncProjectItemRecordsInTurn(config, options));
+  const signal = syncWorkSignal(config, options.signal);
+  if (signal.aborted) return Promise.resolve();
+  return syncWork(config, "notes and Tabular Reviews", syncProjectItemRecordsInTurn(config, { ...options, signal }));
 }
 function syncProjectItemRecordsInTurn(config: ServerConfig, options: ProjectItemsOptions): Promise<void> {
   const key = config.configPath ?? "default";
@@ -597,12 +601,15 @@ function syncProjectItemRecordsInTurn(config: ServerConfig, options: ProjectItem
   const next = following.get(key);
   if (next) {
     // The latest round's word on completeness counts; a sign-out's pass stays one; one project and another are all.
+    // A call of another run (a new server's) has its own signal: the latest call's counts.
     next.options = { ...options, beforeSignOut: next.options.beforeSignOut || options.beforeSignOut,
       workspaceId: next.options.workspaceId === options.workspaceId ? options.workspaceId : undefined };
     return next.promise;
   }
   const entry: { options: ProjectItemsOptions; promise: Promise<void> } = { options, promise: current.catch(() => undefined).then(() => {
     following.delete(key);
+    // Its run ended meanwhile: it does not start.
+    if (entry.options.signal?.aborted) return;
     return syncProjectItemRecordsInTurn(config, entry.options);
   }) };
   following.set(key, entry);
@@ -618,6 +625,8 @@ onSyncWorkStop(config => {
 /** A pass soon, coalescing a burst of changes in a project's notes or reviews into one. */
 export function scheduleProjectItemSync(config: ServerConfig, delayMs = 450): void {
   const key = config.configPath ?? "default";
+  // The server's run ended: no timer.
+  if (syncWorkSignal(config).aborted) return;
   clearTimeout(timers.get(key));
   const timer = setTimeout(() => {
     timers.delete(key);
@@ -629,9 +638,9 @@ export function scheduleProjectItemSync(config: ServerConfig, delayMs = 450): vo
 
 async function syncNow(config: ServerConfig, options: ProjectItemsOptions): Promise<void> {
   let wrote = false;
-  const stopping = syncWorkSignal(config);
+  const stopping = syncWorkSignal(config, options.signal);
   for (const workspace of config.workspaces ?? []) {
-    // The server stopping: the other projects pass at its next start.
+    // The server's run ended: the other projects pass at its next start.
     if (stopping.aborted) return;
     if (workspace.workspaceType !== "local" || !workspace.path || (options.workspaceId !== undefined && workspace.id !== options.workspaceId)) continue;
     try {
@@ -641,8 +650,8 @@ async function syncNow(config: ServerConfig, options: ProjectItemsOptions): Prom
     }
   }
   // Files of erased items of projects no longer here never come back: unless a project's folder cannot be read now.
-  if (options.workspaceId === undefined) await pruneErasedQueue(config).catch(() => undefined);
-  if (wrote && !options.beforeSignOut) scheduleBackOfficeSync(config);
+  if (options.workspaceId === undefined && !stopping.aborted) await pruneErasedQueue(config).catch(() => undefined);
+  if (wrote && !options.beforeSignOut) scheduleBackOfficeSync(config, undefined, stopping);
 }
 
 async function pruneErasedQueue(config: ServerConfig) {
@@ -658,8 +667,8 @@ async function pruneErasedQueue(config: ServerConfig) {
 
 /** One project: its directory, the settle step, then reviews and notes through the existing merge code. Answers whether a record was written. */
 async function syncProject(config: ServerConfig, workspace: WorkspaceInfo, options: ProjectItemsOptions): Promise<boolean> {
-  // Its storage being copied (project-storage.ts): its notes and reviews pass once it is in its new place.
-  if (projectStorageMoving(workspace.path)) return false;
+  // Its storage moving (project-storage.ts): its notes and reviews pass once the move lets go of it.
+  if (projectStorageMoving(workspace.path, "notes and Tabular Reviews", () => scheduleProjectItemSync(config))) return false;
   const projectId = (await layoutTwo(workspace))?.projectId;
   if (!projectId) return false;
   const tasks = await taskStore(config), records = tasks.records, connection = await readEigenweltConnection(config);
