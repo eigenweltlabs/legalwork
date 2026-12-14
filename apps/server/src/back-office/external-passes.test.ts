@@ -548,3 +548,19 @@ test("an http:// system is called straight at its checked address, whatever prox
     names.forEach((name, index) => { if (before[index] === undefined) delete process.env[name]; else process.env[name] = before[index]; });
   }
 }, 60_000);
+
+test("an error inside LegalWork during a pass is not the system's problem: the status stays, nothing is archived, it is said once a type", async () => {
+  const fake = source();
+  for (const id of ["A-1", "A-2"]) fake.put("matters", { id, name: id }, at());
+  await connect(fake.address);
+  await pass();
+  fake.records.matters = [];
+  spyOn(store, "writeExternalItems").mockImplementation(() => { throw new Error("no such column: excluded.seen_pass"); });
+  later(25 * 60);
+  await pass({ now: true, confirmRemovals: true });
+  const state = await externalState(config, store, "local", me, "matters");
+  expect(state.status).toMatchObject({ problem: null, count: 2, passActive: false });
+  expect(["A-1", "A-2"].map(id => matter(id)?.archivedAt ?? null)).toEqual([null, null]);
+  // Once for each type the pass ran (connect takes clients too).
+  expect(said.filter(line => line.includes("excluded.seen_pass"))).toHaveLength(2);
+}, 60_000);

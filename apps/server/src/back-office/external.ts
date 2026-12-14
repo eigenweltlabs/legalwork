@@ -247,8 +247,10 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
       });
       store.finishExternalPass(scope, actor, source.key, type, started.pass, at(), run.confirmRemovals);
     } catch (error) {
-      store.endExternalPass(scope, source.key, type, started.pass, error instanceof ExternalCallError ? error.reason : "unreachable", at());
-      if (!(error instanceof ExternalCallError)) throw error;
+      // Only the call to the system is the system's problem; anything else is LegalWork's, said once, and the status stays.
+      store.endExternalPass(scope, source.key, type, started.pass, error instanceof ExternalCallError ? error.reason : null, at());
+      if (!(error instanceof ExternalCallError))
+        console.warn("[back-office] Records from another system: the update stopped", error instanceof Error ? error.message : "unknown error");
     }
     return;
   }

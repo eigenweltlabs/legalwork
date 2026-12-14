@@ -2117,9 +2117,10 @@ export class BackOfficeStore {
       [new Date(Date.parse(at) + EXTERNAL_LEASE_MS).toISOString(), cursor, scope, key, objectId, pass]));
   }
   /** A pass that could not finish: the index stays as it is, the problem is kept until a pass completes. */
-  endExternalPass(scope: string, key: string, objectId: string, pass: string, problem: string, at: string) {
-    this.db.run("UPDATE bo_external_passes SET pass_id=NULL,lease_until=NULL,cursor=NULL,problem=?,problem_at=? WHERE scope=? AND source_key=? AND object_id=? AND pass_id=?",
-      [problem, at, scope, key, objectId, pass]);
+  /** A pass ended without completing: with the system's problem, or (null) one of LegalWork's, which leaves the status as it was. */
+  endExternalPass(scope: string, key: string, objectId: string, pass: string, problem: string | null, at: string) {
+    this.db.run(`UPDATE bo_external_passes SET pass_id=NULL,lease_until=NULL,cursor=NULL,problem=COALESCE(?,problem),problem_at=CASE WHEN ? IS NULL THEN problem_at ELSE ? END
+      WHERE scope=? AND source_key=? AND object_id=? AND pass_id=?`, [problem, problem, at, scope, key, objectId, pass]);
   }
   /**
    * Writes a page of their records into the index as the source's own writer: found by the index, else adopted (exactly
