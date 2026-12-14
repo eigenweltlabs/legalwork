@@ -93,8 +93,8 @@ test("billing read online: the held copies go but those with a change waiting, a
       sha256: createHash("sha256").update("file").digest("hex"), contentType: "application/pdf" });
     const key = store.prepareFileManifest("firm", access.actor, file).keyId;
     // The firm honours it while a change of the fee agreement waits (refused): the switch does not wait for it.
-    // The copies go in one audited step, but the fee agreement (its change waits) and time entries; the core is read again,
-    // and that read decides which time entries stay: the colleague's goes.
+    // The copies go in one audited step, the colleague's time entry too, but the fee agreement (its change waits) and the
+    // member's own time; the core is read again.
     store.saveRecord("firm", access.actor, { id: fee.id, objectId: "feeAgreements", revision: 1, values: { name: "Fee, signed" } });
     echo = true;
     refuse.add(fee.id);
@@ -103,7 +103,7 @@ test("billing read online: the held copies go but those with a change waiting, a
     await syncBackOffice(config);
     expect(store.pending("firm", 0).length).toBe(1);
     expect(store.billingOnline("firm")).toBe(true);
-    expect(held()).toEqual([...kept, fee.id, theirs.id].sort());
+    expect(held()).toEqual([...kept, fee.id].sort());
     await syncBackOffice(config);
     expect(held()).toEqual([...kept, fee.id].sort());
     expect(store.journal.storage.fileKeyIds()).not.toContain(key);
@@ -865,10 +865,16 @@ test("billing read online: this computer holds the time entries the firm echoes;
   const entry = (name: string, ownerId: string, timekeeper: string | null) => ({ ...record("timeEntries", ownerId, name), values: { name, serviceDate: day, startedAt: day, recordedMinutes: 10, ...timekeeper ? { timekeeper } : {} } });
   // Recorded for me by a colleague (echoed, and one the firm does not echo), mine for a colleague, mine.
   const forMe = entry("For me", "colleague", me), forMeThere = entry("For me, at the firm", "colleague", me), forColleague = entry("For a colleague", "worker", colleague),
-    mine = entry("Mine", "worker", null), matter = record("matters", "colleague", "Matter");
-  const records = new Map([matter, forMe, forMeThere, forColleague, mine].map(each => [each.id, each]));
+    mine = entry("Mine", "worker", null), matter = record("matters", "colleague", "Matter"),
+    old = { ...entry("Old, a colleague's", "colleague", colleague), archivedAt: at };
+  const records = new Map([matter, forMe, forMeThere, forColleague, mine, old].map(each => [each.id, each]));
+  // Matters may name a time entry they were reviewed in: a change of a matter waiting may refer to a colleague's entry.
+  const linkModel = { ...model, objects: model.objects.map(object => object.id !== "matters" ? object : { ...object, fields: [...object.fields,
+    { id: "reviewedIn", label: "Reviewed in", type: "relation" as const, protected: false, required: false, target: "timeEntries", multiple: false, options: [], visibility: "normal" as const }] }) };
   const echoed = new Set([matter.id, forMe.id, forColleague.id, mine.id]);
+  // `fresh`: what the firm's next read carries besides a full read.
   let down = false;
+  const fresh = new Set<string>();
   const platform = Bun.serve({ port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/api/intake/members") return Response.json([{ userId: "worker", name: "Worker", email: null, role: "org:member" }]);
@@ -879,14 +885,14 @@ test("billing read online: this computer holds the time entries the firm echoes;
       if (down) return new Response("Gateway", { status: 503 });
       const query = BackOfficeRecordQuerySchema.parse(await request.json());
       const is = (each: BackOfficeRecord) => (query.filterCriteria?.conditions ?? []).every(condition => condition.values.includes(String(each.values[condition.fieldId])));
-      const rows = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id)) && is(each));
+      const rows = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id)) && is(each) && !!each.archivedAt === query.archived);
       return Response.json({ records: rows, total: rows.length, links: [], restricted: [], nextCursor: null });
     }
     if (path !== "/api/back-office") return new Response(null, { status: 404 });
     const body = BackOfficeContainerSyncSchema.parse(await request.json());
     const reset = !body.held.some(group => group.containers.includes("core"));
-    return Response.json({ protocol: 2, billingOnline: body.billingOnline === true, model, views: [], held: [{ position: "p1", containers: ["core"] }],
-      updates: [{ container: "core", reset, records: reset ? [...records.values()].filter(each => echoed.has(each.id)) : [], removed: [] }],
+    return Response.json({ protocol: 2, billingOnline: body.billingOnline === true, model: linkModel, views: [], held: [{ position: "p1", containers: ["core"] }],
+      updates: [{ container: "core", reset, records: [...records.values()].filter(each => reset ? echoed.has(each.id) : fresh.has(each.id)), removed: [] }],
       more: false, cursor: 1, behind: false, accepted: [], conflicts: [] });
   } });
   const oldURL = process.env.EIGENWELT_PLATFORM_URL;
@@ -894,13 +900,51 @@ test("billing read online: this computer holds the time entries the firm echoes;
   await writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken: "test-platform", accessTokenExpiresAt: Date.now() + 3600000,
     account: { userId: "worker", orgId: "firm", orgName: "Test firm", orgRole: "org:member", userName: "Worker", userEmail: null } });
   await scheduleOrgPolicySync(config, { force: true });
+  const server = await startServer(config), base = `http://127.0.0.1:${server.port}`;
+  const send = async (method: string, path: string, body?: unknown) => {
+    const response = await fetch(`${base}/back-office${path}?scope=team`, { method, headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host",
+      "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: response.status, body: z.object({ code: z.string().optional(), records: z.array(z.object({ id: z.string() })).optional() }).passthrough().parse(await response.json()) };
+  };
   try {
-    const store = await backOfficeStore(config);
+    const store = await backOfficeStore(config), held = () => store.db.all("SELECT id FROM bo_records WHERE scope='firm' ORDER BY id").map(row => String(row.id));
     await syncBackOffice(config);
     await syncBackOffice(config);
     expect(store.billingOnline("firm")).toBe(true);
-    // Every time entry the echoed read carries is held, the one recorded for me by a colleague too.
-    expect(store.db.all("SELECT id FROM bo_records WHERE scope='firm' ORDER BY id").map(row => String(row.id))).toEqual([...echoed].sort());
+    // An echoed read stores every time entry it carries, the one a colleague recorded for me too; of billing this computer
+    // keeps only my own time, so the entry I recorded for a colleague goes at the end of the round.
+    expect(held()).toEqual([matter.id, forMe.id, mine.id].sort());
+    // Read online already: a colleague records time for me, and time for themselves; the echoed read carries both.
+    const forMeLater = entry("For me, later", "colleague", me), theirs = entry("Theirs", "colleague", colleague);
+    for (const each of [forMeLater, theirs]) { records.set(each.id, each); fresh.add(each.id); }
+    await syncBackOffice(config);
+    fresh.clear();
+    expect(held()).toEqual([matter.id, forMe.id, forMeLater.id, mine.id].sort());
+    records.delete(forMeLater.id);
+    records.delete(theirs.id);
+    store.transaction(() => store.db.run("DELETE FROM bo_records WHERE scope='firm' AND id=?", [forMeLater.id]), { action: "fixture.forget" });
+    // An import preview holds the firm's time entries, a colleague's and archived ones too: they go at the next read that
+    // agrees, and offline no list shows them.
+    expect((await send("POST", "/import/preview", { objectId: "timeEntries", csv: "name\nNew entry", mapping: { name: "name" } })).status).toBe(200);
+    expect(held()).toEqual([...records.keys()].sort());
+    await syncBackOffice(config);
+    const own = [forMe.id, forMeThere.id, mine.id].sort();
+    expect(held()).toEqual([matter.id, ...own].sort());
+    await syncBackOffice(config);
+    expect(held()).toEqual([matter.id, ...own].sort());
+    // Held for a selection (the assistant may ask too): gone at the next round, but one a change waiting here refers to.
+    expect((await send("POST", "/billing-holds", { objectId: "timeEntries", ids: [forColleague.id, old.id] })).status).toBe(200);
+    expect(held()).toContain(forColleague.id);
+    const { actor } = await backOfficeAccess(config, true);
+    store.saveRecord("firm", actor, { id: matter.id, objectId: "matters", revision: 1, values: { reviewedIn: forColleague.id } });
+    await syncBackOffice(config);
+    await syncBackOffice(config);
+    expect(held()).toEqual([matter.id, forColleague.id, ...own].sort());
+    down = true;
+    forgetFirmReads();
+    const offline = await send("POST", "/query", { objectId: "timeEntries" });
+    expect(offline.body.records?.map(each => each.id).sort()).toEqual(own);
+    down = false;
     // My time: the timekeeper is my own contact, or I own it where it names none; the one at the firm comes from there.
     const access = await backOfficeAccess(config, true);
     const state = TimesheetStateSchema.parse({ service: "records", userId: "worker", scope: "firm", canManage: false, canReview: false,
@@ -909,8 +953,9 @@ test("billing read online: this computer holds the time entries the firm echoes;
     // Offline: those held here.
     down = true;
     forgetFirmReads();
-    expect((await chatEntries(config, state, access, day)).map(each => each.id).sort()).toEqual([forMe.id, mine.id].sort());
+    expect((await chatEntries(config, state, access, day)).map(each => each.id).sort()).toEqual(own);
   } finally {
+    await server.stop();
     await closeBackOfficeStoreForTests(config);
     await closeEigenweltConnectionForTests(config);
     await resetOrgPolicyRuntimeForTests(config);

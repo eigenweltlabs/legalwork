@@ -13,6 +13,7 @@ import { BILLING_OFFLINE, BILLING_UNAVAILABLE, ONLINE_BILLING_OBJECTS, billingDo
 import { askFirm, firmBillingRecords, firmNamesTaken, firmRecordPage, firmRecordsOf } from "./firm-reads.js";
 import { intakeRequest } from "../eigenwelt-intake.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
+import { keptBillingRecord } from "./time-member-identity.js";
 
 /**
  * A record query in a directory that reads billing online: a billing type at the firm (offline: time entries as held
@@ -31,7 +32,10 @@ export async function onlineRecordQuery(config: ServerConfig, store: BackOfficeS
     } catch (error) {
       if (!isUnreachable(error)) throw error;
       if (query.objectId !== "timeEntries") throw billingDown(error);
-      return { ...unavailableOffline(store, scope, queryBackOfficeRecords(store, scope, actor, query), billingTargets(store, scope, query.objectId)), ...billingDownMark(error) };
+      // Only the member's own time: a colleague's entry a change here still needs is held, never listed.
+      const held = queryBackOfficeRecords(store, scope, actor, query), own = held.records.filter(record => keptBillingRecord(scope, actor.userId, record));
+      const page = { ...held, records: own, total: Math.max(0, held.total - (held.records.length - own.length)) };
+      return { ...unavailableOffline(store, scope, page, billingTargets(store, scope, query.objectId)), ...billingDownMark(error) };
     }
   }
   const page = queryBackOfficeRecords(store, scope, actor, query), fields = billingTargets(store, scope, query.objectId);
@@ -152,7 +156,7 @@ export async function onlineReport(config: ServerConfig, store: BackOfficeStore,
       if (object.id !== "timeEntries") throw billingDown(error);
       offline = true;
       down = error;
-      return here(object.id);
+      return here(object.id).filter(record => keptBillingRecord(scope, actor.userId, record));
     });
   }
   // The billing records the rows link to: named from the firm by id; without the firm they are not available offline.

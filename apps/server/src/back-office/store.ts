@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { dirname, join } from "node:path";
 import { prepareTimeRecordClient, validateGenericTime } from "./timesheet-data.js";
-import { isTimeMemberSource, memberSource, ownTimeEntry, timeMemberContactId, timeMemberUserId } from "./time-member-identity.js";
+import { isTimeMemberSource, keptBillingRecord, memberSource, ownTimeEntry, timeMemberContactId, timeMemberUserId } from "./time-member-identity.js";
 import { ONLINE_BILLING_OBJECTS } from "./billing-online.js";
 import { authenticateBackOfficeJournalInSlices, BackOfficeJournal } from "./journal.js";
 import { ensureRecordIndex, RECORD_INDEX_TABLES, refreshRecordIndex } from "./record-index.js";
@@ -549,7 +549,9 @@ export class BackOfficeStore {
     const row = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
     return row ? z.object({ replicaId: z.string().uuid().optional() }).parse(JSON.parse(String(row.data))).replicaId ?? null : null;
   }
-  private retireCache(scope: string, actor?: BackOfficeActor) {
+  /** `revocation`: access to records was reduced (not only billing copies let go): requests that read meanwhile read again. */
+  private retireCache(scope: string, actor?: BackOfficeActor, revocation = true) {
+    if (revocation) this.revocationCount.set(scope, this.revocations(scope) + 1);
     // A record's details from another system go with the record.
     this.db.run("DELETE FROM bo_external_details WHERE scope=? AND NOT EXISTS (SELECT 1 FROM bo_records r WHERE r.scope=bo_external_details.scope AND r.id=bo_external_details.record_id)", [scope]);
     for (const row of this.db.all("SELECT id FROM bo_files WHERE scope=?", [scope])) {
@@ -1510,6 +1512,28 @@ export class BackOfficeStore {
       [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)]).map(row => String(row.id)));
   }
   /**
+   * Read online: the held billing copies this computer still needs, those of billingWaitingIds and those a change of
+   * another record waiting to be sent links to.
+   */
+  billingNeededIds(scope: string) {
+    const needed = this.billingWaitingIds(scope);
+    for (const row of this.db.all("SELECT json_extract(data,'$.data.values') AS vals FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record'", [scope])) {
+      const values = z.record(z.string(), z.unknown()).safeParse(typeof row.vals === "string" ? JSON.parse(row.vals) : null);
+      if (values.success) for (const value of Object.values(values.data)) for (const id of backOfficeRelationIds(value)) needed.add(id);
+    }
+    return needed;
+  }
+  /** Read online: the held billing copies to drop now, all but the member's own time and those still needed (billingNeededIds). */
+  private releasableBilling(scope: string, actor: BackOfficeActor, spare: ReadonlySet<string> = new Set()) {
+    const needed = this.billingNeededIds(scope);
+    return this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)])
+      .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))))
+      .filter(record => !needed.has(record.id) && !spare.has(record.id) && !keptBillingRecord(scope, actor.userId, record));
+  }
+  /** Copies retired because access to records was reduced (revocations), by scope: a request that read meanwhile reads again. */
+  private revocationCount = new Map<string, number>();
+  revocations(scope: string) { return this.revocationCount.get(scope) ?? 0; }
+  /**
    * Read online: billing records fetched from the firm to be written here (billing-reads.ts, holdBilling) are held as the
    * firm sent them, so the normal save path writes them. Each stays while a change of it waits, and goes at the first agreeing
    * read after (receive). A record already held is kept as it is.
@@ -1554,14 +1578,11 @@ export class BackOfficeStore {
         this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: undefined, billingSwitchedAt: this.now(), position: undefined, held: undefined }), scope]);
         return true;
       }
-      const waiting = this.billingWaitingIds(scope);
-      const held = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)])
-        .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
-      // Time entries stay: the fresh read (every container again) decides which this computer holds, not a local rule.
-      const gone = held.filter(record => !waiting.has(record.id) && record.objectId !== "timeEntries");
+      // The member's own time stays, and what a change waiting to be sent needs; the fresh read (every container again) follows.
+      const gone = this.releasableBilling(scope, actor);
       for (const record of gone) this.dropHeld(scope, record.id);
       this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: true, billingSwitchedAt: this.now(), held: undefined }), scope]);
-      if (gone.length) this.retireCache(scope, actor);
+      if (gone.length) this.retireCache(scope, actor, false);
       return true;
     }, { actor, action: "sync.billingOnline" });
   }
@@ -1666,6 +1687,8 @@ export class BackOfficeStore {
       }
       const previousModel = this.db.get("SELECT data FROM bo_models WHERE scope=?", [scope]);
       let revoked = Boolean(previousModel && canonicalBackOfficeAudit(BackOfficeModelSchema.parse(JSON.parse(String(previousModel.data)))) !== canonicalBackOfficeAudit(snapshot.model));
+      // Billing copies let go (read online): the copy starts anew, but nobody's access was reduced.
+      let released = false;
       const settledIds = new Set<string>();
       if (incremental || containers) for (const id of [...snapshot.accepted, ...snapshot.conflicts.map(item => item.id)]) {
         const entry=this.db.get("SELECT json_extract(data,'$.data.id') AS record FROM bo_outbox WHERE scope=? AND id=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.authorKey')=?",
@@ -1775,19 +1798,23 @@ export class BackOfficeStore {
       for (const row of missing) {
         const id = String(row.id);
         if (newDrafts.has(id) || waiting.has(id)) continue;
-        if (keepBilling && billingKinds.has(String(this.db.get("SELECT object_id FROM bo_records WHERE scope=? AND id=?", [scope, id])?.object_id))) continue;
+        const kind = String(this.db.get("SELECT object_id FROM bo_records WHERE scope=? AND id=?", [scope, id])?.object_id);
+        if (keepBilling && billingKinds.has(kind)) continue;
         // Lacking from another copy of the firm's data is not deleted: it is kept and put back.
         if (rebase && (!incremental || id in rebase.held)) {
           rebase.held[id] ??= null;
           continue;
         }
-        revoked = true;
+        // Read online, a billing record is read at the firm: its copy going here takes no one's access away.
+        if (readsOnline && billingKinds.has(kind)) released = true;
+        else revoked = true;
         this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, id]);
       }
       const changedIds: string[] = [], withdrawn = new Set<string>(), skipped: string[] = [];
       for (const incoming of inbox ? inbox.records() : snapshot.records) {
-        // Read online, billing stays at the firm: but time entries and copies with a change waiting. An echoed read
-        // carries the time entries this member holds (the firm decides); a read that does not echo keeps only their own.
+        // Read online, billing stays at the firm: but the member's own time and copies with a change waiting. An echoed read
+        // stores every time entry it carries (one a colleague recorded for them included); those not the member's own go
+        // at the end of the round (releasableBilling). A read that does not echo stores only their own.
         if (readsOnline && billingKinds.has(incoming.objectId) && !waiting.has(incoming.id) &&
             (incoming.objectId !== "timeEntries" || (echo !== "on" && !ownTimeEntry(actor.userId, incoming)))) continue;
         const previous = this.raw(scope, incoming.id);
@@ -1864,14 +1891,12 @@ export class BackOfficeStore {
         );
         if (tombstone && !this.isErased(scope, record.id)) this.forgetErased(scope, record.id);
       }
-      // Read online, an agreeing read confirms the firm has what was written here: held billing copies without a change
-      // waiting go (time entries: what the echoed read carries stays, what it lists as removed went above).
+      // Read online, an agreeing read confirms the firm has what was written here: every held billing copy goes, a
+      // colleague's time entry included, but the member's own time and what a change waiting to be sent needs.
       if (readsOnline && echo === "on") {
-        const stale = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)])
-          .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))))
-          .filter(record => !waiting.has(record.id) && !newDrafts.has(record.id) && record.objectId !== "timeEntries");
+        const stale = this.releasableBilling(scope, actor, newDrafts);
         for (const record of stale) this.dropHeld(scope, record.id);
-        if (stale.length) revoked = true;
+        if (stale.length) released = true;
       }
       if (!pending.some(entry => entry.change.kind === "view")) {
         const kept = new Set(snapshot.views.map(view => view.id));
@@ -1904,8 +1929,8 @@ export class BackOfficeStore {
         [scope, snapshot.cursor, snapshot.conflicts.find(conflict => !dropped.has(conflict.id))?.message ??
           (skipped.length ? `Your firm's server sent an item that has a different kind than the item with the same ID on this computer, so it was not taken: ${skipped.join(", ")}.` : open ? BACK_OFFICE_REBASE_NOTICE : null)],
       );
-      this.restrictTeamAccess(scope, actor, localized && !revoked ? changedIds : undefined);
-      if (revoked) this.retireCache(scope, actor);
+      this.restrictTeamAccess(scope, actor, localized && !revoked && !released ? changedIds : undefined);
+      if (revoked || released) this.retireCache(scope, actor, revoked);
       const bound = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
       if (bound) {
         const binding=ReplicaBindingSchema.parse(JSON.parse(String(bound.data)));
