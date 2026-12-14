@@ -873,8 +873,9 @@ test("billing read online: this computer holds the time entries the firm echoes;
     { id: "reviewedIn", label: "Reviewed in", type: "relation" as const, protected: false, required: false, target: "timeEntries", multiple: false, options: [], visibility: "normal" as const }] }) };
   const echoed = new Set([matter.id, forMe.id, forColleague.id, mine.id]);
   // `fresh`: what the firm's next read carries besides a full read.
-  let down = false;
-  const fresh = new Set<string>();
+  // `gone`: records the firm's next reads list as removed. `race`: the firm's next record query waits for a sync round.
+  let down = false, race = false;
+  const fresh = new Set<string>(), gone = new Set<string>();
   const platform = Bun.serve({ port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/api/intake/members") return Response.json([{ userId: "worker", name: "Worker", email: null, role: "org:member" }]);
@@ -883,6 +884,7 @@ test("billing read online: this computer holds the time entries the firm echoes;
     if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
     if (path === "/api/back-office/query") {
       if (down) return new Response("Gateway", { status: 503 });
+      if (race) { race = false; await syncBackOffice(config); }
       const query = BackOfficeRecordQuerySchema.parse(await request.json());
       const is = (each: BackOfficeRecord) => (query.filterCriteria?.conditions ?? []).every(condition => condition.values.includes(String(each.values[condition.fieldId])));
       const rows = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id)) && is(each) && !!each.archivedAt === query.archived);
@@ -892,7 +894,7 @@ test("billing read online: this computer holds the time entries the firm echoes;
     const body = BackOfficeContainerSyncSchema.parse(await request.json());
     const reset = !body.held.some(group => group.containers.includes("core"));
     return Response.json({ protocol: 2, billingOnline: body.billingOnline === true, model: linkModel, views: [], held: [{ position: "p1", containers: ["core"] }],
-      updates: [{ container: "core", reset, records: [...records.values()].filter(each => reset ? echoed.has(each.id) : fresh.has(each.id)), removed: [] }],
+      updates: [{ container: "core", reset, records: [...records.values()].filter(each => !gone.has(each.id) && (reset ? echoed.has(each.id) : fresh.has(each.id))), removed: [...gone] }],
       more: false, cursor: 1, behind: false, accepted: [], conflicts: [] });
   } });
   const oldURL = process.env.EIGENWELT_PLATFORM_URL;
@@ -954,6 +956,21 @@ test("billing read online: this computer holds the time entries the firm echoes;
     down = true;
     forgetFirmReads();
     expect((await chatEntries(config, state, access, day)).map(each => each.id).sort()).toEqual(own);
+    // A read never answers with rows of a copy retired meanwhile for a reduced access: the matters list waits for the
+    // firm (a linked time entry's name) while a round takes a matter away; it is read again on the new copy.
+    down = false;
+    const shown = { ...record("matters", "colleague", "Shown"), values: { name: "Shown", reviewedIn: old.id } };
+    records.set(shown.id, shown);
+    fresh.add(shown.id);
+    await syncBackOffice(config);
+    fresh.clear();
+    expect(held()).toContain(shown.id);
+    gone.add(shown.id);
+    race = true;
+    forgetFirmReads();
+    const listed = await send("POST", "/query", { objectId: "matters" });
+    expect([listed.status, race, held().includes(shown.id)]).toEqual([200, false, false]);
+    expect(listed.body.records?.map(each => each.id)).toEqual([matter.id]);
   } finally {
     await server.stop();
     await closeBackOfficeStoreForTests(config);

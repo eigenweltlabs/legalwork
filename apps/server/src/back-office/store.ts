@@ -565,7 +565,9 @@ export class BackOfficeStore {
     const binding = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
     if (binding) {
       const previous = ReplicaBindingSchema.parse(JSON.parse(String(binding.data)));
-      this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...previous, position: undefined, held: undefined, replicaId: randomUUID() }), scope]);
+      const replicaId = randomUUID();
+      this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...previous, position: undefined, held: undefined, replicaId }), scope]);
+      this.replicaRevocations.set(replicaId, this.revocations(scope));
     }
     this.journal.retire(scope);
   }
@@ -1532,7 +1534,16 @@ export class BackOfficeStore {
   }
   /** Copies retired because access to records was reduced (revocations), by scope: a request that read meanwhile reads again. */
   private revocationCount = new Map<string, number>();
+  /** Per replica started here (retireCache): the revocations before it. */
+  private replicaRevocations = new Map<string, number>();
   revocations(scope: string) { return this.revocationCount.get(scope) ?? 0; }
+  /**
+   * Whether access to records was reduced after a request read from its copy: `replicaId` the copy it read last (a
+   * request that syncs adopts the copy its own round starts), `before` the revocations when it began.
+   */
+  revokedSince(scope: string, replicaId: string | undefined, before: number) {
+    return this.revocations(scope) > (replicaId ? this.replicaRevocations.get(replicaId) ?? before : before);
+  }
   /**
    * Read online: billing records fetched from the firm to be written here (billing-reads.ts, holdBilling) are held as the
    * firm sent them, so the normal save path writes them. Each stays while a change of it waits, and goes at the first agreeing

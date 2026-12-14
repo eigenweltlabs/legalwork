@@ -159,8 +159,15 @@ export function registerBackOfficeRoutes(options: {
     id: string,
   ) => Promise<WorkspaceInfo>;
 }) {
-  const input = (ctx: RequestContext) =>
-    options.readJsonBodyLimited(ctx.request, 2 * 1024 * 1024);
+  // Read once per request: a read that runs again on a new copy (the route wrapper) reads the same body.
+  const bodies = new WeakMap<RequestContext, Promise<Record<string, unknown>>>();
+  const input = (ctx: RequestContext) => {
+    const known = bodies.get(ctx);
+    if (known) return known;
+    const body = options.readJsonBodyLimited(ctx.request, 2 * 1024 * 1024);
+    bodies.set(ctx, body);
+    return body;
+  };
   const route = (
     method: string,
     path: string,
@@ -204,10 +211,22 @@ export function registerBackOfficeRoutes(options: {
           store.checkIntegrity();
           store.requireAccount(access.scope, access.actor);
           store.restrictTeamAccess(access.scope, access.actor);
-          const result = await action(ctx, store, Object.assign(access, { app }));
-          // A sync round that ran meanwhile may have started this computer's copy anew (a billing switch, a new
-          // replica): what the request read or wrote was before it, so the answer stands. Account and permissions
-          // are checked again as they are now.
+          const revocations = store.revocations(access.scope);
+          const granted = Object.assign(access, { app });
+          let result = await action(ctx, store, granted);
+          // A sync round that ran meanwhile may have started this computer's copy anew. One that only let billing copies
+          // go (a billing switch, held copies the firm has) leaves the answer standing. One that reduced access to
+          // records (a record's sharing revoked): a read runs again on the new copy, a write is refused as before (the
+          // app reads again on back_office_replica_changed). Account and permissions are checked again as they are now.
+          if (store.revokedSince(access.scope, access.actor.replicaId, revocations)) {
+            if (!readOnly) throw new ApiError(409, "back_office_replica_changed", "The directory is updating.");
+            const again = store.revocations(access.scope);
+            await refreshBackOfficeActor(options.config, access.scope, access.actor);
+            store.restrictTeamAccess(access.scope, access.actor);
+            result = await action(ctx, store, granted);
+            if (store.revokedSince(access.scope, access.actor.replicaId, again))
+              throw new ApiError(409, "back_office_replica_changed", "The directory is updating.");
+          }
           const replicaId = store.replicaId(access.scope);
           if (access.actor.replicaId && replicaId) access.actor.replicaId = replicaId;
           store.requireAccount(access.scope, access.actor);
