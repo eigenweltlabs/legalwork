@@ -37,6 +37,7 @@ import { directoryRole, parseDirectoryRecord } from "../back-office/permissions.
 import { accessRecords } from "../back-office/sync-page.ts";
 import { lockBackOfficeRevisions, withBackOfficeRevisions } from "../back-office/revision-history.ts";
 import { trackAccess } from "../back-office/access-changes.ts";
+import { firmFinance } from "../back-office/finance.ts";
 import { replaceMembers } from "./sharing.ts";
 import { assertProjectSharing, checkedMemberIds } from "./wire.ts";
 
@@ -120,7 +121,8 @@ export async function recordFirst(tx: Tx, caller: Principal, id: string): Promis
   if (record.ownerId === caller.userId) return { record, forOwner: false };
   const [root] = await tx.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, caller.orgId));
   const model = BackOfficeModelSchema.parse(root?.model);
-  const role = directoryRole(record, [record, ...await accessRecords(tx, caller.orgId, model, [record])], { userId: caller.userId, model: true, edit: true, finance: true }, model);
+  const role = directoryRole(record, [record, ...await accessRecords(tx, caller.orgId, model, [record])], { userId: caller.userId, model: true, edit: true,
+    finance: (await firmFinance(tx, caller.orgId)).has(caller.userId) }, model);
   if (!backOfficeRoleAllows(role, "edit")) throw new IntakeError(409, "duplicate", "that project id is taken");
   return { record, forOwner: true };
 }

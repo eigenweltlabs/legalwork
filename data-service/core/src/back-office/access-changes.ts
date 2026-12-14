@@ -29,6 +29,7 @@ import { backOfficeAccessChanges, backOfficeRecordIndex, backOfficeRecords, proj
 import { projectVisible } from "../projects/access.ts";
 import { parseDirectoryRecord } from "./permissions.ts";
 import { accessRecords, recordsById } from "./sync-page.ts";
+import { firmFinance } from "./finance.ts";
 import { isInternalBillingObject, recordData } from "./timesheet-storage.ts";
 
 /** Who reads a record: a listed person as listed, every other member as `others`. */
@@ -101,15 +102,19 @@ async function readersOf(tx: Tx, orgId: string, model: BackOfficeModel, records:
       visible.set(userId, new Set(rows.map(row => row.id)));
     }
   }
+  // Each with their finance. While it is restricted ANYONE has none, so who has it is named too; one
+  // named only for it sees the projects ANYONE sees (no project names them).
+  const finance = await firmFinance(tx, orgId), listed = finance.members.filter(id => !people.has(id));
+  for (const userId of listed) visible.set(userId, visible.get(ANYONE) ?? new Set());
   const objects = new Set(model.objects.map(object => object.id));
   const none = new Set<string>();
   const reads = (record: BackOfficeRecord, userId: string) => objects.has(record.objectId) && !isInternalBillingObject(record.objectId) &&
-    backOfficeRecordRole(record, { userId, model: true, edit: true, finance: true }, model, lookup) !== null &&
+    backOfficeRecordRole(record, { userId, model: true, edit: true, finance: userId === ANYONE ? !finance.restricted : finance.has(userId) }, model, lookup) !== null &&
     backOfficeProjectAllowed(record, visible.get(userId) ?? none);
   return new Map(records.map((record): [string, BackOfficeReaders] => {
     const others = reads(record, ANYONE);
     const users: Record<string, boolean> = {};
-    for (const userId of people) if (reads(record, userId) !== others) users[userId] = !others;
+    for (const userId of [...people, ...listed]) if (reads(record, userId) !== others) users[userId] = !others;
     return [record.id, { others, users }];
   }));
 }

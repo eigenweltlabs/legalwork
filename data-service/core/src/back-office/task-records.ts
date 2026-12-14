@@ -50,6 +50,7 @@ import type { TaskColumnRow } from "../tasks/wire.ts";
 import { IntakeError } from "../http/errors.ts";
 import type { DataCaller } from "../host/contract.ts";
 import { mayChangeAccess, trackAccess } from "./access-changes.ts";
+import { firmFinance } from "./finance.ts";
 import { directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
 import { lockBackOfficeRevisions, withBackOfficeRevisions } from "./revision-history.ts";
 import { accessRecords, recordsById } from "./sync-page.ts";
@@ -609,7 +610,7 @@ export async function dueTaskRecords(caller: { orgId: string; userId: string }, 
       eq(backOfficeRecords.objectId, "tasks"), sql`${backOfficeRecords.data}->>'archivedAt' IS NULL AND ${backOfficeRecords.data}->'values' ? 'dueDate'`,
       projectId ? sql`lower(${backOfficeRecords.data}->'values'->>'project') = ${projectId.toLowerCase()}` : undefined));
     const candidates = rows.map(row => parseDirectoryRecord(row.data));
-    const readable = directorySnapshotRecords(model, candidates, { userId: caller.userId, model: true, edit: true, finance: true }, new Set(),
+    const readable = directorySnapshotRecords(model, candidates, { userId: caller.userId, model: true, edit: true, finance: (await firmFinance(tx, caller.orgId)).has(caller.userId) }, new Set(),
       await accessRecords(tx, caller.orgId, model, candidates));
     const assignees = await contactUsers(tx, caller.orgId, readable.flatMap(record => text(record.values.assignee) ?? []));
     return readable.map(record => {

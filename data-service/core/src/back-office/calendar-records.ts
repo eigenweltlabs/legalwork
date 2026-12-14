@@ -26,6 +26,7 @@ import { IntakeError } from "../http/errors.ts";
 import { directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
 import { accessRecords, recordsById } from "./sync-page.ts";
 import { verifiedTimekeeper } from "./timesheet-storage.ts";
+import { firmFinance } from "./finance.ts";
 import { BACKFILL, asBackfill, backfillPending, memberContacts, sharedProjects, taskRecordModel } from "./task-records.ts";
 
 const OBJECT = "calendarEntries";
@@ -226,7 +227,7 @@ export async function visibleCalendarRecords(caller: { orgId: string; userId: st
       .where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.objectId, OBJECT), isNull(projects.deletedAt),
         sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`, projectId ? eq(projects.id, projectId) : undefined));
     const candidates = rows.map(row => parseDirectoryRecord(row.data));
-    const readable = directorySnapshotRecords(model, candidates, { userId: caller.userId, model: true, edit: true, finance: true }, new Set(),
+    const readable = directorySnapshotRecords(model, candidates, { userId: caller.userId, model: true, edit: true, finance: (await firmFinance(tx, caller.orgId)).has(caller.userId) }, new Set(),
       await accessRecords(tx, caller.orgId, model, candidates));
     const names = new Map(candidates.map((record, index) => [record.id, rows[index].name]));
     return (await calendarItems(tx, caller.orgId, readable)).map(item => ({ item, name: names.get(item.id) ?? "" }));

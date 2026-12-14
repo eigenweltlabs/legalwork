@@ -27,6 +27,8 @@ import { SEQUENCE_ID } from "@teameigenweltlabs/data-service-core/back-office/ti
 import { readBackOfficeRevisions, withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
 import { backOfficeModels, backOfficeRecords } from "@teameigenweltlabs/data-service-core/db/schema";
 import { trackAccess } from "@teameigenweltlabs/data-service-core/back-office/access-changes";
+import { visibleCalendarRecords } from "@teameigenweltlabs/data-service-core/back-office/calendar-records";
+import { dueTaskRecords } from "@teameigenweltlabs/data-service-core/back-office/task-records";
 import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
 import { resetHeldBackForTest } from "../eigenwelt/directory";
 import { pollOnce, resetPollingForTest, startPolling } from "../eigenwelt/poll";
@@ -2655,6 +2657,87 @@ describe("Back Office access at the firm", () => {
       expect(theirsNow.records.has(mine.id)).toBe(true);
     }, 300_000);
 
+    it("readers with the caller's finance: a member without it learns no id of billing or of another's time entry through access changes, nor makes a project through billing", async () => {
+      const { adminToken, memberToken, matter } = await firm();
+      const firmWide = { entries: [{ kind: "firm" as const, role: "edit" as const }], follows: false };
+      const bill = await saved(adminToken, create("invoices", { name: "Rechnung 9", matter: matter.id }, { ownerId: admin, sharing: firmWide }));
+      const time = await saved(adminToken, create("timeEntries", { name: "Fremde Zeit", matter: matter.id }, { ownerId: admin, sharing: firmWide }));
+      // Finance for the admin and a listed colleague only (named nowhere else): a change that takes the colleague's reading is an access change.
+      const { revision } = await members(adminToken);
+      await members(adminToken, { revision, members: ["user_colleague"] });
+      const plain = computer(memberToken), online = computer(memberToken, { billingOnline: true });
+      await plain.pull();
+      await online.pull();
+      const control = computer(adminToken);
+      await control.pull();
+      // Both become the admin's alone.
+      for (const record of [bill, time]) await saved(adminToken, edit(record, { sharing: { entries: [], follows: false } }, ["sharing"]));
+      const ids = [bill.id, time.id];
+      for (const device of [plain, online]) {
+        const got = await device.pull();
+        expect(got.texts.some((text) => ids.some((id) => text.includes(id)))).toBe(false);
+      }
+      // The stored readers count the member's real finance: they could read neither before.
+      const stored = await owner<{ readers: { others: boolean; users: { [key: string]: boolean } } }>(
+        `SELECT readers FROM back_office_access_changes WHERE org_id = $1 AND record_id = ANY($2::uuid[])`, [orgId, ids]);
+      expect(stored.map(({ readers }) => readers)).toEqual([{ others: false, users: { [admin]: true, user_colleague: true } }, { others: false, users: { [admin]: true, user_colleague: true } }]);
+
+      // A project record the member may edit only by following an invoice (a type rule on projects).
+      await sync(adminToken);
+      const projects = model.objects.find((object) => object.id === "projects");
+      if (!projects) throw new Error("No projects type.");
+      const invoiceField = { id: "invoice", label: "Invoice", type: "relation", target: "invoices", protected: false, required: false, multiple: false, options: [], visibility: "normal" };
+      expect((await sync(adminToken, [modelChange({ ...model, objects: model.objects.map((object) => object.id === "projects"
+        ? { ...object, fields: [...object.fields, invoiceField], accessRule: { newRecords: "creator", follow: { fieldId: "invoice" } } } : object) })])).conflicts).toEqual([]);
+      const shared = await saved(adminToken, create("invoices", { name: "Rechnung 10" }, { ownerId: admin, sharing: { entries: [{ kind: "user", id: member, role: "edit" }], follows: false } }));
+      const first = await saved(adminToken, create("projects", { name: "Akte über Rechnung", invoice: shared.id }, { ownerId: admin, sharing: { entries: [], follows: true } }));
+      const make = async (status: number) => {
+        resetIntakeRateLimits();
+        const response = await call("POST", "/api/projects", memberToken, { id: first.id, name: "Akte über Rechnung", scope: { documents: true, notes: true, tasks: false, recordings: false, metadata: true }, access: "members" });
+        expect(response.status, await response.clone().text()).toBe(status);
+      };
+      const now = await members(adminToken);
+      await members(adminToken, { revision: now.revision, members: [] });
+      await make(409);
+      const again = await members(adminToken);
+      await members(adminToken, { revision: again.revision, members: [member] });
+      await make(201);
+    }, 300_000);
+
+    it("an unflagged protocol 2 request and a protocol 1 request of a member with finance answer every record they may read, per type, at its revision, with its fields, as the database holds them", async () => {
+      const { adminToken, memberToken, matter } = await firm();
+      // Fixed data besides firm(): one of each kind of access, billing among them.
+      await saved(adminToken, create("invoices", { name: "Privat", matter: matter.id }, { ownerId: admin, sharing: { entries: [], follows: false } }));
+      await saved(adminToken, create("billingItems", { name: "Geteilt", netAmount: { amountMinor: 500, currency: "EUR" } }, { ownerId: admin,
+        sharing: { entries: [{ kind: "user", id: member, role: "view" }], follows: false } }));
+      await saved(adminToken, create("timeEntries", { name: "Admins Zeit", matter: matter.id }, { ownerId: admin, sharing: { entries: [], follows: false } }));
+      await saved(adminToken, create("companies", { name: "Mit Steuer", vatId: "DE9" }, { ownerId: admin }));
+      // Ground truth from the tables: what the member owns or a firm or user entry gives them (no type here follows; no project binds).
+      const truth = await owner<{ id: string; object_id: string; revision: number; data: { values: { [key: string]: unknown } } }>(
+        `SELECT r.id::text, r.object_id, r.revision, r.data FROM back_office_records r WHERE r.org_id = $1 AND r.object_id NOT IN ('projectLinks', 'invoiceSequences', 'timePolicies')
+          AND r.object_id = ANY($3::text[]) AND (r.data->>'ownerId' = $2 OR EXISTS (SELECT 1 FROM back_office_record_access a WHERE a.org_id = r.org_id AND a.record_id = r.id
+          AND (a.kind = 'firm' OR a.kind = 'user' AND a.principal_id = $2)))`, [orgId, member, model.objects.map((object) => object.id)]);
+      const expected = new Map(truth.map((row) => [row.id, { objectId: row.object_id, revision: row.revision, values: row.data.values }]));
+      const byType = (entries: { id: string; objectId: string; revision: number }[]) => {
+        const types = new Map<string, string[]>();
+        for (const record of entries) types.set(record.objectId, [...(types.get(record.objectId) ?? []), `${record.id}@${record.revision}`].sort());
+        return Object.fromEntries([...types].sort());
+      };
+      const want = byType([...expected].map(([id, record]) => ({ id, ...record })));
+      expect(want).toHaveProperty("invoices");
+      const p1 = (await sync(memberToken)).records;
+      const p2 = computer(memberToken);
+      await p2.pull();
+      for (const served of [p1, [...p2.records.values()]]) {
+        expect(byType(served)).toEqual(want);
+        // Every field the database holds, finance fields included (a private one only for its owner).
+        for (const record of served) {
+          const stored = expected.get(record.id);
+          expect(Object.keys(record.values).sort(), record.objectId).toEqual(Object.keys(stored?.values ?? {}).filter((key) => key !== "privateNote" || record.ownerId === member).sort());
+        }
+      }
+    }, 300_000);
+
     it("the record query of billing types: 5,000 rows walked by cursor while rows are written, its total, group counts and sums against a row-by-row recount, with and without finance", async () => {
       const { adminToken, memberToken, matter } = await firm();
       let cursor = (await sync(adminToken)).cursor;
@@ -3696,6 +3779,48 @@ describe("Back Office access at the firm", () => {
             storage.on = false;
           }
         }, 300_000);
+
+        it("serves a firm's own finance field of tasks and calendar entries only to who has finance: sync, the calendar's readers, its feed", async () => {
+          const [adminToken, memberToken] = await connect("everyone");
+          const placed = await project(memberToken);
+          await sync(adminToken);
+          const fee = { id: "fee", label: "Fee", type: "text", protected: false, required: false, multiple: false, options: [], visibility: "finance" };
+          expect((await sync(adminToken, [modelChange({ ...model, objects: model.objects.map((object) => ["tasks", "calendarEntries"].includes(object.id)
+            ? { ...object, fields: [...object.fields, fee] } : object) })])).conflicts).toEqual([]);
+          await sync(memberToken);
+          const today = new Date().toISOString().slice(0, 10), uid = `${randomUUID()}@legalwork`;
+          const due = await saved(memberToken, create("tasks", { name: "Gebühr", dueDate: today, project: placed, fee: "TASK-FEE-7", ...taskValues }));
+          const made = await saved(memberToken, create("calendarEntries", { name: "Termin", kind: "Deadline", status: "Active", start: today, day: today, timeZone: "Europe/Berlin",
+            verified: true, provenance: "Manual", uid, ical: ical(uid, "Termin", today), project: placed, fee: "ENTRY-FEE-7" }));
+          const setFinance = async (list: string[] | null) => {
+            resetIntakeRateLimits();
+            const { revision } = await json<{ revision: number }>(await call("GET", "/api/back-office/billing-members", adminToken));
+            await json(await call("PUT", "/api/back-office/billing-members", adminToken, { revision, members: list }));
+          };
+          const feed = async () => {
+            resetIntakeRateLimits();
+            const { token: link } = await json<{ token: string }>(await call("POST", "/api/calendar/feeds", memberToken, { projectId: null }), 201);
+            return (await call("GET", `/api/calendar/feed/${link}`)).text();
+          };
+          const seen = async () => {
+            const records = (await sync(memberToken)).records;
+            const tasks = await withServiceDatabase("test", () => dueTaskRecords({ orgId, userId: member }, placed));
+            const entries = await withServiceDatabase("test", () => visibleCalendarRecords({ orgId, userId: member }, placed));
+            const text = await feed();
+            expect(text).toContain(uid);
+            expect(text).toContain(`task-${due.id}@legalwork`);
+            expect(entries?.map((entry) => entry.item.id)).toEqual([made.id]);
+            expect(JSON.stringify(entries)).not.toContain("ENTRY-FEE-7");
+            expect(text).not.toMatch(/FEE-7/);
+            return { task: records.find((record) => record.id === due.id)?.values.fee, entry: records.find((record) => record.id === made.id)?.values.fee,
+              read: tasks?.find((task) => task.record.id === due.id)?.record.values.fee };
+          };
+          expect(await seen()).toEqual({ task: "TASK-FEE-7", entry: "ENTRY-FEE-7", read: "TASK-FEE-7" });
+          await setFinance([]);
+          expect(await seen()).toEqual({ task: undefined, entry: undefined, read: undefined });
+          await setFinance([member]);
+          expect(await seen()).toEqual({ task: "TASK-FEE-7", entry: "ENTRY-FEE-7", read: "TASK-FEE-7" });
+        });
 
         it("derives an entry's sharing from its project's calendar switch, takes its links alone, wants the iCal with what it holds, answers a stale change as a conflict, and serves feeds and reminders from the records", async () => {
           const [adminToken, memberToken] = await connect("everyone");
