@@ -106,8 +106,6 @@ CREATE TABLE IF NOT EXISTS native_directory_links (
   present INTEGER NOT NULL, stamp TEXT, generation TEXT, PRIMARY KEY(account,kind,sourceId,projectKey,recordId));
 CREATE TABLE IF NOT EXISTS bo_invoice_files (scope TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL, docx TEXT NOT NULL, pdf TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_timesheets (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
--- Ids the firm refused as erased before its mark arrived here (or that this member cannot read): erased stays erased.
-CREATE TABLE IF NOT EXISTS bo_refused_erased (scope TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(scope,id));
 INSERT OR IGNORE INTO bo_migrations VALUES(7,datetime('now'));
 CREATE TABLE IF NOT EXISTS bo_views (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL, error TEXT);
@@ -216,9 +214,9 @@ function recordObjectOf(data: unknown) {
   const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
   return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data).objectId : undefined;
 }
-function recordIdOf(data: unknown) {
+function recordOf(data: unknown) {
   const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
-  return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data).id : undefined;
+  return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data) : undefined;
 }
 /** A queued record change's model revision; none for any other change. */
 function recordSchemaRevision(data: unknown) {
@@ -774,8 +772,6 @@ export class BackOfficeStore {
     return this.transaction(
       () => {
         this.requireAccount(scope, actor);
-        if (parsed.id && this.db.get("SELECT 1 FROM bo_refused_erased WHERE scope=? AND id=?", [scope, parsed.id]))
-          throw new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
         const model = this.model(scope),
           object = model.objects.find(
             (object) => object.id === parsed.objectId && !object.archived,
@@ -1274,7 +1270,7 @@ export class BackOfficeStore {
   }
   /** Whether a record was erased in any directory on this computer: nothing of it moves between directories (TaskStore, CalendarStore). */
   erasedAnywhere(id: string) {
-    return Boolean(this.db.get("SELECT 1 FROM bo_erasures WHERE id=? UNION ALL SELECT 1 FROM bo_refused_erased WHERE id=?", [id, id]));
+    return Boolean(this.db.get("SELECT 1 FROM bo_erasures WHERE id=?", [id]));
   }
   /** A review's earlier runs in a directory. */
   runsOf(scope: string, reviewId: string) {
@@ -1548,16 +1544,17 @@ export class BackOfficeStore {
         const params = [scope, conflict.id, backOfficeAuthorKey(actor)];
         const where = " WHERE scope=? AND id=? AND json_extract(data,'$.authorKey')=?";
         const row = this.db.get("SELECT data,json_extract(data,'$.editBase') AS base FROM bo_outbox" + where, params);
-        // The record was erased (at the firm, from any computer): the change never goes again.
-        if (row && conflict.message === BACK_OFFICE_ERASED) {
+        // The record was erased (at the firm, from any computer), of a type that can be: the change never goes again, and
+        // before its mark is here (or for a record this member cannot read) it is erased here as the mark would erase it.
+        // Any other type's change answered so is an ordinary conflict.
+        const refused = row && conflict.message === BACK_OFFICE_ERASED ? recordOf(row.data) : undefined;
+        if (refused && ERASABLE.includes(refused.objectId) && backOfficeHistoryMode(this.model(scope), refused.objectId) !== "signed") {
           this.db.run("DELETE FROM bo_outbox" + where, params);
           dropped.add(conflict.id);
-          // Before its mark is here (or for a record this member cannot read): the id stays erased, and what this computer keeps of it goes.
-          const id = recordIdOf(row.data);
-          if (id && !this.isErased(scope, id)) {
-            this.db.run("INSERT OR IGNORE INTO bo_refused_erased VALUES(?,?)", [scope, id]);
-            this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, id]);
-            for (const hook of this.eraseHooks) hook(scope, id);
+          if (!this.isErased(scope, refused.id)) {
+            const erased = backOfficeErasedRecord(this.raw(scope, refused.id) ?? refused, new Date().toISOString());
+            this.db.run("INSERT INTO bo_records VALUES(?,?,?,?) ON CONFLICT(scope,id) DO UPDATE SET data=excluded.data", [scope, erased.id, erased.objectId, JSON.stringify(erased)]);
+            this.forgetErased(scope, erased.id);
           }
           continue;
         }

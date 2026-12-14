@@ -979,8 +979,8 @@ describe("project items: erase", () => {
       expect(store.erasedAnywhere(noteId(project))).toBe(true);
       expect(store.pending(FIRM_ORG, 100)).toEqual([]);
     }
-    // Ben's computer has no mark: the firm's refusal is what it knows.
-    expect((await backOfficeStore(ben.config)).isErased(FIRM_ORG, noteId(project))).toBe(false);
+    // Ben's computer never got the mark: the firm's refusal erased it there as the mark would have.
+    expect((await backOfficeStore(ben.config)).isErased(FIRM_ORG, noteId(project))).toBe(true);
   });
 
   test("a review's file brought back under its erased id goes again", async () => {
