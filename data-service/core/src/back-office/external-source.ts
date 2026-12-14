@@ -4,7 +4,7 @@
 // redirect, 10 s and 2 MB a call. Failures say only why (ExternalProblem): never the key, never the
 // source's text. The access key is sent as the bearer token and nowhere else.
 import { z } from "zod";
-import { ExternalDetailsSchema, ExternalPageSchema, type BackOfficeExternal, type BackOfficeExternalType, type ExternalConnector, type ExternalProblem } from "../contract/index.ts";
+import { ExternalDetailsSchema, ExternalPageSchema, type BackOfficeExternal, type ExternalConnector, type ExternalProblem } from "../contract/index.ts";
 import { fetchPublicJson, PublicFetchError } from "../http/public-fetch.ts";
 
 /** Test seam (as BACKFILL): how a call is made, and how long one refresh request may run. */
@@ -80,5 +80,3 @@ export function externalProblemText(system: string, reason: ExternalCallError["r
     timeout: `${system} did not answer in time.`,
   }[reason];
 }
-
-export const externalType = (objectId: string): objectId is BackOfficeExternalType => objectId === "matters" || objectId === "clients";

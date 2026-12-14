@@ -161,9 +161,6 @@ async function sealedKey(tx: Tx, orgId: string, external: BackOfficeExternal) {
   if (row?.address !== external.address) throw new IntakeError(409, "conflict", KEY_NEEDED);
   return decryptSecret({ ciphertext: row.ciphertext, iv: row.iv, authTag: row.authTag, keyVersion: row.keyVersion }, sealedFor(orgId, row.sourceKey, row.address, row.updatedBy));
 }
-/** Who the firm's server's own writes of a source are signed by: the system, never a member. */
-const asSource = (tx: Tx, external: BackOfficeExternal) => tx.execute(sql`SELECT set_config('app.back_office_actor', ${JSON.stringify({
-  id: EXTERNAL_OWNER, name: external.system, kind: "system", identitySource: "platform", deviceId: null, agentId: null })}, true)`);
 /** The source's answer to a failed call: 422 when connecting, 502 later; the reason, never its text. */
 const unreachable = (status: 422 | 502, external: BackOfficeExternal, error: ExternalCallError) =>
   new IntakeError(status, "external_unreachable", externalProblemText(external.system, error.reason), { reason: error.reason });
@@ -633,7 +630,6 @@ export async function refreshExternal(caller: DataCaller, raw: unknown) {
         slice = { next, pages: slice.pages + 1, seen: digest ? [...slice.seen, digest] : slice.seen };
         more = Boolean(next);
         const step = await withBackOfficeRevisions(caller, "external.index", async tx => {
-          await asSource(tx, external);
           const stored = await storedModel(tx, caller.orgId, true);
           if (!stored) throw new IntakeError(409, "conflict", NOT_CONNECTED);
           const current = sourceOf(stored.model, external.key, object.id, "firm");
@@ -695,7 +691,6 @@ export async function externalRecordDetails(caller: DataCaller, id: string) {
   const fetchedAt = new Date().toISOString();
   // The index as the source has it now; a pass running sees this one as seen.
   await withBackOfficeRevisions(caller, "external.index", async tx => {
-    await asSource(tx, external);
     const stored = await storedModel(tx, caller.orgId, true);
     const current = stored && stored.model.objects.find(item => item.id === object.id && !item.archived);
     if (!stored || !current?.external || current.external.key !== external.key) return;
