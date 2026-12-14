@@ -145,8 +145,11 @@ test("billing read online: the held copies go but those with a change waiting, a
     changed.add(invoice.id);
     await syncBackOffice(config);
     expect(store.billingOnline("firm")).toBe(false);
+    // The round after the switch, whoever starts it (the follow-up the switch schedules may come first), asks from the start.
+    const afterSwitch = requests.length;
     await syncBackOffice(config);
-    expect(requests.at(-1)?.held.some(group => group.containers.includes("core"))).toBe(false);
+    expect(requests.length).toBeGreaterThan(afterSwitch);
+    expect(requests[afterSwitch]?.held.some(group => group.containers.includes("core"))).toBe(false);
     expect(held()).toEqual(all);
     expect(() => store.checkIntegrity()).not.toThrow();
     // Within the 30 s a page read at the firm is reused, but never for another member signed in meanwhile.
@@ -1164,23 +1167,31 @@ test("billing read online: a held copy stays for the save that needs it, and wha
     const grouped = await report({ fields: ["timekeeper", "count"], groupBy: "timekeeper", metrics: [{ name: "count", op: "count" }] });
     expect([grouped.rows.length, grouped.rows.reduce((sum, row) => sum + Number(row.count), 0)]).toEqual([2, 2]);
     // The firm restored from a backup that lacks my entry, a colleague's invoice with my change waiting and one merely held
-    // here: my time and the unsent change are put back, the held copy is not (this computer is not the firm's billing backup).
+    // here: my time and the unsent change are put back, the held copy is not (this computer is not the firm's billing backup),
+    // even when it was held while the round that rebases was already under way (that round spares it).
     down = false;
     accept = false;
-    const changedHere = theirs[0]!;
+    const changedHere = theirs[0]!, heldHere = theirs[1]!;
     expect((await send("POST", "/records", { id: changedHere.id, objectId: "invoices", revision: 2, values: { name: "Invoice 0, sent again" } })).status).toBe(200);
-    expect((await send("POST", "/billing-holds", { objectId: "invoices", ids: [first.id] })).status).toBe(200);
-    for (const id of [mine.id, changedHere.id, first.id]) { records.delete(id); lacks.add(id); }
+    expect(held()).not.toContain(heldHere.id);
     behind = true;
-    await syncBackOffice(config);
+    gate = new Promise(resolve => { open = resolve; });
+    const rebasing = syncBackOffice(config);
+    await Bun.sleep(50);
+    expect((await send("POST", "/billing-holds", { objectId: "invoices", ids: [heldHere.id] })).status).toBe(200);
+    expect(held()).toContain(heldHere.id);
+    for (const id of [mine.id, changedHere.id, heldHere.id]) { records.delete(id); lacks.add(id); }
+    gate = null;
+    open();
+    await rebasing;
     behind = false;
     const queued = new Set(store.pending("firm", 0).map(entry => z.object({ id: z.string() }).passthrough().parse(entry.change.data).id));
-    expect([queued.has(mine.id), queued.has(changedHere.id), queued.has(first.id), held().includes(first.id), held().includes(mine.id)]).toEqual([true, true, false, false, true]);
+    expect([queued.has(mine.id), queued.has(changedHere.id), queued.has(heldHere.id), held().includes(mine.id)]).toEqual([true, true, false, true]);
     accept = true;
     await syncBackOffice(config);
     await syncBackOffice(config);
-    expect([records.has(mine.id), records.get(changedHere.id)?.values.name, records.has(first.id)]).toEqual([true, "Invoice 0, sent again", false]);
-    records.set(first.id, first);
+    expect([records.has(mine.id), records.get(changedHere.id)?.values.name, records.has(heldHere.id), held().includes(heldHere.id)]).toEqual([true, "Invoice 0, sent again", false, false]);
+    records.set(heldHere.id, heldHere);
     // Many copies started anew to let billing copies go: the store remembers a bounded number of them. A request from
     // a few restarts ago goes on; one from before more restarts than are kept is refused, as one after a revocation.
     down = false;
