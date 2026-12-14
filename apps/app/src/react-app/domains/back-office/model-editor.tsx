@@ -31,6 +31,7 @@ import { ObjectIcon } from "./object-icon";
 import { DirectoryDialog, DirectorySelect } from "./twenty-controls";
 import { quickCreateFieldIds } from "./record-creation-values";
 import { AccessRuleSettings } from "./access-rule-settings";
+import { ExternalSettings } from "./external-settings";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 
@@ -339,6 +340,9 @@ export function ModelEditor({
           <div className="bo-form">
             <AccessRuleSettings client={client} team={team} model={model} object={object} onChanged={onRuleChanged} />
           </div>
+          {object.id === "matters" || object.id === "clients" ? <div className="bo-form">
+            <ExternalSettings client={client} team={team} model={model} object={object} onChanged={onRuleChanged} />
+          </div> : null}
         </>) : object ? (
           <>
             <h3>{t("back_office.relations")}</h3>
