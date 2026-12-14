@@ -132,6 +132,27 @@ function windowRows(caller: DataCaller, window: TimesheetWindow, command?: Times
       AND NOT EXISTS (SELECT 1 FROM back_office_time_states t WHERE t.org_id = i.org_id AND t.id = i.record_id))`;
 }
 
+/**
+ * The timesheet as a member without finance gets it: nothing about money. Policies keep their time
+ * rules (scope, dates, increments, rounding, limits, wording, approval) without rates, currency,
+ * agreements, fee basis or reviewer; entries and their history without rate, currency, price digest or
+ * fee basis; clients without billing address; projects without agreements; no invoices.
+ */
+function moneyless(state: TimesheetState): TimesheetState {
+  const entry = <T extends { hourlyRate?: unknown; currency?: unknown; policyDigest?: unknown; nonHourlyApproval?: unknown; nonHourlyBasis?: unknown }>(
+    { hourlyRate: _rate, currency: _currency, policyDigest: _digest, nonHourlyApproval: _approval, nonHourlyBasis: _basis, ...kept }: T) => kept;
+  const { invoiceDraft: _draft, ...rest } = state;
+  return {
+    ...rest,
+    entries: state.entries.map(item => ({ ...entry(item), history: item.history.map(change => ({ ...change, before: change.before && entry(change.before), after: entry(change.after) })) })),
+    policies: state.policies.map(({ hourlyRate: _rate, workerRates: _rates, currency: _currency, agreementId: _agreement, agreementClientId: _client,
+      agreementProjects: _projects, allocationUnavailable: _allocation, nonHourlyAgreement: _nonHourly, nonHourlyBasis: _basis, reviewerId: _reviewer, ...kept }) => kept),
+    clients: state.clients.map(({ billingAddress: _address, ...kept }) => kept),
+    projects: state.projects.map(({ agreementIds: _agreements, ...kept }) => kept),
+    invoices: [],
+  };
+}
+
 export async function firmTimesheet(caller: DataCaller, command?: TimesheetApprovalCommand, agent?: "timekeeping", window?: TimesheetWindow) {
   const actor = await directoryActor(caller);
   const approvesWithEdit = command?.type === "review" && command.approve;
@@ -584,7 +605,7 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       }] : [];
       return [entry];
     });
-    return {
+    const answer = {
       ...invoiceBase(), entries, ...window ? { canInvoice: canInvoice(inWindow), window } : {},
       invoices: [...records.values()].flatMap(record => canViewInvoice(record) && record.issuedInvoice && invoiceInWindow(record, record.issuedInvoice)
         ? [record.issuedInvoice] : []),
@@ -592,6 +613,7 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       supportsInvoiceCreation: true,
       supportsInvoiceWordingReview: false, supportsHourlyInvoiceCurrency: true,
     };
+    return actor.finance ? answer : moneyless(answer);
   }
 
   return command
