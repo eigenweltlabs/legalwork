@@ -2120,7 +2120,7 @@ describe("Back Office access at the firm", () => {
       expect((await history(memberToken, moving.id)).revisions).toEqual([3, 4]);
     }, 300_000);
 
-    it("answers a window of bookings on any date (groupIds, proposalDigests): whoever's entries they are, never one the caller may not see, as LegalWork's local timesheet", async () => {
+    it("answers a window of bookings on any date (groupIds, proposalDigests): by the keys the caller is shown, never an entry it may not see, as LegalWork's local timesheet", async () => {
       await ensureConnected();
       await pollOnce();
       const [adminToken, memberToken] = await Promise.all([token(admin), token(member)]);
@@ -2161,15 +2161,10 @@ describe("Back Office access at the firm", () => {
       expect(adminFull.entries.some((item) => item.id === suggested.id)).toBe(true);
       expect(memberFull.entries.some((item) => item.id === lost.id)).toBe(false);
 
-      // Each entry's booking and digest as stored (an answer names them only to the entry's worker).
-      const stored = new Map((await owner<{ id: string; groupId: string | null; digest: string | null }>(`SELECT id, data #>> '{timesheet,entry,groupId}' AS "groupId",
-        data #>> '{timesheet,entry,proposalDigest}' AS digest FROM back_office_time_states WHERE org_id = $1 AND kind = 'entry'`, [orgId])).map((row) => [row.id, row]));
-      /** LegalWork's local answer for a window (packages/types inTimesheetWindow): the whole answer's entries of these bookings or digests. */
-      const local = (state: Sheet, window: { [key: string]: string[] }) => ({ ...state, window, entries: state.entries.filter((item) => {
-        const { groupId, digest } = stored.get(item.id) ?? { groupId: null, digest: null };
-        return (!window.workerIds || window.workerIds.includes(item.workerId)) && (!!groupId && !!window.groupIds?.includes(groupId) ||
-          !!digest && !!window.proposalDigests?.includes(digest));
-      }) });
+      /** The whole answer cut entry by entry as LegalWork's inTimesheetWindow (packages/types), by the keys as answered to this caller. */
+      const local = (state: Sheet, window: { [key: string]: string[] }) => ({ ...state, window, entries: state.entries.filter((item) =>
+        (!window.workerIds || window.workerIds.includes(item.workerId)) && (!!item.groupId && !!window.groupIds?.includes(item.groupId) ||
+          !!item.proposalDigest && !!window.proposalDigests?.includes(item.proposalDigest))) });
       const query = (window: { [key: string]: string[] }) => "?" + new URLSearchParams(Object.entries(window).map(([key, value]) => [key, value.join(",")]));
       const windows: { [key: string]: string[] }[] = [
         { groupIds: [proposal, group, randomUUID()] },
@@ -2177,6 +2172,7 @@ describe("Back Office access at the firm", () => {
         { groupIds: [group], proposalDigests: [digest] },
         { groupIds: [group], workerIds: [member] },
         { groupIds: [theirs, unreadable] },
+        { proposalDigests: [digest], groupIds: [theirs] },
       ];
       for (const [bearer, full] of [[adminToken, adminFull], [memberToken, memberFull]] as const)
         for (const window of windows) {
@@ -2186,11 +2182,12 @@ describe("Back Office access at the firm", () => {
       const ids = async (bearer: string, window: { [key: string]: string[] }) => (await sheet(bearer, query(window))).entries.map((item) => item.date).sort();
       // Alone and together, on any date.
       expect(await ids(adminToken, { groupIds: [proposal, group] })).toEqual(["2026-03-05", "2026-04-01"]);
-      // Under the digest: its own and the member's, which it reads as their reviewer; the member not the admin's, which it may not see.
-      expect(await ids(adminToken, { proposalDigests: [digest] })).toEqual(["2026-03-05", "2026-03-06"]);
-      expect(await ids(adminToken, { groupIds: [group], proposalDigests: [digest] })).toEqual(["2026-03-05", "2026-03-06", "2026-04-01"]);
+      // The member's entry, which the admin reads as its reviewer without its keys, is not found by them; the admin's is not the member's to see.
+      expect(adminFull.entries.find((item) => item.id === suggested.id)).not.toHaveProperty("groupId");
+      expect(await ids(adminToken, { proposalDigests: [digest] })).toEqual(["2026-03-05"]);
+      expect(await ids(adminToken, { groupIds: [group], proposalDigests: [digest] })).toEqual(["2026-03-05", "2026-04-01"]);
+      expect(await ids(adminToken, { groupIds: [theirs] })).toEqual([]);
       expect(await ids(memberToken, { proposalDigests: [digest] })).toEqual(["2026-03-06"]);
-      expect(await ids(adminToken, { groupIds: [theirs] })).toEqual(["2026-03-06"]);
       // Never an entry the whole answer would not show.
       expect(await ids(memberToken, { groupIds: [unreadable, theirs] })).toEqual(["2026-03-06"]);
       // With dates, all of it together.

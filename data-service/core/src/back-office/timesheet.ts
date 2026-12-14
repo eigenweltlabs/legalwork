@@ -557,9 +557,10 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
 
     // A window keeps the entries in it and the invoices issued in it for its matters (TimesheetWindowSchema).
     const inDates = (date: string) => !window || (!window.from || date >= window.from) && (!window.to || date <= window.to);
-    // A window of bookings: an entry the caller may see of these bookings or under these digests, whoever wrote it, for whichever worker.
-    const booked = (entry: TimeEntry) => !!entry.groupId && !!window?.groupIds?.includes(entry.groupId) ||
-      !!entry.proposalDigest && !!window?.proposalDigests?.includes(entry.proposalDigest);
+    // An entry's booking and digest are the caller's to see only on its own entries; a window of bookings matches only those it is shown.
+    const keysShown = (entry: TimeEntry) => entry.workerId === caller.userId;
+    const booked = (entry: TimeEntry) => keysShown(entry) && (!!entry.groupId && !!window?.groupIds?.includes(entry.groupId) ||
+      !!entry.proposalDigest && !!window?.proposalDigests?.includes(entry.proposalDigest));
     const inWindow = (entry: TimeEntry) => !window || inDates(entry.date) && (!window.workerIds || window.workerIds.includes(entry.workerId)) &&
       (!window.matterIds || window.matterIds.includes(entry.matterId)) && (!(window.groupIds || window.proposalDigests) || booked(entry));
     const invoiceInWindow = (record: StoredRecord, invoice: TimeInvoice) => !window || inDates(invoice.issuedAt.slice(0, 10)) &&
@@ -568,7 +569,7 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       const item = read(record);
       if (!item || !visible(item) || !inWindow(item.entry)) return [];
       const entry = { ...item.entry, ...(directInvoice(item) ? price(item.entry) : {}) };
-      if (entry.workerId !== caller.userId) {
+      if (!keysShown(entry)) {
         delete entry.proposalDigest;
         delete entry.groupId;
       }
