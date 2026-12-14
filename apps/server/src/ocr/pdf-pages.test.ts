@@ -7,6 +7,8 @@ async function scan(label: string, format: "jpeg" | "png" | "webp" = "jpeg", wid
   const canvas = createCanvas(width, height), context = canvas.getContext("2d");
   context.fillStyle = "#fff"; context.fillRect(0, 0, width, height);
   context.fillStyle = "#000"; context.font = "24px sans-serif"; context.fillText(label, 20, 60);
+  // A bar as long as the label tells scans apart where CI has no fonts to draw the text.
+  context.fillRect(20, 100, 10 * label.length, 20);
   return new Uint8Array(format === "png" ? await canvas.encode("png") : await canvas.encode(format, 90));
 }
 const images = (document: PDFDocument) => document.context.enumerateIndirectObjects().flatMap(([, object]) =>
