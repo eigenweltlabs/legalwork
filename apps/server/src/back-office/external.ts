@@ -280,6 +280,8 @@ async function firmCall(config: ServerConfig, actor: BackOfficeActor): Promise<F
   const client = requireIntakeClient(await requireBackOfficePrincipal(config, actor.principalKey));
   return (method, path, body) => intakeRequest(client, method, path, body);
 }
+/** The firm's own code of a refusal (kept in the details by eigenwelt-intake.ts). */
+const firmCode = (error: ApiError) => z.object({ code: z.string() }).safeParse(error.details).data?.code ?? error.code;
 const firmReason = (error: unknown) => error instanceof ApiError ? ProblemSchema.safeParse(z.object({ reason: z.unknown() }).safeParse(error.details).data?.reason).data : undefined;
 
 export const ExternalSourceStateSchema = z.object({
@@ -439,7 +441,8 @@ export async function externalState(config: ServerConfig, store: BackOfficeStore
   const model = store.model(scope), object = model.objects.find(item => item.id === objectId && !item.archived);
   if (!object) throw new ApiError(404, "back_office_object", "The object is unavailable.");
   const source = object.external ?? null, keySaved = Boolean(source && await externalKeys(config).get(scope, source));
-  let status: ExternalSourceState | null = null, available = true;
+  // `firmRunner`: the firm's server calls other systems (its answer lists runner `firm`); the host decides that.
+  let status: ExternalSourceState | null = null, available = true, firmRunner = false;
   if (scope === "local") {
     const row = source && store.externalPassState(scope, source.key, objectId), at = Date.now();
     status = source && externalType(objectId) ? {
@@ -451,14 +454,15 @@ export async function externalState(config: ServerConfig, store: BackOfficeStore
   } else {
     try {
       const call = firm ?? await firmCall(config, actor);
-      status = z.object({ sources: z.array(ExternalSourceStateSchema) }).parse(await call("GET", "/api/back-office/external")).sources
-        .find(item => item.key === source?.key && item.objectId === objectId) ?? null;
+      const answer = z.object({ sources: z.array(ExternalSourceStateSchema), runners: z.array(z.string()).optional() }).parse(await call("GET", "/api/back-office/external"));
+      status = answer.sources.find(item => item.key === source?.key && item.objectId === objectId) ?? null;
+      firmRunner = Boolean(answer.runners?.includes("firm"));
     } catch (error) {
       // A firm's server from before records from other systems; offline, the status waits.
       if (error instanceof ApiError && error.status === 404) available = false;
     }
   }
-  return { objectId, revision: model.revision, external: source, canChange: scope === "local" || Boolean(actor.admin), available,
+  return { objectId, revision: model.revision, external: source, canChange: scope === "local" || Boolean(actor.admin), available, firmRunner,
     here: !source || source.runner === "firm" ? "not_needed" : keySaved ? "connected" : "not_connected", status };
 }
 
@@ -548,6 +552,8 @@ export async function saveExternalSource(config: ServerConfig, store: BackOffice
         if (error instanceof ApiError && error.status === 422 && reason) throw unreachable(reason);
         if (error instanceof ApiError && error.status === 404)
           throw new ApiError(501, "back_office_external_unavailable", "Your firm's server needs an update to connect other systems.");
+        if (error instanceof ApiError && error.status === 409 && firmCode(error) === "firm_runner_off")
+          throw new ApiError(409, "back_office_external_firm_runner_off", "Your firm's server does not call other systems. Choose the computers in your office.");
         if (error instanceof ApiError && error.status === 409) throw new ApiError(409, "back_office_external", error.message);
         throw error;
       }
