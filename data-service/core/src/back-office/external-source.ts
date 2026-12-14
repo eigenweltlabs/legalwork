@@ -7,6 +7,7 @@ import { isIP } from "node:net";
 import { z } from "zod";
 import { ExternalDetailsSchema, ExternalPageSchema, type BackOfficeExternal, type ExternalConnector, type ExternalProblem } from "../contract/index.ts";
 import { fetchPublicJson, isPublicAddress, PublicFetchError } from "../http/public-fetch.ts";
+import { allowsExternalCall } from "../host/index.ts";
 
 /** Test seam (as BACKFILL): how a call is made, and how long one refresh request may run. */
 export const EXTERNAL = { fetch: fetchPublicJson, ms: 6_000 };
@@ -56,6 +57,8 @@ export function firmConnector(source: Pick<BackOfficeExternal, "address">, acces
     url.pathname = expected;
     if (url.pathname !== expected) throw new ExternalCallError("invalid_answer");
     for (const [name, value] of Object.entries(query)) if (value !== undefined) url.searchParams.set(name, value);
+    // Where it runs decides first: an address the host does not allow is not called.
+    if (!(await allowsExternalCall(url))) throw new ExternalCallError("address");
     let answer: unknown;
     try {
       answer = await EXTERNAL.fetch(url, accessKey);

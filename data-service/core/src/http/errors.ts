@@ -21,6 +21,8 @@ export type IntakeErrorCode =
   | "update_required"
   // Another system the firm's server calls (back-office/external.ts): it failed (with `reason`), or no longer has a record.
   | "external_unreachable"
+  // The firm's server calls no other system where it runs (the host allows none).
+  | "firm_runner_off"
   | "gone";
 
 export type IntakeErrorStatus = 400 | 401 | 403 | 404 | 409 | 410 | 413 | 422 | 426 | 429 | 502;

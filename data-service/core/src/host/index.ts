@@ -69,5 +69,10 @@ export const firmDataServedHere = (orgId: string): Promise<boolean> => dataHost(
 export const relocatedFirmDataUrl = (orgId: string): Promise<string | null> => dataHost().relocatedFirmDataUrl(orgId);
 export const firmDatasetId = (orgId: string): Promise<string | null> => dataHost().firmDatasetId(orgId);
 
+/** Whether the firm's server calls other systems here at all (the host answers for each address). */
+export const externalCallsHere = (): boolean => Boolean(dataHost().allowsExternalCall);
+/** Whether the host lets the firm's server call another system at `url`; none without its answer. */
+export const allowsExternalCall = async (url: URL): Promise<boolean> => (await dataHost().allowsExternalCall?.(url)) ?? false;
+
 export const placeCalendarFeed = (req: Request, feed: { hash: string; orgId: string }): Promise<CalendarFeedPlacement> =>
   dataHost().placeCalendarFeed(req, feed);

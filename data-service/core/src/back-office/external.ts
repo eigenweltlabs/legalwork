@@ -41,6 +41,7 @@ import {
 import { db, type Tx } from "../db/client.ts";
 import { backOfficeExternalPasses, backOfficeExternalRecords, backOfficeExternalSources, backOfficeModels, backOfficeRecords, projects } from "../db/schema.ts";
 import { type DataCaller } from "../host/contract.ts";
+import { externalCallsHere } from "../host/index.ts";
 import { IntakeError } from "../http/errors.ts";
 import { decryptSecret, encryptSecret, type SecretContext } from "../secrets/crypto.ts";
 import { mayChangeAccess, trackAccess } from "./access-changes.ts";
@@ -113,6 +114,7 @@ const REMOVALS_CHANGED = "The records to remove changed. Look again.";
 const TAKEN = "Another record has this record's id.";
 const FIRM_RUNS = "Your firm's server updates these records.";
 const COMPUTERS_RUN = "The computers in your office update these records and read their details.";
+const RUNNER_OFF = "Your firm's server does not call other systems. Choose the computers in your office.";
 const NO_RECORD = "The record is unavailable.";
 const NOT_EXTERNAL = "This record does not come from another system.";
 const KEY_SHORT = "An access key has at least 8 characters.";
@@ -147,10 +149,12 @@ async function sourceState(tx: Tx, reader: Reader, object: BackOfficeObject, ext
   const held = await heldFor(tx, reader, external.key, objectId, pass?.held_pass ?? null);
   // Held removals are the reader's: none they may read, no problem of them either.
   const problem = pass?.problem && pass.problem_at && (pass.problem !== "removals_held" || held.heldPass) ? { reason: pass.problem, at: pass.problem_at } : null;
+  // Saved for the firm's server where it calls no other system (a firm moved here): it is not called, and says why.
+  const off = external.runner === "firm" && !externalCallsHere() ? { reason: "address" as const, at: new Date().toISOString() } : null;
   return {
     key: external.key, objectId, system: external.system, runner: external.runner, keySaved: saved?.address === external.address,
     lastUpdatedAt: pass?.last_completed_start ?? null, lastFullAt: pass?.last_full_at ?? null, count: (await shownTo(tx, reader, ids.map(row => row.id))).size,
-    problem, ...held, passActive: pass?.active ?? false,
+    problem: off ?? problem, ...held, passActive: pass?.active ?? false,
   };
 }
 
@@ -191,7 +195,7 @@ export async function externalSources(caller: DataCaller) {
     const sources: ExternalSourceState[] = [];
     for (const object of stored?.model.objects ?? [])
       if (object.external) sources.push(await sourceState(tx, { caller, actor, model: stored.model }, object, object.external));
-    return { sources, runners: ["computer", "firm"] };
+    return { sources, runners: externalCallsHere() ? ["computer", "firm"] : ["computer"] };
   });
 }
 
@@ -209,6 +213,7 @@ export async function changeExternalSource(caller: DataCaller, raw: unknown) {
   if (input.agentId) throw new IntakeError(403, "forbidden", AGENT);
   if (caller.orgRole !== "org:admin") throw new IntakeError(403, "forbidden", ADMINS);
   const firm = input.external?.runner === "firm" ? input.external : null;
+  if (firm && !externalCallsHere()) throw new IntakeError(409, "firm_runner_off", RUNNER_OFF);
   if (input.accessKey !== undefined && !firm) throw new IntakeError(400, "invalid_request", KEY_ON_COMPUTERS);
   if (firm && input.accessKey !== undefined && input.accessKey.length < 8) throw new IntakeError(400, "invalid_request", KEY_SHORT);
   /** The change against the stored model: refused as it would be when written. */
@@ -643,6 +648,8 @@ export async function refreshExternal(caller: DataCaller, raw: unknown) {
     const stored = await storedModel(tx, caller.orgId, false);
     if (!stored) throw new IntakeError(409, "conflict", NOT_CONNECTED);
     const { object, external } = sourceOf(stored.model, input.key, input.objectId, "firm");
+    // Where the firm's server calls no other system, its refresh answers as for the computers' source.
+    if (!externalCallsHere()) throw new IntakeError(409, "conflict", COMPUTERS_RUN);
     const accessKey = await sealedKey(tx, caller.orgId, external);
     const state = await passRow(tx, caller.orgId, external.key, object.id);
     const where = passWhere(caller.orgId, external.key, object.id);
@@ -725,7 +732,7 @@ export async function externalRecordDetails(caller: DataCaller, id: string) {
     const object = stored.model.objects.find(item => item.id === record.objectId && !item.archived);
     const theirs = object && externalOf(object, record);
     if (!object?.external || !theirs) throw new IntakeError(404, "not_found", NOT_EXTERNAL);
-    if (object.external.runner !== "firm") throw new IntakeError(409, "conflict", COMPUTERS_RUN);
+    if (object.external.runner !== "firm" || !externalCallsHere()) throw new IntakeError(409, "conflict", COMPUTERS_RUN);
     return { object, external: object.external, externalId: theirs.externalId, accessKey: await sealedKey(tx, caller.orgId, object.external) };
   });
   const { object, external } = found;

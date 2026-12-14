@@ -25,6 +25,8 @@ import { invoiceSequenceObject, memberContactId, memberSource } from "@teameigen
 import { BACKFILL } from "@teameigenweltlabs/data-service-core/back-office/task-records";
 import { EXTERNAL as EXTERNAL_SOURCE, EXTERNAL_LIMITS } from "@teameigenweltlabs/data-service-core/back-office/external-source";
 import { PublicFetchError } from "@teameigenweltlabs/data-service-core/http/public-fetch";
+import { installDataHost, type DataHost } from "@teameigenweltlabs/data-service-core/host";
+import { dataServiceHost } from "../host/host";
 import { SEQUENCE_ID } from "@teameigenweltlabs/data-service-core/back-office/time-states";
 import { readBackOfficeRevisions, withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
 import { backOfficeModels, backOfficeRecords } from "@teameigenweltlabs/data-service-core/db/schema";
@@ -6064,6 +6066,66 @@ describe("Back Office access at the firm", () => {
             }
           expect([...answers, ...pages, ...logged].filter((text) => text.includes(ACCESS_KEY))).toEqual([]);
         };
+
+        /** Runs `run` on a host that answers `allows` for the firm's server's calls (absent: it calls none), then this data service's own again. */
+        const onHost = async (allows: DataHost["allowsExternalCall"], run: () => Promise<void>) => {
+          const { allowsExternalCall: _own, ...rest } = dataServiceHost;
+          installDataHost(allows ? { ...rest, allowsExternalCall: allows } : rest);
+          try {
+            await run();
+          } finally {
+            installDataHost(dataServiceHost);
+          }
+        };
+        it("offers the firm's server only where the host lets it call other systems: without that, connecting it is refused before any call, refresh and details answer as for the computers, a saved one is shown with its problem", async () => {
+          const [adminToken, memberToken] = await withThird();
+          // This data service lets its server call the systems its admins enter.
+          expect((await ask<{ runners: string[] }>("GET", EXTERNAL, memberToken)).runners).toEqual(["computer", "firm"]);
+          await onHost(undefined, async () => {
+            resetIntakeRateLimits();
+            expect((await ask<{ runners: string[] }>("GET", EXTERNAL, memberToken)).runners).toEqual(["computer"]);
+            expect(await connectFirm(adminToken, firmSource, ACCESS_KEY, 409)).toEqual({ code: "firm_runner_off", message: "Your firm's server does not call other systems. Choose the computers in your office." });
+            expect(fake.calls).toEqual([]);
+            expect(await sealed()).toEqual([]);
+          });
+          // One saved here before (a firm moved from a host that called it): shown with its problem, never called.
+          fake.items = [item("A-1")];
+          await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          await refreshAll(memberToken);
+          const a1 = externalRecordId(key, "matters", "A-1"), calls = fake.calls.length;
+          await onHost(undefined, async () => {
+            resetIntakeRateLimits();
+            const [state] = (await ask<{ sources: State[] }>("GET", EXTERNAL, memberToken)).sources;
+            expect(state).toMatchObject({ runner: "firm", count: 1, problem: { reason: "address" } });
+            expect((await refresh(memberToken, {}, 409)).message).toBe("The computers in your office update these records and read their details.");
+            resetIntakeRateLimits();
+            expect((await details(memberToken, a1, 409)).message).toBe("The computers in your office update these records and read their details.");
+            expect(fake.calls).toHaveLength(calls);
+          });
+        });
+
+        it("asks the host before every call: an address it refuses is `address` when connecting, in a pass and for details, and is not called", async () => {
+          const [adminToken, memberToken] = await withThird();
+          const refused = async (url: URL) => url.hostname !== "records.example.test";
+          await onHost(refused, async () => {
+            expect(await connectFirm(adminToken, firmSource, ACCESS_KEY, 422)).toEqual({ code: "external_unreachable",
+              message: "Your firm's server calls only public https:// addresses on port 443. Check the address.", reason: "address" });
+            expect(fake.calls).toEqual([]);
+          });
+          fake.items = [item("A-1")];
+          await connectFirm(adminToken, firmSource, ACCESS_KEY);
+          await refreshAll(memberToken);
+          const a1 = externalRecordId(key, "matters", "A-1"), calls = fake.calls.length;
+          await onHost(refused, async () => {
+            await dayLater();
+            expect((await refresh(memberToken)).source).toMatchObject({ problem: { reason: "address" }, count: 1 });
+            resetIntakeRateLimits();
+            expect(await details(memberToken, a1, 502)).toMatchObject({ code: "external_unreachable", reason: "address" });
+            expect(fake.calls).toHaveLength(calls);
+          });
+          // Allowed again: the next pass reaches it.
+          expect((await refresh(memberToken)).source).toMatchObject({ problem: null, count: 1 });
+        });
 
         it("tries a new access key from the firm first and saves nothing when it fails; seals it for its source and address; never calls a private address", async () => {
           const [adminToken, memberToken] = await withThird();
