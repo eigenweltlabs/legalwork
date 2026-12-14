@@ -306,6 +306,11 @@ test("erase in a firm's directory: the firm's tombstone, nothing shredded, an er
   expect(store.pending("firm", 100, firmActor)).toEqual([]);
   expect(store.isErased("firm", edited.id)).toBe(true);
   expect(store.raw("firm", edited.id)?.values.name).toBe("Erased");
+  // Asked again, Erase answers the same each time, as for a tombstone that arrived; it is no longer offered.
+  for (const _ of [1, 2]) {
+    expect(store.eraseRefusal("firm", firmActor, store.raw("firm", edited.id) ?? edited, false)).toMatchObject({ status: 409, code: "back_office_erased" });
+    expect(() => store.erase("firm", firmActor, edited.id)).toThrow("This item was erased.");
+  }
   expect(JSON.stringify(store.journal.evidence("firm").entries.map(entry => entry.payload))).not.toContain("Synthetic, mine");
 
   const at = new Date().toISOString();
