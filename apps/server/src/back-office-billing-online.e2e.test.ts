@@ -213,8 +213,9 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     const online = echo && body.billingOnline === true;
     const sent = (each: BackOfficeRecord) => !online || (each.objectId === "timeEntries" ? each.ownerId === "worker" : !["invoices", "feeAgreements", "billingItems"].includes(each.objectId));
     const reset = !body.held.some(group => group.containers.includes("core"));
+    // A change carries the fields it changes: the firm keeps the rest.
     const sentNow = body.changes.map(change => BackOfficeRecordSchema.parse(change.data));
-    for (const each of sentNow) records.set(each.id, each);
+    for (const each of sentNow) records.set(each.id, { ...each, values: { ...records.get(each.id)?.values, ...each.values } });
     return Response.json({ protocol: 2, ...(echo ? { billingOnline: online } : {}), model: firmModel, views: [], held: [{ position: "p1", containers: ["core"] }],
       updates: [{ container: "core", reset, records: [...records.values()].filter(each => (reset || sentNow.some(now => now.id === each.id)) && sent(each)), removed: [] }],
       more: false, cursor: 1, behind: false, accepted: body.changes.map(change => change.id), conflicts: [] });
@@ -302,6 +303,62 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(tooBusy.status).toBe(429);
     expect(tooBusy.body).toMatchObject({ code: "back_office_firm_busy", message: "Your firm's server is busy. Try again in a moment." });
     busy = 0;
+    // Read online, a billing record is worked on as any record: fetched from the firm and held for the write, then gone
+    // once the firm has it. Edit, archive, restore, sharing, a link from another record; the erase answers as before.
+    const send = async (method: string, path: string, body?: unknown) => {
+      const response = await fetch(`${base}/back-office${path}?scope=team`, { method, headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host",
+        "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      return { status: response.status, body: z.object({ code: z.string().optional(), record: z.object({ id: z.string(), revision: z.number() }).optional() }).passthrough().parse(await response.json()) };
+    };
+    const heldHere = (id: string) => store.raw("firm", id) !== null;
+    expect(heldHere(invoice.id)).toBe(false);
+    expect((await send("POST", "/records", { id: invoice.id, objectId: "invoices", revision: 1, values: { name: "Invoice 7, paid" } })).status).toBe(200);
+    expect(heldHere(invoice.id)).toBe(true);
+    await syncBackOffice(config);
+    expect(records.get(invoice.id)?.values.name).toBe("Invoice 7, paid");
+    expect(heldHere(invoice.id)).toBe(false);
+    expect((await send("POST", "/records", { id: invoice.id, objectId: "invoices", revision: 2, values: {}, archived: true })).status).toBe(200);
+    await syncBackOffice(config);
+    expect(records.get(invoice.id)?.archivedAt).not.toBeNull();
+    expect((await send("POST", "/records", { id: invoice.id, objectId: "invoices", revision: 3, values: {}, archived: false })).status).toBe(200);
+    await syncBackOffice(config);
+    expect(records.get(invoice.id)?.archivedAt).toBeNull();
+    // Made here: worked on before and after the firm has it.
+    const created = (await send("POST", "/records", { create: true, revision: 0, objectId: "invoices", values: { name: "Invoice 8" } })).body.record;
+    expect(created).toBeDefined();
+    expect((await send("POST", "/records", { id: created?.id, objectId: "invoices", revision: created?.revision, values: { name: "Invoice 8a" } })).status).toBe(200);
+    await syncBackOffice(config);
+    expect(heldHere(created?.id ?? "")).toBe(false);
+    const sent = records.get(created?.id ?? "");
+    expect(sent?.values.name).toBe("Invoice 8a");
+    expect((await send("POST", "/records", { id: created?.id, objectId: "invoices", revision: sent?.revision, values: { name: "Invoice 8b" } })).status).toBe(200);
+    await syncBackOffice(config);
+    expect(records.get(created?.id ?? "")?.values.name).toBe("Invoice 8b");
+    // Sharing is read and changed at the firm's version; the erase says what it says here: billing is not erased.
+    const sharing = await send("GET", `/records/${invoice.id}/sharing`);
+    expect(sharing.status).toBe(200);
+    expect((await send("GET", `/records/${invoice.id}/erase`)).body).toEqual({ erasable: false });
+    // Another record links to a fee agreement not held here: it is fetched for the save.
+    const other = record("feeAgreements", "colleague", "Other fee");
+    records.set(other.id, other);
+    expect((await send("POST", "/records", { id: lease.id, objectId: "matters", revision: lease.revision, values: { feeAgreement: other.id } })).status).toBe(200);
+    await syncBackOffice(config);
+    expect(records.get(lease.id)?.values.feeAgreement).toBe(other.id);
+    expect(heldHere(other.id)).toBe(false);
+    // Offline: each of these says billing is read online; none is a 404 or a change queued blind.
+    down = 503;
+    const waitingBefore = store.pending("firm", 0).length;
+    for (const [method, path, body] of [["POST", "/records", { id: invoice.id, objectId: "invoices", revision: 4, values: { name: "Offline" } }],
+      ["GET", `/records/${invoice.id}/sharing`], ["GET", `/records/${invoice.id}/erase`], ["GET", `/records/${invoice.id}/files/document/${crypto.randomUUID()}`],
+      ["GET", `/history/record/${invoice.id}`],
+      ["POST", "/records", { id: matter.id, objectId: "matters", revision: matter.revision, values: { feeAgreement: other.id } }]] as const)
+      expect([method, path, (await send(method, path, body)).body.code]).toEqual([method, path, "back_office_billing_offline"]);
+    expect(store.pending("firm", 0).length).toBe(waitingBefore);
+    // An unchanged link to a billing record does not need the firm; the member's own time entries work offline.
+    expect((await send("POST", "/records", { id: lease.id, objectId: "matters", revision: records.get(lease.id)?.revision, values: { name: "Lease, renamed", feeAgreement: other.id } })).status).toBe(200);
+    expect((await send("POST", "/records", { id: mine.id, objectId: "timeEntries", revision: mine.revision, values: { name: "My time, offline" } })).status).toBe(200);
+    down = false;
+    await syncBackOffice(config);
     // A time entry made here reaches the firm before its list and its reports are read.
     const access = await backOfficeAccess(config);
     const made = store.saveRecord("firm", access.actor, { revision: 0, objectId: "timeEntries", values: { name: "Made now", serviceDate: day, startedAt: day, recordedMinutes: 5 } });
@@ -335,7 +392,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     const shown = await page("matters");
     expect(ids(shown)).toEqual([matter.id, lease.id].sort());
     expect(shown.body.restricted).toEqual([]);
-    expect(shown.body.unavailable).toEqual([fee.id]);
+    expect(shown.body.unavailable?.sort()).toEqual([fee.id, other.id].sort());
     expect(shown.body.billingOffline).toBe(true);
     const opened = await call(`/record-page?ids=${fee.id}`);
     expect(opened.status).toBe(503);
@@ -346,7 +403,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(offlineReport.status).toBe(503);
     expect(offlineReport.body.message).toBe("Billing is read online. Connect to see invoices, rates and colleagues' time.");
     const ownReport = await report("timeEntries", ["name"]);
-    expect(ownReport.body.rows?.map(row => row.name).sort()).toEqual(["Made later", "Made now", "My time"]);
+    expect(ownReport.body.rows?.map(row => row.name).sort()).toEqual(["Made later", "Made now", "My time, offline"]);
     expect(ownReport.body.billingOffline).toBe("Billing is read online. Connect to see invoices, rates and colleagues' time.");
     // Without the firm, timer, chat's list of the day's entries (dedupe) and reconcile work on what is held here.
     const saved: Parameters<typeof changeStopwatch>[0] = { days: {}, originals: {}, stopwatch: emptyStopwatch() };
@@ -359,7 +416,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect((await chatEntries(config, state, access, day)).map(entry => entry.id).sort()).toEqual([mine.id, made.id, later.id].sort());
     const proposal: CaptureProposal = { key: crypto.randomUUID(), digest: "d", date: day, source: "stopwatch", projectId: null, matterId: lease.id, activity: "",
       narrative: "Stopwatch", startAt: null, endAt: null, workedMinutes: 20, dismissed: false };
-    expect(() => validateReconcileTarget(store, "firm", access.actor, { type: "reconcile", key: proposal.key, digest: proposal.digest, recordId: mine.id, recordRevision: mine.revision },
+    expect(() => validateReconcileTarget(store, "firm", access.actor, { type: "reconcile", key: proposal.key, digest: proposal.digest, recordId: mine.id, recordRevision: store.raw("firm", mine.id)?.revision ?? 0 },
       proposal, { matter: undefined, values: undefined }, [], "UTC")).not.toThrow();
     // A member without finance: no billing rows through any reader, only their own time.
     down = false;
@@ -368,9 +425,9 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect((await page("feeAgreements")).status).toBe(403);
     expect(ids(await page("timeEntries"))).toEqual([mine.id, made.id, later.id].sort());
     expect(await named(fee.id)).toEqual([]);
-    expect((await page("matters")).body.restricted).toEqual([fee.id]);
+    expect((await page("matters")).body.restricted?.sort()).toEqual([fee.id, other.id].sort());
     expect((await report("invoices", ["name"])).status).toBe(403);
-    expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name).sort()).toEqual(["Made later", "Made now", "My time"]);
+    expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name).sort()).toEqual(["Made later", "Made now", "My time, offline"]);
     expect((await report("matters", ["name", "feeAgreement"], { filters: [{ field: "name", op: "eq", value: "Matter" }] })).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Restricted" });
     expect(store.db.all("SELECT id FROM bo_records WHERE scope='firm' AND object_id IN ('invoices','feeAgreements','billingItems')")).toEqual([]);
     // Who sees billing: a member is not shown the setting and cannot set it; a firm administrator reads and sets it at the firm.

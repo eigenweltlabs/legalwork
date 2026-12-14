@@ -194,3 +194,32 @@ export async function firmBillingMembers(config: ServerConfig, scope: string, ch
   if (change !== undefined) await scheduleOrgPolicySync(config, { force: true }).then(() => syncBackOffice(config)).catch(() => undefined);
   return { admin: true as const, ...answer };
 }
+
+/**
+ * Read online, a billing record is written here as any record is: it is fetched from the firm first and held
+ * (store.holdBilling), the normal save path writes it, and it goes once no change of it waits and the firm has it.
+ * `ids` not held here, of `types` when the caller knows them. Offline: 503 back_office_billing_offline, never a 404 or a
+ * change queued blind. A record the firm does not have (or the member may not read) is not held: the save path answers.
+ */
+export async function holdBilling(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, ids: readonly unknown[], types: readonly string[] = ONLINE_BILLING_OBJECTS) {
+  if (!store.billingOnline(scope)) return;
+  const wanted = [...new Set(ids.filter((id): id is string => typeof id === "string" && UUID.test(id) && !store.raw(scope, id)))];
+  const billing = types.filter(type => ONLINE_BILLING_OBJECTS.includes(type));
+  if (!wanted.length || !billing.length) return;
+  const found = await firmBillingRecords(config, wanted, billing).catch((error: unknown) => {
+    throw isUnreachable(error) ? billingOffline() : error;
+  });
+  store.holdBilling(scope, actor, found);
+}
+/** The billing records a save links to anew (a link it already has needs nothing): held first. */
+export async function holdLinkedBilling(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, body: unknown) {
+  if (!store.billingOnline(scope)) return;
+  const draft = z.object({ id: z.string().optional(), objectId: z.string(), values: z.record(z.string(), z.unknown()).optional() }).safeParse(body);
+  if (!draft.success || !draft.data.values) return;
+  const existing = draft.data.id ? store.raw(scope, draft.data.id) : null;
+  for (const field of billingTargets(store, scope, draft.data.objectId)) {
+    const kept = new Set(backOfficeRelationIds(existing?.values[field.id]));
+    const added = backOfficeRelationIds(draft.data.values[field.id]).filter(id => !kept.has(id));
+    if (added.length && field.target) await holdBilling(config, store, scope, actor, added, [field.target]);
+  }
+}

@@ -15,7 +15,7 @@ import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
 import { billingOffline, isUnreachable } from "./billing-online.js";
-import { firmBillingMembers, firmBillingRecords, onlineRecordQuery, onlineReport } from "./billing-reads.js";
+import { firmBillingMembers, firmBillingRecords, holdBilling, holdLinkedBilling, onlineRecordQuery, onlineReport } from "./billing-reads.js";
 import { projectFilePath } from "../project-file-schema.js";
 import { projectBackOfficeReferences, projectReferenceDirectory } from "./project-references.js";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -396,6 +396,7 @@ export function registerBackOfficeRoutes(options: {
             Math.ceil((BACK_OFFICE_FILE_LIMIT * 4) / 3) + 4096,
           ),
         );
+      await holdBilling(options.config, store, scope, actor, [ctx.params.id], body.objectId ? [body.objectId] : undefined);
       fileField(
         store,
         scope,
@@ -458,6 +459,7 @@ export function registerBackOfficeRoutes(options: {
     "/records/:id/files/:field/:file",
     async (ctx, store, { scope, actor }) => {
       const eventId = z.string().uuid().nullable().parse(ctx.url.searchParams.get("eventId"));
+      if (!eventId) await holdBilling(options.config, store, scope, actor, [ctx.params.id]);
       let file;
       if (eventId && scope !== "local") {
         const exported = BackOfficeHistoryExportSchema.parse(await platformBackOfficeHistory(options.config, store, scope, { type: "record", id: ctx.params.id }, { limit: 100, cursor: null, export: true }, actor.principalKey));
@@ -504,6 +506,9 @@ export function registerBackOfficeRoutes(options: {
       throw new ApiError(409, "back_office_directory_changed", "These changes could not be saved with the current account.");
     if (expectedReplicaId !== undefined && actor.replicaId !== expectedReplicaId)
       throw new ApiError(409, "back_office_replica_changed", "The directory is updating.");
+    // Read online, a billing record and the billing records it links to anew are fetched and held first (holdBilling).
+    if (typeof body.id === "string" && body.create !== true) await holdBilling(options.config, store, scope, actor, [body.id], typeof body.objectId === "string" ? [body.objectId] : undefined);
+    await holdLinkedBilling(options.config, store, scope, actor, body);
     // A task is written as the Tasks screen writes it (task-store.ts).
     if (body.objectId === "tasks") return { record: await saveTaskRecord(options.config, scope, body, ctx.actor?.type === "host" && !ctx.agentAccess) };
     // A calendar entry as the Calendar writes it (calendar/store.ts).
@@ -590,6 +595,7 @@ export function registerBackOfficeRoutes(options: {
     const { directoryId, records } = BackOfficeCreateBatchSchema.parse(await input(ctx));
     if (directoryId !== await directoryIdentity(options.config, scope, store))
       throw new ApiError(409, "back_office_directory_changed", "The active Back Office directory changed.");
+    for (const record of records) await holdLinkedBilling(options.config, store, scope, actor, record);
     const ids = new Set<string>();
     return store.transaction(() => {
       for (const [index, record] of records.entries()) {
@@ -655,7 +661,10 @@ export function registerBackOfficeRoutes(options: {
     return { model: snapshot.model };
   });
   // Access (docs/back-office.md, "Access"): a record's sharing, and a type's rule for new records.
-  route("GET", "/records/:id/sharing", async (ctx, store, { scope, actor }) => recordSharing(store, scope, actor, ctx.params.id));
+  route("GET", "/records/:id/sharing", async (ctx, store, { scope, actor }) => {
+    await holdBilling(options.config, store, scope, actor, [ctx.params.id]);
+    return recordSharing(store, scope, actor, ctx.params.id);
+  });
   route("GET", "/members", async (_ctx, _store, { scope, actor }) => ({ members: await firmMembers(options.config, scope, actor) }));
   // Who sees billing (the firm's `backOffice.billing`): read and set by firm administrators in the billing settings.
   route("GET", "/billing-members", async (_ctx, _store, { scope }) => firmBillingMembers(options.config, scope));
@@ -664,11 +673,18 @@ export function registerBackOfficeRoutes(options: {
     return firmBillingMembers(options.config, scope, await input(ctx));
   });
   // Erase (docs/back-office.md, "Erase"): whether the record's panel offers it, and the erase.
-  route("GET", "/records/:id/erase", async (ctx, store, { scope, actor }) =>
-    ({ erasable: !actor.agentId && !(await eraseRefusal(options.config, store, scope, actor, ctx.params.id)).refusal }));
-  route("POST", "/records/:id/erase", async (ctx, store, { scope, actor }) => ({ record: await eraseRecord(options.config, store, scope, actor, ctx.params.id) }));
+  // A billing type cannot be erased: read online, its record is fetched so the refusal is the same as here.
+  route("GET", "/records/:id/erase", async (ctx, store, { scope, actor }) => {
+    await holdBilling(options.config, store, scope, actor, [ctx.params.id]);
+    return { erasable: !actor.agentId && !(await eraseRefusal(options.config, store, scope, actor, ctx.params.id)).refusal };
+  });
+  route("POST", "/records/:id/erase", async (ctx, store, { scope, actor }) => {
+    await holdBilling(options.config, store, scope, actor, [ctx.params.id]);
+    return { record: await eraseRecord(options.config, store, scope, actor, ctx.params.id) };
+  });
   route("PUT", "/records/:id/sharing", async (ctx, store, { scope, actor }) => {
     const body = z.object({ revision: z.number().int().positive(), sharing: BackOfficeSharingSchema }).parse(await input(ctx));
+    await holdBilling(options.config, store, scope, actor, [ctx.params.id]);
     const record = store.raw(scope, ctx.params.id);
     if (!record || !store.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record", "The record is unavailable.");
     if (record.objectId === "tasks" || record.objectId === "calendarEntries") throw sharedRefused(record.objectId);
@@ -735,7 +751,11 @@ export function registerBackOfficeRoutes(options: {
         limit,
         cursor,
         export: false,
-      }, actor.principalKey);
+      }, actor.principalKey).catch((error: unknown) => {
+        // Read online, the history of a billing record not held here is the firm's alone.
+        if (store.billingOnline(scope) && target.type === "record" && !store.raw(scope, target.id) && isUnreachable(error)) throw billingOffline();
+        throw error;
+      });
     return localBackOfficeHistoryPage(
       store,
       scope,

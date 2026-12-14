@@ -1442,6 +1442,20 @@ export class BackOfficeStore {
     return new Set(this.db.all("SELECT json_extract(data,'$.data.id') AS id FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.objectId') IN (SELECT value FROM json_each(?))",
       [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)]).map(row => String(row.id)));
   }
+  /**
+   * Read online: billing records fetched from the firm to be written here (billing-reads.ts, holdBilling) are held as the
+   * firm sent them, so the normal save path writes them. Each stays while a change of it waits, and goes at the first agreeing
+   * read after (receive). A record already held is kept as it is.
+   */
+  holdBilling(scope: string, actor: BackOfficeActor, records: readonly BackOfficeRecord[]) {
+    const fresh = records.filter(record => ONLINE_BILLING_OBJECTS.includes(record.objectId) && !this.raw(scope, record.id));
+    if (!fresh.length || !this.billingOnline(scope)) return;
+    this.transaction(() => {
+      this.requireAccount(scope, actor);
+      for (const record of fresh) if (!this.raw(scope, record.id))
+        this.db.run("INSERT INTO bo_records VALUES(?,?,?,?)", [scope, record.id, record.objectId, JSON.stringify(BackOfficeRecordSchema.parse(record))]);
+    }, { actor, action: "sync.holdBilling" });
+  }
   /** The clock of the switch (tests set it). */
   now = () => Date.now();
   /** The state a complete read's echo asks for, if it may change now: none when the pages disagree, it is the state already, or the last change is younger than BILLING_SWITCH_MS. */
@@ -1770,6 +1784,15 @@ export class BackOfficeStore {
           [scope, record.id, record.objectId, JSON.stringify(projected)],
         );
         if (tombstone && !this.isErased(scope, record.id)) this.forgetErased(scope, record.id);
+      }
+      // Read online, an agreeing read confirms the firm has what was written here: held billing copies without a change
+      // waiting go (but the member's own time entries).
+      if (readsOnline && echo === "on") {
+        const stale = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)])
+          .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))))
+          .filter(record => !waiting.has(record.id) && !newDrafts.has(record.id) && (record.objectId !== "timeEntries" || !ownTimeEntry(scope, actor.userId, record)));
+        for (const record of stale) this.dropHeld(scope, record.id);
+        if (stale.length) revoked = true;
       }
       if (!pending.some(entry => entry.change.kind === "view")) {
         const kept = new Set(snapshot.views.map(view => view.id));
