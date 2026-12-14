@@ -8,7 +8,7 @@ import { startServer } from "../server.js";
 import { matterProjectId } from "./matter-projects.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
 import { fakeFirm, fakeSource } from "./external.test-support.js";
-import { EXTERNAL_LIMITS, ExternalCallError, externalDetails, externalKeys, externalState, httpJsonConnector, runExternalPasses, saveExternalKey, saveExternalSource, updateExternalNow } from "./external.js";
+import { EXTERNAL_LIMITS, ExternalCallError, externalDetails, externalKeys, externalState, httpJsonConnector, runExternalPasses, saveExternalKey, saveExternalSource, updateExternalNow, type FirmCall } from "./external.js";
 import { externalRecordId } from "./external-ids.js";
 import { nativePluginTools } from "../opencode-plugins/native-plugin-test-support.js";
 import ProjectPlugin from "../opencode-plugins/legalwork-project-tools.js";
@@ -590,4 +590,29 @@ test("an error inside LegalWork during a pass is not the system's problem: the s
   expect(["A-1", "A-2"].map(id => matter(id)?.archivedAt ?? null)).toEqual([null, null]);
   // Once for each type the pass ran (connect takes clients too).
   expect(said.filter(line => line.includes("excluded.seen_pass"))).toHaveLength(2);
+}, 60_000);
+
+test("in a firm's directory one type's failure never stops the other: said once, no done, no problem sent, the lease runs out", async () => {
+  const fake = fakeSource(ACCESS, 500);
+  sources.push(fake);
+  fake.put("clients", { id: "M-1", name: "Mandantin" }, at());
+  fake.put("matters", { id: "A-1", name: "Muster" }, at());
+  const external: BackOfficeExternal = { key: "1b4f2c1e-3b5d-4e6f-9a7b-0c1d2e3f4a5c", system: "Kanzleisystem", kind: "http-json", runner: "computer", address: fake.address };
+  const model = defaultBackOfficeModel();
+  receiveFirm({ ...model, objects: model.objects.map(object => object.id === "matters" || object.id === "clients" ? { ...object, external } : object) });
+  const firm = fakeFirm();
+  await saveExternalKey(config, store, "firm", firmActor, "matters", ACCESS, firm.call);
+  // The firm fails a page of clients (500); its lease for clients just runs out.
+  const call: FirmCall = async (method, path, body) => {
+    const input = typeof body === "object" && body !== null ? Object.fromEntries(Object.entries(body)) : {};
+    if (input.objectId === "clients" && Array.isArray(input.items) && input.items.length) {
+      firm.state.lease = null;
+      throw new ApiError(500, "intake_failed", "The firm's server failed.");
+    }
+    return firm.call(method, path, body);
+  };
+  await runExternalPasses(config, { access: { scope: "firm", actor: firmActor }, firm: call, at, now: true });
+  expect(firm.uploads.map(upload => [upload.items.map(item => item.id).join(","), upload.done])).toEqual([["A-1", false], ["", true]]);
+  expect(firm.problems).toEqual([]);
+  expect(said.filter(line => line.includes("The firm's server failed."))).toHaveLength(1);
 }, 60_000);

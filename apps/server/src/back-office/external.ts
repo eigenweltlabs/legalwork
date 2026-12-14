@@ -323,8 +323,7 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
     } catch (error) {
       // Only the call to the system is the system's problem; anything else is LegalWork's, said once, and the status stays.
       store.endExternalPass(scope, source.key, type, started.pass, error instanceof ExternalCallError ? error.reason : null, at());
-      if (!(error instanceof ExternalCallError))
-        console.warn("[back-office] Records from another system: the update stopped", error instanceof Error ? error.message : "unknown error");
+      if (!(error instanceof ExternalCallError)) stopped(error);
     }
     return;
   }
@@ -343,9 +342,10 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
     });
     await send([], true);
   } catch (error) {
-    // The firm keeps the index and records why; another computer's lease (409) is no problem of this one.
+    // The firm keeps the index and records why; another computer's lease (409) is no problem of this one. Anything else
+    // ends the pass without done (so nothing is removed) and its lease runs out.
     if (error instanceof ExternalCallError) await firm("POST", PASS, { key: source.key, objectId: type, pass, problem: error.reason }).catch(() => undefined);
-    else if (!(error instanceof ApiError && error.status === 409)) throw error;
+    else if (!(error instanceof ApiError && error.status === 409)) stopped(error);
   }
   if (wrote) run.sync();
 }
@@ -355,6 +355,9 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
  * Each computer with a saved key calls a source of the computer runner (one at a time by the pass's lease); for the
  * firm runner it asks the firm to go on while it answers `more`. After each record round and every 15 minutes.
  */
+/** An update that stopped for a reason inside LegalWork or the firm: said once, with its message (which never holds a key). */
+const stopped = (error: unknown) => console.warn("[back-office] Records from another system: the update stopped", error instanceof Error ? error.message : "unknown error");
+
 export async function runExternalPasses(config: ServerConfig, options: { only?: string; now?: boolean; confirmRemovals?: boolean; at?: () => string; firm?: FirmCall;
   access?: { scope: string; actor: BackOfficeActor }; sync?: () => void } = {}) {
   return vaultLock(`external-passes:${config.configPath ?? "default"}`, async () => {
@@ -366,7 +369,8 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
     let firm: Promise<FirmCall> | null = null;
     const run: Run = { sync: options.sync ?? (() => scheduleBackOfficeSync(config)), scope, actor, store, now: Boolean(options.now), confirmRemovals: Boolean(options.confirmRemovals),
       at: options.at ?? (() => new Date().toISOString()), firm: () => firm ??= options.firm ? Promise.resolve(options.firm) : firmCall(config, actor) };
-    for (const { type, source } of sources) {
+    // One type's failure never stops the other.
+    for (const { type, source } of sources) try {
       if (source.runner === "computer") {
         // Without this directory's key for this address, this computer does not call the system at all.
         const accessKey = await keys.get(scope, source);
@@ -381,6 +385,8 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
         }
         if (wrote) run.sync();
       }
+    } catch (error) {
+      stopped(error);
     }
   });
 }
