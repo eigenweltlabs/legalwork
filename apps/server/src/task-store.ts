@@ -1244,6 +1244,8 @@ export class TaskStore {
       const existing = this.getTask(id);
       // A retried create (same id) is the same task, never a second one.
       if (existing) return existing;
+      // An erased item does not come back under its id, in any directory.
+      if (this.records.erasedAnywhere(id)) throw new ApiError(409, "back_office_erased", BACK_OFFICE_ERASED);
       const project = this.placeIn(id, input.projectId ?? null);
       this.saveTask(id, {
         name: title,

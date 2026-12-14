@@ -15,7 +15,7 @@ import { fakeFirm, FIRM_ORG, type Computer } from "../task-records.test-support.
 import { backOfficeAccess } from "./access.js";
 import { eraseRecord } from "./erase.js";
 import { localBackOfficeHistoryExport } from "./history.js";
-import { backOfficeErasedRecord, BackOfficeFilesSchema, BackOfficeRecordSchema } from "./schema.js";
+import { BACK_OFFICE_ERASED, backOfficeErasedRecord, BackOfficeFilesSchema, BackOfficeRecordSchema } from "./schema.js";
 import { backOfficeStore } from "./store.js";
 
 // Erase in a firm's directory, made and changed on this computer (docs/back-office.md, "Erase"): the firm's answer stubbed.
@@ -158,6 +158,10 @@ test("nothing of an erased item moves between directories when sync pauses and r
     expect(firm.records.has(id)).toBe(false);
     expect(benStore.raw(FIRM_ORG, id)).toBeNull();
   }
+  // Nor does it come back when an app sends it again under its id, now into the firm's directory.
+  expect(benTasks.scope).toBe(FIRM_ORG);
+  expect(() => benTasks.createTask({ id: mine.id, title: "Papaya task" }, { userId: "user_ben", name: null, email: null })).toThrow(BACK_OFFICE_ERASED);
+  expect(() => benCalendar.create(WS, { title: "Papaya deadline", start: "2026-10-03" }, undefined, undefined, mineEntry.id)).toThrow("This calendar entry already exists.");
 });
 
 test("a firm's erase takes nothing of another directory's record under the same id", async () => {
