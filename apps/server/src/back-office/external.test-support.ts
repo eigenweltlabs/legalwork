@@ -45,9 +45,10 @@ export function fakeSource(accessKey: string, pageSize = 2) {
 /** A firm's C3 routes in memory: what the computer sent (`sent`) and what it answers. */
 export function fakeFirm() {
   const sent: { method: string; path: string; body: unknown }[] = [];
-  const uploads: { pass: string; items: ExternalItem[]; done: boolean; confirmRemovals?: boolean }[] = [];
-  const problems: { pass: string; problem: string }[] = [];
-  const state = { lease: null as string | null, refreshes: 2, revision: 1, details: null as unknown, detailsStatus: 200, missing: false };
+  const uploads: { pass: string; items: ExternalItem[]; done: boolean }[] = [];
+  const problems: { pass: string; problem: string }[] = [], removals: unknown[] = [];
+  const state = { lease: null as string | null, refreshes: 2, revision: 1, details: null as unknown, detailsStatus: 200, missing: false,
+    start: { full: true, changedSince: null as string | null }, removalsChanged: false };
   const source = (key: string, objectId: string) => ({ key, objectId, system: "Kanzleisystem", runner: "computer", keySaved: false, lastUpdatedAt: null, lastFullAt: null, count: 0,
     problem: null, heldRemovals: null, passActive: Boolean(state.lease) });
   const call: FirmCall = async (method, path, body) => {
@@ -59,7 +60,7 @@ export function fakeFirm() {
       if (input.start) {
         if (state.lease) return { pass: null };
         state.lease = crypto.randomUUID();
-        return { pass: state.lease, full: true, changedSince: null };
+        return { pass: state.lease, ...state.start };
       }
       if (input.pass !== state.lease) throw new ApiError(409, "intake_conflict", "Another computer is updating these records.");
       if (typeof input.problem === "string") {
@@ -67,10 +68,16 @@ export function fakeFirm() {
         state.lease = null;
         return {};
       }
+      if ("confirmRemovals" in input) throw new ApiError(400, "invalid_request", "Invalid request.");
       const items = Array.isArray(input.items) ? input.items : [];
-      uploads.push({ pass: String(input.pass), items, done: input.done === true, ...(input.confirmRemovals ? { confirmRemovals: true } : {}) });
+      uploads.push({ pass: String(input.pass), items, done: input.done === true });
       if (input.done) state.lease = null;
       return { written: items.length, unchanged: 0, archived: 0, restored: 0, refused: [], heldRemovals: null };
+    }
+    if (method === "POST" && path === "/api/back-office/external/removals") {
+      removals.push(input);
+      if (state.removalsChanged) throw new ApiError(409, "conflict", "The records to remove changed. Look again.");
+      return { archived: Number(input.heldRemovals), source: source(String(input.key), String(input.objectId)) };
     }
     if (method === "POST" && path === "/api/back-office/external/refresh")
       return { more: --state.refreshes > 0, source: { ...source(String(input.key), String(input.objectId)), runner: "firm" } };
@@ -81,5 +88,5 @@ export function fakeFirm() {
     if (method === "PUT" && path === "/api/back-office/external") return { model: { revision: ++state.revision }, source: null };
     throw new ApiError(404, "intake_not_found", "Not found.");
   };
-  return { call, sent, uploads, problems, state };
+  return { call, sent, uploads, problems, removals, state };
 }

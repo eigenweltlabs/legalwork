@@ -278,7 +278,7 @@ const firmReason = (error: unknown) => error instanceof ApiError ? ProblemSchema
 export const ExternalSourceStateSchema = z.object({
   key: z.string(), objectId: z.enum(["matters", "clients"]), system: z.string(), runner: z.enum(["computer", "firm"]), keySaved: z.boolean(),
   lastUpdatedAt: z.string().nullable(), lastFullAt: z.string().nullable(), count: z.number().int().nonnegative(),
-  problem: z.object({ reason: ProblemSchema, at: z.string() }).nullable(), heldRemovals: z.number().int().nullable(), passActive: z.boolean(),
+  problem: z.object({ reason: ProblemSchema, at: z.string() }).nullable(), heldRemovals: z.number().int().nullable(), heldPass: z.number().int().nullable().default(null), passActive: z.boolean(),
 });
 export type ExternalSourceState = z.infer<typeof ExternalSourceStateSchema>;
 const StartAnswerSchema = z.union([z.object({ pass: z.uuid(), full: z.boolean(), changedSince: z.string().nullable() }), z.object({ pass: z.null() })]);
@@ -289,7 +289,7 @@ const RefreshAnswerSchema = ChangedSchema.extend({ more: z.boolean(), source: Ex
 const FirmDetailsSchema = z.object({ fetchedAt: z.string(), details: ExternalDetailsSchema.shape.details, url: ExternalDetailsSchema.shape.url });
 const PASS = "/api/back-office/external/pass";
 
-type Run = { sync: () => void; scope: string; actor: BackOfficeActor; store: BackOfficeStore; firm: () => Promise<FirmCall>; at: () => string; now: boolean; confirmRemovals: boolean };
+type Run = { sync: () => void; scope: string; actor: BackOfficeActor; store: BackOfficeStore; firm: () => Promise<FirmCall>; at: () => string; now: boolean };
 const externalType = (objectId: string): objectId is BackOfficeExternalType => objectId === "matters" || objectId === "clients";
 
 /** Pages through the source: `take` gets each page and the cursor after it. */
@@ -312,14 +312,14 @@ async function pageThrough(connector: ExternalConnector, type: BackOfficeExterna
 async function computerPass(run: Run, type: BackOfficeExternalType, source: BackOfficeExternal, accessKey: string) {
   const { scope, actor, store, at } = run, connector = httpJsonConnector(source, accessKey);
   if (scope === "local") {
-    const started = store.startExternalPass(scope, source.key, type, at(), { now: run.now, full: run.confirmRemovals });
+    const started = store.startExternalPass(scope, source.key, type, at(), { now: run.now });
     if (!started) return;
     try {
       await pageThrough(connector, type, started.changedSince, async (items, cursor) => {
         if (!store.renewExternalPass(scope, source.key, type, started.pass, cursor, at())) throw new ApiError(409, "back_office_external_pass", "Another update of these records is running.");
         store.writeExternalItems(scope, actor, type, items, at(), started.pass);
       });
-      store.finishExternalPass(scope, actor, source.key, type, started.pass, at(), run.confirmRemovals);
+      store.finishExternalPass(scope, actor, source.key, type, started.pass, at());
     } catch (error) {
       // Only the call to the system is the system's problem; anything else is LegalWork's, said once, and the status stays.
       store.endExternalPass(scope, source.key, type, started.pass, error instanceof ExternalCallError ? error.reason : null, at());
@@ -328,13 +328,14 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
     return;
   }
   // The firm is asked only when a pass is due by this computer's own 15 minutes, or asked for now.
-  if (!store.externalDue(scope, source.key, type, at(), run.now || run.confirmRemovals)) return;
+  if (!store.externalDue(scope, source.key, type, at(), run.now)) return;
   const firm = await run.firm();
   let wrote = false;
-  const started = StartAnswerSchema.parse(await firm("POST", PASS, { key: source.key, objectId: type, start: true, now: run.now, ...(run.confirmRemovals ? { full: true } : {}) }));
+  // The firm decides whether the pass is full and from when (a member's "Update now" is an ordinary one).
+  const started = StartAnswerSchema.parse(await firm("POST", PASS, { key: source.key, objectId: type, start: true, now: run.now }));
   if (!started.pass) return;
   const pass = started.pass, send = async (items: ExternalItem[], done: boolean) => {
-    wrote = changed(ChangedSchema.parse(await firm("POST", PASS, { key: source.key, objectId: type, pass, items, done, ...(done && run.confirmRemovals ? { confirmRemovals: true } : {}) }))) || wrote;
+    wrote = changed(ChangedSchema.parse(await firm("POST", PASS, { key: source.key, objectId: type, pass, items, done }))) || wrote;
   };
   try {
     await pageThrough(connector, type, started.changedSince, async items => {
@@ -358,7 +359,7 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
 /** An update that stopped for a reason inside LegalWork or the firm: said once, with its message (which never holds a key). */
 const stopped = (error: unknown) => console.warn("[back-office] Records from another system: the update stopped", error instanceof Error ? error.message : "unknown error");
 
-export async function runExternalPasses(config: ServerConfig, options: { only?: string; now?: boolean; confirmRemovals?: boolean; at?: () => string; firm?: FirmCall;
+export async function runExternalPasses(config: ServerConfig, options: { only?: string; now?: boolean; at?: () => string; firm?: FirmCall;
   access?: { scope: string; actor: BackOfficeActor }; sync?: () => void } = {}) {
   return vaultLock(`external-passes:${config.configPath ?? "default"}`, async () => {
     const { scope, actor } = options.access ?? await backOfficeAccess(config);
@@ -367,7 +368,7 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
       ? [{ type: object.id, source: object.external }] : []).sort((a, b) => a.type === b.type ? 0 : a.type === "clients" ? -1 : 1);
     if (!sources.length) return;
     let firm: Promise<FirmCall> | null = null;
-    const run: Run = { sync: options.sync ?? (() => scheduleBackOfficeSync(config)), scope, actor, store, now: Boolean(options.now), confirmRemovals: Boolean(options.confirmRemovals),
+    const run: Run = { sync: options.sync ?? (() => scheduleBackOfficeSync(config)), scope, actor, store, now: Boolean(options.now),
       at: options.at ?? (() => new Date().toISOString()), firm: () => firm ??= options.firm ? Promise.resolve(options.firm) : firmCall(config, actor) };
     // One type's failure never stops the other.
     for (const { type, source } of sources) try {
@@ -375,11 +376,11 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
         // Without this directory's key for this address, this computer does not call the system at all.
         const accessKey = await keys.get(scope, source);
         if (accessKey) await computerPass(run, type, source, accessKey);
-      } else if (scope !== "local" && store.externalDue(scope, source.key, type, run.at(), run.now || run.confirmRemovals)) {
+      } else if (scope !== "local" && store.externalDue(scope, source.key, type, run.at(), run.now)) {
         const call = await run.firm();
         let wrote = false;
         for (let request = 0; request < 50; request++) {
-          const answer = RefreshAnswerSchema.parse(await call("POST", "/api/back-office/external/refresh", { key: source.key, objectId: type, now: run.now, ...(run.confirmRemovals ? { confirmRemovals: true } : {}) }));
+          const answer = RefreshAnswerSchema.parse(await call("POST", "/api/back-office/external/refresh", { key: source.key, objectId: type, now: run.now }));
           wrote = changed(answer) || wrote;
           if (!answer.more) break;
         }
@@ -430,7 +431,7 @@ export async function externalState(config: ServerConfig, store: BackOfficeStore
     const row = source && store.externalPassState(scope, source.key, objectId), at = Date.now();
     status = source && externalType(objectId) ? {
       key: source.key, objectId, system: source.system, runner: source.runner, keySaved, lastUpdatedAt: row?.last_completed_start ?? null, lastFullAt: row?.last_full_at ?? null,
-      count: store.externalCount(scope, source.key, objectId), heldRemovals: row?.held_removals ?? null,
+      count: store.externalCount(scope, source.key, objectId), ...store.externalHeld(scope, source.key, objectId),
       problem: row?.problem && row.problem_at ? { reason: ProblemSchema.parse(row.problem), at: row.problem_at } : null,
       passActive: Boolean(row?.pass_id && row.lease_until && Date.parse(row.lease_until) > at),
     } : null;
@@ -556,12 +557,27 @@ export async function saveExternalKey(config: ServerConfig, store: BackOfficeSto
   return externalState(config, store, scope, actor, objectId, firm);
 }
 
-/** "Update now"; `confirmRemovals` ("Remove N matters") is for firm administrators (in this computer's own directory, the user). */
-export async function updateExternalNow(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, confirmRemovals: boolean, firm?: FirmCall) {
-  if (confirmRemovals && scope !== "local" && !actor.admin)
-    throw new ApiError(403, "back_office_external_admin", "Only firm administrators can remove records that are no longer in the other system.");
+/** "Update now". */
+export async function updateExternalNow(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, firm?: FirmCall) {
   await externalState(config, store, scope, actor, objectId, firm);
-  await runExternalPasses(config, { only: objectId, now: true, confirmRemovals, firm, access: { scope, actor } });
+  await runExternalPasses(config, { only: objectId, now: true, firm, access: { scope, actor } });
+  return externalState(config, store, scope, actor, objectId, firm);
+}
+/**
+ * "Remove N matters": exactly the held removals the status showed (the pass that held them and their number), for firm
+ * administrators (in this computer's own directory, the user). When they changed, nothing is removed (409).
+ */
+export async function confirmExternalRemovals(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string,
+  held: { heldPass: number; heldRemovals: number }, firm?: FirmCall) {
+  if (scope !== "local" && !actor.admin)
+    throw new ApiError(403, "back_office_external_admin", "Only firm administrators can remove records that are no longer in the other system.");
+  const source = store.model(scope).objects.find(item => item.id === objectId && !item.archived)?.external;
+  if (!source) throw new ApiError(409, "back_office_external", "These records no longer come from another system.");
+  if (scope === "local") store.confirmExternalRemovals(scope, actor, source.key, objectId, held.heldPass, held.heldRemovals, new Date().toISOString());
+  else {
+    const answer = ChangedSchema.parse(await (firm ?? await firmCall(config, actor))("POST", "/api/back-office/external/removals", { key: source.key, objectId, ...held }));
+    if (changed(answer)) scheduleBackOfficeSync(config);
+  }
   return externalState(config, store, scope, actor, objectId, firm);
 }
 
@@ -629,10 +645,11 @@ export function registerExternalRoutes(config: ServerConfig, route: Route, input
     refuseAgent(ctx, actor);
     return saveExternalKey(config, store, scope, actor, ctx.params.object, null);
   });
-  route("POST", "/objects/:object/external/update", async (ctx, store, { scope, actor }) => {
-    const { confirmRemovals } = z.object({ confirmRemovals: z.boolean().optional() }).parse(await input(ctx));
-    if (confirmRemovals) refuseAgent(ctx, actor);
-    return updateExternalNow(config, store, scope, actor, ctx.params.object, Boolean(confirmRemovals));
+  route("POST", "/objects/:object/external/update", async (ctx, store, { scope, actor }) => updateExternalNow(config, store, scope, actor, ctx.params.object));
+  route("POST", "/objects/:object/external/removals", async (ctx, store, { scope, actor }) => {
+    refuseAgent(ctx, actor);
+    const held = z.object({ heldPass: z.number().int().positive(), heldRemovals: z.number().int().positive() }).parse(await input(ctx));
+    return confirmExternalRemovals(config, store, scope, actor, ctx.params.object, held);
   });
   route("GET", "/records/:id/external", async (ctx, store, { scope, actor }) => externalDetails(config, store, scope, actor, ctx.params.id));
 }

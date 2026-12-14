@@ -115,9 +115,10 @@ CREATE TABLE IF NOT EXISTS native_directory_links (
 CREATE TABLE IF NOT EXISTS bo_invoice_files (scope TEXT NOT NULL, id TEXT NOT NULL, revision TEXT NOT NULL, docx TEXT NOT NULL, pdf TEXT NOT NULL, PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS bo_timesheets (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
 INSERT OR IGNORE INTO bo_migrations VALUES(7,datetime('now'));
-CREATE TABLE IF NOT EXISTS bo_external_records (scope TEXT NOT NULL, source_key TEXT NOT NULL, object_id TEXT NOT NULL, external_id TEXT NOT NULL, record_id TEXT NOT NULL, seen_pass TEXT, PRIMARY KEY(scope,source_key,object_id,external_id));
+CREATE TABLE IF NOT EXISTS bo_external_records (scope TEXT NOT NULL, source_key TEXT NOT NULL, object_id TEXT NOT NULL, external_id TEXT NOT NULL, record_id TEXT NOT NULL, seen_pass INTEGER, PRIMARY KEY(scope,source_key,object_id,external_id));
 CREATE TABLE IF NOT EXISTS bo_external_passes (scope TEXT NOT NULL, source_key TEXT NOT NULL, object_id TEXT NOT NULL, pass_id TEXT, full INTEGER NOT NULL DEFAULT 0, started_at TEXT, lease_until TEXT, cursor TEXT,
-  last_completed_start TEXT, last_full_at TEXT, problem TEXT, problem_at TEXT, held_removals INTEGER, PRIMARY KEY(scope,source_key,object_id));
+  last_completed_start TEXT, last_full_at TEXT, problem TEXT, problem_at TEXT, held_removals INTEGER, number INTEGER NOT NULL DEFAULT 0, held_pass INTEGER,
+  PRIMARY KEY(scope,source_key,object_id));
 CREATE TABLE IF NOT EXISTS bo_external_details (scope TEXT NOT NULL, record_id TEXT NOT NULL, fetched_at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,record_id));
 INSERT OR IGNORE INTO bo_migrations VALUES(8,datetime('now'));
 CREATE TABLE IF NOT EXISTS bo_views (scope TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
@@ -163,6 +164,7 @@ const EXTERNAL_REMOVAL_FLOOR = 20, EXTERNAL_REMOVAL_SHARE = 0.1;
 const ExternalPassRowSchema = z.object({
   pass_id: z.string().nullable(), full: z.number(), started_at: z.string().nullable(), lease_until: z.string().nullable(), last_completed_start: z.string().nullable(),
   last_full_at: z.string().nullable(), problem: z.string().nullable(), problem_at: z.string().nullable(), held_removals: z.number().nullable(),
+  number: z.number(), held_pass: z.number().nullable(),
 });
 const ExternalCacheSchema = ExternalDetailsSchema.pick({ details: true, url: true });
 export const BACK_OFFICE_REBASE_NOTICE = "Your firm's server holds another copy of the directory. What it lacks is kept on this computer and put back.";
@@ -2234,8 +2236,9 @@ export class BackOfficeStore {
     const full = Boolean(ask.full || !row?.last_full_at || !row.last_completed_start || time - Date.parse(row.last_full_at) >= EXTERNAL_FULL_MS);
     if (!ask.now && !full && row?.started_at && time - Date.parse(row.started_at) < EXTERNAL_PASS_MS) return null;
     const pass = randomUUID();
-    this.db.run(`INSERT INTO bo_external_passes(scope,source_key,object_id,pass_id,full,started_at,lease_until) VALUES(?,?,?,?,?,?,?)
-      ON CONFLICT(scope,source_key,object_id) DO UPDATE SET pass_id=excluded.pass_id,full=excluded.full,started_at=excluded.started_at,lease_until=excluded.lease_until,cursor=NULL`,
+    // Passes are numbered, so the records a pass did not see are those last seen by an earlier one.
+    this.db.run(`INSERT INTO bo_external_passes(scope,source_key,object_id,pass_id,full,started_at,lease_until,number) VALUES(?,?,?,?,?,?,?,1)
+      ON CONFLICT(scope,source_key,object_id) DO UPDATE SET pass_id=excluded.pass_id,full=excluded.full,started_at=excluded.started_at,lease_until=excluded.lease_until,cursor=NULL,number=number+1`,
     [scope, key, objectId, pass, Number(full), at, new Date(time + EXTERNAL_LEASE_MS).toISOString()]);
     return { pass, full, changedSince: full || !row?.last_completed_start ? null : new Date(Date.parse(row.last_completed_start) - EXTERNAL_SKEW_MS).toISOString() };
   }
@@ -2268,6 +2271,7 @@ export class BackOfficeStore {
   writeExternalItems(scope: string, actor: BackOfficeActor, objectId: string, items: readonly ExternalItem[], at: string, pass: string | null) {
     const model = this.model(scope), object = model.objects.find(item => item.id === objectId && !item.archived), source = object?.external;
     if (!object || !source) throw new ApiError(409, "back_office_external", "These records no longer come from another system.");
+    const running = pass ? this.externalPassState(scope, source.key, objectId) : null, seen = running && running.pass_id === pass ? running.number : null;
     const indexed = (target: string, id: string) => {
       const row = this.db.get("SELECT record_id FROM bo_external_records WHERE scope=? AND source_key=? AND object_id=? AND external_id=?", [scope, source.key, target, id]);
       return row ? String(row.record_id) : null;
@@ -2305,12 +2309,12 @@ export class BackOfficeStore {
           // The source still has it: a full pass must not archive it.
           if (!existing) continue;
         }
-        this.markExternalSeen(scope, source.key, objectId, item.id, id, pass);
+        this.markExternalSeen(scope, source.key, objectId, item.id, id, seen);
       }
       return result;
     }, { actor, action: "external.index" });
   }
-  private markExternalSeen(scope: string, key: string, objectId: string, externalId: string, recordId: string, pass: string | null) {
+  private markExternalSeen(scope: string, key: string, objectId: string, externalId: string, recordId: string, pass: number | null) {
     this.db.run(`INSERT INTO bo_external_records VALUES(?,?,?,?,?,?) ON CONFLICT(scope,source_key,object_id,external_id)
       DO UPDATE SET record_id=excluded.record_id,seen_pass=COALESCE(excluded.seen_pass,seen_pass)`, [scope, key, objectId, externalId, recordId, pass]);
   }
@@ -2319,33 +2323,58 @@ export class BackOfficeStore {
     return Number(this.db.get(`SELECT count(*) AS n FROM bo_external_records e JOIN bo_records r ON r.scope=e.scope AND r.id=e.record_id
       WHERE e.scope=? AND e.source_key=? AND e.object_id=? AND json_extract(r.data,'$.archivedAt') IS NULL`, [scope, key, objectId])?.n ?? 0);
   }
+  /** The index's records that pass `number` did not see and no pass has seen since (not archived). */
+  private externalUnseen(scope: string, key: string, objectId: string, number: number) {
+    return this.db.all(`SELECT e.record_id FROM bo_external_records e JOIN bo_records r ON r.scope=e.scope AND r.id=e.record_id
+      WHERE e.scope=? AND e.source_key=? AND e.object_id=? AND (e.seen_pass IS NULL OR e.seen_pass<?) AND json_extract(r.data,'$.archivedAt') IS NULL`,
+    [scope, key, objectId, number]).map(item => String(item.record_id));
+  }
+  private archiveExternal(scope: string, actor: BackOfficeActor, objectId: string, ids: readonly string[], at: string) {
+    for (const id of ids) {
+      const record = this.raw(scope, id);
+      if (record) this.saveRecord(scope, actor, { id, objectId, revision: record.revision, values: {}, archived: true }, undefined, undefined, { external: true, now: at });
+    }
+  }
   /**
-   * The end of a pass. A full one archives the records of the index it did not see (not marked with its id; no clock
-   * decides), unless that is more than max(20, 10 %) of the index or all of it, and not confirmed: then nothing is archived
-   * and they are held. Held removals stay until a full pass needs none, or they are confirmed; an incremental pass keeps them.
+   * The end of a pass. A full one archives the records of the index it did not see (last seen by an earlier pass; no clock
+   * decides), unless that is more than max(20, 10 %) of the index or all of it: then nothing is archived and they are held
+   * under the pass's number. Held removals stay until a full pass needs none, or they are confirmed; an incremental pass keeps them.
    */
-  finishExternalPass(scope: string, actor: BackOfficeActor, key: string, objectId: string, pass: string, at: string, confirmRemovals = false) {
+  finishExternalPass(scope: string, actor: BackOfficeActor, key: string, objectId: string, pass: string, at: string) {
     const row = this.externalPassState(scope, key, objectId);
     if (!row || row.pass_id !== pass || !row.started_at) throw new ApiError(409, "back_office_external_pass", "Another update of these records is running.");
     const startedAt = row.started_at;
     return this.transaction(() => {
-      let archived = 0, held: number | null = row.held_removals;
+      let archived = 0, held: number | null = row.held_removals, heldPass = row.held_pass;
       if (row.full) {
-        const gone = this.db.all(`SELECT e.record_id FROM bo_external_records e JOIN bo_records r ON r.scope=e.scope AND r.id=e.record_id
-          WHERE e.scope=? AND e.source_key=? AND e.object_id=? AND e.seen_pass IS NOT ? AND json_extract(r.data,'$.archivedAt') IS NULL`, [scope, key, objectId, pass]).map(item => String(item.record_id));
-        const count = this.externalCount(scope, key, objectId);
-        held = (gone.length > Math.max(EXTERNAL_REMOVAL_FLOOR, Math.ceil(count * EXTERNAL_REMOVAL_SHARE)) || gone.length > 0 && gone.length === count) && !confirmRemovals ? gone.length : null;
-        if (held === null) for (const id of gone) {
-          const record = this.raw(scope, id);
-          if (!record) continue;
-          this.saveRecord(scope, actor, { id, objectId, revision: record.revision, values: {}, archived: true }, undefined, undefined, { external: true, now: at });
-          archived++;
-        }
+        const gone = this.externalUnseen(scope, key, objectId, row.number), count = this.externalCount(scope, key, objectId);
+        const hold = gone.length > Math.max(EXTERNAL_REMOVAL_FLOOR, Math.ceil(count * EXTERNAL_REMOVAL_SHARE)) || gone.length > 0 && gone.length === count;
+        [held, heldPass, archived] = hold ? [gone.length, row.number, 0] : [null, null, gone.length];
+        if (!hold) this.archiveExternal(scope, actor, objectId, gone, at);
       }
       this.db.run(`UPDATE bo_external_passes SET pass_id=NULL,lease_until=NULL,cursor=NULL,last_completed_start=?,last_full_at=CASE WHEN full=1 THEN ? ELSE last_full_at END,
-        problem=?,problem_at=?,held_removals=? WHERE scope=? AND source_key=? AND object_id=?`,
-      [startedAt, startedAt, held === null ? null : "removals_held", held === null ? null : row.full || row.problem !== "removals_held" ? at : row.problem_at, held, scope, key, objectId]);
+        problem=?,problem_at=?,held_removals=?,held_pass=? WHERE scope=? AND source_key=? AND object_id=?`,
+      [startedAt, startedAt, held === null ? null : "removals_held", held === null ? null : row.full || row.problem !== "removals_held" ? at : row.problem_at, held, heldPass, scope, key, objectId]);
       return { archived, heldRemovals: held };
+    }, { actor, action: "external.removed" });
+  }
+  /** Held removals as the status shows them: the pass that held them and how many of them are still unseen and not archived. */
+  externalHeld(scope: string, key: string, objectId: string) {
+    const row = this.externalPassState(scope, key, objectId), count = row?.held_pass ? this.externalUnseen(scope, key, objectId, row.held_pass).length : 0;
+    return row?.held_pass && count ? { heldPass: row.held_pass, heldRemovals: count } : { heldPass: null, heldRemovals: null };
+  }
+  /**
+   * Confirms held removals exactly as the status showed them: archives the records the pass `heldPass` did not see and no
+   * pass has seen since, only while that pass still holds them and they are `heldRemovals` many; else nothing (409).
+   */
+  confirmExternalRemovals(scope: string, actor: BackOfficeActor, key: string, objectId: string, heldPass: number, heldRemovals: number, at: string) {
+    return this.transaction(() => {
+      const row = this.externalPassState(scope, key, objectId), gone = row?.held_pass === heldPass ? this.externalUnseen(scope, key, objectId, heldPass) : [];
+      if (!row || row.held_pass !== heldPass || gone.length !== heldRemovals) throw new ApiError(409, "back_office_external_removals", "The records to remove changed. Look again.");
+      this.archiveExternal(scope, actor, objectId, gone, at);
+      this.db.run(`UPDATE bo_external_passes SET held_removals=NULL,held_pass=NULL,problem=CASE WHEN problem='removals_held' THEN NULL ELSE problem END,
+        problem_at=CASE WHEN problem='removals_held' THEN NULL ELSE problem_at END WHERE scope=? AND source_key=? AND object_id=?`, [scope, key, objectId]);
+      return { archived: gone.length };
     }, { actor, action: "external.removed" });
   }
   /** What this computer last read of a record's details (any directory): never synced, never in history. */

@@ -8,7 +8,7 @@ import { startServer } from "../server.js";
 import { matterProjectId } from "./matter-projects.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
 import { fakeFirm, fakeSource } from "./external.test-support.js";
-import { EXTERNAL_CHECK_MS, EXTERNAL_LIMITS, ExternalCallError, externalDetails, externalKeys, externalState, httpJsonConnector, runExternalPasses, saveExternalKey, saveExternalSource, updateExternalNow, type FirmCall } from "./external.js";
+import { confirmExternalRemovals, EXTERNAL_CHECK_MS, EXTERNAL_LIMITS, ExternalCallError, externalDetails, externalKeys, externalState, httpJsonConnector, runExternalPasses, saveExternalKey, saveExternalSource, updateExternalNow, type FirmCall } from "./external.js";
 import { externalRecordId } from "./external-ids.js";
 import { nativePluginTools } from "../opencode-plugins/native-plugin-test-support.js";
 import ProjectPlugin from "../opencode-plugins/legalwork-project-tools.js";
@@ -139,9 +139,11 @@ test("an imported record with their id is adopted; an emptied list removes nothi
   fake.records.matters = [];
   later(25 * 60);
   await pass();
-  expect((await externalState(config, store, "local", me, "matters")).status).toMatchObject({ count: 25, heldRemovals: 25, problem: { reason: "removals_held" } });
-  // "Remove 25 matters".
-  const removed = await updateExternalNow(config, store, "local", me, "matters", true);
+  const shown = (await externalState(config, store, "local", me, "matters")).status;
+  const heldPass = Number(shown?.heldPass);
+  expect([Number.isInteger(heldPass), shown]).toMatchObject([true, { count: 25, heldRemovals: 25, problem: { reason: "removals_held" } }]);
+  // "Remove 25 matters", as shown.
+  const removed = await confirmExternalRemovals(config, store, "local", me, "matters", { heldPass, heldRemovals: 25 });
   answers.push(JSON.stringify(removed));
   expect(removed.status).toMatchObject({ count: 0, heldRemovals: null, problem: null });
   expect(store.raw("local", imported.id)?.archivedAt).not.toBeNull();
@@ -253,12 +255,21 @@ test("against the firm: computer-run pages go up in parts of 200, a failure says
   later(16);
   await runExternalPasses(config, { access, firm: firm.call, at });
   expect(firm.problems).toEqual([{ pass: expect.any(String), problem: "refused" }]);
-  // "Remove N matters" asks for a full pass and confirms at its end.
+  // "Update now" asks for no full pass: it follows what the firm answers (here: changes since a time).
   await externalKeys(config).set("firm", { key, address: fake.address }, ACCESS);
-  await updateExternalNow(config, store, "firm", firmActor, "matters", true, firm.call);
-  expect(firm.sent.find(entry => entry.body && typeof entry.body === "object" && "full" in entry.body)?.body).toMatchObject({ start: true, now: true, full: true });
-  expect(firm.uploads.at(-1)).toMatchObject({ done: true, confirmRemovals: true });
-  expect(await failing(() => updateExternalNow(config, store, "firm", { ...firmActor, admin: false }, "matters", true, firm.call))).toMatchObject({ status: 403 });
+  firm.state.start = { full: false, changedSince: "2026-03-02T09:00:00.000Z" };
+  const before = fake.state.calls.length;
+  await updateExternalNow(config, store, "firm", { ...firmActor, admin: false }, "matters", firm.call);
+  expect(firm.sent.filter(entry => entry.body && typeof entry.body === "object" && "start" in entry.body).at(-1)?.body).toEqual({ key, objectId: "matters", start: true, now: true });
+  expect(fake.state.calls.slice(before).map(call => call.query.changedSince)).toEqual(["2026-03-02T09:00:00.000Z"]);
+  // "Remove N matters" is its own request, bound to what the status showed; a change is said and nothing is removed.
+  expect(await confirmExternalRemovals(config, store, "firm", firmActor, "matters", { heldPass: 3, heldRemovals: 25 }, firm.call)).toMatchObject({ external: { key } });
+  expect(firm.removals).toEqual([{ key, objectId: "matters", heldPass: 3, heldRemovals: 25 }]);
+  firm.state.removalsChanged = true;
+  expect(await failing(() => confirmExternalRemovals(config, store, "firm", firmActor, "matters", { heldPass: 3, heldRemovals: 25 }, firm.call)))
+    .toMatchObject({ status: 409, message: "The records to remove changed. Look again." });
+  expect(await failing(() => confirmExternalRemovals(config, store, "firm", { ...firmActor, admin: false }, "matters", { heldPass: 3, heldRemovals: 25 }, firm.call))).toMatchObject({ status: 403 });
+  expect(firm.removals).toHaveLength(2);
   // Details through this computer, which calls the system itself.
   fake.details.set("A-1", { details: [{ label: "Gegenstand", value: "Erbrecht" }] });
   expect(await externalDetails(config, store, "firm", firmActor, matterId, firm.call)).toMatchObject({ cached: false, details: [{ value: "Erbrecht" }] });
@@ -308,7 +319,7 @@ test("the routes: a person connects, changes the key and updates; the agent neve
     const body = { revision: first.body.revision, external: { system: "Kanzleisystem", kind: "http-json", runner: "computer", address: fake.address }, accessKey: ACCESS };
     expect(await call("/objects/matters/external", body, "PUT", true)).toMatchObject({ status: 403, body: { code: "back_office_external_agent" } });
     expect(await call("/objects/matters/external/key", { accessKey: ACCESS }, "PUT", true)).toMatchObject({ status: 403 });
-    expect(await call("/objects/matters/external/update", { confirmRemovals: true }, "POST", true)).toMatchObject({ status: 403 });
+    expect(await call("/objects/matters/external/removals", { heldPass: 1, heldRemovals: 1 }, "POST", true)).toMatchObject({ status: 403 });
     expect(await call("/objects/matters/external/key", undefined, "DELETE", true)).toMatchObject({ status: 403 });
     expect(await call("/objects/tasks/external", { ...body, revision: first.body.revision }, "PUT")).toMatchObject({ status: 400 });
     expect(await call("/objects/matters/external", { ...body, accessKey: WRONG }, "PUT")).toMatchObject({ status: 422, body: { code: "external_unreachable", details: { reason: "refused" } } });
@@ -584,7 +595,7 @@ test("an error inside LegalWork during a pass is not the system's problem: the s
   fake.records.matters = [];
   spyOn(store, "writeExternalItems").mockImplementation(() => { throw new Error("no such column: excluded.seen_pass"); });
   later(25 * 60);
-  await pass({ now: true, confirmRemovals: true });
+  await pass({ now: true });
   const state = await externalState(config, store, "local", me, "matters");
   expect(state.status).toMatchObject({ problem: before, count: 2, passActive: false });
   expect(["A-1", "A-2"].map(id => matter(id)?.archivedAt ?? null)).toEqual([null, null]);
@@ -637,4 +648,52 @@ test("checked every minute, a record added at the system is here at most 15 minu
   expect(matter("A-9")?.values.name).toBe("Neu");
   expect(minutes).toBeLessThanOrEqual(16);
   expect(fake.state.calls.length).toBeGreaterThan(calls);
+}, 60_000);
+
+test("confirming removes exactly the held records shown, never more: a later full pass with fewer items does not widen it", async () => {
+  const fake = fakeSource(ACCESS, 500);
+  sources.push(fake);
+  for (const id of items(30)) fake.put("matters", { id, name: id }, at());
+  await connect(fake.address);
+  await pass();
+  // A full pass with 5 items holds 25.
+  fake.records.matters = fake.records.matters.slice(0, 5);
+  later(25 * 60);
+  await pass();
+  const shown = (await externalState(config, store, "local", me, "matters")).status;
+  const held = { heldPass: Number(shown?.heldPass), heldRemovals: Number(shown?.heldRemovals) };
+  expect([Number.isInteger(held.heldPass), held.heldRemovals]).toEqual([true, 25]);
+  // Then a full pass with none: it holds all 30, and the 25 shown are no longer what is held.
+  fake.records.matters = [];
+  later(25 * 60);
+  await pass();
+  expect((await externalState(config, store, "local", me, "matters")).status).toMatchObject({ heldRemovals: 30 });
+  expect(await failing(() => confirmExternalRemovals(config, store, "local", me, "matters", held))).toMatchObject({ status: 409, message: "The records to remove changed. Look again." });
+  expect(archivedOf(items(30))).toBe(0);
+  // The 30 now shown are confirmed as such.
+  const now = (await externalState(config, store, "local", me, "matters")).status;
+  await confirmExternalRemovals(config, store, "local", me, "matters", { heldPass: Number(now?.heldPass), heldRemovals: 30 });
+  expect(archivedOf(items(30))).toBe(30);
+}, 60_000);
+
+test("held removals seen again by a later pass are no longer removed, and the confirm that counted them is refused", async () => {
+  const fake = fakeSource(ACCESS, 500);
+  sources.push(fake);
+  for (const id of items(30)) fake.put("matters", { id, name: id }, at());
+  await connect(fake.address);
+  await pass();
+  const all = fake.records.matters;
+  fake.records.matters = all.slice(0, 5);
+  later(25 * 60);
+  await pass();
+  const shown = (await externalState(config, store, "local", me, "matters")).status, heldPass = Number(shown?.heldPass);
+  // Two of the 25 come back in an ordinary pass.
+  later(16);
+  for (const item of all.slice(5, 7)) fake.put("matters", { id: item.id, name: `${item.id} wieder` }, at());
+  await pass();
+  expect(await failing(() => confirmExternalRemovals(config, store, "local", me, "matters", { heldPass, heldRemovals: 25 }))).toMatchObject({ status: 409 });
+  const now = (await externalState(config, store, "local", me, "matters")).status;
+  expect([now?.heldPass, now?.heldRemovals]).toEqual([heldPass, 23]);
+  await confirmExternalRemovals(config, store, "local", me, "matters", { heldPass, heldRemovals: 23 });
+  expect([archivedOf(items(5)), matter("A-5")?.archivedAt ?? null, matter("A-6")?.archivedAt ?? null, archivedOf(items(30))]).toEqual([0, null, null, 23]);
 }, 60_000);
