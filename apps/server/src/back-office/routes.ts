@@ -15,7 +15,7 @@ import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
 import { isUnreachable } from "./billing-online.js";
-import { firmBillingRecords, onlineRecordQuery, onlineReport } from "./billing-reads.js";
+import { firmBillingMembers, firmBillingRecords, onlineRecordQuery, onlineReport } from "./billing-reads.js";
 import { projectFilePath } from "../project-file-schema.js";
 import { projectBackOfficeReferences, projectReferenceDirectory } from "./project-references.js";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -657,6 +657,12 @@ export function registerBackOfficeRoutes(options: {
   // Access (docs/back-office.md, "Access"): a record's sharing, and a type's rule for new records.
   route("GET", "/records/:id/sharing", async (ctx, store, { scope, actor }) => recordSharing(store, scope, actor, ctx.params.id));
   route("GET", "/members", async (_ctx, _store, { scope, actor }) => ({ members: await firmMembers(options.config, scope, actor) }));
+  // Who sees billing (the firm's `backOffice.billing`): read and set by firm administrators in the billing settings.
+  route("GET", "/billing-members", async (_ctx, _store, { scope }) => firmBillingMembers(options.config, scope));
+  route("PUT", "/billing-members", async (ctx, _store, { scope, actor }) => {
+    if (actor.agentId) throw new ApiError(403, "back_office_billing_members", "Only a firm administrator can choose who sees billing.");
+    return firmBillingMembers(options.config, scope, await input(ctx));
+  });
   // Erase (docs/back-office.md, "Erase"): whether the record's panel offers it, and the erase.
   route("GET", "/records/:id/erase", async (ctx, store, { scope, actor }) =>
     ({ erasable: !actor.agentId && !(await eraseRefusal(options.config, store, scope, actor, ctx.params.id)).refusal }));

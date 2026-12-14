@@ -37,6 +37,7 @@ import { TimeRecordSheet } from "./time-record-sheet";
 import { TimeWorkflowProposal } from "./time-workflow-proposal";
 import { BackOfficeSurface } from "./twenty-controls";
 import { TimeSetting, TimeSettingsGroup } from "./time-settings-controls";
+import { BillingMembersSetting } from "./billing-members-setting";
 import { LayoutStack } from "../settings/settings-layout";
 import { HubTabs } from "../settings/segmented-tabs";
 import { keepWithin, withBooking } from "./timesheet-window";
@@ -320,6 +321,7 @@ export function TimesheetWorkspace({
           <BillingGuidelinesSettings client={client} directory={directory} state={state} date={date}
             matterId={billingMatterId} clientId={billingClientId} />
         )}
+        {team && billingTab === "rules" && <BillingMembersSetting client={client} />}
         {recordsOnly && billingTab === "rules" && (
           <TimeSettingsGroup title={t("timesheets.records_settings_title")}>
             <TimeSetting title={t("back_office.feeAgreements.plural")} description={t("timesheets.records_agreements_hint")}>

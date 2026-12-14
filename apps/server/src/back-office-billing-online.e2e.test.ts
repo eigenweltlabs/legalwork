@@ -132,6 +132,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
   // `big`: a type of more entries than a report reads.
   // `stale`: the next cursor is refused once, as after a finance change.
   let echo = false, down = false, finance = true, big = false, stale = false;
+  let policy: { revision: number; members: string[] | null } = { revision: 3, members: null };
   const queries: z.infer<typeof BackOfficeRecordQuerySchema>[] = [];
   const platform = Bun.serve({ port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
@@ -140,6 +141,14 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
       entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: ["worker"], billingMembers: ["worker"] } } } });
     if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
     if (down && path.startsWith("/api/back-office")) return new Response("Bad gateway", { status: 502 });
+    if (path === "/api/back-office/billing-members") {
+      if (request.method === "PUT") {
+        const body = z.object({ revision: z.number(), members: z.array(z.string()).nullable() }).parse(await request.json());
+        if (body.revision !== policy.revision) return Response.json({ code: "conflict", message: "The firm's policy changed. Load it again." }, { status: 409 });
+        policy = { revision: policy.revision + 1, members: body.members };
+      }
+      return Response.json(policy);
+    }
     if (path === "/api/back-office/query") {
       const query = BackOfficeRecordQuerySchema.parse(await request.json());
       queries.push(query);
@@ -278,6 +287,19 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name)).toEqual(["My time"]);
     expect((await report("matters", ["name", "feeAgreement"], { filters: [{ field: "name", op: "eq", value: "Matter" }] })).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Restricted" });
     expect(store.db.all("SELECT id FROM bo_records WHERE scope='firm' AND object_id IN ('invoices','feeAgreements','billingItems')")).toEqual([]);
+    // Who sees billing: a member is not shown the setting and cannot set it; a firm administrator reads and sets it at the firm.
+    const members = (body?: unknown) => fetch(`${base}/back-office/billing-members?scope=team`, { method: body === undefined ? "GET" : "PUT",
+      headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    expect(await (await members()).json()).toEqual({ admin: false });
+    expect((await members({ revision: 3, members: ["worker"] })).status).toBe(403);
+    expect(policy.members).toBeNull();
+    await writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken: "test-platform", accessTokenExpiresAt: Date.now() + 3600000,
+      account: { userId: "worker", orgId: "firm", orgName: "Test firm", orgRole: "org:admin", userName: "Worker", userEmail: null } });
+    expect(await (await members()).json()).toEqual({ admin: true, revision: 3, members: null });
+    expect(await (await members({ revision: 3, members: ["worker"] })).json()).toEqual({ admin: true, revision: 4, members: ["worker"] });
+    const conflict = await members({ revision: 3, members: null });
+    expect(conflict.status).toBe(409);
+    expect(z.object({ message: z.string() }).parse(await conflict.json()).message).toBe("The firm's policy changed. Load it again.");
   } finally {
     await server.stop();
     await closeBackOfficeStoreForTests(config);

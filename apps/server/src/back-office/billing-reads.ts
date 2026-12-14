@@ -10,6 +10,9 @@ import type { BackOfficeDataQuery } from "@legalwork/types/views";
 import { backOfficeRelationIds, type BackOfficeActor, type BackOfficeObject, type BackOfficeRecord } from "./schema.js";
 import type { BackOfficeStore } from "./store.js";
 import { syncBackOffice } from "./sync.js";
+import { z } from "zod";
+import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
+import { scheduleOrgPolicySync } from "../org-policy.js";
 import { ApiError } from "../errors.js";
 import { BILLING_OFFLINE, ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
 
@@ -142,4 +145,26 @@ export async function onlineReport(config: ServerConfig, store: BackOfficeStore,
     if (found.length) result = run();
   }
   return offline ? { ...result, billingOffline: BILLING_OFFLINE } : result;
+}
+
+const BillingMembersSchema = z.object({ revision: z.number().int().min(0), members: z.array(z.string()).nullable() });
+/**
+ * Who sees billing (the firm's `backOffice.billing`), for the billing settings: `admin: false` for a member who is not
+ * a firm administrator (the setting is not shown); for an administrator the firm's revision and members (null: everyone).
+ */
+export async function firmBillingMembers(config: ServerConfig, scope: string, change?: unknown) {
+  const connection = await readEigenweltConnection(config);
+  if (scope === "local" || connection.account?.orgId !== scope || connection.account.orgRole !== "org:admin") {
+    if (change === undefined) return { admin: false as const };
+    throw new ApiError(403, "intake_forbidden", "Only a firm administrator can choose who sees billing.");
+  }
+  const principal = await connectedBackOfficePrincipal(config);
+  if (!principal) throw billingOffline();
+  await ensureFreshPlatformToken(config);
+  const client = requireIntakeClient(await requireBackOfficePrincipal(config, principal));
+  const answer = BillingMembersSchema.parse(change === undefined ? await intakeRequest(client, "GET", "/api/back-office/billing-members")
+    : await intakeRequest(client, "PUT", "/api/back-office/billing-members", BillingMembersSchema.parse(change)));
+  // Who has finance changed: this computer's grant and copy follow.
+  if (change !== undefined) await scheduleOrgPolicySync(config, { force: true }).then(() => syncBackOffice(config)).catch(() => undefined);
+  return { admin: true as const, ...answer };
 }
