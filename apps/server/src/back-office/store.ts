@@ -1702,11 +1702,15 @@ export class BackOfficeStore {
       rebase.modelOp = this.enqueue(scope, actor, "model", serverModel.revision, { ...rebase.model, revision: serverModel.revision });
     if (!actor.edit) return;
     const ready = new Map<string, BackOfficeRecord>();
+    // Read online, this computer is not the firm's billing backup: a copy merely held (one a round in flight still
+    // spares, say) does not go back; the member's own time and what a waiting change needs do.
+    const online = this.billingOnline(scope), needed = online ? this.billingNeededIds(scope) : new Set<string>();
     for (const [id, op] of Object.entries(rebase.held)) {
       if (op) continue;
       const record = this.raw(scope, id);
       const object = record && serverModel.objects.find(candidate => candidate.id === record.objectId);
       if (!record || !object || isInternalBackOfficeObject(record.objectId, serverModel) || (BILLING_OBJECTS.includes(record.objectId) && !actor.finance)) continue;
+      if (online && ONLINE_BILLING_OBJECTS.includes(record.objectId) && !needed.has(id) && !keptBillingRecord(scope, actor.userId, record)) continue;
       if (!Object.keys(record.values).every(field => object.fields.some(candidate => candidate.id === field))) continue;
       ready.set(id, record);
     }
