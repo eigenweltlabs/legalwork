@@ -210,11 +210,6 @@ const ReplicaBindingSchema = z.object({ id: z.literal("replica"), orderedListFie
 /** What a protocol 2 computer holds, by position, exactly as the firm gave it (docs/back-office.md, "Containers and protocol 2"). */
 export type BackOfficeHeld = z.infer<typeof BackOfficeContainerPageSchema.shape.held>;
 /** A protocol 2 answer, all its pages, to apply: what `held` lists now, the containers read from the start, the ids to remove. */
-/** What is held, but the core: it is read from the start at the next sync. */
-const withoutCore = (held: BackOfficeHeld) => held.flatMap(group => {
-  const containers = group.containers.filter(container => container !== "core");
-  return containers.length ? [{ ...group, containers }] : [];
-});
 /** `billingOnline`: every page of the read echoed the request's `billingOnline`. */
 export type BackOfficeContainerUpdate = { held: BackOfficeHeld; reset: ReadonlySet<string>; removed: ReadonlySet<string>; full: boolean; billingOnline?: boolean };
 function recordObjectOf(data: unknown) {
@@ -1427,16 +1422,16 @@ export class BackOfficeStore {
     const row = scope === "local" ? undefined : this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
     return !!row && ReplicaBindingSchema.parse(JSON.parse(String(row.data))).billingOnline === true;
   }
-  /**
-   * The firm echoed billing online: once no billing change waits to be sent, the held billing copies go
-   * (invoices, billing items, fee agreements, other people's time entries) and the core is read again from
-   * the start, so exactly what the firm sends stays. False: not yet (a billing change waits) or already.
-   */
   /** Whether a change of a billing type waits to be sent. */
   billingWaiting(scope: string) {
     return Boolean(this.db.get("SELECT 1 FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.objectId') IN (SELECT value FROM json_each(?)) LIMIT 1",
       [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)]));
   }
+  /**
+   * The firm echoed billing online: once no billing change waits to be sent, the held billing copies go
+   * (invoices, billing items, fee agreements, other people's time entries) and every container is read again
+   * from the start, so exactly what the firm sends stays. False: not yet (a billing change waits) or already.
+   */
   takeBillingOnline(scope: string, actor: BackOfficeActor) {
     return this.transaction(() => {
       this.requireAccount(scope, actor);
@@ -1449,7 +1444,7 @@ export class BackOfficeStore {
         .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
       const gone = held.filter(record => record.objectId !== "timeEntries" || !ownTimeEntry(scope, actor.userId, record));
       for (const record of gone) this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, record.id]);
-      this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: true, held: withoutCore(binding.held ?? []) }), scope]);
+      this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: true, held: undefined }), scope]);
       if (gone.length) this.retireCache(scope, actor);
       return true;
     }, { actor, action: "sync.billingOnline" });
@@ -1774,10 +1769,9 @@ export class BackOfficeStore {
       if (bound) {
         const binding=ReplicaBindingSchema.parse(JSON.parse(String(bound.data)));
         // A read the firm answered without billing online (an older or rolled-back firm, protocol 1) ends it:
-        // the core is read from the start again (protocol 1: everything), so the copy is complete again.
+        // every container is read from the start again, so the copy is complete again.
         const ended = binding.billingOnline && !containers?.billingOnline;
-        const next = ended ? { ...binding, billingOnline: undefined, position: undefined,
-          held: containers?.held && withoutCore(containers.held) }
+        const next = ended ? { ...binding, billingOnline: undefined, position: undefined, held: undefined }
           : { ...binding, position, held: containers?.held };
         if (ended || binding.position?.access !== position?.access || binding.position?.cursor !== position?.cursor || binding.orderedListFields !== snapshot.orderedListFields ||
             canonicalBackOfficeAudit(binding.held ?? null) !== canonicalBackOfficeAudit(containers?.held ?? null))

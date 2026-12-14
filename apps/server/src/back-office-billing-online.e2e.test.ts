@@ -124,7 +124,8 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
   const records = new Map([matter, fee, invoice, theirs, mine].map(each => [each.id, each]));
   // The firm: `echo` honours billing online; `down` answers as a gateway without the firm; `finance` off: no billing but own time;
   // `big`: a type of more entries than a report reads.
-  let echo = false, down = false, finance = true, big = false;
+  // `stale`: the next cursor is refused once, as after a finance change.
+  let echo = false, down = false, finance = true, big = false, stale = false;
   const queries: z.infer<typeof BackOfficeRecordQuerySchema>[] = [];
   const platform = Bun.serve({ port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
@@ -136,10 +137,17 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     if (path === "/api/back-office/query") {
       const query = BackOfficeRecordQuerySchema.parse(await request.json());
       queries.push(query);
+      if (query.cursor && stale) {
+        stale = false;
+        return Response.json({ code: "invalid_request", message: "This page belongs to another query, reader or model version. Start again without a cursor." }, { status: 400 });
+      }
       if (!finance && query.objectId !== "timeEntries") return Response.json({ code: "forbidden", message: "This record type is unavailable." }, { status: 403 });
       const found = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id))
         && Boolean(each.archivedAt) === query.archived && (finance || each.ownerId === "worker"));
-      const page: BackOfficeRecordPage = { records: found, restricted: [], links: [], total: big ? 5001 : found.length, nextCursor: null };
+      // A report's walk (pages of 200) is answered a record a page.
+      const start = query.cursor ? Number(query.cursor) : 0, size = query.limit === 200 ? 1 : query.limit;
+      const page: BackOfficeRecordPage = { records: found.slice(start, start + size), restricted: [], links: [], total: big ? 5001 : found.length,
+        nextCursor: start + size < found.length ? String(start + size) : null };
       return Response.json(page);
     }
     if (path !== "/api/back-office") return new Response(null, { status: 404 });
@@ -201,6 +209,10 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     const entries = await report("timeEntries", ["name"], { sort: [{ field: "name", direction: "asc" }] });
     expect(entries.body.rows?.map(row => row.name)).toEqual(["My time", "Their time"]);
     expect((await report("matters", ["name", "feeAgreement"])).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Fee" });
+    // A cursor refused midway (finance changed): the walk starts again once, the report is whole.
+    stale = true;
+    expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name).sort()).toEqual(["My time", "Their time"]);
+    expect(stale).toBe(false);
     // A filter by matter goes along to the firm, and is applied here again.
     const byMatter = await report("timeEntries", ["name"], { filters: [{ field: "matter", op: "eq", value: matter.id }] });
     expect(byMatter.body.rows?.map(row => row.name)).toEqual(["Their time"]);

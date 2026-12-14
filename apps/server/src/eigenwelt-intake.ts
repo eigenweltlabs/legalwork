@@ -267,9 +267,9 @@ async function intakeFailure(response: Response, path: string): Promise<ApiError
     return new ApiError(409, "data_service_required", "Your firm's data moved to its own server. LegalWork is switching over.");
   }
   if (response.status === 401) accessOutdated?.();
-  // The firm's record query (billing read online): its own refusal, a refused cursor as the computer's own.
+  // The firm's record query (billing read online): its own refusal; a refused cursor (its 400 says so in words) as the computer's own.
   if (path === "/api/back-office/query" && ![401, 403, 502, 503, 504].includes(response.status) && message)
-    return new ApiError(response.status >= 500 ? 502 : response.status, code === "back_office_query_cursor" ? code : "back_office_firm_refused", message);
+    return new ApiError(response.status >= 500 ? 502 : response.status, code === "back_office_query_cursor" || message.startsWith("This page belongs to another query") ? "back_office_query_cursor" : "back_office_firm_refused", message);
   switch (response.status) {
     case 400:
       return new ApiError(400, "intake_invalid_request", message || "The intake request was rejected.");

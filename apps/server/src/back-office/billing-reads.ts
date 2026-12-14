@@ -87,15 +87,22 @@ async function firmReportRows(config: ServerConfig, object: BackOfficeObject, qu
   const states = query.includeArchived ? [false, true] : [false];
   const totals = await Promise.all(states.map(archived => firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ ...base, archived, limit: 1 }))));
   if (totals.reduce((sum, page) => sum + page.total, 0) > REPORT_CAP) throw reportTooLarge();
-  const rows: BackOfficeRecord[] = [];
-  for (const archived of states)
-    for (let cursor: string | null = null, first = true; first || cursor; first = false) {
-      const page = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ ...base, archived, limit: BACK_OFFICE_QUERY_MAX, cursor }));
-      rows.push(...page.records);
-      if (rows.length > REPORT_CAP) throw reportTooLarge();
-      cursor = page.nextCursor;
-    }
-  return rows;
+  const walk = async () => {
+    const rows: BackOfficeRecord[] = [];
+    for (const archived of states)
+      for (let cursor: string | null = null, first = true; first || cursor; first = false) {
+        const page = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ ...base, archived, limit: BACK_OFFICE_QUERY_MAX, cursor }));
+        rows.push(...page.records);
+        if (rows.length > REPORT_CAP) throw reportTooLarge();
+        cursor = page.nextCursor;
+      }
+    return rows;
+  };
+  // A cursor from before a finance or model change: the walk starts again, once.
+  return walk().catch((error: unknown) => {
+    if (error instanceof ApiError && error.code === "back_office_query_cursor") return walk();
+    throw error;
+  });
 }
 
 /**

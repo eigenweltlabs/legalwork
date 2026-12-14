@@ -213,7 +213,7 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
             const online = store.billingOnline(scope);
             const replicaId = store.receive(scope, snapshot, actor, undefined, false, inbox, containers.containers);
             if (replicaId) actor = { ...actor, replicaId };
-            // Billing read online starts once no billing change waits, and ends with a page without it; the core is read again then.
+            // Billing read online starts once no billing change waits, and ends with a page without it; every container is read again then.
             if (containers.containers.billingOnline ? store.takeBillingOnline(scope, actor) : online) { more = true; scheduleBackOfficeSync(config); }
             accepted ||= snapshot.accepted.length > 0;
             conflicted ||= snapshot.conflicts.length > 0;
