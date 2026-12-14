@@ -163,6 +163,10 @@ export const TimesheetCommandSchema = z.discriminatedUnion("type", [
   decideTimeCommandSchema,
   z.strictObject({ type: z.enum(["confirm", "decline"]), entries: selection, reason: text.optional() }),
   z.strictObject({
+    type: z.literal("template"),
+    template: invoiceTemplateSchema,
+  }),
+  z.strictObject({
     type: z.literal("productDetails"),
     id,
     expectedType: productType.optional(),
@@ -193,7 +197,13 @@ export const TimesheetCommandSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("policy"), policy: TimePolicySchema }),
   z.strictObject({ type: z.literal("assignBillingClient"), ...ref.shape, clientId: id }),
+  z.strictObject({ type: z.literal("prepareInvoice"), draft: InvoiceDraftInputSchema }),
   z.strictObject({ type: z.literal("createInvoice"), requestId: z.uuid(), invoice: InvoiceDraftInputSchema }),
+  z.strictObject({ type: z.literal("reviewInvoiceWording"), id: z.uuid(), revision: digest,
+    model: z.strictObject({ workspaceId: id, providerID: id, modelID: z.string().trim().min(1).max(300) }),
+  }),
+  z.strictObject({ type: z.literal("approveInvoice"), id: z.uuid(), revision: digest }),
+  z.strictObject({ type: z.literal("issueInvoice"), id: z.uuid(), revision: digest, requestId: z.uuid() }),
   z.strictObject({
     type: z.literal("invoice"),
     adjustmentVersions: z.array(ref).max(2000).optional(),
@@ -206,6 +216,10 @@ export type TimesheetCommand = z.infer<typeof TimesheetCommandSchema>;
 export function requiresTimeAllocations(command: TimesheetCommand) {
   return (command.type === "create" && Boolean(command.workerTimes?.length)) ||
     ((command.type === "create" || command.type === "update") && command.entry.nonBillableMinutes !== undefined);
+}
+export function requiresInvoiceDrafts(command: TimesheetCommand) {
+  return command.type === "prepareInvoice" || command.type === "approveInvoice" || command.type === "issueInvoice" ||
+    command.type === "reviewInvoiceWording";
 }
 export const TimeInvoiceSchema = z.object({
   id,
@@ -230,14 +244,45 @@ export const TimeInvoiceSchema = z.object({
   clientId: id,
 });
 export type TimeInvoice = z.infer<typeof TimeInvoiceSchema>;
+/**
+ * A timesheet read of these service days (both included), workers and matters; the firm echoes it when it honours it.
+ * With `groupIds` or `proposalDigests`, only the entries of these bookings (their request ids) and private suggestions, on any date,
+ * and no invoices: such a read only tells which suggestions are booked.
+ */
+export const TimesheetWindowSchema = z.strictObject({
+  from: z.iso.date().optional(), to: z.iso.date().optional(),
+  workerIds: z.array(id).min(1).max(100).optional(), matterIds: z.array(id).min(1).max(100).optional(),
+  groupIds: z.array(id).min(1).max(100).optional(),
+  proposalDigests: z.array(z.string().regex(/^[a-f\d]{64}$/)).min(1).max(100).optional(),
+}).refine(window => !window.from || !window.to || window.from <= window.to, { message: "The window ends before it starts.", path: ["to"] });
+export type TimesheetWindow = z.infer<typeof TimesheetWindowSchema>;
+/** The query a window is read with: comma-separated lists. */
+export function timesheetWindowQuery(window: TimesheetWindow) {
+  const query = new URLSearchParams();
+  for (const field of TimesheetWindowSchema.keyof().options) {
+    const value = window[field];
+    if (value) query.set(field, [value].flat().join(","));
+  }
+  return query;
+}
+export function inTimesheetWindow(window: TimesheetWindow | undefined,
+  entry: Pick<TimeEntry, "date" | "workerId" | "matterId"> & Partial<Pick<TimeEntry, "groupId" | "proposalDigest">>) {
+  return !window || ((!window.from || entry.date >= window.from) && (!window.to || entry.date <= window.to) &&
+    (!window.workerIds || window.workerIds.includes(entry.workerId)) && (!window.matterIds || window.matterIds.includes(entry.matterId)) &&
+    (!(window.groupIds || window.proposalDigests) || Boolean(entry.groupId && window.groupIds?.includes(entry.groupId)) ||
+      Boolean(entry.proposalDigest && window.proposalDigests?.includes(entry.proposalDigest))));
+}
 export const TimesheetStateSchema = z.object({
+  window: TimesheetWindowSchema.optional(),
   service: z.enum(["workflow", "records"]).optional(),
   userId: id,
   scope: z.string(),
   template: invoiceTemplateSchema.optional(),
   supportsBillingComparisons: z.boolean().optional(),
   supportsTimeAllocations: z.boolean().optional(),
+  supportsInvoiceDrafts: z.boolean().optional(),
   supportsInvoiceCreation: z.boolean().optional(),
+  supportsLocalInvoiceRendering: z.boolean().optional(),
   supportsBillingClientAssignment: z.boolean().optional(),
   supportsHourlyInvoiceCurrency: z.boolean().optional(),
   supportsInvoiceWordingReview: z.boolean().optional(),
@@ -266,3 +311,10 @@ export const TimesheetStateSchema = z.object({
   invoices: z.array(TimeInvoiceSchema),
 });
 export type TimesheetState = z.infer<typeof TimesheetStateSchema>;
+/** The whole timesheet cut to a window: what a read of that window answers. */
+export function timesheetInWindow(state: TimesheetState, window: TimesheetWindow): TimesheetState {
+  const entries = state.entries.filter(entry => inTimesheetWindow(window, entry)), ids = new Set(entries.map(entry => entry.id));
+  return { ...state, window, entries, delegatedEntries: state.delegatedEntries?.filter(entry => inTimesheetWindow(window, entry)),
+    adjustments: state.adjustments?.filter(adjustment => ids.has(adjustment.entryId)),
+    ...window.groupIds || window.proposalDigests ? { invoices: [] } : {} };
+}
