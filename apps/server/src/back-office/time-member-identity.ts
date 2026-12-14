@@ -16,6 +16,19 @@ export function timeMemberUserId(scope: string, contact: BackOfficeRecord | null
   if (userId && userId.length <= 200 && contact.id === timeMemberContactId(scope, userId)) return userId;
 }
 
+/**
+ * A time entry of the member's own "my time": its timekeeper is their contact or, where it names none, they own it.
+ * Read online, these are the only billing records this computer keeps (keptBillingRecord).
+ */
+export function memberTimeEntry(scope: string, userId: string, record: BackOfficeRecord) {
+  const contact = record.values.timekeeper;
+  return contact ? contact === timeMemberContactId(scope, userId) : record.ownerId === userId;
+}
+/** Read online: whether this computer keeps a billing record without a change of it waiting (only the member's own time). */
+export function keptBillingRecord(scope: string, userId: string, record: BackOfficeRecord) {
+  return record.objectId === "timeEntries" && memberTimeEntry(scope, userId, record);
+}
+
 /** A time entry of this member, as the firm decides it (the contract's backOfficeOwnTimeEntry): they own it and, where it names its worker, work it. */
 export function ownTimeEntry(userId: string, record: BackOfficeRecord) {
   return backOfficeOwnTimeEntry(record, userId);

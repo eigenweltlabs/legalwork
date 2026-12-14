@@ -8,7 +8,7 @@ import { scheduleBackOfficeSync } from "../back-office/sync.js";
 import { firmOwnTime } from "../back-office/firm-reads.js";
 import { holdBilling } from "../back-office/billing-reads.js";
 import { isUnreachable } from "../back-office/billing-online.js";
-import { timeMemberContactId } from "../back-office/time-member-identity.js";
+import { memberTimeEntry } from "../back-office/time-member-identity.js";
 import { commandTimesheet } from "../back-office/timesheet.js";
 import { legacyServiceDate } from "../back-office/timesheet-data.js";
 import { readPlatformTimesheet } from "../back-office/timesheet-platform.js";
@@ -21,8 +21,7 @@ type Access = Awaited<ReturnType<typeof backOfficeAccess>>;
 type EntryChange = Extract<z.infer<typeof chatWorkdayAction>, { action: "update_entry" | "remove_entry" }>;
 
 function ownRecord(access: Access, record: BackOfficeRecord) {
-  const contact = record.values.timekeeper;
-  return contact ? contact === timeMemberContactId(access.scope, access.actor.userId) : record.ownerId === access.actor.userId;
+  return memberTimeEntry(access.scope, access.actor.userId, record);
 }
 
 function openRecord(record: BackOfficeRecord) {
@@ -112,14 +111,18 @@ export async function changeChatEntry(config: ServerConfig, state: TimesheetStat
     if (resetClock) { values.serviceDate = newDate; values.startedAt = newDate; values.endedAt = null; }
     // Read online, an entry of the firm's is held for the change (holdBilling).
     await holdBilling(config, store, access.scope, actor, [row.id], ["timeEntries"]);
-    revision = store.transaction(() => {
-      // The one-time confirmation is bound to the entire row the user reviewed.
-      const current = store.raw(access.scope, row.id);
-      if (!current || current.revision !== input.revision || current.archivedAt || !ownRecord(access, current)) throw stale();
-      if (!openRecord(current)) throw new ApiError(403, "workday_entry_locked", "This time entry is locked for the requested change.");
-      return store.saveRecord(access.scope, actor, { id: row.id, objectId: "timeEntries", revision: input.revision, values,
-        ...(input.action === "remove_entry" ? { archived: true } : {}) }).revision;
-    });
+    try {
+      revision = store.transaction(() => {
+        // The one-time confirmation is bound to the entire row the user reviewed.
+        const current = store.raw(access.scope, row.id);
+        if (!current || current.revision !== input.revision || current.archivedAt || !ownRecord(access, current)) throw stale();
+        if (!openRecord(current)) throw new ApiError(403, "workday_entry_locked", "This time entry is locked for the requested change.");
+        return store.saveRecord(access.scope, actor, { id: row.id, objectId: "timeEntries", revision: input.revision, values,
+          ...(input.action === "remove_entry" ? { archived: true } : {}) }).revision;
+      });
+    } finally {
+      store.releaseBilling(actor);
+    }
     if (access.scope !== "local") scheduleBackOfficeSync(config);
   } else {
     if (!entry) throw stale();

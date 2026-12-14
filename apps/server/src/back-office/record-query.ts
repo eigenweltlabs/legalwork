@@ -204,7 +204,8 @@ export function pageLinks(store: BackOfficeStore, scope: string, actor: BackOffi
  * together are exactly: every record of the type the actor may read (store.records), filtered,
  * searched and sorted as the record table does, ties by id.
  */
-export function queryBackOfficeRecords(store: BackOfficeStore, scope: string, actor: BackOfficeActor, input: unknown): BackOfficeRecordPage {
+/** `keep`: only records it keeps are listed and counted (before totals, sums and groups). */
+export function queryBackOfficeRecords(store: BackOfficeStore, scope: string, actor: BackOfficeActor, input: unknown, keep?: (record: BackOfficeRecord) => boolean): BackOfficeRecordPage {
   const query = BackOfficeRecordQuerySchema.parse(input);
   const model = store.model(scope), object = queryObject(model, actor, query.objectId);
   const error = backOfficeQueryError(object, query, actor.finance);
@@ -232,7 +233,7 @@ export function queryBackOfficeRecords(store: BackOfficeStore, scope: string, ac
     ...required.flatMap(item => item.sql ? [item.sql] : [])];
   // The record's JSON is read only where a filter, the search, a total, the sort or the group needs it
   // (the name is in the index); decided rows without search or filter bring only their values.
-  const withData = Boolean(term || filter || query.sumFields.length), joined = withData || filters.length > 0 || sortField.id !== "name" || Boolean(query.groupField);
+  const withData = Boolean(term || filter || query.sumFields.length || keep), joined = withData || filters.length > 0 || sortField.id !== "name" || Boolean(query.groupField);
   const statement = join([
     sql("SELECT record_id AS id,"), decided, sql("AS decided, sortv, groupv, data, createdv, updatedv FROM (SELECT i.scope, i.record_id, i.object_id, i.owner_id, i.follows, i.matter, i.created_at AS createdv, i.updated_at AS updatedv,"),
     direct("i"),
@@ -286,7 +287,7 @@ export function queryBackOfficeRecords(store: BackOfficeStore, scope: string, ac
         chunk.push({ id, values });
       } else {
         const record: unknown = JSON.parse(data);
-        if (!isStoredRecord(record) || !Number(row.decided) && !store.canRead(scope, record, actor, model)) continue;
+        if (!isStoredRecord(record) || !Number(row.decided) && !store.canRead(scope, record, actor, model) || keep && !keep(record)) continue;
         const visible = readableBackOfficeRecord(record, object, actor);
         if (filter && !filter(visible)) continue;
         chunk.push({ id, values: visible.values });
