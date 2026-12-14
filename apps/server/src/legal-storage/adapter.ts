@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DmsFile, DmsFolder, DmsLimitedFolder, DmsListing, DmsRecord } from "@legalwork/types/legal-storage";
+import type { DmsCrumb, DmsFile, DmsFolder, DmsLimitedFolder, DmsListing, DmsRecord } from "@legalwork/types/legal-storage";
 import type { FolderLink, StorageEntry, StorageFolder } from "@legalwork/types/file-storage";
 
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
@@ -31,6 +31,8 @@ export type LegalStorageAdapter = StorageAdapter & {
   folderAt(path: string): Promise<Place>;
   /** The file at a path, with its folder. */
   fileAt(path: string): Promise<{ file: DmsFile; place: Place }>;
+  /** A folder's path, from its crumbs (the top down to it). */
+  pathOf(crumbs: DmsCrumb[]): Promise<string>;
 };
 
 const key = (name: string) => name.normalize("NFC").toLowerCase();
@@ -174,6 +176,12 @@ export function legalStorageAdapter(storage: LegalStorage, options: { userId: st
   return {
     folderAt,
     fileAt,
+    async pathOf(crumbs) {
+      const [first, ...rest] = crumbs;
+      if (!first) return "";
+      const top = topSegments((await storage.list(null)).folders, options.userId).get(first.id) ?? first.name;
+      return [top, ...rest.map((crumb) => crumb.name)].join("/");
+    },
     async list(path, cursor) {
       const place = await folderAt(path);
       const here = place.listing.folder;

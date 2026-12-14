@@ -11,6 +11,7 @@ import { projectReferenceDirectory } from "../back-office/project-references.js"
 import { cloudRoots } from "../cloud-folder.js";
 import { networkMounts } from "../folder-location.js";
 import { workspaceContentPath } from "../project-storage.js";
+import { openSqlite, runtimeDbPath, type SqliteHandle } from "../runtime-db.js";
 import { isTimekeepingProject } from "../time-capture/profile.js";
 import type { ServerConfig } from "../types.js";
 import { conflict, ensureFileSize, pageEntries, receiveFile, type DownloadedFile, type FileData, type FileInfo, type StorageAdapter, type WriteCondition } from "./common.js";
@@ -151,9 +152,56 @@ async function readFolderLink(folder: string): Promise<FolderLink | null> {
   return parsed.success ? parsed.data.record ?? null : null;
 }
 
-export async function writeFolderLink(folder: string, link: FolderLink | null): Promise<void> {
+export async function writeFolderLink(config: ServerConfig, folder: string, link: FolderLink | null): Promise<void> {
   if (link) await writeFile(join(folder, LINK_FILE), `${JSON.stringify({ version: 1, record: link }, null, 2)}\n`);
   else await rm(join(folder, LINK_FILE), { force: true });
+  await noteFolderLink(config, folder, link);
+}
+
+/**
+ * The folders on drives here that name a client or matter, as this computer
+ * linked them or saw them in a listing (runtime.sqlite): found again for a new
+ * project of that record without searching the drives.
+ */
+const linkIndexes = new Map<string, Promise<SqliteHandle>>();
+function linkIndex(config: ServerConfig): Promise<SqliteHandle> {
+  const path = runtimeDbPath(config);
+  let index = linkIndexes.get(path);
+  if (!index) {
+    index = mkdir(dirname(path), { recursive: true }).then(() => openSqlite(path)).then((db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS drive_folder_links (folder TEXT PRIMARY KEY, directory_id TEXT NOT NULL, object_id TEXT NOT NULL, record_id TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS drive_folder_links_record ON drive_folder_links (directory_id, object_id, record_id);`);
+      return db;
+    });
+    index.catch(() => linkIndexes.delete(path));
+    linkIndexes.set(path, index);
+  }
+  return index;
+}
+
+/** Kept in the index, or taken out of it; the folder's link file is what counts, so a failure here is no failure. */
+async function noteFolderLink(config: ServerConfig, folder: string, link: FolderLink | null): Promise<void> {
+  try {
+    const db = await linkIndex(config);
+    if (!link) db.run("DELETE FROM drive_folder_links WHERE folder = ?", [folder]);
+    else db.run(`INSERT INTO drive_folder_links VALUES (?, ?, ?, ?) ON CONFLICT(folder) DO UPDATE SET directory_id = excluded.directory_id, object_id = excluded.object_id, record_id = excluded.record_id
+      WHERE directory_id <> excluded.directory_id OR object_id <> excluded.object_id OR record_id <> excluded.record_id`, [folder, link.directoryId, link.objectId, link.recordId]);
+  } catch {
+    // The index is only a way to find folders again.
+  }
+}
+
+/** The folders here known to name the record whose link file still names it; the others leave the index. */
+export async function recordDriveFolders(config: ServerConfig, record: FolderLink): Promise<string[]> {
+  const rows = (await linkIndex(config)).all("SELECT folder FROM drive_folder_links WHERE directory_id = ? AND object_id = ? AND record_id = ? ORDER BY folder LIMIT 100",
+    [record.directoryId, record.objectId, record.recordId]);
+  const found: string[] = [];
+  for (const folder of rows.map((row) => String(row.folder))) {
+    const link = await readFolderLink(folder);
+    if (link?.directoryId === record.directoryId && link.objectId === record.objectId && link.recordId === record.recordId) found.push(folder);
+    else await noteFolderLink(config, folder, link);
+  }
+  return found;
 }
 
 /** The nearest matter and the nearest client the folder or the folders above it name: a project there gets both. */
@@ -236,7 +284,9 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
         const localPath = target ?? join(here, item.name);
         if (info.isFile()) return { path: entryPath, name, kind: "file", size: info.size, modifiedAt: info.mtime.toISOString(), version: version(info), localPath };
         if (!info.isDirectory()) return null;
-        return { path: entryPath, name, kind: "folder", size: null, modifiedAt: info.mtime.toISOString(), localPath, ...linkedRecord(records, await readFolderLink(local)) };
+        const link = await readFolderLink(local);
+        if (link) await noteFolderLink(config, localPath, link);
+        return { path: entryPath, name, kind: "folder", size: null, modifiedAt: info.mtime.toISOString(), localPath, ...linkedRecord(records, link) };
       }))).filter((entry): entry is StorageEntry => entry !== null);
     const inherited = await folderRecords(here);
     const { link } = linkedRecord(records, await readFolderLink(here));

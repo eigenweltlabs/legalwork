@@ -10,7 +10,7 @@ import { bindDriveConnection, driveFolderHere, drivePlace, driveService } from "
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
 import { driveIcon } from "../file-storage/drive-icons.js";
-import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveLocation, folderInside, writeFolderLink } from "../file-storage/disk-drive.js";
+import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveLocation, folderInside, recordDirectory, recordDriveFolders, writeFolderLink } from "../file-storage/disk-drive.js";
 import { legalStorage, type LegalStorage } from "../legal-storage/client.js";
 import { legalStorageFiles, type LegalStorageAdapter } from "../legal-storage/adapter.js";
 import { registerCloudConnections } from "../file-storage/cloud-connections.js";
@@ -19,13 +19,13 @@ import { adapterBindings } from "../file-storage/service.js";
 import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
 import { connectionFingerprint, projectFolderScopes } from "../file-storage/project-folders.js";
 import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
 import { workingCopy, snapshotWorkspaceFile, keepWorkspaceCopy } from "../file-storage/working-copy.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { StorageTransferEvent, StorageTransferProgress } from "@legalwork/types/file-storage";
+import type { FolderLink, RecordFolder, StorageTransferEvent, StorageTransferProgress } from "@legalwork/types/file-storage";
 import {
   storageInputSchema,
   storageSearchSchema,
@@ -303,6 +303,28 @@ export function registerStorageRoutes({
       team: shared.status,
     });
   });
+  // The folders that name a client or matter, for a new project of it: in Legal storage (the firm's records only), and on drives here
+  // as this computer linked or listed them. A firm that cannot be reached or does not know the question answers none.
+  const legalStorageFoldersOf = async (record: FolderLink): Promise<RecordFolder[]> => {
+    if (record.directoryId.startsWith("local:") || (await recordDirectory(config))?.directoryId !== record.directoryId) return [];
+    const firm = await legalStorageFiles(config).catch(() => null);
+    const found = await firm?.storage.recordFolders?.({ kind: record.objectId === "matters" ? "matter" : "client", id: record.recordId }).catch(() => null);
+    if (!firm || !found) return [];
+    return Promise.all(found.folders.map(async ({ folder, path: crumbs }): Promise<RecordFolder> => {
+      const path = await firm.adapter.pathOf(crumbs);
+      const records = await firm.adapter.list(path).then((page) => page.folder?.records, () => undefined);
+      return { kind: "legal-storage", folderId: folder.id, name: folder.name, path, ...(folder.permission === "viewer" ? { readOnly: true } : {}), ...(records ? { records } : {}) };
+    }));
+  };
+  addRoute(routes, "GET", `${base}/record-folders`, "client", async (ctx) => {
+    await workspace(ctx);
+    const record = folderLinkSchema.safeParse(Object.fromEntries(ctx.url.searchParams));
+    if (!record.success) throw new ApiError(400, "invalid_record", "Choose a client or matter.");
+    // Agents reach only the drives added as connections: no folders found on this computer's drives.
+    const here = ctx.agentAccess ? [] : await recordDriveFolders(config, record.data).catch(() => []);
+    const folders: RecordFolder[] = [...await legalStorageFoldersOf(record.data), ...here.map((path): RecordFolder => ({ kind: "local", path, name: basename(path) }))];
+    return jsonResponse({ folders });
+  });
   addRoute(routes, "GET", `${base}/roots`, "client", async (ctx) => {
     const workspaceId = await workspace(ctx);
     const shared = await team.list(workspaceId);
@@ -504,8 +526,8 @@ export function registerStorageRoutes({
     if (firm) {
       const { storage, adapter } = await legalStorageHere();
       await storage.patchFolder(await legalStorageFolder(adapter, path), { record: record ? { kind: record.objectId === "matters" ? "matter" : "client", id: record.recordId } : null });
-    } else if (connection?.config.kind === "drive") await writeFolderLink(await folderInside(await driveFolderHere(connection.config.place), storagePath(path), driveService(connection.config.place)), record);
-    else await writeFolderLink(await driveFolder(ctx.params.storageId, storagePath(path)), record);
+    } else if (connection?.config.kind === "drive") await writeFolderLink(config, await folderInside(await driveFolderHere(connection.config.place), storagePath(path), driveService(connection.config.place)), record);
+    else await writeFolderLink(config, await driveFolder(ctx.params.storageId, storagePath(path)), record);
     return jsonResponse({ ok: true });
   });
   // Who has access to a folder of Legal storage, with which role, and what the folders above pass down.

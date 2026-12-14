@@ -252,6 +252,10 @@ export const folderLinkSchema = z.object({
   recordId: z.string().min(1).max(200),
 }).strict();
 export type FolderLink = z.infer<typeof folderLinkSchema>;
+/** A folder that names a client or matter, to add to a new project of it: in Legal storage (`path` there), or on a drive here (`path` here). */
+export type RecordFolder =
+  | { kind: "legal-storage"; folderId: string; name: string; path: string; readOnly?: boolean; records?: StorageFolder["records"] }
+  | { kind: "local"; path: string; name: string };
 /** The folder a drive's listing is of: the project it is or is in, and the record it names. */
 export type StorageFolder = {
   localPath?: string; link?: FolderLink & { name: string };

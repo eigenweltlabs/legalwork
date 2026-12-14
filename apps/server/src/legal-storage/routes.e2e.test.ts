@@ -7,6 +7,7 @@ import { projectReferenceDirectory } from "../back-office/project-references.js"
 import { startServer } from "../server.js";
 import type { ServerConfig } from "../types.js";
 import * as client from "./client.js";
+import * as diskDrive from "../file-storage/disk-drive.js";
 import { syncMirrors } from "./mirrors.js";
 import { fakeLegalStorage } from "./testing.js";
 
@@ -153,4 +154,62 @@ test("a file opened in its own app is its folder's synced file here: saving it t
   // Opened again: the same file, with what was saved.
   expect((await send("POST", "/open-local", { path: "Opened/Beta/Brief.txt" })).body.localPath).toBe(opened.body.localPath);
   expect((await send("POST", "/open-local", { path: "Opened/Beta/Missing.txt" })).status).toBe(404);
+});
+
+test("a record's folders: in Legal storage for the firm's records, on drives here as this computer linked or listed them", async () => {
+  const { store, scope, actor, directoryId: here } = await projectReferenceDirectory(config);
+  const matter = store.saveRecord(scope, actor, { objectId: "matters", revision: 0, values: { name: "Gamma v. Delta" } });
+  // Signed in to the firm: its records are the ones Legal storage folders name.
+  const directory = await diskDrive.recordDirectory(config);
+  const signedIn = spyOn(diskDrive, "recordDirectory").mockImplementation(async () => directory && { ...directory, directoryId: "org_firm" });
+  const directoryId = "org_firm";
+  const record = { directoryId, objectId: "matters", recordId: matter.id };
+  const folders = async (of: Record<string, string> = record) =>
+    (await (await fetch(`${server}/workspace/ws_home/storage/record-folders?${new URLSearchParams(of)}`, { headers })).json()).folders;
+
+  // Legal storage: what the caller may open; a folder they see by name only, or no longer there, is not.
+  expect((await send("POST", "/folders", { path: "Gamma" })).status).toBe(201);
+  expect((await send("PUT", "/folder-link", { path: "Gamma", record })).status).toBe(200);
+  const gamma = [...dms.folders.values()].find((folder) => folder.name === "Gamma")?.id ?? "";
+  const above = dms.addFolder({ parentId: null, name: "Ben's matters", ownerUserId: "user-ben", permission: "limited" });
+  const viewed = dms.addFolder({ parentId: above, name: "Court", ownerUserId: "user-ben", permission: "viewer" });
+  const hidden = dms.addFolder({ parentId: above, name: "Hidden", ownerUserId: "user-ben", permission: "limited" });
+  const gone = dms.addFolder({ parentId: null, name: "Gone" });
+  for (const id of [viewed, hidden, gone, above]) Object.assign(dms.folders.get(id) ?? {}, { record: { kind: "matter", id: matter.id } });
+  Object.assign(dms.folders.get(gone) ?? {}, { deleted: true });
+  expect(await folders()).toEqual([
+    { kind: "legal-storage", folderId: gamma, name: "Gamma", path: "Gamma", records: { matter: { ...record, name: "Gamma v. Delta" } } },
+    { kind: "legal-storage", folderId: viewed, name: "Court", path: "Ben's matters/Court", readOnly: true, records: { matter: { ...record, name: "Gamma v. Delta" } } },
+  ]);
+  // A record of this computer's own directory, or another than the firm's: Legal storage is not asked.
+  const asked = dms.calls.length;
+  expect(await folders({ ...record, directoryId: here })).toEqual([]);
+  expect(await folders({ ...record, directoryId: "org_other" })).toEqual([]);
+  expect(dms.calls.slice(asked).some((call) => call.startsWith("record"))).toBe(false);
+  // A firm that does not answer (or does not know the question): no folders of it, no failure.
+  const refused = spyOn(dms, "recordFolders").mockImplementation(async () => { throw new Error("unreachable"); });
+  expect(await folders()).toEqual([]);
+  refused.mockRestore();
+
+  // A drive here: a folder linked on it is found; one linked by hand is found once it was listed.
+  const drive = join(root, "drive");
+  await mkdir(join(drive, "Mandat"), { recursive: true });
+  await mkdir(join(drive, "Akten", "Gamma"), { recursive: true });
+  const saved = await fetch(`${server}/workspace/ws_home/storage`, { method: "POST", headers, body: JSON.stringify({ name: "Akten", config: { kind: "drive", place: { kind: "local", path: drive } } }) });
+  expect(saved.status).toBe(201);
+  const connection = (await saved.json()).connection.id;
+  const onDrive = (path: string, method = "GET", body?: unknown) => fetch(`${server}/workspace/ws_home/storage/${encodeURIComponent(connection)}${path}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) });
+  expect((await onDrive("/folder-link", "PUT", { path: "Mandat", record })).status).toBe(200);
+  await writeFile(join(drive, "Akten", "Gamma", ".legalwork-folder.json"), JSON.stringify({ version: 1, record }));
+  const local = (await folders()).filter((folder: { kind: string }) => folder.kind === "local");
+  expect(local).toEqual([{ kind: "local", path: join(drive, "Mandat"), name: "Mandat" }]);
+  expect((await onDrive(`/children?${new URLSearchParams({ path: "Akten" })}`)).status).toBe(200);
+  expect((await folders()).filter((folder: { kind: string }) => folder.kind === "local").map((folder: { name: string }) => folder.name)).toEqual(["Gamma", "Mandat"]);
+  // A link taken away there is no longer found, and leaves the index: written again by hand, it waits for the next listing.
+  await rm(join(drive, "Mandat", ".legalwork-folder.json"));
+  expect((await folders()).filter((folder: { kind: string }) => folder.kind === "local").map((folder: { name: string }) => folder.name)).toEqual(["Gamma"]);
+  await writeFile(join(drive, "Mandat", ".legalwork-folder.json"), JSON.stringify({ version: 1, record }));
+  expect((await folders()).filter((folder: { kind: string }) => folder.kind === "local").map((folder: { name: string }) => folder.name)).toEqual(["Gamma"]);
+  expect((await folders({ directoryId, objectId: "projects", recordId: matter.id }))).toBeUndefined();
+  signedIn.mockRestore();
 });
