@@ -60,7 +60,10 @@ export async function onlineRecordQuery(config: ServerConfig, store: BackOfficeS
     // A time entry just made here reaches the firm first, so its list shows it.
     if (store.billingWaiting(scope)) await syncBackOffice(config);
     try {
-      return await firmRecordPage(config, query);
+      // A record with a change waiting to be sent shows as changed here: the firm's other rows as the firm has them.
+      const page = await firmRecordPage(config, query), waiting = store.billingWaitingIds(scope);
+      const changed = new Map(readableRecordsById(store, scope, actor, page.records.map(record => record.id).filter(id => waiting.has(id)), { archived: true }).map(record => [record.id, record]));
+      return changed.size ? { ...page, records: page.records.map(record => changed.get(record.id) ?? record) } : page;
     } catch (error) {
       if (!isUnreachable(error)) throw error;
       if (query.objectId !== "timeEntries") throw billingOffline();

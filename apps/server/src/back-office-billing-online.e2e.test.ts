@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import { backOfficeAccess } from "./back-office/access.js";
-import { backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
+import { BILLING_SWITCH_MS, backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { BackOfficeContainerSyncSchema, BackOfficeFileSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
 import { syncBackOffice } from "./back-office/sync.js";
 import { startServer } from "./server.js";
@@ -25,20 +25,26 @@ const record = (objectId: string, ownerId: string, name: string): BackOfficeReco
   id: crypto.randomUUID(), objectId, values: { name }, revision: 1, schemaRevision: model.revision, ownerId, access: "org", members: [],
   archivedAt: null, createdAt: at, updatedAt: at });
 
-test("billing read online: the held copies go once no billing change waits, and a firm that stops sends them again", async () => {
+test("billing read online: the held copies go but those with a change waiting, and a firm that stops sends them again", async () => {
   const root = await mkdtemp(join(tmpdir(), "legalwork-billing-online-"));
   const config = backOfficeTestConfig(root);
   const matter = record("matters", "colleague", "Matter"), invoice = record("invoices", "colleague", "Invoice 7"),
     fee = record("feeAgreements", "colleague", "Fee"), item = record("billingItems", "colleague", "Expense"),
     theirs = record("timeEntries", "colleague", "Their time"), mine = record("timeEntries", "worker", "My time");
   const records = new Map([matter, invoice, fee, item, theirs, mine].map(each => [each.id, each]));
-  // The firm: honours billing online when `echo` is on; refuses changes while `refuse` is on.
+  // The firm: honours billing online when `echo` is on; refuses the changes of the records in `refuse`.
   // Records changed since the last answer; a core not held is read from the start.
-  let echo = false, refuse = false, cursor = 1;
-  const changed = new Set<string>();
+  let echo = false, cursor = 1;
+  const refuse = new Set<string>(), changed = new Set<string>(), fetched: string[] = [];
   const requests: z.infer<typeof BackOfficeContainerSyncSchema>[] = [];
   const platform = Bun.serve({ port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path === "/api/back-office/query") {
+      const query = BackOfficeRecordQuerySchema.parse(await request.json());
+      fetched.push(...query.ids ?? []);
+      const rows = [...records.values()].filter(each => each.objectId === query.objectId && query.ids?.includes(each.id) && !!each.archivedAt === query.archived);
+      return Response.json({ records: rows, total: rows.length, links: [], restricted: [], nextCursor: null });
+    }
     if (path === "/api/intake/members") return Response.json([{ userId: "worker", name: "Worker", email: null, role: "org:member" }]);
     if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Test firm", revision: 1, role: "member", updatedAt: null,
       entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: ["worker"], billingMembers: ["worker"] } } } });
@@ -46,8 +52,9 @@ test("billing read online: the held copies go once no billing change waits, and 
     if (path !== "/api/back-office") return new Response(null, { status: 404 });
     const body = BackOfficeContainerSyncSchema.parse(await request.json());
     requests.push(body);
-    const accepted = refuse ? [] : body.changes.map(change => change.id);
-    for (const change of refuse ? [] : body.changes) {
+    const refused = body.changes.filter(change => refuse.has(BackOfficeRecordSchema.parse(change.data).id));
+    const accepted = body.changes.filter(change => !refused.includes(change)).map(change => change.id);
+    for (const change of body.changes.filter(change => !refused.includes(change))) {
       const next = BackOfficeRecordSchema.parse(change.data);
       records.set(next.id, next);
       changed.add(next.id);
@@ -60,7 +67,7 @@ test("billing read online: the held copies go once no billing change waits, and 
     changed.clear();
     return Response.json({ protocol: 2, ...(echo ? { billingOnline: online } : {}), model, views: [], held: [{ position: "p" + cursor, containers: ["core"] }],
       updates: [{ container: "core", reset, records: asked.filter(sent), removed: reset ? [] : asked.filter(each => !sent(each)).map(each => each.id) }], more: false, cursor, behind: false,
-      accepted, conflicts: refuse ? body.changes.map(change => ({ id: change.id, message: "Synthetic refusal." })) : [] });
+      accepted, conflicts: refused.map(change => ({ id: change.id, message: "Synthetic refusal." })) });
   } });
   const oldURL = process.env.EIGENWELT_PLATFORM_URL;
   process.env.EIGENWELT_PLATFORM_URL = platform.url.origin;
@@ -76,37 +83,58 @@ test("billing read online: the held copies go once no billing change waits, and 
     expect(requests.at(-1)?.billingOnline).toBe(true);
     expect(held()).toEqual(all);
     expect(store.billingOnline("firm")).toBe(false);
-    // The firm honours it, but a change of the fee agreement waits (refused): nothing goes yet, the fee agreement neither.
-    store.saveRecord("firm", access.actor, { id: fee.id, objectId: "feeAgreements", revision: 1, values: { name: "Fee, signed" } });
-    echo = refuse = true;
-    await syncBackOffice(config);
-    expect(store.pending("firm", 0).length).toBe(1);
-    expect(store.billingOnline("firm")).toBe(false);
-    expect(held()).toEqual(all);
-    // The member discards the refused change: the copies go in one audited step, the core is read again, own time stays.
-    store.discardQueued("firm", store.pending("firm", 0)[0].change.id, access.actor);
-    // The invoice's file goes with it, its key too.
+    // The invoice has a file: it goes with the invoice, its key too.
     const file = BackOfficeFileSchema.parse({ id: crypto.randomUUID(), recordId: invoice.id, fieldId: "document", name: "invoice.pdf", size: 4,
       sha256: createHash("sha256").update("file").digest("hex"), contentType: "application/pdf" });
     const key = store.prepareFileManifest("firm", access.actor, file).keyId;
-    refuse = false;
+    // The firm honours it while a change of the fee agreement waits (refused): the switch does not wait for it.
+    // The copies go in one audited step, but the fee agreement (its change waits) and own time; the core is read again.
+    store.saveRecord("firm", access.actor, { id: fee.id, objectId: "feeAgreements", revision: 1, values: { name: "Fee, signed" } });
+    echo = true;
+    refuse.add(fee.id);
+    let clock = 0;
+    store.now = () => clock;
     await syncBackOffice(config);
-    expect(store.journal.storage.fileKeyIds()).not.toContain(key);
-    expect(store.pending("firm", 0)).toEqual([]);
+    expect(store.pending("firm", 0).length).toBe(1);
     expect(store.billingOnline("firm")).toBe(true);
-    expect(held()).toEqual(kept);
+    expect(held()).toEqual([...kept, fee.id].sort());
+    expect(store.journal.storage.fileKeyIds()).not.toContain(key);
     expect(requests.some(each => !each.held.some(group => group.containers.includes("core")))).toBe(true);
     // As after a revocation, the local history starts again from what is held: the dropped copies leave it too.
-    expect(store.journal.evidence("firm").entries.filter(entry => entry.payload.action === "baseline.record")).toHaveLength(kept.length);
+    expect(store.journal.evidence("firm").entries.filter(entry => entry.payload.action === "baseline.record")).toHaveLength(kept.length + 1);
+    expect(() => store.checkIntegrity()).not.toThrow();
+    // The firm did not send the fee agreement: its current version was fetched for the refused change.
+    expect(fetched).toEqual([fee.id]);
+    // Refused, the change waits for the member and is not sent again; it stays held.
+    await syncBackOffice(config);
+    expect(held()).toEqual([...kept, fee.id].sort());
+    // Sent again and taken by the firm: the copy goes.
+    refuse.clear();
+    store.db.exec("BEGIN");
+    store.db.run("UPDATE bo_outbox SET error=NULL WHERE scope='firm'");
+    store.db.exec("COMMIT");
+    await syncBackOffice(config);
+    expect(store.pending("firm", 0)).toEqual([]);
+    expect(records.get(fee.id)?.values.name).toBe("Fee, signed");
+    expect(held()).toEqual(kept);
     expect(() => store.checkIntegrity()).not.toThrow();
     // A time entry that stops being the caller's own leaves at the next read.
     records.set(mine.id, { ...mine, ownerId: "colleague", revision: 2 });
     changed.add(mine.id);
     await syncBackOffice(config);
     expect(held()).toEqual([matter.id]);
-    // The firm is rolled back (no echo): billing online ends, the core is read from the start, the copy is whole again.
+    // The firm is rolled back (no echo). Within ten minutes of the switch nothing changes, and what it sends of billing is not kept.
     records.set(mine.id, mine);
+    records.set(invoice.id, { ...invoice, revision: 2 });
+    changed.add(invoice.id);
     echo = false;
+    clock = BILLING_SWITCH_MS - 1;
+    await syncBackOffice(config);
+    expect(store.billingOnline("firm")).toBe(true);
+    expect(held()).toEqual([matter.id]);
+    // Ten minutes on: billing online ends, the core is read from the start, the copy is whole again.
+    clock = BILLING_SWITCH_MS;
+    changed.add(invoice.id);
     await syncBackOffice(config);
     expect(store.billingOnline("firm")).toBe(false);
     await syncBackOffice(config);
@@ -366,6 +394,110 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(z.object({ message: z.string() }).parse(await conflict.json()).message).toBe("The firm's policy changed. Load it again.");
   } finally {
     await server.stop();
+    await closeBackOfficeStoreForTests(config);
+    await closeEigenweltConnectionForTests(config);
+    await resetOrgPolicyRuntimeForTests(config);
+    platform.stop(true);
+    if (oldURL === undefined) delete process.env.EIGENWELT_PLATFORM_URL; else process.env.EIGENWELT_PLATFORM_URL = oldURL;
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120000);
+
+test("billing read online: the state changes only after a whole read whose pages agree, and at most once in ten minutes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-billing-switch-"));
+  const config = backOfficeTestConfig(root);
+  const matter = record("matters", "colleague", "Matter"), invoice = record("invoices", "colleague", "Invoice 7"),
+    theirs = record("timeEntries", "colleague", "Their time"), mine = record("timeEntries", "worker", "My time");
+  const records = new Map([matter, invoice, theirs, mine].map(each => [each.id, each]));
+  // The firm answers a read in as many pages as `plan` has, each echoing billing online or not. A page that echoes leaves
+  // billing out and lists it as removed; one that does not sends what changed. A core not held is read from the start.
+  let plan = [false], cursor = 1;
+  const changed = new Set<string>();
+  const requests: z.infer<typeof BackOfficeContainerSyncSchema>[] = [];
+  const billing = (each: BackOfficeRecord) => each.objectId === "invoices" || (each.objectId === "timeEntries" && each.ownerId !== "worker");
+  const platform = Bun.serve({ port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/intake/members") return Response.json([{ userId: "worker", name: "Worker", email: null, role: "org:member" }]);
+    if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Test firm", revision: 1, role: "member", updatedAt: null,
+      entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: ["worker"], billingMembers: ["worker"] } } } });
+    if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
+    if (path !== "/api/back-office") return new Response(null, { status: 404 });
+    const body = BackOfficeContainerSyncSchema.parse(await request.json());
+    requests.push(body);
+    const at = body.held.find(group => group.containers.includes("core"))?.position;
+    const page = at?.startsWith("page.") ? Number(at.split(".")[1]) : 0, echo = plan[page] ?? plan.at(-1) === true;
+    const full = !at || at.endsWith(".full");
+    const asked = [...records.values()].filter(each => full || changed.has(each.id)).filter((_, index, all) => plan.length === 1 || (page === 0 ? index < all.length / 2 : index >= all.length / 2));
+    if (page === plan.length - 1) { changed.clear(); cursor++; }
+    const last = page >= plan.length - 1;
+    return Response.json({ protocol: 2, billingOnline: echo, model, views: [], cursor, behind: false, accepted: [], conflicts: [], more: !last,
+      held: [{ position: last ? "done." + cursor : `page.${page + 1}.${full ? "full" : "part"}`, containers: ["core"] }],
+      updates: [{ container: "core", reset: !at, records: asked.filter(each => !echo || !billing(each)),
+        removed: echo ? asked.filter(billing).map(each => each.id) : [] }] });
+  } });
+  const oldURL = process.env.EIGENWELT_PLATFORM_URL;
+  process.env.EIGENWELT_PLATFORM_URL = platform.url.origin;
+  await writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken: "test-platform", accessTokenExpiresAt: Date.now() + 3600000,
+    account: { userId: "worker", orgId: "firm", orgName: "Test firm", orgRole: "org:member", userName: "Worker", userEmail: null } });
+  await scheduleOrgPolicySync(config, { force: true });
+  try {
+    const store = await backOfficeStore(config);
+    let clock = 0;
+    store.now = () => clock;
+    const held = () => store.db.all("SELECT id FROM bo_records WHERE scope='firm' ORDER BY id").map(row => String(row.id));
+    // Each change of state, as the sync makes it.
+    const switchBilling = store.switchBilling.bind(store);
+    let changes = 0;
+    store.switchBilling = (...args) => { const done = switchBilling(...args); if (done) changes++; return done; };
+    const switches = () => changes;
+    const fullReads = () => requests.filter(each => !each.held.some(group => group.containers.includes("core"))).length;
+    const all = [...records.keys()].sort(), kept = [matter.id, mine.id].sort();
+    const touch = () => { for (const each of [invoice, theirs]) { records.set(each.id, { ...records.get(each.id)!, revision: records.get(each.id)!.revision + 1 }); changed.add(each.id); } };
+    await syncBackOffice(config);
+    expect(held()).toEqual(all);
+    // Two pages that disagree, either way round, while billing is held here: nothing goes, the state stays.
+    for (const pages of [[true, false], [false, true]]) {
+      plan = pages;
+      touch();
+      await syncBackOffice(config);
+      expect(store.billingOnline("firm")).toBe(false);
+      expect(held()).toEqual(all);
+    }
+    expect(switches()).toBe(0);
+    // The firm is upgraded: one read whose pages all echo it, and the state changes once, with one full read after.
+    plan = [true, true];
+    touch();
+    const before = fullReads();
+    await syncBackOffice(config);
+    await syncBackOffice(config);
+    expect(store.billingOnline("firm")).toBe(true);
+    expect(held()).toEqual(kept);
+    expect(switches()).toBe(1);
+    expect(fullReads()).toBe(before + 1);
+    // Read online, pages that disagree either way round store nothing of billing and change nothing.
+    for (const pages of [[false, true], [true, false], [false]]) {
+      plan = pages;
+      touch();
+      clock += 60_000;
+      await syncBackOffice(config);
+      expect(store.billingOnline("firm")).toBe(true);
+      expect(held()).toEqual(kept);
+    }
+    // A firm that alternates, read every minute for ten minutes: at most one change of state and one full read.
+    clock = BILLING_SWITCH_MS;
+    const switchesBefore = switches(), readsBefore = fullReads();
+    for (let minute = 0; minute < 10; minute++, clock += 60_000) {
+      plan = [minute % 2 === 1];
+      touch();
+      await syncBackOffice(config);
+    }
+    expect(switches() - switchesBefore).toBe(1);
+    expect(fullReads() - readsBefore).toBe(1);
+    // That change was the firm rolled back (its first answer without the echo): the copy is whole again.
+    expect(store.billingOnline("firm")).toBe(false);
+    expect(held()).toEqual(all);
+    expect(() => store.checkIntegrity()).not.toThrow();
+  } finally {
     await closeBackOfficeStoreForTests(config);
     await closeEigenweltConnectionForTests(config);
     await resetOrgPolicyRuntimeForTests(config);

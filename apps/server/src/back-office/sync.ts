@@ -3,6 +3,8 @@ import { SyncInbox } from "./sync-inbox.js";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { pullDirectory } from "./paged-sync.js";
 import { readableRecordsOf } from "./record-query.js";
+import { firmBillingRecords } from "./billing-reads.js";
+import { isUnreachable } from "./billing-online.js";
 import { bytes, CONTAINER_REQUEST_BYTES, ContainersUnsupported, HELD_BYTES, pullContainers } from "./container-sync.js";
 import { createHash, randomUUID } from "node:crypto";
 import { firstSyncBatch, assignLocalRecords, firstSyncStatus, unknownRecords, connectFirstSyncProjects, stageFirstSync } from "./first-sync.js";
@@ -14,6 +16,7 @@ import { mergePublishModel } from "./publish-model.js";
 import {
   BACK_OFFICE_CONTAINER_PROTOCOL,
   BackOfficeRecordSchema,
+  backOfficeRecordContainer,
   BackOfficeSnapshotSchema,
   BackOfficeDeltaSchema,
   directoryBuckets,
@@ -205,16 +208,20 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
           if (containers) {
             pulled ||= containers.changed;
             const { snapshot } = containers;
+            const echo = containers.containers.billingEcho ?? "off";
             if (!containers.changed && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields &&
-                !!containers.containers.billingOnline === store.billingOnline(scope)) break;
+                !store.billingSwitchDue(scope, echo)) break;
             // From before what this computer holds (a restored backup, another copy): as under protocol 1,
             // nothing it lacks is deleted here, and newer versions go back to it.
             if (containers.behind) store.startRebase(scope);
-            const online = store.billingOnline(scope);
+            // A firm that reads billing online does not send billing records: a refused billing change is rebased or
+            // settled against the firm's current version, fetched for it (the review and /sync/resolve read the firm too).
+            if ((echo !== "off" || store.billingOnline(scope)) && snapshot.conflicts.length) await fetchRefusedBilling(config, store, scope, actor, snapshot.conflicts, inbox, translate);
             const replicaId = store.receive(scope, snapshot, actor, undefined, false, inbox, containers.containers);
             if (replicaId) actor = { ...actor, replicaId };
-            // Billing read online starts once no billing change waits, and ends with a page without it; every container is read again then.
-            if (containers.containers.billingOnline ? store.takeBillingOnline(scope, actor) : online) { more = true; scheduleBackOfficeSync(config); }
+            // Billing read online starts or ends at the end of a complete read whose pages agree, at most once in
+            // ten minutes (switchBilling); every container is read again then, once.
+            if (store.switchBilling(scope, actor, echo)) { more = true; scheduleBackOfficeSync(config); }
             accepted ||= snapshot.accepted.length > 0;
             conflicted ||= snapshot.conflicts.length > 0;
             if (snapshot.conflicts.length || snapshot.accepted.length < chunk.length) break;
@@ -227,14 +234,14 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
           }, signal);
           const snapshot=result.snapshot;
           if (result.more) { more = true; scheduleBackOfficeSync(config); }
-          if (result.incremental && snapshot.cursor===position?.cursor && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields && !store.billingOnline(scope)) break;
+          if (result.incremental && snapshot.cursor===position?.cursor && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields && !store.billingSwitchDue(scope, "off")) break;
           // A whole listing from before what this computer holds: the server went back (a restored
           // backup). Nothing it lacks is deleted here, and newer versions go back to it.
           if (store.isBehind(scope, snapshot.cursor, result.incremental)) store.startRebase(scope);
           if (!result.position) snapshot.records.forEach(translate);
-          const online = store.billingOnline(scope);
           const replicaId=store.receive(scope,snapshot,actor,result.position,result.incremental,result.position ? inbox : undefined);
-          if (online) { more = true; scheduleBackOfficeSync(config); }
+          // Protocol 1 knows no billing online: a firm that went back to it ends it (switchBilling).
+          if (store.switchBilling(scope, replicaId ? { ...actor, replicaId } : actor, "off")) { more = true; scheduleBackOfficeSync(config); }
           if (replicaId) actor={...actor,replicaId};
           accepted ||= snapshot.accepted.length>0;
           conflicted ||= snapshot.conflicts.length>0;
@@ -391,4 +398,22 @@ export async function signOutBackOffice(
   if (pending && !options.force) return pending;
   if (options.apply) store.clearTeam(scope, actor);
   return 0;
+}
+
+/**
+ * Read online, the firm does not send billing records: the current version of each refused billing change's record is
+ * fetched (POST /api/back-office/query with ids), so the change is rebased or settled on it as any refused change is.
+ * Unreachable: it waits for the next round.
+ */
+async function fetchRefusedBilling(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor,
+  conflicts: readonly { id: string }[], inbox: SyncInbox, translate: (record: BackOfficeRecord) => void) {
+  const refused = new Set(conflicts.map(conflict => conflict.id)), waiting = store.billingWaitingIds(scope);
+  const drafts = store.pending(scope, 0, actor).flatMap(entry => entry.change.kind === "record" && refused.has(entry.change.id) ? [BackOfficeRecordSchema.parse(entry.change.data)] : [])
+    .filter(draft => waiting.has(draft.id) && !inbox.get(draft.id));
+  if (!drafts.length) return;
+  const found = await firmBillingRecords(config, [...new Set(drafts.map(draft => draft.id))], [...new Set(drafts.map(draft => draft.objectId))]).catch((error: unknown) => {
+    if (isUnreachable(error)) return [];
+    throw error;
+  });
+  for (const record of found) inbox.add([record], translate, backOfficeRecordContainer(record));
 }

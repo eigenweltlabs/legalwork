@@ -27,7 +27,7 @@ test("a dropped billing copy takes its text conflicts and its place in a rebase 
     for (const id of [invoice.id, matter.id]) store.db.run("INSERT INTO bo_text_conflicts VALUES(?,?,'name','{}')", [scope, id]);
     store.db.run("INSERT INTO bo_rebase VALUES(?,?)", [scope, JSON.stringify({ held: { [invoice.id]: null, [matter.id]: null }, tries: { [invoice.id]: 1 }, links: { [invoice.id]: [matter.id] } })]);
   }, { action: "fixture.billing-online" });
-  expect(store.takeBillingOnline(scope, actor)).toBe(true);
+  expect(store.switchBilling(scope, actor, "on")).toBe(true);
   expect(store.raw(scope, invoice.id)).toBeNull();
   expect(store.raw(scope, mine.id)).not.toBeNull();
   expect(store.db.all("SELECT record_id FROM bo_text_conflicts WHERE scope=?", [scope]).map(row => row.record_id)).toEqual([matter.id]);

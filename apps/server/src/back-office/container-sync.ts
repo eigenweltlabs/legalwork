@@ -43,7 +43,8 @@ export async function pullContainers(
   signal?: AbortSignal,
 ): Promise<{ snapshot: BackOfficeSnapshot; containers: BackOfficeContainerUpdate; changed: boolean; behind: boolean }> {
   const reset = new Set<string>(), removed = new Map<string, string>();
-  let accepted: string[] = [], conflicts: BackOfficeSnapshot["conflicts"] = [], changed = false, behind = false, full = !held.length, billingOnline = true;
+  let accepted: string[] = [], conflicts: BackOfficeSnapshot["conflicts"] = [], changed = false, behind = false, full = !held.length;
+  const echoes = new Set<boolean>();
   for (let first = true; ; first = false) {
     let raw: unknown;
     for (let attempts = 0; ; attempts++) {
@@ -62,7 +63,7 @@ export async function pullContainers(
     }
     await requireBackOfficePrincipal(config, principal);
     const page = BackOfficeContainerPageSchema.parse(raw);
-    billingOnline &&= page.billingOnline === true;
+    echoes.add(page.billingOnline === true);
     if (first) ({ accepted, conflicts } = page);
     // Read from the start: what was staged before is from another copy of the firm's data.
     if (page.behind) {
@@ -93,7 +94,7 @@ export async function pullContainers(
     inbox.drop(held.flatMap(group => group.containers), true);
     return {
       snapshot: { protocol: BACK_OFFICE_PROTOCOL, orderedListFields: page.orderedListFields, model: page.model, views: page.views, records: [], cursor, accepted, conflicts },
-      containers: { held, reset, removed: new Set(removed.keys()), full, billingOnline },
+      containers: { held, reset, removed: new Set(removed.keys()), full, billingEcho: echoes.size > 1 ? "mixed" : echoes.has(true) ? "on" : "off" },
       changed,
       behind,
     };

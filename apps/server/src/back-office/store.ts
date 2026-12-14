@@ -205,13 +205,16 @@ function selectionField(model: BackOfficeModel, record: BackOfficeRecord, fields
   const field = definition?.fields.find(item => item.id === fields[0]);
   if (field?.type === "multiselect" || (field?.type === "relation" && field.multiple)) return field.id;
 }
-const ReplicaBindingSchema = z.object({ id: z.literal("replica"), orderedListFields: z.boolean().optional(), billingOnline: z.literal(true).optional(), principalKey: z.string(), replicaId: z.string().uuid().optional(), position: z.object({ access: z.string(), cursor: z.number().int().nonnegative() }).optional(), held: BackOfficeContainerPageSchema.shape.held.optional(), permissions: z.object({ model: z.boolean(), edit: z.boolean(), finance: z.boolean() }).optional() });
+const ReplicaBindingSchema = z.object({ id: z.literal("replica"), orderedListFields: z.boolean().optional(), billingOnline: z.literal(true).optional(), billingSwitchedAt: z.number().optional(), principalKey: z.string(), replicaId: z.string().uuid().optional(), position: z.object({ access: z.string(), cursor: z.number().int().nonnegative() }).optional(), held: BackOfficeContainerPageSchema.shape.held.optional(), permissions: z.object({ model: z.boolean(), edit: z.boolean(), finance: z.boolean() }).optional() });
 
 /** What a protocol 2 computer holds, by position, exactly as the firm gave it (docs/back-office.md, "Containers and protocol 2"). */
 export type BackOfficeHeld = z.infer<typeof BackOfficeContainerPageSchema.shape.held>;
 /** A protocol 2 answer, all its pages, to apply: what `held` lists now, the containers read from the start, the ids to remove. */
-/** `billingOnline`: every page of the read echoed the request's `billingOnline`. */
-export type BackOfficeContainerUpdate = { held: BackOfficeHeld; reset: ReadonlySet<string>; removed: ReadonlySet<string>; full: boolean; billingOnline?: boolean };
+/** `billingEcho`: whether the read's pages echoed the request's `billingOnline`: all (on), none (off) or some (mixed). */
+export type BackOfficeContainerUpdate = { held: BackOfficeHeld; reset: ReadonlySet<string>; removed: ReadonlySet<string>; full: boolean; billingEcho?: BillingEcho };
+export type BillingEcho = "on" | "off" | "mixed";
+/** Billing read online changes state at most once in this time (docs/back-office.md, "Billing read online"). */
+export const BILLING_SWITCH_MS = 10 * 60_000;
 function recordObjectOf(data: unknown) {
   const change = BackOfficeChangeSchema.parse(JSON.parse(String(data)));
   return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data).objectId : undefined;
@@ -1434,24 +1437,46 @@ export class BackOfficeStore {
     return Boolean(this.db.get("SELECT 1 FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.objectId') IN (SELECT value FROM json_each(?)) LIMIT 1",
       [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)]));
   }
+  /** The record ids of billing changes waiting to be sent: their copies stay held while billing is read online. */
+  billingWaitingIds(scope: string) {
+    return new Set(this.db.all("SELECT json_extract(data,'$.data.id') AS id FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='record' AND json_extract(data,'$.data.objectId') IN (SELECT value FROM json_each(?))",
+      [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)]).map(row => String(row.id)));
+  }
+  /** The clock of the switch (tests set it). */
+  now = () => Date.now();
+  /** The state a complete read's echo asks for, if it may change now: none when the pages disagree, it is the state already, or the last change is younger than BILLING_SWITCH_MS. */
+  private billingSwitch(scope: string, echo: BillingEcho) {
+    const bound = scope === "local" ? undefined : this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
+    const binding = bound ? ReplicaBindingSchema.parse(JSON.parse(String(bound.data))) : null;
+    if (!binding || echo === "mixed" || (echo === "on") === (binding.billingOnline === true)) return null;
+    if (binding.billingSwitchedAt !== undefined && this.now() - binding.billingSwitchedAt < BILLING_SWITCH_MS) return null;
+    return { binding, online: echo === "on" };
+  }
+  /** Whether a read with this echo changes the state (switchBilling would). */
+  billingSwitchDue(scope: string, echo: BillingEcho) { return this.billingSwitch(scope, echo) !== null; }
   /**
-   * The firm echoed billing online: once no billing change waits to be sent, the held billing copies go
-   * (invoices, billing items, fee agreements, other people's time entries) and every container is read again
-   * from the start, so exactly what the firm sends stays. False: not yet (a billing change waits) or already.
+   * At the end of a complete read: billing read online starts (every page echoed it) or ends (none did), at most once in
+   * BILLING_SWITCH_MS. Starting drops the held billing copies (invoices, billing items, fee agreements, other people's time
+   * entries) but those with a change waiting to be sent; ending keeps everything and reads every container from the start.
+   * Either way every container is read again, so exactly what the firm sends stays. True: the state changed.
    */
-  takeBillingOnline(scope: string, actor: BackOfficeActor) {
+  switchBilling(scope: string, actor: BackOfficeActor, echo: BillingEcho) {
+    if (!this.billingSwitchDue(scope, echo)) return false;
     return this.transaction(() => {
       this.requireAccount(scope, actor);
-      const bound = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
-      const binding = bound ? ReplicaBindingSchema.parse(JSON.parse(String(bound.data))) : null;
-      if (!binding || binding.billingOnline) return false;
-      if (this.billingWaiting(scope)) return false;
-      const billing = JSON.stringify(ONLINE_BILLING_OBJECTS);
-      const held = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, billing])
+      const due = this.billingSwitch(scope, echo);
+      if (!due) return false;
+      const { binding, online } = due;
+      if (!online) {
+        this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: undefined, billingSwitchedAt: this.now(), position: undefined, held: undefined }), scope]);
+        return true;
+      }
+      const waiting = this.billingWaitingIds(scope);
+      const held = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)])
         .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))));
-      const gone = held.filter(record => record.objectId !== "timeEntries" || !ownTimeEntry(scope, actor.userId, record));
+      const gone = held.filter(record => !waiting.has(record.id) && (record.objectId !== "timeEntries" || !ownTimeEntry(scope, actor.userId, record)));
       for (const record of gone) this.dropHeld(scope, record.id);
-      this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: true, held: undefined }), scope]);
+      this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...binding, billingOnline: true, billingSwitchedAt: this.now(), held: undefined }), scope]);
       if (gone.length) this.retireCache(scope, actor);
       return true;
     }, { actor, action: "sync.billingOnline" });
@@ -1647,14 +1672,18 @@ export class BackOfficeStore {
         : incremental
         ? [...settledIds].filter(id => !(inbox ? inbox.get(id) : incomingIds.has(id))).map(id => ({id}))
         : inbox ? inbox.missing(this.db,scope) : this.db.all("SELECT id FROM bo_records WHERE scope=?", [scope]).filter(row => !incomingIds.has(String(row.id)));
-      // Billing the firm leaves out (billing online) that waits to be sent stays until it is sent (takeBillingOnline).
-      const waiting = new Set(containers?.billingOnline ? pending.flatMap(entry => {
-        const data = entry.change.kind === "record" ? BackOfficeRecordSchema.parse(entry.change.data) : null;
-        return data && ONLINE_BILLING_OBJECTS.includes(data.objectId) ? [data.id] : [];
-      }) : []);
+      // Billing read online (switchBilling): a billing change waiting to be sent keeps its copy. A read that does not
+      // agree with the state (its pages disagree, or the state may not change yet) deletes no billing record.
+      const replica = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
+      const readsOnline = replica ? ReplicaBindingSchema.parse(JSON.parse(String(replica.data))).billingOnline === true : false;
+      const echo = containers?.billingEcho ?? "off";
+      const waiting = readsOnline || echo !== "off" ? this.billingWaitingIds(scope) : new Set<string>();
+      const keepBilling = readsOnline ? echo !== "on" : echo !== "off";
+      const billingKinds = new Set(ONLINE_BILLING_OBJECTS);
       for (const row of missing) {
         const id = String(row.id);
         if (newDrafts.has(id) || waiting.has(id)) continue;
+        if (keepBilling && billingKinds.has(String(this.db.get("SELECT object_id FROM bo_records WHERE scope=? AND id=?", [scope, id])?.object_id))) continue;
         // Lacking from another copy of the firm's data is not deleted: it is kept and put back.
         if (rebase && (!incremental || id in rebase.held)) {
           rebase.held[id] ??= null;
@@ -1665,6 +1694,9 @@ export class BackOfficeStore {
       }
       const changedIds: string[] = [], withdrawn = new Set<string>(), skipped: string[] = [];
       for (const incoming of inbox ? inbox.records() : snapshot.records) {
+        // Read online, billing stays at the firm: but the member's own time entries and copies with a change waiting.
+        if (readsOnline && billingKinds.has(incoming.objectId) && !waiting.has(incoming.id) &&
+            (incoming.objectId !== "timeEntries" || !ownTimeEntry(scope, actor.userId, incoming))) continue;
         const previous = this.raw(scope, incoming.id);
         // A record keeps its type: one of another type under an id held here is not taken, and the rest still is.
         const held = previous?.objectId ?? this.db.get("SELECT object_id FROM bo_history_releases WHERE scope=? AND id=?", [scope, incoming.id])?.object_id;
@@ -1775,12 +1807,9 @@ export class BackOfficeStore {
       const bound = this.db.get("SELECT data FROM bo_replicas WHERE scope=?", [scope]);
       if (bound) {
         const binding=ReplicaBindingSchema.parse(JSON.parse(String(bound.data)));
-        // A read the firm answered without billing online (an older or rolled-back firm, protocol 1) ends it:
-        // every container is read from the start again, so the copy is complete again.
-        const ended = binding.billingOnline && !containers?.billingOnline;
-        const next = ended ? { ...binding, billingOnline: undefined, position: undefined, held: undefined }
-          : { ...binding, position, held: containers?.held };
-        if (ended || binding.position?.access !== position?.access || binding.position?.cursor !== position?.cursor || binding.orderedListFields !== snapshot.orderedListFields ||
+        // Billing read online starts and ends after the read (switchBilling).
+        const next = { ...binding, position, held: containers?.held };
+        if (binding.position?.access !== position?.access || binding.position?.cursor !== position?.cursor || binding.orderedListFields !== snapshot.orderedListFields ||
             canonicalBackOfficeAudit(binding.held ?? null) !== canonicalBackOfficeAudit(containers?.held ?? null))
           this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?",[JSON.stringify({...next,orderedListFields:snapshot.orderedListFields}),scope]);
       }
