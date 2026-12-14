@@ -120,7 +120,7 @@ function EmailDraftCard({ initial }: { initial: EmailDraft }) {
           for (const item of saved.attachments) {
             const file = await client.downloadWorkspaceFile(workspaceId, item.path);
             total += file.data.byteLength;
-            if (total > 20 * 1024 * 1024) throw new Error("Attachments must total 20 MB or less.");
+            if (total > 150 * 1024 * 1024) throw new Error("Attachments must total 150 MB or less.");
             attachments.push({ name: item.name || item.path.split("/").pop() || "attachment", data: new Uint8Array(file.data) });
           }
           const compose = action === "outlook-app" ? composeOutlookDraft : composeAppleMailDraft;
@@ -144,9 +144,8 @@ function EmailDraftCard({ initial }: { initial: EmailDraft }) {
     if (!client || !editable || busyRef.current) return;
     busyRef.current = true; setBusy(true); setError(null);
     try {
-      // Outlook stores large attachments in parts; other mail stays within 20 MB.
-      const limit = current.connectorTarget?.connectorId === "outlook" ? 150 : 20;
-      if (files.length + current.attachments.length > 20 || files.reduce((sum, file) => sum + file.size, 0) > limit * 1024 * 1024) throw new Error(`Choose at most 20 attachments, totaling ${limit} MB or less.`);
+      // No mailbox takes more than 150 MB; below that, the mailbox's own limit decides.
+      if (files.length + current.attachments.length > 20 || files.reduce((sum, file) => sum + file.size, 0) > 150 * 1024 * 1024) throw new Error("Choose at most 20 attachments, totaling 150 MB or less.");
       // Keep each successful upload if a later file fails.
       for (const file of files) {
         const name = file.name.replace(/[\\/\r\n\u0000]/g, "_");

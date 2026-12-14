@@ -12,14 +12,13 @@ import { workspaceFileRoot } from "../project-storage-paths.js";
 import type { Address } from "postal-mime";
 import { connectorMailDraftTargetSchema, connectorCalendarDraftTargetSchema, connectorDraftDeliverySchema } from "../connectors/schema.js";
 
-const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-// Outlook takes attachments of up to 150 MB through upload sessions; the mailbox's own size limit
-// decides what it accepts. https://learn.microsoft.com/graph/outlook-large-attachments
-const OUTLOOK_ATTACHMENT_BYTES = 150 * 1024 * 1024;
+// LegalWork holds a draft in memory to save, upload and reload it. No mailbox takes more than 150 MB:
+// Exchange Online's highest message size limit. Below it, the provider's own limit decides.
+// https://learn.microsoft.com/office365/servicedescriptions/exchange-online-service-description/exchange-online-limits
+const MAX_ATTACHMENT_BYTES = 150 * 1024 * 1024;
 /** The saved email carries its attachments in base64, a third larger, plus its text. */
-export const OUTLOOK_DRAFT_BYTES = 210 * 1024 * 1024;
-const attachmentLimit = (connectorId?: string) => connectorId === "outlook" ? OUTLOOK_ATTACHMENT_BYTES : MAX_ATTACHMENT_BYTES;
-const tooLarge = (limit: number) => new ApiError(413, "email_attachment_size", `Attachments must total ${limit / 1024 / 1024} MB or less.`);
+export const MAX_DRAFT_BYTES = 210 * 1024 * 1024;
+const tooLarge = () => new ApiError(413, "email_attachment_size", "Attachments must total 150 MB or less.");
 const validId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function draftPaths(root: string, id: string, kind: "email" | "calendar" = "email") {
@@ -43,7 +42,7 @@ async function containedPath(root: string, path: string): Promise<string> {
   return target;
 }
 
-async function attachmentData(root: string, input: EmailDraftInput, contentPath: string, limit: number): Promise<EmailAttachment[]> {
+async function attachmentData(root: string, input: EmailDraftInput, contentPath = root): Promise<EmailAttachment[]> {
   let total = 0;
   const attachments: EmailAttachment[] = [];
   for (const item of input.attachments) {
@@ -54,7 +53,7 @@ async function attachmentData(root: string, input: EmailDraftInput, contentPath:
       const info = await file.stat();
       if (!info.isFile()) throw new ApiError(400, "email_attachment", "Attachments must be files.");
       total += info.size;
-      if (total > limit) throw tooLarge(limit);
+      if (total > MAX_ATTACHMENT_BYTES) throw tooLarge();
       const data = Buffer.alloc(info.size);
       let offset = 0;
       while (offset < data.length) {
@@ -80,8 +79,7 @@ export async function readDraft(root: string, id: string, kind: "email" | "calen
 
 export async function saveEmailDraft(root: string, workspaceId: string, input: EmailDraftInput, previous?: { id: string; revision: string }, connectorTarget?: z.infer<typeof connectorMailDraftTargetSchema>, contentPath = root): Promise<EmailDraft> {
   return EmailDraftSchema.parse(await saveDraftFiles(root, workspaceId, "email", async (_id, current) => {
-    const limit = attachmentLimit((connectorTarget ?? editableDraftMetadata(current).connectorTarget)?.connectorId);
-    const content = renderEml(input, await attachmentData(root, input, contentPath, limit));
+    const content = renderEml(input, await attachmentData(root, input, contentPath));
     return { input: { ...input, ...editableDraftMetadata(current), ...(connectorTarget ? { connectorTarget } : {}), artifactHash: createHash("sha256").update(content).digest("hex") }, content };
   }, previous));
 }
@@ -112,8 +110,7 @@ export function editableDraftMetadata(current: unknown) {
 
 /** Called inside the draft write lock; retain the provider MIME exactly, including inline parts. */
 export async function prepareEmailDraftReload(root: string, draft: EmailDraft, content: Buffer) {
-  const limit = attachmentLimit(draft.connectorTarget?.connectorId);
-  if (content.length > OUTLOOK_DRAFT_BYTES) throw new ApiError(413, "connector_email_size", "This mailbox draft is too large to reload.");
+  if (content.length > MAX_DRAFT_BYTES) throw new ApiError(413, "connector_email_size", "This mailbox draft is too large to reload.");
   // The MIME parser loads with the first reload, not with the server.
   const { default: PostalMime } = await import("postal-mime");
   // Bytes, not base64: a 150 MB attachment would otherwise need about 3 GB of memory to reload.
@@ -126,7 +123,7 @@ export async function prepareEmailDraftReload(root: string, draft: EmailDraft, c
     if (typeof item.content === "string") throw new ApiError(502, "connector_api_invalid", "The mailbox draft contained an unreadable attachment.");
     const data = item.content instanceof ArrayBuffer ? Buffer.from(item.content) : Buffer.from(item.content);
     total += data.length;
-    if (total > limit) throw tooLarge(limit);
+    if (total > MAX_ATTACHMENT_BYTES) throw tooLarge();
     return { data, path: `${folder}/${index}`, name: (item.filename ?? "attachment").replace(/[\\/\r\n\u0000]/g, "_").slice(0, 255), contentType: item.mimeType };
   });
   const parsed = EmailDraftSchema.safeParse({ ...draft, from: addresses(message.from ? [message.from] : []), replyTo: addresses(message.replyTo ?? []),
