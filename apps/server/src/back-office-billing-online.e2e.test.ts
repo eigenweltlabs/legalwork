@@ -10,7 +10,7 @@ import { backOfficeAccess } from "./back-office/access.js";
 import { BILLING_SWITCH_MS, backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { BackOfficeContainerSyncSchema, BackOfficeFileSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
 import { previewBackOfficePublish, syncBackOffice } from "./back-office/sync.js";
-import { forgetFirmReads } from "./back-office/billing-reads.js";
+import { forgetFirmReads } from "./back-office/firm-reads.js";
 import { projectBackOfficeReferencesOnline, projectReferenceDirectory, projectReferenceOptions, validateProjectReferences } from "./back-office/project-references.js";
 import { projectFieldSchema } from "./project-schema.js";
 import { ApiError } from "./errors.js";

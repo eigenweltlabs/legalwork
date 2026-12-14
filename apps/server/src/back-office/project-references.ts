@@ -6,7 +6,7 @@ import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore } from "./store.js";
 import { BackOfficeRecordQuerySchema, backOfficeRecordUrl, backOfficeRelationIds, isInternalBackOfficeObject, type BackOfficeRecord } from "./schema.js";
 import { queryBackOfficeRecords, readableRecordsById } from "./record-query.js";
-import { firmBillingRecords, firmRecordPage } from "./billing-reads.js";
+import { firmBillingRecords, firmRecordPage } from "./firm-reads.js";
 import { ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
 
 type ReferenceField = Extract<ProjectField, { type: "backoffice" }>;

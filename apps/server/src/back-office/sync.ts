@@ -3,7 +3,7 @@ import { SyncInbox } from "./sync-inbox.js";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { pullDirectory } from "./paged-sync.js";
 import { readableRecordsOf } from "./record-query.js";
-import { firmBillingRecords, firmNamesTaken } from "./billing-reads.js";
+import { firmBillingRecords, firmNamesTaken } from "./firm-reads.js";
 import { ONLINE_BILLING_OBJECTS, isUnreachable } from "./billing-online.js";
 import { bytes, CONTAINER_REQUEST_BYTES, ContainersUnsupported, HELD_BYTES, pullContainers } from "./container-sync.js";
 import { createHash, randomUUID } from "node:crypto";
