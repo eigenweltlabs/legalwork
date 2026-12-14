@@ -17,7 +17,7 @@ import { suggestBillingNarrative } from "./billing-narrative.ts";
 import {
   TimeDraftSchema, TimeEntrySchema, TimePolicySchema,
   assignedTimeReviewer, resolveTimePolicy, soleMatterClient, timePolicyError, type TimeDraft, type TimeEntry, type TimePolicy, type TimesheetApprovalCommand,
-  type TimesheetWindow,
+  inTimesheetWindow, type TimesheetWindow,
 } from "./timesheet-contract.ts";
 
 import { hash, isManagedTimeRecord, stableId, timesheetPolicyObject, verifiedTimekeeper } from "./timesheet-storage.ts";
@@ -557,16 +557,13 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       await tx.update(backOfficeModels).set({ cursor }).where(eq(backOfficeModels.orgId, caller.orgId));
     if (command) await access.finish(model, cursor);
 
-    // A window keeps the entries in it and the invoices issued in it for its matters (TimesheetWindowSchema).
-    const inDates = (date: string) => !window || (!window.from || date >= window.from) && (!window.to || date <= window.to);
+    // A window keeps the entries in it and the invoices issued in it for its matters (inTimesheetWindow).
     // An entry's booking and digest are the caller's to see only on its own entries; a window of bookings matches only those it is shown.
     const keysShown = (entry: TimeEntry) => entry.workerId === caller.userId;
-    const booked = (entry: TimeEntry) => keysShown(entry) && (!!entry.groupId && !!window?.groupIds?.includes(entry.groupId) ||
-      !!entry.proposalDigest && !!window?.proposalDigests?.includes(entry.proposalDigest));
-    const inWindow = (entry: TimeEntry) => !window || inDates(entry.date) && (!window.workerIds || window.workerIds.includes(entry.workerId)) &&
-      (!window.matterIds || window.matterIds.includes(entry.matterId)) && (!(window.groupIds || window.proposalDigests) || booked(entry));
-    const invoiceInWindow = (record: StoredRecord, invoice: TimeInvoice) => !window || !(window.groupIds || window.proposalDigests) && inDates(invoice.issuedAt.slice(0, 10)) &&
-      (!window.matterIds || window.matterIds.includes(emptyText(record.values.matter)));
+    const inWindow = (entry: TimeEntry) => inTimesheetWindow(window, keysShown(entry) ? entry : { ...entry, groupId: undefined, proposalDigest: undefined });
+    // An invoice by its issue date and matter, never by worker; a window of bookings has none.
+    const invoiceInWindow = (record: StoredRecord, invoice: TimeInvoice) => !window || !(window.groupIds || window.proposalDigests) &&
+      inTimesheetWindow({ ...window, workerIds: undefined }, { date: invoice.issuedAt.slice(0, 10), workerId: "", matterId: emptyText(record.values.matter) });
     const entries = [...records.values()].flatMap(record => {
       const item = read(record);
       if (!item || !visible(item) || !inWindow(item.entry)) return [];

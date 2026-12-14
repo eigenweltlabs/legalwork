@@ -36,17 +36,8 @@ export const TimesheetApprovalCommandSchema = z.discriminatedUnion("type", [
 export type TimesheetApprovalCommand = z.infer<typeof TimesheetApprovalCommandSchema>;
 
 /**
- * The part of the timesheet an answer holds (query `from`, `to`: service dates, both included;
- * `workerIds`, `matterIds`, `groupIds`, `proposalDigests`: comma-separated): the entries in it, and the
- * invoices issued in it for those matters. With `groupIds` or `proposalDigests`, only the entries of
- * these bookings or under these digests, by the keys the answer shows the caller, on any date, and
- * no invoices. A window part given more than once is refused. Without one, all, as always. A firm
- * that honours it names it in the answer (`window`). As LegalWork's (packages/types timesheet.ts).
+ * The part of the timesheet an answer holds: LegalWork's window (timesheet-schema.ts, copied), cut by
+ * inTimesheetWindow. The firm matches a window of bookings only by the keys the answer shows the
+ * caller (firmTimesheet), and refuses a window part given more than once (the route).
  */
-export const TimesheetWindowSchema = z.strictObject({
-  from: z.iso.date().optional(), to: z.iso.date().optional(),
-  workerIds: z.array(id).min(1).max(100).optional(), matterIds: z.array(id).min(1).max(100).optional(),
-  groupIds: z.array(id).min(1).max(100).optional(),
-  proposalDigests: z.array(z.string().regex(/^[a-f\d]{64}$/)).min(1).max(100).optional(),
-}).refine(window => !window.from || !window.to || window.from <= window.to, { message: "The window ends before it starts.", path: ["to"] });
-export type TimesheetWindow = z.infer<typeof TimesheetWindowSchema>;
+export { TimesheetWindowSchema, inTimesheetWindow, type TimesheetWindow } from "./timesheet-schema.ts";

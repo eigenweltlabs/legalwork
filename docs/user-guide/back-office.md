@@ -208,17 +208,19 @@ An item that had signed history before this change keeps its signed entries. Its
 
 ### Erase an item permanently
 
-You can erase a task or a calendar entry that you own and that nobody else sees. Open it in Back Office, choose the options button at the foot of its panel, then **Erase permanently**. LegalWork asks once more. **Erase permanently** deletes its content, its earlier versions, its notes and its files, on this computer and, for an item of your firm, at your firm. This cannot be undone.
+You can erase a task, a calendar entry, a note or a Tabular Review that you own and that nobody else sees. Open it in Back Office, choose the options button at the foot of its panel, then **Erase permanently**. LegalWork asks once more. **Erase permanently** deletes its content, its earlier versions, its notes and its files, on this computer and, for an item of your firm, at your firm. This cannot be undone.
 
 What stays is an archived entry named **Erased** in its project, and a record of who erased it and when. An erased item stays erased: it cannot be changed, restored or made again, on this computer or any other. A computer on which the item was changed before this update keeps that change in its own signed history. A change to the item that another computer had not sent yet is not sent any more.
+
+Erasing a note removes it from LegalWork, from your firm's server and from every computer signed in to it, including its file in the project's **Notes** folder and any copy LegalWork kept. Erasing a Tabular Review also erases its earlier runs and their files. A copy someone made outside LegalWork, or a file that a cloud or shared folder brings back, is a new note: LegalWork gives it the next free name, for example `Meeting (2).md`, and the project's sync status says so: **A note with this name was erased. This note is now named …** A note you create under an erased note's name gets the next free name in the same way.
 
 Erase is not offered for:
 
 - an item someone else owns, or one that others see, for example a task in a project shared with your firm,
 - a task that came in through Intake,
+- a Tabular Review while it runs: stop it first,
 - a project: use **Remove project**, or **Leave project** if it is shared with you,
 - records with signed history, such as clients, matters and time entries: archive them instead,
-- notes and Tabular Reviews: these cannot be erased yet,
 - items from before this update: they keep their signed history and cannot be erased.
 
 The assistant cannot erase items. In your firm's directory, erasing needs a firm server that supports it; an older one answers **Erase needs a newer firm server.**

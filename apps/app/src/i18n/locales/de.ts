@@ -3417,6 +3417,7 @@ const de = {
   "project_sync.skipped_item_too_large": "{path} ist größer als 10 MB und wird nicht synchronisiert.",
   "project_sync.skipped_not_shared": "{path}: Nicht mehr mit Ihnen geteilt.",
   "project_sync.skipped_name_taken": "{path}: Eine Notiz mit diesem Namen gehört jemand anderem. Benennen Sie sie um, um sie zu teilen.",
+  "project_sync.skipped_erased_renamed": "{path}: Eine Notiz mit diesem Namen wurde endgültig gelöscht. Diese Notiz heißt jetzt {newPath}.",
   "project_sync.notes_paused_title": "Notizen, Tabular Reviews und Ordnerverbindungen bleiben auf diesem Computer",
   "project_sync.notes_paused_server_update": "Der Server Ihrer Kanzlei braucht ein Update, um Notizen, Tabular Reviews und Ordnerverbindungen zu synchronisieren.",
   "project_sync.notes_paused_blocked": "Das Back-Office-Objekt „{object}“ Ihrer Kanzlei hat eine ID, die LegalWork braucht. Bis es entfernt ist, bleiben Ihre Notizen, Tabular Reviews und Ordnerverbindungen auf diesem Computer. Unter Back Office > Datenmodell steht, was Ihre Kanzlei tun kann.",

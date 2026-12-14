@@ -273,6 +273,27 @@ export const BackOfficeStoredRecordSchema = z.object({
   updatedAt: z.string().datetime(),
   archivedAt: z.string().datetime().nullable(),
 });
+const storedTimeProject = z.object({
+  timesheet: z.object({ entry: z.object({ projectId: z.string() }) }),
+});
+
+export function withStoredTimeProject<T extends z.infer<typeof BackOfficeStoredRecordSchema>>(record: T, value: unknown): T {
+  if (record.objectId !== "timeEntries") return record;
+  const managed = storedTimeProject.safeParse(value);
+  return managed.success
+    ? { ...record, values: { ...record.values, projectId: managed.data.timesheet.entry.projectId } }
+    : record;
+}
+
+export function backOfficeProjectAllowed(
+  record: Pick<z.infer<typeof BackOfficeStoredRecordSchema>, "objectId" | "values">,
+  projectIds: ReadonlySet<string>,
+) {
+  const { projectId } = record.values;
+  if (record.objectId === "projectLinks") return typeof projectId === "string" && projectIds.has(projectId);
+  return record.objectId !== "timeEntries" || typeof projectId !== "string" || projectIds.has(projectId);
+}
+
 /** Which copies hold a record: the firm core, one project or one user (backOfficeRecordContainer). */
 export const BackOfficeContainerSchema = z.union([
   z.literal("core"),
@@ -2085,12 +2106,33 @@ const auditJson = (value: unknown): AuditJson =>
 
 function historyRecord(value: AuditJson | null): HistoryRecord | null {
   const direct = BackOfficeStoredRecordSchema.safeParse(value);
-  if (direct.success) return direct.data;
+  if (direct.success) return withStoredTimeProject(direct.data, value);
   if (value && !Array.isArray(value) && typeof value === "object") {
     const wrapped = BackOfficeStoredRecordSchema.safeParse(value.data);
-    if (wrapped.success) return wrapped.data;
+    if (wrapped.success) return withStoredTimeProject(wrapped.data, value.data);
   }
   return null;
+}
+const historyTimeState = z.object({ id: z.string(), kind: z.literal("entry"), revision: z.number().int(), project_id: z.string().nullable() });
+/**
+ * A time entry's project at each revision, from the firm's signed time states (entity `timesheet`,
+ * migrations/0015 at the firm): by entry, revision to project (null: none); a revision whose states
+ * disagree maps to undefined. Entries without time states have none here.
+ */
+function historyTimeProjects(entries: readonly BackOfficeAuditEntry[]) {
+  const projects = new Map<string, Map<number, string | null | undefined>>();
+  for (const { payload } of entries) {
+    if (payload.entityType !== "timesheet") continue;
+    for (const side of [payload.before, payload.after]) {
+      const state = historyTimeState.safeParse(side);
+      if (!state.success) continue;
+      const { id, revision, project_id: project } = state.data;
+      const revisions = projects.get(id) ?? new Map<number, string | null | undefined>();
+      projects.set(id, revisions);
+      revisions.set(revision, revisions.has(revision) && revisions.get(revision) !== project ? undefined : project);
+    }
+  }
+  return projects;
 }
 function historyModel(value: AuditJson | null): BackOfficeModel | null {
   const direct = BackOfficeModelSchema.safeParse(value);
@@ -2148,21 +2190,39 @@ export function readableBackOfficeHistory(options: {
   const historicalRecords = new Map<string, HistoryRecord>();
   const models = new Map<number, BackOfficeModel>();
   const result: BackOfficeHistoryItem[] = [];
+  // A time entry's version is read under its project then: its hidden key's (historyRecord), else the signed
+  // time state's at or below its revision; one whose states there disagree is never shown. Its values stay as signed.
+  const timeProjects = historyTimeProjects(options.entries);
+  const unknownProject = new WeakSet<HistoryRecord>(), versionProject = new WeakMap<HistoryRecord, string>();
+  const versionRecord = (value: AuditJson | null) => {
+    const record = historyRecord(value);
+    const revisions = record?.objectId === "timeEntries" ? timeProjects.get(record.id) : undefined;
+    if (!record || !revisions) return record;
+    const data = BackOfficeStoredRecordSchema.safeParse(value).success ? value
+      : value && !Array.isArray(value) && typeof value === "object" ? value.data : null;
+    if (data && !Array.isArray(data) && typeof data === "object" && "timesheet" in data) return record;
+    // The latest state at or below the version's revision: a state's revision is the record's when it was
+    // written, and a write that leaves the state (a sharing change) leaves the project. None: older than
+    // the entry's first state (an imported entry's), read by its values.
+    const at = Math.max(...[...revisions.keys()].filter(revision => revision <= record.revision));
+    if (at === -Infinity) return record;
+    const project = revisions.get(at);
+    if (project === undefined) unknownProject.add(record);
+    else if (project) versionProject.set(record, project);
+    return record;
+  };
   const readable = (
     record: HistoryRecord,
     records: ReadonlyMap<string, HistoryRecord>,
     visited = new Set<string>(),
   ): boolean => {
+    const project = versionProject.get(record);
+    if (unknownProject.has(record) || (project !== undefined && !options.projectIds.has(project))) return false;
     if (visited.has(record.id) || !(visibleBackOfficeRecord(record, actor) ||
       (backOfficeSharing(record).follows && options.followedNow?.(record.id))))
       return false;
     visited.add(record.id);
-    if (
-      record.objectId === "projectLinks" &&
-      (typeof record.values.projectId !== "string" ||
-        !options.projectIds.has(record.values.projectId))
-    )
-      return false;
+    if (!backOfficeProjectAllowed(record, options.projectIds)) return false;
     const matter = record.values.matter;
     if (typeof matter !== "string" || matter === record.id) return true;
     const parent = records.get(matter),
@@ -2339,7 +2399,7 @@ export function readableBackOfficeHistory(options: {
         )
           continue;
         if (baseline.payload.entityType === "record") {
-          const record = historyRecord(baseline.payload.after);
+          const record = versionRecord(baseline.payload.after);
           if (record) historicalRecords.set(record.id, record);
         }
         if (baseline.payload.entityType === "model") {
@@ -2362,9 +2422,9 @@ export function readableBackOfficeHistory(options: {
       }
     }
     const beforeRecord =
-      payload.entityType === "record" ? historyRecord(payload.before) : null;
+      payload.entityType === "record" ? versionRecord(payload.before) : null;
     const afterRecord =
-      payload.entityType === "record" ? historyRecord(payload.after) : null;
+      payload.entityType === "record" ? versionRecord(payload.after) : null;
     const selectedRecord =
       target.type === "record" &&
       payload.entityType === "record" &&

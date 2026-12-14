@@ -28,6 +28,7 @@ import { mergeableText, mergeText } from "../text-merge.js";
 import { ensureDir, exists, shortId } from "../utils.js";
 import { readProjectDetails } from "../project-store.js";
 import { projectConnectionFolders } from "../project-connections.js";
+import { newProjectFilePath } from "../project-item-records.js";
 import { addRoute, type RequestContext, type Route } from "./registry.js";
 
 const FILE_SESSION_DEFAULT_TTL_MS = 15 * 60 * 1000;
@@ -1449,10 +1450,12 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     const body = await readJsonBody(ctx.request);
 
     const requestedPath = String(body.path ?? "");
-    const relativePath = normalizeProjectFileReference(workspace, requestedPath, { allowSubdirs: true });
-    if (!isSupportedWorkspaceTextFilePath(relativePath)) {
+    const named = normalizeProjectFileReference(workspace, requestedPath, { allowSubdirs: true });
+    if (!isSupportedWorkspaceTextFilePath(named)) {
       throw new ApiError(400, "invalid_path", "Only supported text artifact files can be edited inline");
     }
+    // A new note under an erased note's name is a new note: it gets the next free name.
+    const relativePath = (await exists(resolveProjectFile(workspace, named))) ? named : await newProjectFilePath(config, workspace, named);
 
     if (typeof body.content !== "string") {
       throw new ApiError(400, "invalid_payload", "content must be a string");

@@ -1,4 +1,5 @@
-import { projectFolderSchema, type ProjectFolder } from "@legalwork/types/workspace";
+import type { ProjectFolder } from "@legalwork/types/workspace";
+import { projectFolderSchema } from "./project-schema.js";
 
 import {
   BackOfficeChangeSchema,
@@ -41,8 +42,8 @@ import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
 const OBJECT = "folderConnections";
 const SCHEMA = [
-  // A connection changed here, not written into its record yet.
-  "CREATE TABLE IF NOT EXISTS project_connection_changes (project_id TEXT NOT NULL, connection_id TEXT NOT NULL, PRIMARY KEY (project_id, connection_id))",
+  // A connection changed here, not written into its record yet; `version`: raised by each change, so a pass forgets only the change it read.
+  "CREATE TABLE IF NOT EXISTS project_connection_changes (project_id TEXT NOT NULL, connection_id TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project_id, connection_id))",
   // A connection record the firm confirmed, at the position this computer last took from it.
   "CREATE TABLE IF NOT EXISTS project_connection_records (scope TEXT NOT NULL, project_id TEXT NOT NULL, connection_id TEXT NOT NULL, position REAL, PRIMARY KEY (scope, project_id, connection_id))",
   "CREATE TABLE IF NOT EXISTS project_connection_migration (scope TEXT NOT NULL, project_id TEXT NOT NULL, done_at INTEGER, PRIMARY KEY (scope, project_id))",
@@ -52,9 +53,14 @@ const FORBIDDEN = ["Choose a Legal storage folder you can open.", "This project 
 
 const tables = (db: SqliteHandle) => {
   for (const statement of SCHEMA) db.exec(statement);
+  if (!db.all("PRAGMA table_info(project_connection_changes)").some(column => column.name === "version"))
+    db.exec("ALTER TABLE project_connection_changes ADD COLUMN version INTEGER NOT NULL DEFAULT 0");
 };
-const pendingOf = (db: SqliteHandle, projectId: string) =>
-  new Set(db.all("SELECT connection_id FROM project_connection_changes WHERE project_id = ?", [projectId]).map(row => String(row.connection_id)));
+/** A project's noted connection changes, each with its version. */
+const changesOf = (db: SqliteHandle, projectId: string) =>
+  new Map(db.all("SELECT connection_id, version FROM project_connection_changes WHERE project_id = ?", [projectId]).map(row => [String(row.connection_id), Number(row.version)]));
+const pendingOf = (db: SqliteHandle, projectId: string) => new Set(changesOf(db, projectId).keys());
+const NOTE = "INSERT INTO project_connection_changes (project_id, connection_id) VALUES (?, ?) ON CONFLICT(project_id, connection_id) DO UPDATE SET version = version + 1";
 
 /** How many of a project's connection changes have not gone into their records yet. */
 export function unsentConnectionChanges(db: SqliteHandle, projectId: string): number {
@@ -67,7 +73,7 @@ export async function noteConnectionChanges(config: ServerConfig, projectId: str
   if (!projectId || !ids.length) return;
   const db = (await taskStore(config)).records.db;
   tables(db);
-  for (const id of ids) db.run("INSERT OR IGNORE INTO project_connection_changes (project_id, connection_id) VALUES (?, ?)", [projectId, id]);
+  for (const id of ids) db.run(NOTE, [projectId, id]);
 }
 
 /** A connection's record values as this computer has it at `position` (null: it is no record, a folder only on this computer). */
@@ -141,7 +147,8 @@ export async function syncProjectConnections(config: ServerConfig, workspace: Wo
   const store = await projectSyncStore(config);
   // The old project sync's connection writes not sent yet go into the records instead.
   const old = "json_extract(op_json, '$.kind') IN ('connection', 'connection-removed')";
-  db.run(`INSERT OR IGNORE INTO project_connection_changes (project_id, connection_id) SELECT project_id, json_extract(op_json, '$.id') FROM project_outbox WHERE ${old}`);
+  db.run(`INSERT INTO project_connection_changes (project_id, connection_id) SELECT project_id, json_extract(op_json, '$.id') FROM project_outbox WHERE ${old} AND true
+    ON CONFLICT(project_id, connection_id) DO UPDATE SET version = version + 1`);
   db.run(`DELETE FROM project_outbox WHERE ${old}`);
   const ofProject = () => db.all("SELECT data FROM bo_records WHERE scope = ? AND object_id = ? AND json_extract(data, '$.values.project') = ?", [scope, OBJECT, projectId])
     .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data)))).filter(record => records.canRead(scope, record, actor));
@@ -177,13 +184,14 @@ export async function syncProjectConnections(config: ServerConfig, workspace: Wo
 
   // The changes noted here, each as the connection is now.
   let wrote = false;
-  const pending = pendingOf(db, projectId);
+  // Read before the folders: a change noted after this keeps its note for the next pass.
+  const pending = changesOf(db, projectId);
   if (pending.size) {
     const details = await layoutTwo(workspace);
     const folders = details?.folders ?? [], removed = new Set(details?.removedSharedFolders ?? []);
     const object = builtInBackOfficeObject(records.model(scope), OBJECT);
     const projectShared = store.linkByProject(projectId)?.state === "active";
-    for (const connectionId of pending) {
+    for (const [connectionId, version] of pending) {
       const id = projectItemRecordId(projectId, "folder", connectionId), existing = records.raw(scope, id);
       const position = folders.findIndex(folder => folder.id === connectionId);
       const values = removed.has(connectionId) || position < 0 ? null : await connectionValues(folders[position], position, projectId);
@@ -200,7 +208,7 @@ export async function syncProjectConnections(config: ServerConfig, workspace: Wo
           console.warn("[project-connections] A folder connection could not be written", error instanceof Error ? error.message : "unknown error");
         }
       }
-      db.run("DELETE FROM project_connection_changes WHERE project_id = ? AND connection_id = ?", [projectId, connectionId]);
+      db.run("DELETE FROM project_connection_changes WHERE project_id = ? AND connection_id = ? AND version = ?", [projectId, connectionId, version]);
     }
   }
 
