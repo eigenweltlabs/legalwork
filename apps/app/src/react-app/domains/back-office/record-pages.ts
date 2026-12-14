@@ -220,7 +220,9 @@ export function loadedRecords(cache: QueryClient, source: RecordSource) {
     for (const id of page.restricted) restricted.add(id);
     for (const id of page.unavailable ?? []) unavailable.add(id);
   }
-  for (const id of [...rows.keys(), ...links.keys()]) { links.delete(id); restricted.delete(id); unavailable.delete(id); }
+  for (const id of rows.keys()) { links.delete(id); restricted.delete(id); }
+  // A record read after all (a row or a link's title) is not unavailable.
+  for (const id of [...rows.keys(), ...links.keys()]) unavailable.delete(id);
   return { rows, records: [...rows.values(), ...links.values()], restricted: [...restricted], unavailable: [...unavailable] };
 }
 export function useLoadedRecords(source: RecordSource | undefined) {
