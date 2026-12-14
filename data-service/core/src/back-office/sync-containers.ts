@@ -102,10 +102,10 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     const latest = Number(root.cursor), epoch = String(state.epoch).slice(0, 8);
     const { model: projected, accessKey, previewFields } = syncProjection(model, input);
     const digest = digests(projected, accessKey, actor.finance);
-    // billingOnline: billing but the caller's own time entries (by its time state's worker, else its owner) stays at the firm.
+    // billingOnline: billing stays at the firm but the caller's own time entries: owned and worked by them (record-query.ts).
     const online = input.billingOnline === true;
-    const offline = online ? sql`, (r.object_id = ANY(${sql.param(BILLING)}::text[]) OR r.object_id = 'timeEntries' AND COALESCE((SELECT t.worker_id
-      FROM back_office_time_states t WHERE t.org_id = r.org_id AND t.id = r.id), r.data->>'ownerId') IS DISTINCT FROM ${caller.userId}) AS offline` : sql``;
+    const offline = online ? sql`, (r.object_id = ANY(${sql.param(BILLING)}::text[]) OR r.object_id = 'timeEntries' AND (r.data->>'ownerId' IS DISTINCT FROM ${caller.userId}
+      OR EXISTS (SELECT 1 FROM back_office_time_states t WHERE t.org_id = r.org_id AND t.id = r.id AND t.kind = 'entry' AND t.worker_id <> ${caller.userId}))) AS offline` : sql``;
     const projectIds = await directoryProjectIds(tx, caller);
     const serve = async (records: BackOfficeRecord[]) => new Map((await markErased(tx, org, directorySnapshotRecords(projected, records, actor, projectIds,
       await accessRecords(tx, org, model, records), previewFields))).map(record => [record.id, record]));

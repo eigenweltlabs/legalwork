@@ -87,8 +87,12 @@ function readable(caller: DataCaller, actor: BackOfficeActor, projectIds: Readon
     WHERE ${sql.join([sql`i.object_id NOT IN (${INTERNAL}) AND (i.direct OR i.follows)`, ...actor.finance ? [] : [billing(caller)], ...filters], sql` AND `)}`;
 }
 
-/** What a member without finance reads of billing (billingReadable in the contract): none of it but their own time entries. */
-const billing = (caller: DataCaller) => sql`i.object_id NOT IN ('invoices', 'billingItems', 'feeAgreements') AND (i.object_id <> 'timeEntries' OR i.owner_id = ${caller.userId})`;
+/**
+ * What a member without finance reads of billing (billingReadable in the contract): none of it but their own time
+ * entries, which they own and work (the time state's worker; the firm's writes keep both the same).
+ */
+const billing = (caller: DataCaller) => sql`i.object_id NOT IN ('invoices', 'billingItems', 'feeAgreements') AND (i.object_id <> 'timeEntries' OR i.owner_id = ${caller.userId}
+  AND NOT EXISTS (SELECT 1 FROM back_office_time_states t WHERE t.org_id = i.org_id AND t.id = i.record_id AND t.kind = 'entry' AND t.worker_id <> ${caller.userId}))`;
 
 /** An index date (timestamptz) as the record's ISO string compares; none as no date. */
 const indexDate = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
@@ -162,7 +166,7 @@ async function answer(tx: Tx, caller: DataCaller, actor: BackOfficeActor, raw: u
     throw new IntakeError(403, "forbidden", "This record type is unavailable.");
   const error = backOfficeQueryError(object, query, actor.finance);
   if (error) throw new IntakeError(400, "invalid_request", error);
-  const fingerprint = createHash("sha256").update(backOfficeQueryFingerprint(query, [caller.orgId, caller.userId], model.revision)).digest("base64url");
+  const fingerprint = createHash("sha256").update(backOfficeQueryFingerprint(query, [caller.orgId, caller.userId, ...actor.finance ? [] : [false]], model.revision)).digest("base64url");
   const after = query.cursor === null ? null : readBackOfficeQueryCursor(query.cursor, fingerprint);
   if (query.cursor !== null && !after)
     throw new IntakeError(400, "invalid_request", "This page belongs to another query, reader or model version. Start again without a cursor.");

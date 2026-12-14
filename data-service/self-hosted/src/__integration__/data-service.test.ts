@@ -2561,9 +2561,12 @@ describe("Back Office access at the firm", () => {
       // Unset: as today.
       expect(await members(adminToken)).toEqual({ revision: expect.any(Number), members: null });
       expect((await query(memberToken, { objectId: "invoices" })).total).toBe(1);
+      // A time entry of the member that names the invoice: its name, with finance.
+      const billed = await saved(memberToken, create("timeEntries", { name: "Abgerechnet", invoice: invoice.id }));
+      expect(await query(memberToken, { objectId: "timeEntries", ids: [billed.id] })).toMatchObject({ restricted: [], links: [{ id: invoice.id, objectId: "invoices", title: "Rechnung 7" }] });
       const adminEntries = (await query(adminToken, { objectId: "timeEntries" })).total;
       const [adminBilling, memberBilling] = [await p1(adminToken), await p1(memberToken)];
-      expect(memberBilling).toEqual(expect.arrayContaining([invoice.id, item.id, agreement.id, mine.id]));
+      expect(memberBilling).toEqual(expect.arrayContaining([invoice.id, item.id, agreement.id, mine.id, billed.id]));
       expect(adminEntries).toBeGreaterThan(0);
       const device = computer(memberToken);
       await device.pull();
@@ -2583,7 +2586,8 @@ describe("Back Office access at the firm", () => {
       // The next request: no billing, only the member's own time; finance fields left out; the admin keeps all.
       await query(memberToken, { objectId: "invoices" }, 403);
       for (const objectId of ["billingItems", "feeAgreements"]) await query(memberToken, { objectId }, 403);
-      expect((await query(memberToken, { objectId: "timeEntries" })).records.map((record: Record) => record.id)).toEqual([mine.id]);
+      expect((await query(memberToken, { objectId: "timeEntries" })).records.map((record: Record) => record.id).sort()).toEqual([mine.id, billed.id].sort());
+      expect(await query(memberToken, { objectId: "timeEntries", ids: [billed.id] })).toMatchObject({ restricted: [invoice.id], links: [] });
       expect((await query(memberToken, { objectId: "companies", ids: [company.id] })).records[0].values).not.toHaveProperty("vatId");
       expect((await query(adminToken, { objectId: "timeEntries" })).total).toBe(adminEntries);
       // A matter's fee agreement by id, and a link to the invoice: restricted.
@@ -2596,9 +2600,9 @@ describe("Back Office access at the firm", () => {
       expect(device.of("invoices")).toEqual([]);
       expect(device.of("billingItems")).toEqual([]);
       expect(device.of("feeAgreements")).toEqual([]);
-      expect(device.of("timeEntries").map((record) => record.id)).toEqual([mine.id]);
+      expect(device.of("timeEntries").map((record) => record.id).sort()).toEqual([mine.id, billed.id].sort());
       expect(device.of("companies").find((record) => record.id === company.id)?.values).not.toHaveProperty("vatId");
-      expect(await p1(memberToken)).toEqual([mine.id]);
+      expect(await p1(memberToken)).toEqual([mine.id, billed.id].sort());
       expect(await p1(adminToken)).toEqual(adminBilling);
       // Listed: finance again; unset again: every member.
       const listed = await members(adminToken, { revision: revision + 1, members: [member] });
@@ -2650,6 +2654,120 @@ describe("Back Office access at the firm", () => {
       await theirsNow.pull();
       expect(theirsNow.records.has(mine.id)).toBe(true);
     }, 300_000);
+
+    it("the record query of billing types: 5,000 rows walked by cursor while rows are written, its total, group counts and sums against a row-by-row recount, with and without finance", async () => {
+      const { adminToken, memberToken, matter } = await firm();
+      let cursor = (await sync(adminToken)).cursor;
+      /** Changes as LegalWork sends them, 100 a request, from the firm's cursor on (a small answer). */
+      const push = async (bearer: string, changes: unknown[]) => {
+        for (let start = 0; start < changes.length; start += 100) {
+          resetIntakeRateLimits();
+          const response = await call("POST", "/api/back-office", bearer, { protocol: 1, orderedListFields: true, cursor, changes: changes.slice(start, start + 100) });
+          const text = await response.text();
+          expect(response.status, text).toBe(200);
+          const answer = BackOfficeSnapshotSchema.parse(JSON.parse(text));
+          expect(answer.conflicts).toEqual([]);
+          cursor = answer.cursor;
+        }
+      };
+      const kinds = ["Flat fee", "RVG", "Own expense", "Third-party expense"];
+      const item = (n: number) => create("billingItems", { name: `Posten ${String(n).padStart(5, "0")}`, kind: kinds[n % 4], matter: matter.id,
+        netAmount: { amountMinor: 100 + (n * 7919) % 100_000, currency: n % 3 ? "EUR" : "USD" } });
+      await push(adminToken, Array.from({ length: 5000 }, (_, n) => item(n)));
+      const statuses = ["Draft", "Submitted", "Approved", "Invoiced"];
+      const entry = (n: number, owner: string) => create("timeEntries", { name: `Zeit ${n}`, matter: matter.id, status: statuses[n % 4], billableMinutes: n },
+        { ownerId: owner });
+      await push(memberToken, Array.from({ length: 120 }, (_, n) => entry(n, member)));
+      await push(adminToken, Array.from({ length: 80 }, (_, n) => entry(n, admin)));
+      type Page = { records: Record[]; total: number; nextCursor: string | null; groups?: { value: string | null; count: number }[];
+        sums?: { fieldId: string; currency: string; amount: number }[] };
+      /** Every page of a query, by its cursor; `between` runs before each next page. */
+      const walk = async (bearer: string, body: object, between: (page: number) => Promise<void> = async () => {}) => {
+        const pages: Page[] = [];
+        for (let next: string | null = null, n = 0; n === 0 || next; n++) {
+          if (n) await between(n);
+          const page: Page = await query(bearer, { ...body, limit: 200, cursor: next });
+          pages.push(page);
+          next = page.nextCursor;
+        }
+        return pages;
+      };
+      const counts = (records: Record[], fieldId: string) => {
+        const found = new Map<string | null, number>();
+        for (const record of records) {
+          const value = record.values[fieldId];
+          const key = typeof value === "string" ? value : null;
+          found.set(key, (found.get(key) ?? 0) + 1);
+        }
+        return [...found].map(([value, count]) => ({ value, count })).sort((a, b) => String(a.value).localeCompare(String(b.value)));
+      };
+      const sorted = (groups: { value: string | null; count: number }[] = []) => [...groups].sort((a, b) => String(a.value).localeCompare(String(b.value)));
+      const sums = (records: Record[]) => {
+        const found = new Map<string, number>();
+        for (const record of records) {
+          const money = z.object({ amountMinor: z.number(), currency: z.string() }).safeParse(record.values.netAmount);
+          if (money.success) found.set(money.data.currency, (found.get(money.data.currency) ?? 0) + money.data.amountMinor);
+        }
+        return [...found].map(([currency, minor]) => ({ currency, minor })).sort((a, b) => a.currency.localeCompare(b.currency));
+      };
+
+      // With finance: the total, before any row is read, and the first page's groups and sums are the recount of every row.
+      const head: Page = await query(adminToken, { objectId: "billingItems", limit: 1, groupField: "kind", sumFields: ["netAmount"] });
+      expect(head.total).toBe(5001);
+      const stored = await owner<{ data: { values: Record["values"] } }>(`SELECT data FROM back_office_records WHERE org_id = $1 AND object_id = 'billingItems'`, [orgId]);
+      const rows = stored.map((row) => ({ values: row.data.values }) as Record);
+      expect(sorted(head.groups)).toEqual(counts(rows, "kind"));
+      expect((head.sums ?? []).map((sum) => ({ currency: sum.currency, minor: Math.round(sum.amount * 100) })).sort((a, b) => a.currency.localeCompare(b.currency)))
+        .toEqual(sums(rows));
+      // Walked by name while rows are written: new ones, and existing ones changed (not their name), one at the same time as a page is read.
+      const before = new Set(stored.map((row) => z.object({ id: z.string() }).passthrough().parse(row.data).id));
+      expect(before.size).toBe(5001);
+      const written: string[] = [];
+      let counter = 6000;
+      const pages = await walk(adminToken, { objectId: "billingItems", sortField: "name" }, async (n) => {
+        const fresh = [item(counter++), item(counter++)];
+        written.push(...fresh.map((change) => change.data.id));
+        const edited = await query(adminToken, { objectId: "billingItems", ids: [...before].slice(n * 37, n * 37 + 2) });
+        const edits = edited.records.map((record: Record) => edit(record, { values: { description: `Geändert ${n}` } }, []));
+        if (n % 5) await push(adminToken, [...fresh, ...edits]);
+        else await Promise.all([push(adminToken, [...fresh, ...edits]), query(adminToken, { objectId: "billingItems", limit: 1 })]);
+      });
+      const walked = pages.flatMap((page) => page.records.map((record) => record.id));
+      expect(new Set(walked).size).toBe(walked.length);
+      for (const id of before) expect(walked).toContain(id);
+      expect(walked.every((id) => before.has(id) || written.includes(id))).toBe(true);
+      expect(pages.length).toBeGreaterThanOrEqual(26);
+
+      // Time entries, with and without finance: total, groups and the rows themselves agree.
+      const entriesOf = async (bearer: string) => {
+        const all = await walk(bearer, { objectId: "timeEntries", groupField: "status" });
+        const records = all.flatMap((page) => page.records);
+        expect(new Set(records.map((record) => record.id)).size).toBe(records.length);
+        for (const page of all) {
+          expect(page.total).toBe(records.length);
+          expect(sorted(page.groups)).toEqual(counts(records, "status"));
+        }
+        return records;
+      };
+      const withFinance = await entriesOf(memberToken);
+      expect(withFinance.length).toBeGreaterThanOrEqual(122);
+      const { revision } = await members(adminToken);
+      await members(adminToken, { revision, members: [] });
+      const own = await entriesOf(memberToken);
+      const mine = await owner<{ id: string }>(`SELECT record_id::text AS id FROM back_office_record_index WHERE org_id = $1 AND object_id = 'timeEntries' AND owner_id = $2`, [orgId, member]);
+      expect(own.map((record) => record.id).sort()).toEqual(mine.map((row) => row.id).sort());
+      expect(own.every((record) => record.ownerId === member)).toBe(true);
+      expect(own.length).toBe(121);
+      // No billing type, no money field, no total of one; a finance cursor is not continued.
+      for (const objectId of BILLING) await query(memberToken, { objectId, limit: 1 }, 403);
+      await query(memberToken, { objectId: "timeEntries", sumFields: ["hourlyRate"] }, 400);
+      await members(adminToken, { revision: revision + 1, members: null });
+      const started: Page = await query(memberToken, { objectId: "timeEntries", limit: 1 });
+      const { revision: now } = await members(adminToken);
+      await members(adminToken, { revision: now, members: [] });
+      await query(memberToken, { objectId: "timeEntries", limit: 1, cursor: started.nextCursor }, 400);
+      expect((await query(adminToken, { objectId: "billingItems", limit: 1 })).total).toBe(5001 + written.length);
+    }, 900_000);
   });
 
   describe("by container (protocol 2)", () => {
