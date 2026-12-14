@@ -654,7 +654,7 @@ export async function refreshExternal(caller: DataCaller, raw: unknown) {
     const state = await passRow(tx, caller.orgId, external.key, object.id);
     const where = passWhere(caller.orgId, external.key, object.id);
     const found = { object, external, accessKey, changedSince: state.changed_since };
-    if (state.busy) return { ...found, pass: null };
+    if (state.busy) return { ...found, pass: null, busy: true };
     if (state.leased && state.pass_id) {
       await tx.update(backOfficeExternalPasses).set({ sliceUntil: sql`now() + interval '1 minute'` }).where(where);
       return { ...found, pass: state.pass_id, number: state.number, full: state.started_full, slice: sliceOf(state.cursor) };
@@ -667,7 +667,9 @@ export async function refreshExternal(caller: DataCaller, raw: unknown) {
   });
   const { object, external, pass } = claimed;
   const where = passWhere(caller.orgId, external.key, object.id);
-  let more = false;
+  // Another request's slice of the pass runs: this one waits for it and answers whether the pass goes on, so no
+  // computer stops asking while the pass runs (its "Update now" would end early, and the pass go on after it).
+  let more = "busy" in claimed && await afterSlice(where);
   if (pass && "slice" in claimed) {
     const connector = firmConnector(external, claimed.accessKey), changedSince = claimed.full ? undefined : claimed.changedSince ?? undefined;
     let slice = claimed.slice;
@@ -715,6 +717,19 @@ export async function refreshExternal(caller: DataCaller, raw: unknown) {
     return stored ? sourceState(tx, { caller, actor, model: stored.model }, object, external) : null;
   });
   return { more, source, ...counts };
+}
+
+/** fetchPublicJson's limit of one call. */
+const EXTERNAL_CALL_MS = 10_000;
+/** Waits while a slice of the pass runs in another request (its time and one call at most); then whether the pass goes on. */
+async function afterSlice(where: ReturnType<typeof passWhere>) {
+  for (const until = Date.now() + EXTERNAL.ms + EXTERNAL_CALL_MS; ;) {
+    const [state] = await db.select({ busy: sql<boolean>`COALESCE(${backOfficeExternalPasses.sliceUntil} > now(), false)`,
+      leased: sql<boolean>`COALESCE(${backOfficeExternalPasses.passId} IS NOT NULL AND ${backOfficeExternalPasses.leaseUntil} > now(), false)` })
+      .from(backOfficeExternalPasses).where(where);
+    if (!state?.busy || Date.now() >= until) return Boolean(state?.leased);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
 }
 
 /**
