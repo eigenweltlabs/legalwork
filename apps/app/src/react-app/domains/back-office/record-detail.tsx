@@ -101,9 +101,11 @@ export function RecordDetail({
     queryKey: ["back-office", client.baseUrl, "erase", team, record.id, record.revision],
     queryFn: async () => z.object({ erasable: z.boolean() }).parse(
       await client.backOffice(`/records/${encodeURIComponent(record.id)}/erase`, { team })).erasable,
-    enabled: historyMode === "versions" && record.revision > 0 && record.ownerId === userId && !onReviewLocal,
+    // A project's record goes with its project: never erased here.
+    enabled: historyMode === "versions" && record.revision > 0 && record.ownerId === userId && !onReviewLocal && record.objectId !== "projects",
     retry: false,
   }).data === true;
+  const archivable = !["projects", "notes", "reviews"].includes(record.objectId);
   const erase = async () => {
     setErasing("busy");
     setError("");
@@ -376,8 +378,8 @@ export function RecordDetail({
               {record.archivedAt ? t("project_browser.archived") : object.label}
             </span>
             {share}
-            {/* A project's record is archived with its project, a note or review in its project, never here. */}
-            {!["projects", "notes", "reviews"].includes(record.objectId) && <DirectoryMenu
+            {/* A project's record is archived with its project, a note or review in its project, never here; the menu is shown when it holds an action. */}
+            {(archivable || erasable) && <DirectoryMenu
               trigger={
                 <Button
                   size="sm"
@@ -387,7 +389,7 @@ export function RecordDetail({
                 />
               }
             >
-              <Dropdown.ActionItem
+              {archivable && <Dropdown.ActionItem
                 disabled={!editable || record.revision === 0 || Boolean(source)}
                 startIcon={
                   record.archivedAt ? (
@@ -399,7 +401,7 @@ export function RecordDetail({
                 onClick={() => void archive()}
               >
                 {record.archivedAt ? t("back_office.restore_record") : t("back_office.archive_record")}
-              </Dropdown.ActionItem>
+              </Dropdown.ActionItem>}
               {erasable && <Dropdown.ActionItem startIcon={<Trash2 size={14} />} onClick={() => setErasing("ask")}>
                 {t("back_office.erase.action")}
               </Dropdown.ActionItem>}
