@@ -397,6 +397,9 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     await syncBackOffice(config);
     expect(records.get(created?.id ?? "")?.values.name).toBe("Invoice 8b");
     // Sharing is read and changed at the firm's version; the erase says what it says here: billing is not erased.
+    expect(heldHere(invoice.id)).toBe(false);
+    expect((await send("GET", `/audit/${invoice.id}`)).status).toBe(200);
+    await syncBackOffice(config);
     const sharing = await send("GET", `/records/${invoice.id}/sharing`);
     expect(sharing.status).toBe(200);
     expect((await send("GET", `/records/${invoice.id}/erase`)).body).toEqual({ erasable: false });
@@ -439,7 +442,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     const waitingBefore = store.pending("firm", 0).length;
     for (const [method, path, body] of [["POST", "/records", { id: invoice.id, objectId: "invoices", revision: 4, values: { name: "Offline" } }],
       ["GET", `/records/${invoice.id}/sharing`], ["GET", `/records/${invoice.id}/erase`], ["GET", `/records/${invoice.id}/files/document/${crypto.randomUUID()}`],
-      ["GET", `/history/record/${invoice.id}`],
+      ["GET", `/history/record/${invoice.id}`], ["GET", `/audit/${invoice.id}`],
       ["POST", "/records", { id: matter.id, objectId: "matters", revision: matter.revision, values: { feeAgreement: other.id } }]] as const)
       expect([method, path, (await send(method, path, body)).body.code]).toEqual([method, path, "back_office_billing_offline"]);
     expect(store.pending("firm", 0).length).toBe(waitingBefore);

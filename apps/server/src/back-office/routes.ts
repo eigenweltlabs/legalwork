@@ -748,9 +748,11 @@ export function registerBackOfficeRoutes(options: {
   route("POST", "/views", async (ctx, store, { scope, actor }) => ({
     view: store.saveView(scope, actor, await input(ctx)),
   }));
-  route("GET", "/audit/:id", async (ctx, store, { scope, actor }) => ({
-    history: store.history(scope, actor, ctx.params.id),
-  }));
+  route("GET", "/audit/:id", async (ctx, store, { scope, actor }) => {
+    // Read online, a billing record not held here is held first, as for its other paths (offline: billing offline, not 404).
+    await holdBilling(options.config, store, scope, actor, [ctx.params.id]);
+    return { history: store.history(scope, actor, ctx.params.id) };
+  });
   route("GET", "/history/:type/:id", async (ctx, store, { scope, actor }) => {
     const target = BackOfficeHistoryTargetSchema.parse({
       type: ctx.params.type,
