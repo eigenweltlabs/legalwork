@@ -1402,6 +1402,112 @@ describe("Back Office access at the firm", () => {
     ({ ...model, objects: model.objects.map((object) => object.id === objectId ? { ...object, accessRule } : object) });
   const modelChange = (data: unknown) => ({ id: randomUUID(), kind: "model", baseRevision: model.revision, schemaRevision: model.revision, data });
 
+  describe("a record's first history entry beside a model change in the same request", () => {
+    const owner = <T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values: unknown[] = []) =>
+      ownerTransaction(async (client) => (await client.query<T>(text, values)).rows);
+    /** The record's entries as its author and an admin read them, in history and in the export. */
+    const readable = async (id: string) => {
+      const counts: number[] = [];
+      for (const bearer of [await token(member), await token(admin)])
+        for (const query of ["", "&export=true"]) {
+          resetIntakeRateLimits();
+          const response = await call("GET", `/api/back-office/history?type=record&id=${id}${query}`, bearer);
+          expect(response.status, await response.clone().text()).toBe(200);
+          const body = await response.json();
+          counts.push((query ? body.body.items : body.items).length);
+        }
+      return counts;
+    };
+    /** The model entry that made the revision the record's first entry names is signed before it. */
+    const modelFirst = async (id: string) => {
+      const read = async (query: string) => {
+        resetIntakeRateLimits();
+        return (await (await call("GET", `/api/back-office/history?${query}`, await token(admin))).json()).items;
+      };
+      const [first] = (await read(`type=record&id=${id}`)).slice(-1);
+      const made = (await read("type=model&id=model")).find((item: { before: { revision: number } | null; after: { revision: number } | null }) =>
+        item.after?.revision === first.modelRevision && item.before?.revision !== first.modelRevision);
+      const sequence = async (eventId: string) => Number((await owner<{ n: string }>("SELECT sequence::text AS n FROM back_office_revision_entries WHERE org_id = $1 AND event_id = $2",
+        [orgId, eventId]))[0].n);
+      // A revision no model entry made is the stream's baseline, signed first.
+      if (made) expect(await sequence(made.eventId)).toBeLessThan(await sequence(first.eventId));
+      return Boolean(made);
+    };
+    beforeEach(async () => {
+      await ensureConnected();
+      await pollOnce();
+    });
+
+    it("keeps it in a fresh firm's first sync (the backfills change the model in it)", async () => {
+      model = defaultBackOfficeModel();
+      const client = create("clients", { name: "Erste Mandantin" });
+      expect((await sync(await token(member), [client])).conflicts).toEqual([]);
+      expect(await readable(client.data.id)).toEqual([1, 1, 1, 1]);
+      await modelFirst(client.data.id);
+    });
+
+    it("keeps it when the request also changes the model", async () => {
+      await sync(await token(admin));
+      const changed = { ...model, objects: model.objects.map((object) => object.id === "clients"
+        ? { ...object, fields: [...object.fields, { id: "branche", label: "Branche", type: "text", protected: false, required: false, multiple: false, options: [], visibility: "normal" }] } : object) };
+      const client = create("clients", { name: "Mandantin mit Modell" }, { schemaRevision: model.revision + 1 });
+      expect((await sync(await token(admin), [modelChange(changed), { ...client, schemaRevision: model.revision + 1 }])).conflicts).toEqual([]);
+      expect(await readable(client.data.id)).toEqual([1, 1, 1, 1]);
+      await modelFirst(client.data.id);
+    });
+
+    it("reads a chain signed in the old order completely, and shows a version whose model is nowhere in it without values", async () => {
+      await sync(await token(member));
+      const signed = (statement: ReturnType<typeof sql>) =>
+        withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: member }, "sync.apply", async (tx) => { await tx.execute(statement); }));
+      const version = (id: string, schemaRevision: number) => JSON.stringify({ ...create("clients", { name: "Alte Reihenfolge", branche: "Bau" }).data, id, schemaRevision, revision: 1 });
+      // The record's entry first, naming the revision the model's entry after it makes (as LegalWork 0.3.2 signed a sync with a model change).
+      const early = randomUUID(), revision = model.revision + 1;
+      await signed(sql`INSERT INTO back_office_records (org_id, id, object_id, data, revision, seq) VALUES (${orgId}, ${early}, 'clients', ${version(early, revision)}::jsonb, 1, 1)`);
+      const next = { ...model, revision, objects: model.objects.map((object) => object.id === "clients"
+        ? { ...object, fields: [...object.fields, { id: "branche", label: "Branche", type: "text", protected: false, required: false, multiple: false, options: [], visibility: "normal" }] } : object) };
+      await signed(sql`UPDATE back_office_models SET model = ${JSON.stringify(next)}::jsonb WHERE org_id = ${orgId}`);
+      // A version naming a revision no entry has: shown, without values.
+      const lost = randomUUID();
+      await signed(sql`INSERT INTO back_office_records (org_id, id, object_id, data, revision, seq) VALUES (${orgId}, ${lost}, 'clients', ${version(lost, 999)}::jsonb, 1, 1)`);
+      expect(await readable(early)).toEqual([1, 1, 1, 1]);
+      expect(await readable(lost)).toEqual([1, 1, 1, 1]);
+      for (const [id, values] of [[early, { name: "Alte Reihenfolge", branche: "Bau" }], [lost, {}]] as const) {
+        resetIntakeRateLimits();
+        const [item] = (await (await call("GET", `/api/back-office/history?type=record&id=${id}`, await token(member))).json()).items;
+        expect(item).toMatchObject({ before: null, after: { id, values }, redacted: id === lost });
+      }
+    });
+
+    it("keeps it on the first sync of a firm LegalWork 0.3.2 kept, with its tasks", async () => {
+      await sync(await token(admin));
+      // As 0.3.2 left it: the model at template 9, no backfill run, a task only in intake_tasks.
+      const old = { ...defaultBackOfficeModel(9), revision: model.revision + 1 };
+      await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "sync.apply", async (tx) => {
+        await tx.execute(sql`UPDATE back_office_models SET model = ${JSON.stringify(old)}::jsonb, revision = ${old.revision} WHERE org_id = ${orgId}`);
+      }));
+      await owner("DELETE FROM back_office_backfills WHERE org_id = $1", [orgId]);
+      const [{ id: task }] = await owner<{ id: string }>(`INSERT INTO intake_tasks (id, org_id, origin, created_by_user_id, title, description, status, priority, tags, created_at, updated_at)
+        VALUES (gen_random_uuid(), $1, 'desktop', $2, 'Aus 0.3.2', '', 'open', 2, '[]', now(), now()) RETURNING id`, [orgId, member]);
+      model = old;
+      const client = create("clients", { name: "Mandantin nach dem Update" });
+      expect((await sync(await token(member), [client])).conflicts).toEqual([]);
+      expect(model.revision).toBeGreaterThan(old.revision);
+      for (const id of [client.data.id, task]) {
+        expect(await readable(id)).toEqual([1, 1, 1, 1]);
+        expect(await modelFirst(id)).toBe(true);
+      }
+    });
+
+    it("keeps it for a record alone", async () => {
+      await sync(await token(member));
+      const client = create("clients", { name: "Mandantin allein" });
+      expect((await sync(await token(member), [client])).conflicts).toEqual([]);
+      expect(await readable(client.data.id)).toEqual([1, 1, 1, 1]);
+      await modelFirst(client.data.id);
+    });
+  });
+
   it("serves a member only what they may read, refuses writes beyond their role, follows linked records, and keeps what older LegalWork versions do not know", async () => {
     plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }],
       members: [...directory().members, { userId: third, role: "org:member" }] };

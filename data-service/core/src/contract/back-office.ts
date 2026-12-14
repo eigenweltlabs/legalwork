@@ -2288,7 +2288,10 @@ export function readableBackOfficeHistory(options: {
     const newObject = options.model.objects.find(
       (object) => object.id === record.objectId,
     );
-    if (!oldObject || !newObject) return { value: null, fields: [] };
+    if (!newObject) return { value: null, fields: [] };
+    // The model it names is nowhere in the chain: the version is shown without values, as no field of it
+    // can be judged (what else it holds, its sharing and dates, any readable version shows).
+    if (!oldObject) return { value: auditJson({ ...record, values: {} }), fields: [] };
     const fields: BackOfficeField[] = [];
     const values = Object.fromEntries(
       Object.entries(record.values).flatMap(([id, value]) => {
@@ -2401,6 +2404,16 @@ export function readableBackOfficeHistory(options: {
       historicalRecords.clear();
       models.clear();
       activeModelRevision = 0;
+      // Every model revision of the stream, wherever it is signed: a record's version names the revision it
+      // was written under, and chains written before the model's entries were signed first (LegalWork
+      // 0.3.2 and earlier, a sync with a model change) hold the record's entry before that revision's. The
+      // first state of each revision; walking on, each entry sets what follows it.
+      for (const entry of options.entries)
+        if (entry.payload.streamId === activeStream && entry.payload.entityType === "model")
+          for (const value of [entry.payload.before, entry.payload.after]) {
+            const model = historyModel(value);
+            if (model && !models.has(model.revision)) models.set(model.revision, model);
+          }
       // Baseline rows describe one snapshot. Their SQL enumeration order must
       // not turn an existing parent into an apparently missing relationship.
       for (const baseline of options.entries) {
