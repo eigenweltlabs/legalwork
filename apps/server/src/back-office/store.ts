@@ -1601,11 +1601,19 @@ export class BackOfficeStore {
         revoked = true;
         this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, id]);
       }
-      const changedIds: string[] = [], withdrawn = new Set<string>();
-      for (const record of inbox ? inbox.records() : snapshot.records) {
-        const previous = this.raw(scope, record.id);
+      const changedIds: string[] = [], withdrawn = new Set<string>(), skipped: string[] = [];
+      for (const incoming of inbox ? inbox.records() : snapshot.records) {
+        const previous = this.raw(scope, incoming.id);
+        // A record keeps its type: one of another type under an id held here is not taken, and the rest still is.
+        const held = previous?.objectId ?? this.db.get("SELECT object_id FROM bo_history_releases WHERE scope=? AND id=?", [scope, incoming.id])?.object_id;
+        if (held !== undefined && held !== incoming.objectId) {
+          skipped.push(incoming.id);
+          continue;
+        }
         // Erased stays erased. A record the firm marks erased (on another computer) is taken as its tombstone, without this computer's queued changes.
-        const tombstone = backOfficeHistoryMode(snapshot.model, record.objectId) !== "signed" && record.erased === true;
+        const tombstone = backOfficeHistoryMode(snapshot.model, incoming.objectId) !== "signed" && incoming.erased === true;
+        const { erased: _mark, ...unmarked } = incoming;
+        const record = tombstone ? incoming : unmarked;
         if (!tombstone && this.isErased(scope, record.id)) continue;
         if (rebase && record.id in rebase.held) {
           // The server has it again (put back from here or by a colleague): a queued copy is not needed.
@@ -1697,7 +1705,8 @@ export class BackOfficeStore {
       const open = Boolean(rebase && (rebase.model || Object.keys(rebase.held).length));
       this.db.run(
         "INSERT INTO bo_sync(scope,cursor,enabled,last_error) VALUES(?,?,1,?) ON CONFLICT(scope) DO UPDATE SET cursor=excluded.cursor,last_error=excluded.last_error WHERE bo_sync.cursor<>excluded.cursor OR bo_sync.enabled<>1 OR bo_sync.last_error IS NOT excluded.last_error",
-        [scope, snapshot.cursor, snapshot.conflicts.find(conflict => !dropped.has(conflict.id))?.message ?? (open ? BACK_OFFICE_REBASE_NOTICE : null)],
+        [scope, snapshot.cursor, snapshot.conflicts.find(conflict => !dropped.has(conflict.id))?.message ??
+          (skipped.length ? `Your firm's server sent an item that has a different kind than the item with the same ID on this computer, so it was not taken: ${skipped.join(", ")}.` : open ? BACK_OFFICE_REBASE_NOTICE : null)],
       );
       this.restrictTeamAccess(scope, actor, localized && !revoked ? changedIds : undefined);
       if (revoked) this.retireCache(scope, actor);

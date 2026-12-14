@@ -58,7 +58,7 @@ test("a signed record cannot take a released record's id", async () => {
   })).toThrow("A record cannot change its history mode.");
   // Nor through the store, after the firm dropped the task.
   store.receive("firm", snapshot(ten, [], 2), actor);
-  expect(() => store.receive("firm", snapshot(ten, [matter], 3), actor)).toThrow();
+  store.receive("firm", snapshot(ten, [matter], 3), actor);
   expect(store.raw("firm", task.id)).toBeNull();
   expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
@@ -125,4 +125,37 @@ test("only the firm's mark makes a record erased: an archived task named Erased 
   store.receive("firm", snapshot(ten, [store.raw("firm", task.id)!, other], 5), actor);
   const op = String(store.transaction(() => store.enqueue("firm", actor, "record", 1, { ...other, erased: true }, ["name"])));
   expect(String(store.db.get("SELECT data FROM bo_outbox WHERE id=?", [op])?.data)).not.toContain("erased");
+});
+
+test("a record of another type under an id held here is skipped, and the rest of the firm's answer arrives", async () => {
+  const task = firmRecord("tasks", { name: "Synthetic task" }, ten), person = firmRecord("people", { name: "Synthetic person" }, ten);
+  const { store } = await firm(ten, [task, person]);
+  const other = firmRecord("people", { name: "Synthetic newcomer" }, ten);
+  const bad = [firmRecord("matters", { name: "Synthetic matter" }, ten, task.id), firmRecord("matters", { name: "Synthetic matter two" }, ten, person.id)];
+  for (const cursor of [2, 3]) {
+    store.receive("firm", snapshot(ten, [...bad.map(record => ({ ...record, revision: cursor })), { ...person, revision: cursor, values: { name: `Synthetic person ${cursor}` } }, other], cursor), actor);
+    expect(store.raw("firm", person.id)?.values.name).toBe(`Synthetic person ${cursor}`);
+  }
+  expect(store.raw("firm", task.id)).toMatchObject({ objectId: "tasks", values: { name: "Synthetic task" } });
+  expect(store.raw("firm", other.id)?.values.name).toBe("Synthetic newcomer");
+  const state = store.syncState("firm");
+  expect(state.cursor).toBe(3);
+  expect(state.error).toContain(task.id);
+  expect(state.error).toContain(person.id);
+  expect(signedText(store)).not.toContain("Synthetic matter");
+  // The firm sends it right again: the round is quiet.
+  store.receive("firm", snapshot(ten, [task, { ...person, revision: 3, values: { name: "Synthetic person 3" } }, other], 4), actor);
+  expect(store.syncState("firm").error).toBeNull();
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+});
+
+test("a firm's mark on a record not taken as erased is not kept", async () => {
+  const matter = firmRecord("matters", { name: "Synthetic matter" }, ten);
+  const { store } = await firm(ten, [matter]);
+  store.receive("firm", snapshot(ten, [{ ...matter, revision: 2, values: { name: "Synthetic matter, later" }, erased: true }], 2), actor);
+  expect(store.isErased("firm", matter.id)).toBe(false);
+  expect(store.raw("firm", matter.id)?.values.name).toBe("Synthetic matter, later");
+  expect(String(store.db.get("SELECT data FROM bo_records WHERE id=?", [matter.id])?.data)).not.toContain("erased");
+  expect(signedText(store)).not.toContain('"erased"');
+  expect(store.eraseRefusal("firm", actor, store.raw("firm", matter.id)!, false)?.code).not.toBe("back_office_erased");
 });
