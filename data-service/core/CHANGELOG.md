@@ -4,6 +4,10 @@ Every version is released from `dev` with the tag `data-service-core-v<version>`
 
 ## Unreleased
 
+### Legal storage folders of a client or matter
+
+- `GET /api/dms/folders?recordKind=client|matter&recordId=<id>` (members, as the listing): `{ record, folders: [{ folder, path }] }` (`DmsRecordFolders`), the live folders whose `record` is that client or matter, of those the caller may open (a folder they see by name only, a deleted one, or one they cannot open is never in it), each with its path from the top as a folder's listing gives it, sorted by that path, at most 100. An invalid kind or id is `400 invalid_request`. Without the two parameters the route answers as before. No migration, no new route file. LegalWork adds these folders to a new project when its matter is linked; an older version answers the top listing instead, which LegalWork reads as no folders.
+
 ### A refresh while another request's slice runs
 
 - `POST /api/back-office/external/refresh` that finds a slice of the pass running in another request (two computers driving one pass, or a computer's own background check beside its "Update now") answered `more: false` at once, though the pass went on: that computer stopped asking, its "Update now" ended with the pass half done, and the other request (or the next "Update now", within the 60 seconds) went on calling the source after it. Now such a request waits for that slice (at most a refresh's time and one call, about 16 s) and answers `more: true` while the pass goes on, `false` once it ended; it never calls the source itself. A refresh request may now run about 16 s longer when it meets another one. No migration, no change to the answer's shape.

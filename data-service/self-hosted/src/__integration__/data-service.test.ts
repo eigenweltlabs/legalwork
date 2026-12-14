@@ -45,7 +45,7 @@ import { handle, requestUrl, setStarted } from "../http/server";
 import { loadServiceState, requireServiceState, setServiceStateForTest, updateServiceState } from "../eigenwelt/state";
 import { resetTokens } from "../auth/data-tokens";
 import { resetUpdatesForTest } from "../updates/updater-api";
-import type { DmsAuditEntry, DmsFile, DmsFolder, DmsListing, DmsTrashItem } from "@teameigenweltlabs/data-service-core/dms/wire";
+import type { DmsAuditEntry, DmsFile, DmsFolder, DmsListing, DmsRecordFolders, DmsTrashItem } from "@teameigenweltlabs/data-service-core/dms/wire";
 import { resetIntakeRateLimits } from "@teameigenweltlabs/data-service-core/http/errors";
 import { applyTriage, collectCloudCalendarReminders, deleteAttachmentsOfEndpoint, eraseHostedCopy, exportFirmRows, processObjectDeletions, removeMemberFromFirmData, taskForRetriage, taskOfSubmission } from "@teameigenweltlabs/data-service-core/api";
 import { putAttachment } from "@teameigenweltlabs/data-service-core/tasks/attachment-storage";
@@ -1059,6 +1059,33 @@ describe("Legal storage and projects at the firm", () => {
     // Someone who leaves the firm is taken off its folders.
     await withServiceDatabase("test", () => removeMemberFromFirmData(orgId, member));
     expect(await ok(await call("GET", `/api/dms/folders/${claims}`, owner))).toMatchObject({ folder: { members: [] } });
+  });
+
+  it("finds a matter's folders: only live ones the caller may open, each with its path", async () => {
+    const owner = await token(admin), colleague = await token(member);
+    const matter = randomUUID(), names = (body: { folders: { folder: DmsFolder }[] }) => body.folders.map((item) => item.folder.name);
+    const name = (record: string) => call("GET", `/api/dms/folders?recordKind=matter&recordId=${record}`, owner);
+    const top = await folder(owner, `Matters ${matter.slice(0, 8)}`);
+    const [open, shared, above, inside, gone, other] = await Promise.all(["Open", "Shared", "Above", "Inside", "Gone", "Other"].map((item) => folder(owner, item, top)));
+    await ok(await call("PATCH", `/api/dms/folders/${inside}`, owner, { parentId: above }));
+    for (const id of [open, shared, above, inside, gone]) await ok(await call("PATCH", `/api/dms/folders/${id}`, owner, { record: { kind: "matter", id: matter } }));
+    await ok(await call("PATCH", `/api/dms/folders/${other}`, owner, { record: { kind: "matter", id: randomUUID() } }));
+    await ok(await call("DELETE", `/api/dms/folders/${gone}`, owner));
+    await ok(await call("PUT", `/api/dms/folders/${shared}/sharing`, owner, { access: "members", orgRole: "editor", members: [{ userId: member, role: "viewer" }] }));
+    await ok(await call("PUT", `/api/dms/folders/${inside}/sharing`, owner, { access: "members", orgRole: "editor", members: [{ userId: member, role: "editor" }] }));
+
+    const mine = await ok<DmsRecordFolders>(await name(matter));
+    expect(mine.record).toEqual({ kind: "matter", id: matter });
+    expect(names(mine)).toEqual(["Above", "Inside", "Open", "Shared"]);
+    // The colleague: what is shared with them, not the folder above it that they see by name only.
+    const theirs = await ok<DmsRecordFolders>(await call("GET", `/api/dms/folders?recordKind=matter&recordId=${matter}`, colleague));
+    expect(theirs.folders).toEqual([
+      { folder: expect.objectContaining({ id: inside, permission: "editor", record: { kind: "matter", id: matter } }), path: [expect.objectContaining({ id: top, limited: true }), expect.objectContaining({ id: above, limited: true }), { id: inside, name: "Inside", limited: false }] },
+      { folder: expect.objectContaining({ id: shared, permission: "viewer" }), path: [expect.objectContaining({ id: top, limited: true }), { id: shared, name: "Shared", limited: false }] },
+    ]);
+    expect((await ok<DmsRecordFolders>(await call("GET", `/api/dms/folders?recordKind=client&recordId=${matter}`, owner))).folders).toEqual([]);
+    expect((await call("GET", `/api/dms/folders?recordKind=project&recordId=${matter}`, owner)).status).toBe(400);
+    expect((await call("GET", "/api/dms/folders?recordKind=matter", owner)).status).toBe(400);
   });
 
   it("keeps every revision of a file, restores one as a new revision, and writes only over what the writer saw", async () => {
