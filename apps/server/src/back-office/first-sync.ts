@@ -62,7 +62,17 @@ export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: B
   });
 }
 
-export function localDirectoryRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, archived = false) {
+/** The firm's records a type's links may name that have a copy here but are not held (billing read online), by target. */
+export function firmChoiceIds(store: BackOfficeStore, scope: string, objectId: string) {
+  const targets = new Set(store.model(scope).objects.find(object => object.id === objectId)?.fields.flatMap(field => field.type === "relation" && field.target ? [field.target] : []));
+  return new Map([...targets].map(target => [target, store.db.all("SELECT id FROM bo_records WHERE scope='local' AND object_id=?", [target]).map(row => String(row.id))
+    .filter(id => !store.raw("local", id)?.archivedAt && !store.raw(scope, id))]));
+}
+/**
+ * This computer's records not at the firm yet, of one type, and what their links may name. `firm`: read online, the
+ * firm's records (firmChoiceIds) as the firm has them.
+ */
+export function localDirectoryRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, archived = false, firm: readonly BackOfficeRecord[] = []) {
   const rows = pendingLocalRows(store, scope, actor, objectId, true, archived);
   const choices = new Map<string, BackOfficeRecord>();
   if (rows.length) {
@@ -70,9 +80,10 @@ export function localDirectoryRows(store: BackOfficeStore, scope: string, actor:
     const relations = object?.fields.filter(field => field.type === "relation" && field.target) ?? [];
     for (const target of new Set(relations.map(field => field.target!))) {
       for (const row of pendingLocalRows(store, scope, actor, target)) choices.set(row.id, row);
-      for (const row of readableRecordsOf(store, scope, actor, target)) {
+      // The firm's records that have a copy here: held, or (billing read online) read at the firm.
+      for (const row of [...readableRecordsOf(store, scope, actor, target), ...firm.filter(record => record.objectId === target)]) {
         const copy = store.raw("local", row.id);
-        if (copy && !copy.archivedAt && copy.objectId === target) choices.set(row.id, row);
+        if (copy && !copy.archivedAt && copy.objectId === target && !row.archivedAt) choices.set(row.id, row);
       }
     }
     for (const row of rows) for (const field of relations) {
@@ -125,9 +136,9 @@ export function createLocalRelated(store: BackOfficeStore, scope: string, actor:
 
 export function editLocalCopy(store: BackOfficeStore, scope: string, actor: BackOfficeActor, body: {
   id: string; objectId: string; revision: number; values: BackOfficeRecord["values"]; expectedValues?: BackOfficeRecord["values"]; archived?: boolean;
-}) {
+}, firm: readonly BackOfficeRecord[] = []) {
   return store.transaction(() => {
-    const directory = localDirectoryRows(store, scope, actor, body.objectId, Boolean(store.raw("local", body.id)?.archivedAt));
+    const directory = localDirectoryRows(store, scope, actor, body.objectId, Boolean(store.raw("local", body.id)?.archivedAt), firm);
     if (!directory.localRows.some(row => row.id === body.id)) {
       if (scope !== "local" && store.raw(scope, body.id)) return { record: store.saveRecord(scope, actor, body), localCopy: false };
       throw new ApiError(404, "back_office_record", "The record is unavailable.");
@@ -152,7 +163,7 @@ export function editLocalCopy(store: BackOfficeStore, scope: string, actor: Back
     }
     try {
       const saved = store.saveRecord("local", actor, body);
-      const projection = localDirectoryRows(store, scope, actor, body.objectId, Boolean(saved.archivedAt)).localRows.find(row => row.id === saved.id);
+      const projection = localDirectoryRows(store, scope, actor, body.objectId, Boolean(saved.archivedAt), firm).localRows.find(row => row.id === saved.id);
       return { record: projection ?? { ...visible, archivedAt: saved.archivedAt, revision: saved.revision }, localCopy: true };
     } catch (error) {
       if (error instanceof ApiError && error.code === "back_office_field_conflict")

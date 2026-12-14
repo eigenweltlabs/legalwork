@@ -482,6 +482,22 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     store.transaction(() => store.db.run("DELETE FROM bo_first_sync WHERE id=?", [localFee.id]), { action: "fixture.unstaged" });
     const preview = await previewBackOfficePublish(config);
     expect(preview.records.filter(each => each.objectId === "feeAgreements").map(each => each.duplicate)).toEqual([true]);
+    // A billing item made here before the first sync links to the firm's invoice (its copy here): a choice, read at the firm.
+    const firmInvoice = record("invoices", "worker", "Invoice 8");
+    records.set(firmInvoice.id, firmInvoice);
+    store.saveRecord("local", localActor, { id: firmInvoice.id, create: true, revision: 0, objectId: "invoices", values: { name: "Invoice 8" } });
+    const localItem = store.saveRecord("local", localActor, { create: true, revision: 0, objectId: "billingItems", values: { name: "Local item", invoice: firmInvoice.id } });
+    // The invoice's copy here went to the firm at the first sync (staged); the item did not.
+    store.transaction(() => {
+      store.db.run("DELETE FROM bo_first_sync WHERE id IN (?,?)", [localItem.id, firmInvoice.id]);
+      store.db.run("INSERT INTO bo_first_sync(id,principal,staged,confirmed) VALUES(?,?,1,1)", [firmInvoice.id, "sent"]);
+    }, { action: "fixture.unstaged" });
+    expect(heldHere(firmInvoice.id)).toBe(false);
+    forgetFirmReads();
+    const pending = z.object({ localChoices: z.array(z.object({ id: z.string() })).optional(), localRows: z.array(z.object({ values: z.record(z.string(), z.unknown()) })).optional() })
+      .parse(await (await call("?pendingLocalObject=billingItems")).json());
+    expect(pending.localChoices?.map(each => each.id)).toContain(firmInvoice.id);
+    expect(pending.localRows?.find(row => row.values.name === "Local item")?.values.invoice).toBe(firmInvoice.id);
     // `local` is read here, never at the firm.
     asked = queries.length;
     expect((await fetch(`${base}/back-office/query?scope=local`, { method: "POST", headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host", "content-type": "application/json" },

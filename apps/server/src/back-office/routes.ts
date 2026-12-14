@@ -10,7 +10,7 @@ import { calendarStore } from "../calendar/store.js";
 import { scheduleTaskSync } from "../task-records.js";
 import { taskActorOf } from "../tasks-api.js";
 import { beginTaskObservation } from "../time-capture/activity-workday.js";
-import { firstSyncStatus, assignLocalRecords, localDirectoryRows, editLocalCopy, createLocalRelated } from "./first-sync.js";
+import { firstSyncStatus, assignLocalRecords, localDirectoryRows, editLocalCopy, createLocalRelated, firmChoiceIds } from "./first-sync.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
@@ -280,6 +280,18 @@ export function registerBackOfficeRoutes(options: {
       }
     },
   );
+  // Read online: the firm's billing records a local record's links may name (they have a copy here), read at the firm
+  // when connected; offline none (first-sync.ts, firmChoiceIds).
+  const firmChoices = async (store: BackOfficeStore, scope: string, objectId: string) => {
+    if (!store.billingOnline(scope)) return [];
+    const wanted = [...firmChoiceIds(store, scope, objectId)].filter(([target, ids]) => ONLINE_BILLING_OBJECTS.includes(target) && ids.length);
+    const found: BackOfficeRecord[] = [];
+    for (const [target, ids] of wanted) found.push(...await firmBillingRecords(options.config, ids, [target], false).catch((error: unknown) => {
+      if (isUnreachable(error)) return [];
+      throw error;
+    }));
+    return found;
+  };
   route("GET", "", async (ctx, store, access) => {
     const { scope, actor } = access;
     if (scope !== "local" && ctx.url.searchParams.has("manifest")) {
@@ -304,7 +316,7 @@ export function registerBackOfficeRoutes(options: {
     // This computer's records not at the firm yet (first sync), of one type: the app shows them beside the firm's.
     const localObject = access.app ? null : ctx.url.searchParams.get("pendingLocalObject");
     const local = localObject && (!archivedObject || archivedObject === localObject) && metadata.firstSync && (metadata.firstSync.unassigned || metadata.firstSync.waiting)
-      ? localDirectoryRows(store, scope, actor, localObject, Boolean(archivedObject)) : {};
+      ? localDirectoryRows(store, scope, actor, localObject, Boolean(archivedObject), await firmChoices(store, scope, localObject)) : {};
     // The directory without its records: those are read by POST /query and /record-page?ids= (docs/back-office.md, "Record query").
     return { ...metadata, ...local };
   });
@@ -596,10 +608,13 @@ export function registerBackOfficeRoutes(options: {
       const source = z.object({ id: z.string().uuid(), objectId: z.string(), fields: z.array(z.string()).min(1).max(16) }).parse(body.localSource);
       return createLocalRelated(store, scope, actor, source, z.object({ id: z.string().uuid(), objectId: z.string(), values: z.record(z.string(), BackOfficeValueSchema) }).parse(body));
     }
-    if (body.localCopy === true) return editLocalCopy(store, scope, actor, z.object({
-      id: z.string().uuid(), objectId: z.string(), revision: z.number().int().positive(),
-      values: z.record(z.string(), BackOfficeValueSchema), expectedValues: z.record(z.string(), BackOfficeValueSchema).optional(), archived: z.boolean().optional(),
-    }).parse(body));
+    if (body.localCopy === true) {
+      const local = z.object({
+        id: z.string().uuid(), objectId: z.string(), revision: z.number().int().positive(),
+        values: z.record(z.string(), BackOfficeValueSchema), expectedValues: z.record(z.string(), BackOfficeValueSchema).optional(), archived: z.boolean().optional(),
+      }).parse(body);
+      return editLocalCopy(store, scope, actor, local, await firmChoices(store, scope, local.objectId));
+    }
     const record = save(body);
     // A project's record changed here: its project takes the change.
     if (record.objectId === "projects") void syncProjectRecords(options.config, new Set([record.id])).catch(() => undefined);
