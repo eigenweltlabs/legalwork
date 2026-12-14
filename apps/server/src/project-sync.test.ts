@@ -84,6 +84,7 @@ afterAll(() => {
 });
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
+  firmNow = undefined;
 });
 const ALL = { documents: true, notes: true, tasks: true, recordings: false, metadata: true, reviews: true };
 
@@ -92,6 +93,8 @@ const ALL = { documents: true, notes: true, tasks: true, recordings: false, meta
  * rule has it (owner, listed members, or everyone for `org`), and each
  * project's documents with their sha256 as version.
  */
+/** The test's firm: rounds its computers start in the background go to it too, as their own rounds do. */
+let firmNow: ProjectSyncPlatform | undefined;
 function fakeFirm() {
   // Synthetic server revisions must precede real local edit timestamps on every runner.
   let clock = Date.now() - 60 * 60 * 1000;
@@ -232,11 +235,13 @@ function fakeFirm() {
       };
     },
   };
+  firmNow = platform;
   return { platform, projects, owners };
 }
 
 /** One member's computer: its own server config, runtime DB and projects folder. */
-async function machine(userId: string, userName: string) {
+/** `background`: the firm the computer's background rounds go to (null: the firm itself, for a test that watches them). */
+async function machine(userId: string, userName: string, background: ProjectSyncPlatform | null = firmNow ?? null) {
   const dir = await mkdtemp(join(tmpdir(), `legalwork-${userId}-`));
   const config = {
     configPath: join(dir, "server.json"),
@@ -246,7 +251,7 @@ async function machine(userId: string, userName: string) {
   } as unknown as ServerConfig;
   // Rounds use the fake platform explicitly. Own their background lifecycle
   // too, so pending writes and file watchers cannot escape this fixture.
-  const stopSync = startProjectSyncTimer(config, 60_000, 60_000);
+  const stopSync = startProjectSyncTimer(config, 60_000, 60_000, background ?? undefined);
   cleanups.push(async () => { stopSync(); await closeBackOfficeStoreForTests(config); await rm(dir, { recursive: true, force: true }); });
   await writeEigenweltConnection(config, {
     platformToken: `tok_${userId}`,
@@ -482,7 +487,7 @@ describe("project sync between computers", () => {
 
   test("a change or poke while a round runs brings one more round after it", async () => {
     const { platform } = fakeFirm();
-    const owner = await machine("user_anna", "Anna");
+    const owner = await machine("user_anna", "Anna", null);
     let entered = () => {}, release = () => {};
     const listing = new Promise<void>((resolve) => { entered = resolve; });
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -1914,7 +1919,7 @@ describe("project sync rounds", () => {
 
   test("an upload refused because someone wrote first is settled by a round right away, not by the next timer", async () => {
     const { platform } = fakeFirm();
-    const owner = await machine("user_anna", "Anna");
+    const owner = await machine("user_anna", "Anna", null);
     const member = await machine("user_ben", "Ben");
     const akte = await localProject(owner.config, "Akte");
     await write(akte, "Notiz.txt", "eins");
@@ -2042,7 +2047,7 @@ describe("project sync rounds", () => {
 
   test("after the firm said it is busy (429), background rounds wait the time it named", async () => {
     const { platform } = fakeFirm();
-    const owner = await machine("user_anna", "Anna");
+    const owner = await machine("user_anna", "Anna", null);
     const akte = await localProject(owner.config, "Akte");
     await saveProjectSyncSettings(owner.config, akte, settings());
     await runProjectSync(owner.config, { platform });

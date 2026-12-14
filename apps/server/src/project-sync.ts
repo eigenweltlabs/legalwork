@@ -1,4 +1,5 @@
 import { canonicalFilePath } from "./file-write-lock.js";
+import { backgroundWork, onBackgroundSettle } from "./background-work.js";
 import { isSigningOut, syncDownloadSignal, syncUploadSignal } from "./signout-sync.js";
 import { retainDownloadedCopyOwnership } from "./project-sync-ownership.js";
 import { workspaceContentPath, projectHome } from "./project-storage.js";
@@ -1164,7 +1165,7 @@ export function runProjectSync(
     else if (again === null) scheduleProjectSync(config, 0);
   });
   rounds.set(key, { promise: round, controller, uploadOnly });
-  return round;
+  return backgroundWork(config, round);
 }
 
 /**
@@ -1326,6 +1327,18 @@ async function runRound(
  * `changed`: the firm poked; the round takes the projects its list says
  * changed. Any other reason pending makes it a round for all of them.
  */
+/** The firm rounds in the background go to: the real one, unless the timer was started with another (a test's). */
+const backgroundPlatforms = new Map<string, ProjectSyncPlatform>();
+
+/** Rounds waiting to start for this computer do not start (its work settles: background-work.ts). */
+function cancelScheduledProjectSync(config: ServerConfig): void {
+  const key = keyOf(config);
+  clearTimeout(pendingRounds.get(key));
+  for (const waiting of [pendingRounds, roundsAgain, pushOnly, retryOnly]) waiting.delete(key);
+  changedToo.delete(key);
+}
+onBackgroundSettle(cancelScheduledProjectSync);
+
 export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHANGE_DEBOUNCE_MS, push = false, only?: ReadonlySet<string>, changed = false): void {
   const key = keyOf(config);
   const pending = pendingRounds.get(key);
@@ -1352,7 +1365,7 @@ export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHAN
       roundsAgain.set(key, scope && byPoke && before !== null ? new Set([...before ?? [], ...scope]) : null);
       return;
     }
-    void runProjectSync(config, { push: pushing, tracked: true, only: scope, changed: byPoke }).catch(() => undefined);
+    void runProjectSync(config, { platform: backgroundPlatforms.get(key), push: pushing, tracked: true, only: scope, changed: byPoke }).catch(() => undefined);
   // The firm said it is busy (429): no background round before the time it named.
   }, Math.max(delayMs, busyMs(key)));
   timer.unref?.();
@@ -1446,8 +1459,11 @@ export function startProjectSyncTimer(
   config: ServerConfig,
   intervalMs: number = TIMER_INTERVAL_MS,
   firstRoundDelayMs = 4_000,
+  platform?: ProjectSyncPlatform,
 ): () => void {
   const key = keyOf(config);
+  if (platform) backgroundPlatforms.set(key, platform);
+  else backgroundPlatforms.delete(key);
   const timer = setInterval(() => {
     // Every layout 2 project's notes and reviews, linked or not: an edit no watcher saw (an agent's, a project not synced) goes too.
     void syncProjectItemRecords(config).catch(() => undefined);
@@ -1456,12 +1472,12 @@ export function startProjectSyncTimer(
     // Counted from the last round through every project: a poke's round, or one that only pushed, is not one.
     if (poked.get(key) && last?.error === null && Date.now() - (wholeAt.get(key) ?? 0) < POKED_INTERVAL_MS) return;
     if (busyMs(key) > 0) return;
-    void runProjectSync(config, { tracked: true }).catch(() => undefined);
+    void runProjectSync(config, { platform: backgroundPlatforms.get(key), tracked: true }).catch(() => undefined);
   }, intervalMs);
   timer.unref?.();
   scheduleProjectSync(config, firstRoundDelayMs);
   // The mirrors projects here connect start with the server, whether or not a round gets through.
-  void syncLegalStorage(config);
+  void backgroundWork(config, syncLegalStorage(config));
   return () => {
     clearInterval(timer);
     const pending = pendingRounds.get(key);
@@ -1472,6 +1488,7 @@ export function startProjectSyncTimer(
     watchers.delete(key);
     for (const watched of layoutTwoWatched) if (watched.startsWith(`${key}\n`)) layoutTwoWatched.delete(watched);
     trees.delete(key);
+    backgroundPlatforms.delete(key);
     stopMirrors(config);
   };
 }
