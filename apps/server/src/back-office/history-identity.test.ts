@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openSqlite } from "../runtime-db.js";
 import { BackOfficeStore } from "./store.js";
-import { openBackOfficeAuditStorage } from "./audit-storage.js";
+import { memoryBackOfficeAuditStorage, openBackOfficeAuditStorage } from "./audit-storage.js";
+import { localBackOfficeHistoryPage } from "./history.js";
 import {
   BackOfficeFileSchema, BackOfficeRecordSchema, defaultBackOfficeModel,
   type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSnapshot,
@@ -159,3 +160,38 @@ test("a firm's mark on a record not taken as erased is not kept", async () => {
   expect(signedText(store)).not.toContain('"erased"');
   expect(store.eraseRefusal("firm", actor, store.raw("firm", matter.id)!, false)?.code).not.toBe("back_office_erased");
 });
+
+test("a template upgrade signs the model before the records it rewrites, and their entries read", async () => {
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  const five = defaultBackOfficeModel(5), person = { ...firmRecord("people", { name: "Synthetic person" }, five), access: "org" as const };
+  // As a computer kept them at template 5: a person without "active".
+  store.transaction(() => {
+    store.db.run("INSERT INTO bo_models VALUES('local',?)", [JSON.stringify(five)]);
+    store.db.run("INSERT INTO bo_records VALUES('local',?,'people',?)", [person.id, JSON.stringify(person)]);
+  }, { actor, action: "test.seed" });
+  const upgraded = store.model("local");
+  expect(upgraded.revision).toBeGreaterThan(five.revision);
+  const entries = store.journal.evidence("local").entries.map(entry => entry.payload);
+  const model = entries.findIndex(entry => entry.entityType === "model" && historyRevision(entry.after) === upgraded.revision);
+  const record = entries.findIndex(entry => entry.entityId === person.id && historyRevision(entry.after, "schemaRevision") === upgraded.revision);
+  expect(model).toBeGreaterThan(-1);
+  expect(model).toBeLessThan(record);
+  const items = localBackOfficeHistoryPage(store, "local", { ...actor, model: true }, { type: "record", id: person.id }).items;
+  expect(items.map(item => item.after && JSON.stringify(item.after).includes('"active":true'))).toEqual([true, false]);
+});
+test("a local chain that signed a record before the model revision it names reads completely", async () => {
+  const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
+  stores.push(store);
+  const model = store.model("local"), next = { ...model, revision: model.revision + 1 };
+  const person = { ...firmRecord("people", { name: "Synthetic person" }, next), access: "org" as const };
+  // As LegalWork upgraded a template before: the record first, then the model it was written under.
+  store.transaction(() => {
+    store.db.run("INSERT INTO bo_records VALUES('local',?,'people',?)", [person.id, JSON.stringify(person)]);
+    store.db.run("UPDATE bo_models SET data=? WHERE scope='local'", [JSON.stringify(next)]);
+  }, { actor, action: "test.seed" });
+  const items = localBackOfficeHistoryPage(store, "local", { ...actor, model: true }, { type: "record", id: person.id }).items;
+  expect(items.map(item => item.after)).toEqual([expect.objectContaining({ id: person.id, values: { name: "Synthetic person" } })]);
+});
+const historyRevision = (value: unknown, key = "revision") =>
+  value && typeof value === "object" && key in value ? Number(Reflect.get(value, key)) : null;

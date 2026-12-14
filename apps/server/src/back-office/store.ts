@@ -346,6 +346,8 @@ export class BackOfficeStore {
         const upgraded =
           scope === "local" ? upgradeBackOfficeModel(current) : current;
         if (upgraded !== current) {
+          // The model first: the records' events carry its revision.
+          this.db.run("UPDATE bo_models SET data=? WHERE scope=?", [JSON.stringify(upgraded), scope]);
           for (const row of this.db.all("SELECT data FROM bo_records WHERE scope=?", [scope])) {
             if (typeof row.data !== "string") continue;
             const previous = BackOfficeRecordSchema.parse(JSON.parse(row.data));
@@ -358,7 +360,6 @@ export class BackOfficeStore {
             const view = upgradeBackOfficeView(current, upgraded, previous);
             if (view !== previous) this.db.run("UPDATE bo_views SET data=? WHERE scope=? AND id=?", [JSON.stringify(view), scope, view.id]);
           }
-          this.db.run("UPDATE bo_models SET data=? WHERE scope=?", [JSON.stringify(upgraded), scope]);
         }
         return upgraded;
       },
