@@ -9631,6 +9631,8 @@ export default {
   "back_office.external.runner_firm": "From your firm's server",
   "back_office.external.runner_firm_hint": "Choose this if the system has a web address.",
   "back_office.external.runner_firm_needs_sync": "Needs your firm's record sync.",
+  "back_office.external.firm_runner_off": "Your firm's server does not call other systems. Choose the computers in your office.",
+  "back_office.external.firm_runner_off_status": "Your firm's server does not call other systems. Change this to the computers in your office.",
   "back_office.external.address": "Address",
   "back_office.external.address_hint": "Starts with https://, or with http:// for a system in your office network. It must not contain the access key, a user name or a password.",
   "back_office.external.address_changed": "You changed the address. Enter the access key again.",

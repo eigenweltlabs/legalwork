@@ -42,10 +42,10 @@ const fromSystem = record(crypto.randomUUID(), "Muster ./. Beispiel", externalSo
 const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
 store.receive("firm", { protocol: 1, model: marked, records: [fromSystem], views: [], cursor: 1, accepted: [], conflicts: [] }, admin);
 
-type State = { objectId: string; revision: number; external: BackOfficeExternal | null; canChange: boolean; available: boolean; here: "not_needed" | "connected" | "not_connected";
+type State = { objectId: string; revision: number; external: BackOfficeExternal | null; canChange: boolean; available: boolean; firmRunner: boolean; here: "not_needed" | "connected" | "not_connected";
   status: { lastUpdatedAt: string | null; count: number; heldRemovals: number | null; heldPass?: number | null; passActive: boolean; problem: { reason: string; at: string } | null } | null };
-let state: State = { objectId: "matters", revision: 1, external: null, canChange: true, available: true, here: "not_needed", status: null };
-let details: unknown = null, refuseNext = false, removalsChanged = false;
+let state: State = { objectId: "matters", revision: 1, external: null, canChange: true, available: true, firmRunner: true, here: "not_needed", status: null };
+let details: unknown = null, refuseNext = false, removalsChanged = false, runnerOff = false;
 const sent: { path: string; method?: string; body?: unknown }[] = [];
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
@@ -53,6 +53,7 @@ const client = {
     if (path.includes("/external")) sent.push({ path, method: options?.method, body: options?.body });
     if (path === "/objects/matters/external" && options?.method === "PUT") {
       const body = Object(options.body);
+      if (runnerOff) { runnerOff = false; throw new LegalworkServerError(409, "back_office_external_firm_runner_off", "Words of the server, in English"); }
       if (refuseNext) { refuseNext = false; throw new LegalworkServerError(422, "external_unreachable", "Words of the server, in English", { reason: "refused" }); }
       if (!body.accessKey && body.external && (!state.external || body.external.address !== state.external.address))
         throw new LegalworkServerError(400, "back_office_external_key", "Enter the access key.");
@@ -214,6 +215,31 @@ try {
     status: { lastUpdatedAt: at, count: 1, heldRemovals: null, passActive: false, problem: { reason: "address", at } } };
   await settings(marked);
   assert.ok(text().includes("Your firm's server calls only public https:// addresses on port 443. Check the address. (since "), text());
+  // The firm refuses runner firm (its host turned it off meanwhile): said in this screen's words.
+  await click(button("Change connection"));
+  await type("Access key", "made-up-access-key");
+  runnerOff = true;
+  await click(button("Save"));
+  assert.equal(alert(), "Your firm's server does not call other systems. Choose the computers in your office.");
+  await click(button("Cancel"));
+  // Where the firm's server calls no other systems: the saved source says so in place of the address problem, and the change goes to the computers.
+  state = { ...state, firmRunner: false };
+  await settings(marked);
+  assert.ok(text().includes("Your firm's server does not call other systems. Change this to the computers in your office.") && !text().includes("port 443"), text());
+  await click(button("Change connection"));
+  assert.ok(!dialog().includes("How does LegalWork reach it?") && !dialog().includes("From your firm's server") && !document.querySelector('[role="dialog"] [role="radio"]'), dialog());
+  assert.ok(dialog().includes("Starts with https://, or with http:// for a system in your office network."), dialog());
+  await type("Address", source.address);
+  await type("Access key", "made-up-key");
+  await click(button("Save"));
+  assert.deepEqual(Object(sent.at(-1)?.body).external, { key: source.key, system: "Kanzleisystem", kind: "http-json", runner: "computer", address: source.address });
+  // Without a firm the dialog stays as it is: both choices, the firm's server needing the firm's record sync.
+  state = { ...state, external: null, status: null, here: "not_needed" };
+  await settings(marked, false);
+  await click(button("Connect a system"));
+  assert.ok(dialog().includes("From your firm's server") && dialog().includes("Needs your firm's record sync."), dialog());
+  await click(button("Cancel"));
+  state = { ...state, firmRunner: true };
   // This computer without a key (also after the address was changed): its own key, any member.
   await status({}, "not_connected");
   assert.ok(text().includes("This computer: Not connected") && text().includes("If the address was changed, enter the access key again to keep this computer updating."), text());
