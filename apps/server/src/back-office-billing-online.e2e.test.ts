@@ -9,7 +9,7 @@ import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import { backOfficeAccess, refreshBackOfficeActor } from "./back-office/access.js";
 import { BILLING_SWITCH_MS, backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { BackOfficeContainerSyncSchema, BackOfficeFileSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
-import { previewBackOfficePublish, syncBackOffice } from "./back-office/sync.js";
+import { previewBackOfficePublish, signOutBackOffice, syncBackOffice } from "./back-office/sync.js";
 import { firmRecordPage, forgetFirmReads } from "./back-office/firm-reads.js";
 import { projectBackOfficeReferencesOnline, projectReferenceDirectory, projectReferenceOptions, validateProjectReferences } from "./back-office/project-references.js";
 import { projectFieldSchema } from "./project-schema.js";
@@ -18,7 +18,7 @@ import { startServer } from "./server.js";
 import { BackOfficeRecordQuerySchema, type BackOfficeRecordPage } from "@legalwork/types/back-office-query";
 import { TimesheetStateSchema } from "@legalwork/types/timesheet";
 import type { CaptureProposal } from "@legalwork/types/time-capture";
-import { chatEntries } from "./time-capture/chat-entries.js";
+import { changeChatEntry, chatEntries } from "./time-capture/chat-entries.js";
 import { timeMemberContactId } from "./back-office/time-member-identity.js";
 import { validateReconcileTarget } from "./time-capture/reconcile.js";
 import { changeStopwatch, emptyStopwatch } from "./time-capture/stopwatch.js";
@@ -874,8 +874,9 @@ test("billing read online: this computer holds the time entries the firm echoes;
   const echoed = new Set([matter.id, forMe.id, forColleague.id, mine.id]);
   // `fresh`: what the firm's next read carries besides a full read.
   // `gone`: records the firm's next reads list as removed. `race`: the firm's next record query waits for a sync round.
-  let down = false, race = false;
-  const fresh = new Set<string>(), gone = new Set<string>();
+  // `hidden`: records the firm no longer gives this member. `idsDown`: the firm's query by ids fails (a hold).
+  let down = false, race = false, idsDown = false;
+  const fresh = new Set<string>(), gone = new Set<string>(), hidden = new Set<string>();
   const platform = Bun.serve({ port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === "/api/intake/members") return Response.json([{ userId: "worker", name: "Worker", email: null, role: "org:member" }]);
@@ -886,8 +887,10 @@ test("billing read online: this computer holds the time entries the firm echoes;
       if (down) return new Response("Gateway", { status: 503 });
       if (race) { race = false; await syncBackOffice(config); }
       const query = BackOfficeRecordQuerySchema.parse(await request.json());
+      if (idsDown && query.ids) return new Response("Gateway", { status: 503 });
       const is = (each: BackOfficeRecord) => (query.filterCriteria?.conditions ?? []).every(condition => condition.values.includes(String(each.values[condition.fieldId])));
-      const rows = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id)) && is(each) && !!each.archivedAt === query.archived);
+      const rows = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id)) && is(each) && !!each.archivedAt === query.archived
+        && !hidden.has(each.id));
       return Response.json({ records: rows, total: rows.length, links: [], restricted: [], nextCursor: null });
     }
     if (path !== "/api/back-office") return new Response(null, { status: 404 });
@@ -971,6 +974,60 @@ test("billing read online: this computer holds the time entries the firm echoes;
     const listed = await send("POST", "/query", { objectId: "matters" });
     expect([listed.status, race, held().includes(shown.id)]).toEqual([200, false, false]);
     expect(listed.body.records?.map(each => each.id)).toEqual([matter.id]);
+    // The Timekeeping chat changes an entry of mine at the firm while the firm cannot be asked for it: refused, and the
+    // request keeps no pin on the store.
+    await refreshBackOfficeActor(config, "firm", access.actor);
+    idsDown = true;
+    forgetFirmReads();
+    const atFirm = (await chatEntries(config, state, access, day)).find(each => each.id === forMeThere.id);
+    expect(atFirm).toBeDefined();
+    store.transaction(() => store.db.run("DELETE FROM bo_records WHERE scope='firm' AND id=?", [forMeThere.id]), { action: "fixture.notHeld" });
+    await expect(changeChatEntry(config, state, access, { action: "update_entry", date: day, id: forMeThere.id, revision: atFirm?.revision ?? 0,
+      changes: { narrative: "Reviewed" } }, [])).rejects.toMatchObject({ code: "back_office_billing_offline" });
+    expect(store.replicaHistorySize().pins).toBe(0);
+    idsDown = false;
+    // The firm takes away entries of mine (reassigned to a colleague) while a read waits for it: the answer never names
+    // them from the copy retired, whether the firm sends the entry changed or lists it as removed.
+    const linksTo = (name: string, target: string) => ({ ...record("matters", "colleague", name), values: { name, reviewedIn: target } });
+    const ofMine = linksTo("Of mine", mine.id), ofForMe = linksTo("Of for me", forMe.id), asking = linksTo("Asking", old.id);
+    for (const each of [ofMine, ofForMe, asking]) { records.set(each.id, each); fresh.add(each.id); }
+    await syncBackOffice(config);
+    fresh.clear();
+    const LinksSchema = z.object({ links: z.array(z.object({ id: z.string() })) });
+    const linkIds = async () => {
+      forgetFirmReads();
+      race = true;
+      const answer = await send("POST", "/query", { objectId: "matters" });
+      expect([answer.status, race]).toEqual([200, false]);
+      return LinksSchema.parse(answer.body).links.map(each => each.id);
+    };
+    expect(await linkIds()).toEqual(expect.arrayContaining([mine.id, forMe.id]));
+    records.set(mine.id, { ...mine, revision: 2, values: { ...mine.values, timekeeper: colleague } });
+    hidden.add(mine.id);
+    fresh.add(mine.id);
+    const changedAway = await linkIds();
+    fresh.clear();
+    expect([changedAway.includes(mine.id), held().includes(mine.id)]).toEqual([false, false]);
+    hidden.add(forMe.id);
+    gone.add(forMe.id);
+    const removedAway = await linkIds();
+    expect([removedAway.includes(forMe.id), held().includes(forMe.id)]).toEqual([false, false]);
+    // A write of an entry of mine in flight when the firm reassigns it is refused.
+    const late = entry("Late", "worker", null), invoice = record("invoices", "colleague", "Invoice");
+    for (const each of [late, invoice]) records.set(each.id, each);
+    fresh.add(late.id);
+    await syncBackOffice(config);
+    fresh.clear();
+    expect(held()).toContain(late.id);
+    records.set(late.id, { ...late, revision: 2, values: { ...late.values, timekeeper: colleague } });
+    hidden.add(late.id);
+    fresh.add(late.id);
+    race = true;
+    forgetFirmReads();
+    const inFlight = await send("POST", "/records", { id: late.id, objectId: "timeEntries", revision: 1, values: { invoice: invoice.id } });
+    fresh.clear();
+    expect([race, inFlight.status >= 400, inFlight.status < 500]).toEqual([false, true, true]);
+    expect(records.get(late.id)?.values).not.toHaveProperty("invoice");
   } finally {
     await server.stop();
     await closeBackOfficeStoreForTests(config);
@@ -997,7 +1054,9 @@ test("billing read online: a held copy stays for the save that needs it, and wha
   // `between`: run once when the firm is asked for this record, as between a request's hold and its save.
   let between: { id: string; run: () => Promise<void> } | null = null;
   // The firm: echoes billing online, takes every change and sends it back on the next read; `gate` holds its next answer.
-  let gate: Promise<void> | null = null, down = false;
+  // `behind`: the firm answers as restored from a backup that lacks `lacks`; `accept` off: it takes no change.
+  let gate: Promise<void> | null = null, down = false, behind = false, accept = true;
+  const lacks = new Set<string>();
   const changed = new Set<string>();
   const platform = Bun.serve({ port: 0, async fetch(request) {
     const path = new URL(request.url).pathname;
@@ -1017,17 +1076,17 @@ test("billing read online: a held copy stays for the save that needs it, and wha
     const body = BackOfficeContainerSyncSchema.parse(await request.json());
     await Bun.sleep(5);
     if (gate) await gate;
-    for (const change of body.changes) {
+    for (const change of accept ? body.changes : []) {
       const next = BackOfficeRecordSchema.parse(change.data);
       records.set(next.id, { ...next, values: { ...records.get(next.id)?.values, ...next.values } });
       changed.add(next.id);
     }
-    const reset = !body.held.some(group => group.containers.includes("core"));
-    const carried = reset ? [matter.id, mine.id, forMe.id] : [...changed];
+    const reset = behind || !body.held.some(group => group.containers.includes("core"));
+    const carried = (reset ? [matter.id, mine.id, forMe.id] : [...changed]).filter(id => !behind || !lacks.has(id));
     changed.clear();
     return Response.json({ protocol: 2, billingOnline: body.billingOnline === true, model, views: [], held: [{ position: "p1", containers: ["core"] }],
       updates: [{ container: "core", reset, records: carried.flatMap(id => records.get(id) ?? []), removed: [] }],
-      more: false, cursor: 1, behind: false, accepted: body.changes.map(change => change.id), conflicts: [] });
+      more: false, cursor: 1, behind, accepted: accept ? body.changes.map(change => change.id) : [], conflicts: [] });
   } });
   const oldURL = process.env.EIGENWELT_PLATFORM_URL;
   process.env.EIGENWELT_PLATFORM_URL = platform.url.origin;
@@ -1046,6 +1105,7 @@ test("billing read online: a held copy stays for the save that needs it, and wha
     await syncBackOffice(config);
     await syncBackOffice(config);
     expect([store.billingOnline("firm"), held()]).toEqual([true, own]);
+    const directoryId = z.object({ directoryId: z.string() }).parse((await send("GET", "")).body).directoryId;
     // A round that began before a hold and ends after it keeps that copy: the save goes on.
     let open = () => {};
     gate = new Promise(resolve => { open = resolve; });
@@ -1096,6 +1156,50 @@ test("billing read online: a held copy stays for the save that needs it, and wha
     expect(offline.sums).toEqual([{ fieldId: "hourlyRate", currency: "EUR", amount: 200 }]);
     expect(offline.groups?.sort((a, b) => String(a.value).localeCompare(String(b.value)))).toEqual([{ value: me, count: 1 }, { value: null, count: 1 }]
       .sort((a, b) => String(a.value).localeCompare(String(b.value))));
+    // The offline report counts what it shows: the member's own entries only.
+    const ReportRows = z.object({ rows: z.array(z.record(z.string(), z.unknown())), billingOffline: z.string().optional() });
+    const report = async (extra: object) => ReportRows.parse((await send("POST", "/dashboard-query", { source: "backOffice", directoryId, objectId: "timeEntries", ...extra })).body);
+    const totals = await report({ fields: ["count", "minutes"], metrics: [{ name: "count", op: "count" }, { name: "minutes", op: "sum", field: "recordedMinutes" }] });
+    expect([totals.rows, typeof totals.billingOffline]).toEqual([[{ count: 2, minutes: 20 }], "string"]);
+    const grouped = await report({ fields: ["timekeeper", "count"], groupBy: "timekeeper", metrics: [{ name: "count", op: "count" }] });
+    expect([grouped.rows.length, grouped.rows.reduce((sum, row) => sum + Number(row.count), 0)]).toEqual([2, 2]);
+    // The firm restored from a backup that lacks my entry, a colleague's invoice with my change waiting and one merely held
+    // here: my time and the unsent change are put back, the held copy is not (this computer is not the firm's billing backup).
+    down = false;
+    accept = false;
+    const changedHere = theirs[0]!;
+    expect((await send("POST", "/records", { id: changedHere.id, objectId: "invoices", revision: 2, values: { name: "Invoice 0, sent again" } })).status).toBe(200);
+    expect((await send("POST", "/billing-holds", { objectId: "invoices", ids: [first.id] })).status).toBe(200);
+    for (const id of [mine.id, changedHere.id, first.id]) { records.delete(id); lacks.add(id); }
+    behind = true;
+    await syncBackOffice(config);
+    behind = false;
+    const queued = new Set(store.pending("firm", 0).map(entry => z.object({ id: z.string() }).passthrough().parse(entry.change.data).id));
+    expect([queued.has(mine.id), queued.has(changedHere.id), queued.has(first.id), held().includes(first.id), held().includes(mine.id)]).toEqual([true, true, false, false, true]);
+    accept = true;
+    await syncBackOffice(config);
+    await syncBackOffice(config);
+    expect([records.has(mine.id), records.get(changedHere.id)?.values.name, records.has(first.id)]).toEqual([true, "Invoice 0, sent again", false]);
+    records.set(first.id, first);
+    // Many copies started anew to let billing copies go: the store remembers a bounded number of them. A request from
+    // a few restarts ago goes on; one from before more restarts than are kept is refused, as one after a revocation.
+    down = false;
+    const { actor } = await backOfficeAccess(config, true);
+    const oldest = { ...actor, replicaId: store.replicaId("firm") ?? undefined };
+    let recent = oldest;
+    for (let restart = 0; restart < 80; restart++) {
+      if (restart === 76) recent = { ...actor, replicaId: store.replicaId("firm") ?? undefined };
+      expect((await send("POST", "/billing-holds", { objectId: "invoices", ids: [first.id] })).status).toBe(200);
+      await syncBackOffice(config);
+    }
+    expect(store.replicaId("firm")).not.toBe(recent.replicaId);
+    const size = store.replicaHistorySize();
+    expect([size.parents <= 64, size.revocations <= 64, size.pins]).toEqual([true, true, 0]);
+    expect(() => store.requireAccount("firm", recent)).not.toThrow();
+    expect(() => store.requireAccount("firm", oldest)).toThrow("The directory is updating.");
+    // Signed out: nothing of the account stays.
+    await signOutBackOffice(config, { force: true, apply: true });
+    expect(store.replicaHistorySize()).toEqual({ revocations: 0, parents: 0, pins: 0 });
   } finally {
     await server.stop();
     await closeBackOfficeStoreForTests(config);
