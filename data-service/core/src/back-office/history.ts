@@ -23,6 +23,7 @@ import {
 import { directoryActor } from "./service.ts";
 import { accessRecords } from "./sync-page.ts";
 import { canReadDirectoryRecord, directoryProjectIds, parseDirectoryRecord } from "./permissions.ts";
+import { recordData } from "./timesheet-storage.ts";
 import { supportsLegacyField } from "./sync-compatibility.ts";
 import {
   platformAuditActor,
@@ -71,7 +72,7 @@ export async function platformBackOfficeHistory(
     const readRecords = async (ids?: string[]) =>
       (
         await tx
-          .select()
+          .select({ data: recordData() })
           .from(backOfficeRecords)
           .where(
             ids

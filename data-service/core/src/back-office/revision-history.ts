@@ -47,7 +47,7 @@ const StreamSchema = z.object({
 const PendingSchema = z.object({
   id: z.coerce.number().int().positive().safe(),
   org_id: z.string(),
-  entity_type: z.enum(["record", "model", "file", "proposal", "policy", "directory"]),
+  entity_type: z.enum(["record", "model", "file", "proposal", "policy", "timesheet", "directory"]),
   entity_id: z.string(),
   previous_data: z.json().nullable(),
   next_data: z.json().nullable(),
@@ -167,6 +167,7 @@ async function current(tx: Tx, orgId: string, only?: Map<string, string[]>) {
     UNION ALL SELECT 'record',id::text,to_jsonb(r)-'org_id' FROM back_office_records r WHERE org_id=${orgId} AND ${signed("r", "id")} ${ids("record")}
     UNION ALL SELECT 'file',id::text,to_jsonb(f)-'org_id' FROM back_office_files f WHERE org_id=${orgId} AND ${signed("f", "record_id")} ${ids("file")}
     UNION ALL SELECT 'proposal',id::text,to_jsonb(o)-'org_id' FROM back_office_operations o WHERE org_id=${orgId} ${ids("proposal")}
+    UNION ALL SELECT 'timesheet',id::text,to_jsonb(s)-'org_id' FROM back_office_time_states s WHERE org_id=${orgId} ${ids("timesheet")}
     UNION ALL SELECT 'policy','permissions',COALESCE((SELECT jsonb_object_agg(entry.key,entry.value) FROM org_policies p CROSS JOIN LATERAL jsonb_each(p.entries) entry WHERE p.org_id=${orgId} AND (entry.key LIKE 'backOffice.%' OR entry.key = 'records.sync')),'{}'::jsonb) WHERE ${include("policy")}`);
   return result.rows.map((row) =>
     z
@@ -236,6 +237,7 @@ async function assertProjection(
     UNION ALL SELECT 'record',id::text,xmin::text||':'||ctid::text FROM back_office_records r WHERE org_id=${org} AND ${signed("r", "id")}
     UNION ALL SELECT 'file',id::text,xmin::text||':'||ctid::text FROM back_office_files f WHERE org_id=${org} AND ${signed("f", "record_id")}
     UNION ALL SELECT 'proposal',id::text,xmin::text||':'||ctid::text FROM back_office_operations WHERE org_id=${org}
+    UNION ALL SELECT 'timesheet',id::text,xmin::text||':'||ctid::text FROM back_office_time_states WHERE org_id=${org}
     UNION ALL SELECT 'policy','permissions',COALESCE((SELECT xmin::text||':'||ctid::text FROM org_policies WHERE org_id=${org}),'absent')`)
   ).rows;
   const mismatch = () =>
@@ -804,14 +806,15 @@ export async function readBackOfficeEntityRevisions(
   const { stream, key } = opened;
   const history = await verifiedHistory(tx, stream, key);
   const entries = new Map<number, BackOfficeAuditEntry>();
-  const recordKey = (id: string) => backOfficeAuditEntityKey(orgId, "record", id);
+  // A record's entries with its time state's (migrations/0015): a time entry's project at each version.
+  const recordKeys = (id: string) => [backOfficeAuditEntityKey(orgId, "record", id), backOfficeAuditEntityKey(orgId, "timesheet", id)];
   const complete = new Set([backOfficeAuditEntityKey(orgId, "model", "model")]);
   const ids = new Set<string>(), shown = new Set<string>();
   const linked = new Set(target.type === "record" ? history.links.get(target.id) : []);
   if (target.type === "record") {
     ids.add(target.id);
     shown.add(target.id);
-    complete.add(recordKey(target.id));
+    for (const key of recordKeys(target.id)) complete.add(key);
   }
   let keys = [...complete], sequences = [...linked];
   while (keys.length || sequences.length) {
@@ -844,8 +847,10 @@ export async function readBackOfficeEntityRevisions(
     for (const id of next)
       if (uuid.test(id) && !ids.has(id)) {
         ids.add(id);
-        complete.add(recordKey(id));
-        keys.push(recordKey(id));
+        for (const key of recordKeys(id)) {
+          complete.add(key);
+          keys.push(key);
+        }
       }
   }
   if ((await prefixStamp(tx, orgId, history.head.sequence)) !== history.stamp)

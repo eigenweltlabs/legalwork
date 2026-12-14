@@ -1,8 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
-  BackOfficeModelSchema, BackOfficeRecordSchema, canonicalBackOfficeAudit,
+  BackOfficeModelSchema, BackOfficeRecordSchema,
   defaultBackOfficeModel, defaultBackOfficeValues, type BackOfficeRecord,
 } from "../contract/index.ts";
 import { db, type Tx } from "../db/client.ts";
@@ -17,9 +17,11 @@ import { suggestBillingNarrative } from "./billing-narrative.ts";
 import {
   TimeDraftSchema, TimeEntrySchema, TimePolicySchema,
   assignedTimeReviewer, resolveTimePolicy, soleMatterClient, timePolicyError, type TimeDraft, type TimeEntry, type TimePolicy, type TimesheetApprovalCommand,
+  type TimesheetWindow,
 } from "./timesheet-contract.ts";
 
-import { invoiceSequenceObject, isManagedTimeRecord, timesheetPolicyObject, verifiedTimekeeper } from "./timesheet-storage.ts";
+import { hash, isManagedTimeRecord, stableId, timesheetPolicyObject, verifiedTimekeeper } from "./timesheet-storage.ts";
+import { nextInvoiceNumber, putTimeState, timeStatesMoved } from "./time-states.ts";
 import { authorizeTimeIncrement } from "./time-policy-write.ts";
 import { calculateInvoiceDraft } from "./timesheet-invoice-draft.ts";
 import { currencyScale } from "./invoice-template.ts";
@@ -41,19 +43,13 @@ type StoredBilling = {
   issuedInvoice?: TimeInvoice; invoiceCreateDigest?: string;
 };
 type StoredRecord = BackOfficeRecord & StoredBilling & { timesheet?: Workflow };
-type StoredData = BackOfficeRecord & StoredBilling & { timesheet?: z.infer<typeof workflowSchema> };
+type StoredTime = z.infer<typeof workflowSchema>;
 
 function fail(message: string, status: IntakeErrorStatus = 400): never {
   throw new IntakeError(status, status === 403 ? "forbidden" :
     status === 404 ? "not_found" : status === 409 ? "conflict" : "invalid_request", message);
 }
 
-const hash = (value: unknown) => createHash("sha256")
-  .update(canonicalBackOfficeAudit(z.json().parse(JSON.parse(JSON.stringify(value))))).digest("hex");
-function stableId(value: unknown) {
-  const key = hash(value);
-  return `${key.slice(0, 8)}-${key.slice(8, 12)}-5${key.slice(13, 16)}-8${key.slice(17, 20)}-${key.slice(20, 32)}`;
-}
 function stored(data: unknown): StoredRecord {
   const record = BackOfficeRecordSchema.parse(data);
   if (record.objectId === timesheetPolicyObject)
@@ -99,7 +95,44 @@ function importedTime(record: StoredRecord, userId: string): Workflow | undefine
   if (entry.success) return { entry: entry.data };
 }
 
-export async function firmTimesheet(caller: DataCaller, command?: TimesheetApprovalCommand, agent?: "timekeeping") {
+/** The records the timesheet reads besides time entries and invoices: names, rules and agreements. */
+const NAMES = ["clients", "matters", "projectLinks", "people", "feeAgreements", timesheetPolicyObject];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The time entries and invoices a windowed answer reads, by their time states (time-states.ts): those in
+ * the window, and those the command needs (the entries it names, a matter's open time for an invoice,
+ * entries waiting for review when a rule changes, the caller's entry of a suggestion), with the caller's
+ * own time entries that have none (imported ones).
+ */
+function windowRows(caller: DataCaller, window: TimesheetWindow, command?: TimesheetApprovalCommand) {
+  const dates = [...window.from ? [sql`t.service_date >= ${window.from}::date`] : [], ...window.to ? [sql`t.service_date <= ${window.to}::date`] : []];
+  const matters = window.matterIds ? [sql`t.matter_id = ANY(${sql.param(window.matterIds)}::text[])`] : [];
+  // Bookings by request id or suggestion digest (back_office_time_states_group, _proposal).
+  const booked = [...window.groupIds ? [sql`t.data #>> '{timesheet,entry,groupId}' = ANY(${sql.param(window.groupIds)}::text[])`] : [],
+    ...window.proposalDigests ? [sql`t.data #>> '{timesheet,entry,proposalDigest}' = ANY(${sql.param(window.proposalDigests)}::text[])`] : []];
+  // A window of bookings answers no invoices: their rows are not read.
+  const bookings = !!(window.groupIds || window.proposalDigests);
+  const wanted = [
+    sql.join([sql`t.kind = 'entry'`, ...dates, ...matters, ...window.workerIds ? [sql`t.worker_id = ANY(${sql.param(window.workerIds)}::text[])`] : [],
+      ...booked.length ? [sql`(${sql.join(booked.map(item => sql`(${item})`), sql` OR `)})`] : []], sql` AND `),
+    ...bookings ? [] : [sql.join([sql`t.kind = 'invoice'`, ...dates, ...matters], sql` AND `)],
+  ];
+  const ids = !command || command.type === "policy" ? []
+    : command.type === "create" ? [stableId(["time-create", caller.userId, command.requestId])]
+    : command.type === "createInvoice" ? [stableId(["create-invoice", caller.userId, command.requestId]), ...command.invoice.entries.map(entry => entry.id)]
+    : "id" in command ? [command.id] : command.entries.map(entry => entry.id);
+  if (ids.length) wanted.push(sql`t.id = ANY(${sql.param(ids.filter(id => UUID.test(id)))}::uuid[])`);
+  if (command?.type === "policy") wanted.push(sql`t.kind = 'entry' AND t.status = 'submitted'`);
+  if (command?.type === "createInvoice") wanted.push(sql`t.kind = 'entry' AND t.matter_id = ${command.invoice.matterId}`);
+  if (command?.type === "create" && command.proposalDigest)
+    wanted.push(sql`t.kind = 'entry' AND t.worker_id = ${caller.userId} AND t.data #>> '{timesheet,entry,proposalDigest}' = ${command.proposalDigest}`);
+  return sql`r.id IN (SELECT t.id FROM back_office_time_states t WHERE t.org_id = ${caller.orgId} AND (${sql.join(wanted.map(item => sql`(${item})`), sql` OR `)})
+    UNION ALL SELECT i.record_id FROM back_office_record_index i WHERE i.org_id = ${caller.orgId} AND i.object_id = 'timeEntries' AND i.owner_id = ${caller.userId}
+      AND NOT EXISTS (SELECT 1 FROM back_office_time_states t WHERE t.org_id = i.org_id AND t.id = i.record_id))`;
+}
+
+export async function firmTimesheet(caller: DataCaller, command?: TimesheetApprovalCommand, agent?: "timekeeping", window?: TimesheetWindow) {
   const actor = await directoryActor(caller);
   const approvesWithEdit = command?.type === "review" && command.approve;
   const people = (await loadOrgMembers(caller.orgId)).map(member => ({
@@ -117,12 +150,16 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
     const model = root ? BackOfficeModelSchema.parse(root.model) : defaultBackOfficeModel();
     const activeObjects = new Set(model.objects.filter(object => !object.archived).map(object => object.id));
     const timeObject = model.objects.find(object => object.id === "timeEntries" && !object.archived);
-    const storedRows = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords)
-      .where(and(eq(backOfficeRecords.orgId, caller.orgId), inArray(backOfficeRecords.objectId, [
-        "clients", "matters", "timeEntries", "projectLinks", "people", "feeAgreements", "invoices",
-        timesheetPolicyObject, invoiceSequenceObject,
-      ])));
-    const rows = storedRows.map(row => stored(row.data));
+    // Each record with its billing state, from its time state or still in its keys (time-states.ts). With a window,
+    // once all are moved, time entries and invoices by their time states (windowRows); else all, as always.
+    const billing = window && await timeStatesMoved(tx, caller.orgId) ? windowRows(caller, window, command) : sql`true`;
+    const storedRows = await tx.execute(sql`SELECT r.data || COALESCE(t.data, '{}'::jsonb) AS data FROM back_office_records r
+      LEFT JOIN back_office_time_states t ON t.org_id = r.org_id AND t.id = r.id
+      WHERE r.org_id = ${caller.orgId} AND r.object_id = ANY(${sql.param(NAMES)}::text[])
+      UNION ALL SELECT r.data || COALESCE(t.data, '{}'::jsonb) FROM back_office_records r
+      LEFT JOIN back_office_time_states t ON t.org_id = r.org_id AND t.id = r.id
+      WHERE r.org_id = ${caller.orgId} AND r.object_id IN ('timeEntries', 'invoices') AND ${billing}`);
+    const rows = storedRows.rows.map(row => stored(row.data));
     const records = new Map(rows.map(record => [record.id, record]));
     const directory = rows.filter(record => !record.archivedAt && activeObjects.has(record.objectId) &&
       canReadDirectoryRecord(record, records, actor, model));
@@ -201,9 +238,9 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
     const directInvoice = (item: Workflow) => item.entry.status === "confirmed" && ownWithoutReviewer(item);
     const canInvoiceEntry = (item: Workflow) => isReviewer(item) || directInvoice(item) ||
       item.entry.status === "approved" && ownWithoutReviewer(item);
-    const canInvoice = () => canReview() || [...records.values()].some(record => {
+    const canInvoice = (shown = (_: TimeEntry) => true) => canReview() || [...records.values()].some(record => {
       const item = record.timesheet;
-      return item && item.entry.billable && linked(item.entry) && canInvoiceEntry(item);
+      return item && shown(item.entry) && item.entry.billable && linked(item.entry) && canInvoiceEntry(item);
     });
     function validateInvoiceEntry(item: Workflow) {
       if (!canInvoiceEntry(item)) fail("Only the assigned reviewer or owner of time without review can invoice this entry.", 403);
@@ -233,18 +270,25 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       const previous = records.get(record.id);
       if (previous && (mayChangeAccess(model, previous, record) || projectOf(previous) !== projectOf(record))) await access.note(model, [record]);
       cursor++;
-      let data: StoredData;
-      if (record.timesheet) {
-        const entry = { ...record.timesheet.entry, history: undefined };
-        delete entry.history;
-        data = { ...record, timesheet: { ...record.timesheet, entry } };
-      } else {
-        data = { ...record, timesheet: undefined };
-      }
+      // The record without its billing state, which goes to its time state (time-states.ts).
+      const { timesheet, timePolicy, issuedInvoice, invoiceCreateDigest, ...data } = record;
       await tx.insert(backOfficeRecords).values({ orgId: caller.orgId, id: record.id, objectId: record.objectId,
         data, revision: record.revision, seq: cursor })
         .onConflictDoUpdate({ target: [backOfficeRecords.orgId, backOfficeRecords.id],
           set: { data, revision: record.revision, seq: cursor } });
+      const state = { id: record.id, recordId: record.id, revision: record.revision };
+      if (timesheet) {
+        const entry = { ...timesheet.entry, history: undefined };
+        delete entry.history;
+        const time: StoredTime = { ...timesheet, entry };
+        await putTimeState(tx, caller.orgId, { ...state, kind: "entry", workerId: entry.workerId, matterId: entry.matterId, projectId: entry.projectId ?? null,
+          serviceDate: entry.date, status: entry.status, data: { timesheet: time } });
+      } else if (issuedInvoice) {
+        await putTimeState(tx, caller.orgId, { ...state, kind: "invoice", matterId: typeof record.values.matter === "string" ? record.values.matter : null,
+          serviceDate: issuedInvoice.issuedAt.slice(0, 10), status: "issued", number: issuedInvoice.number, data: { issuedInvoice, invoiceCreateDigest } });
+      } else if (timePolicy) {
+        await putTimeState(tx, caller.orgId, { ...state, kind: "policy", data: { timePolicy } });
+      }
       if (previous && (previous.access !== record.access || !membersEqual(previous.members, record.members))) {
         await tx.insert(backOfficeOperations).values({ orgId: caller.orgId, id: randomUUID(), userId: caller.userId,
           hash: hash([record.id, cursor]), result: { cursor, reauthorize: true } });
@@ -344,20 +388,10 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       const object = model.objects.find(entry => entry.id === "invoices" && !entry.archived);
       if (!object) fail("The firm's invoice table is unavailable.", 409);
       const { input, snapshot, totalMinor, currency } = draft;
-      const sequence = stableId([invoiceSequenceObject]);
-      const used = new Map<number, string>();
-      for (const row of records.values()) {
-        if (row.objectId !== "invoices") continue;
-        const value = emptyText(row.values.invoiceNumber).trim();
-        if (!/^\d+$/.test(value)) continue;
-        const number = Number(value);
-        if (!Number.isSafeInteger(number) || number < 1 || used.has(number))
-          fail("Reconcile duplicate or invalid numeric invoice numbers before issuing.", 409);
-        used.set(number, row.id);
-      }
-      let number = Number(records.get(sequence)?.values.number ?? 0) + 1;
-      for (const previous of used.keys()) number = Math.max(number, previous + 1);
-      if (!Number.isSafeInteger(number)) fail("The invoice sequence is exhausted.", 409);
+      // The firm's next number, from its sequence row (time-states.ts), not from a scan of every invoice.
+      const number = await nextInvoiceNumber(tx, caller.orgId);
+      if (number === "reconcile") fail("Reconcile duplicate or invalid numeric invoice numbers before issuing.", 409);
+      if (number === "exhausted") fail("The invoice sequence is exhausted.", 409);
       const issuedAt = new Date().toISOString();
       const invoice = TimeInvoiceSchema.parse({
         id, recordOnly: true,
@@ -371,7 +405,6 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
         ...defaultBackOfficeValues(object), name: "Invoice " + number, invoiceNumber: String(number), status: "Issued",
         issuedOn: snapshot.date, matter: input.matterId, client: input.clientId, netTotal: { amountMinor: totalMinor, currency },
       } }));
-      await save(billingRecord(sequence, invoiceSequenceObject, { values: { number } }));
       for (const ref of input.entries) {
         const item = getEntry(ref);
         validateInvoiceEntry(item);
@@ -524,11 +557,21 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       await tx.update(backOfficeModels).set({ cursor }).where(eq(backOfficeModels.orgId, caller.orgId));
     if (command) await access.finish(model, cursor);
 
+    // A window keeps the entries in it and the invoices issued in it for its matters (TimesheetWindowSchema).
+    const inDates = (date: string) => !window || (!window.from || date >= window.from) && (!window.to || date <= window.to);
+    // An entry's booking and digest are the caller's to see only on its own entries; a window of bookings matches only those it is shown.
+    const keysShown = (entry: TimeEntry) => entry.workerId === caller.userId;
+    const booked = (entry: TimeEntry) => keysShown(entry) && (!!entry.groupId && !!window?.groupIds?.includes(entry.groupId) ||
+      !!entry.proposalDigest && !!window?.proposalDigests?.includes(entry.proposalDigest));
+    const inWindow = (entry: TimeEntry) => !window || inDates(entry.date) && (!window.workerIds || window.workerIds.includes(entry.workerId)) &&
+      (!window.matterIds || window.matterIds.includes(entry.matterId)) && (!(window.groupIds || window.proposalDigests) || booked(entry));
+    const invoiceInWindow = (record: StoredRecord, invoice: TimeInvoice) => !window || !(window.groupIds || window.proposalDigests) && inDates(invoice.issuedAt.slice(0, 10)) &&
+      (!window.matterIds || window.matterIds.includes(emptyText(record.values.matter)));
     const entries = [...records.values()].flatMap(record => {
       const item = read(record);
-      if (!item || !visible(item)) return [];
+      if (!item || !visible(item) || !inWindow(item.entry)) return [];
       const entry = { ...item.entry, ...(directInvoice(item) ? price(item.entry) : {}) };
-      if (entry.workerId !== caller.userId) {
+      if (!keysShown(entry)) {
         delete entry.proposalDigest;
         delete entry.groupId;
       }
@@ -542,8 +585,9 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       return [entry];
     });
     return {
-      ...invoiceBase(), entries,
-      invoices: [...records.values()].flatMap(record => canViewInvoice(record) && record.issuedInvoice ? [record.issuedInvoice] : []),
+      ...invoiceBase(), entries, ...window ? { canInvoice: canInvoice(inWindow), window } : {},
+      invoices: [...records.values()].flatMap(record => canViewInvoice(record) && record.issuedInvoice && invoiceInWindow(record, record.issuedInvoice)
+        ? [record.issuedInvoice] : []),
       supportsBillingClientAssignment: true, supportsBillingComparisons: false, supportsTimeAllocations: false,
       supportsInvoiceCreation: true,
       supportsInvoiceWordingReview: false, supportsHourlyInvoiceCurrency: true,
