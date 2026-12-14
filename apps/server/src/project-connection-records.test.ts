@@ -12,7 +12,9 @@ import { noteConnectionChanges, unsentConnectionChanges } from "./project-connec
 import * as connections from "./project-connections.js";
 import { addConnection, makeMain, removeConnection, setConnectionShared } from "./project-connections.js";
 import { syncProjectItemRecords } from "./project-item-records.js";
+import * as store from "./project-store.js";
 import { ensureProjectId, readProjectDetails, updateProjectFolders } from "./project-store.js";
+import { settleSyncWork } from "./sync-work.js";
 import { PROJECT_SYNC_SCHEMA, projectSyncStore } from "./project-sync-store.js";
 import { projectSyncStatus } from "./project-sync.js";
 import { fakeFirm, FIRM_ORG, type Computer } from "./task-records.test-support.js";
@@ -265,5 +267,59 @@ describe("folder connections: the move from the old project sync", () => {
     await sync(anna);
     expect(record(privat)?.values.shared).toBe(false);
     expect((await foldersOf(anna)).find((folder) => folder.id === privat.id)?.shared).toBe(false);
+  });
+
+  test("a pass that reads a change's note before the change is in project.json does not forget it: made private, it is private at the firm", async () => {
+    const { computer, sync, record } = await connectionsFirm();
+    const anna = await computer(ANNA), ben = await computer(BEN);
+    await sync(anna);
+    const privat = cloud("Privat");
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: "Akten/Privat" }, async () => privat);
+    await settleSyncWork(anna.config);
+    // Made private: noted, and before project.json says so, a pass runs (the one the connection started, say).
+    const write = store.updateProjectFolders;
+    let between = true;
+    const spy = spyOn(store, "updateProjectFolders").mockImplementation(async (root, update) => {
+      if (between) {
+        between = false;
+        await syncProjectItemRecords(anna.config, { workspaceId: WS });
+      }
+      return write(root, update);
+    });
+    cleanups.push(async () => { spy.mockRestore(); });
+    await setConnectionShared(anna.config, workspaceOf(anna), privat.id, false);
+    spy.mockRestore();
+    expect(between).toBe(false);
+    await sync(anna, ben);
+    expect([record(privat)?.values.shared, record(privat)?.sharing?.follows]).toEqual([false, false]);
+    expect((await foldersOf(ben)).some((folder) => folder.id === privat.id)).toBe(false);
+  });
+
+  test("made shared again while a pass reads it, it is shared at the firm", async () => {
+    const { computer, sync, record } = await connectionsFirm();
+    const anna = await computer(ANNA), ben = await computer(BEN);
+    await sync(anna);
+    const privat = cloud("Privat");
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: "Akten/Privat" }, async () => privat);
+    await setConnectionShared(anna.config, workspaceOf(anna), privat.id, false);
+    await settleSyncWork(anna.config);
+    await sync(anna);
+    expect(record(privat)?.values.shared).toBe(false);
+    const write = store.updateProjectFolders;
+    let between = true;
+    const spy = spyOn(store, "updateProjectFolders").mockImplementation(async (root, update) => {
+      if (between) {
+        between = false;
+        await syncProjectItemRecords(anna.config, { workspaceId: WS });
+      }
+      return write(root, update);
+    });
+    cleanups.push(async () => { spy.mockRestore(); });
+    await setConnectionShared(anna.config, workspaceOf(anna), privat.id, true);
+    spy.mockRestore();
+    expect(between).toBe(false);
+    await sync(anna, ben);
+    expect([record(privat)?.values.shared, record(privat)?.sharing?.follows]).toEqual([true, true]);
+    expect((await foldersOf(ben)).some((folder) => folder.id === privat.id)).toBe(true);
   });
 });
