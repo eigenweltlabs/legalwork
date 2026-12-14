@@ -419,6 +419,13 @@ try {
     await act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label="Remove: ${name}"]`)?.click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   };
+  // Asked again each time: a folder linked to the matter meanwhile is found, though the matter had none before.
+  const alphaFolders = recordFolders.get(alpha.id) ?? [];
+  recordFolders.delete(alpha.id);
+  await linkMatter("Alpha");
+  assert.deepEqual(folderNames(), []);
+  await unlinkMatter("Alpha");
+  recordFolders.set(alpha.id, alphaFolders);
   await linkMatter("Alpha");
   assert.deepEqual(folderNames(), ["Alpha files", "Alpha"], "The matter's folders are added, the first found is the main folder");
   assert.ok(document.body.textContent?.includes(t("project_folders.read_only")), "A view-only folder comes marked");

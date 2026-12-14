@@ -144,9 +144,15 @@ export function CreateProjectModal(props: {
     queryKey: ["record-folders", props.client?.baseUrl, workspaceId, record],
     queryFn: () => props.client && workspaceId ? props.client.recordFolders(workspaceId, record).catch(() => ({ folders: [] })) : { folders: [] },
     enabled: props.open && Boolean(props.client && workspaceId),
+    // Asked afresh each time a matter is linked: a folder made or linked meanwhile is found.
+    gcTime: 0,
   })) });
   const doneMatters = useRef(new Set<string>());
-  const matterFoldersKey = JSON.stringify(linkedMatters.map((record, index) => [record.recordId, matterFolders[index]?.data?.folders ?? null]));
+  const freshFolders = (index: number) => {
+    const answer = matterFolders[index];
+    return answer && !answer.isFetching ? answer.data?.folders : undefined;
+  };
+  const matterFoldersKey = JSON.stringify(linkedMatters.map((record, index) => [record.recordId, freshFolders(index) ?? null]));
   useEffect(() => {
     const linked = new Set(linkedMatters.map((record) => record.recordId));
     let next = chosen;
@@ -162,7 +168,7 @@ export function CreateProjectModal(props: {
       }
     }
     linkedMatters.forEach((record, index) => {
-      const found = matterFolders[index]?.data?.folders;
+      const found = freshFolders(index);
       if (!found || doneMatters.current.has(record.recordId)) return;
       doneMatters.current.add(record.recordId);
       for (const folder of found.map(pickedFolder)) {
