@@ -17,7 +17,7 @@ import type { ServerConfig } from "../types.js";
 import { backOfficeAccess, refreshBackOfficeActor } from "./access.js";
 import { requireBackOfficePrincipal } from "./accounts.js";
 import { backOfficeStore, type BackOfficeStore } from "./store.js";
-import { scheduleBackOfficeSync, syncBackOffice } from "./sync.js";
+import { scheduleBackOfficeSync, syncInRequest } from "./sync.js";
 import {
   BackOfficeExternalSchema, ExternalDetailsSchema, ExternalItemSchema, ExternalPageSchema, externalOf,
   type BackOfficeActor, type BackOfficeExternal, type BackOfficeExternalType, type BackOfficeModel, type ExternalConnector, type ExternalItem, type ExternalProblem,
@@ -554,8 +554,7 @@ export async function saveExternalSource(config: ServerConfig, store: BackOffice
     }
     // The model changed at the firm: this computer takes it now, and the route goes on with the directory as it is then.
     if (!firm) {
-      await syncBackOffice(config);
-      await refreshBackOfficeActor(config, scope, actor);
+      await syncInRequest(config, scope, actor);
     }
   }
   const keys = externalKeys(config);

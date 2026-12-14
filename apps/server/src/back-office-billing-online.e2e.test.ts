@@ -625,3 +625,78 @@ test("billing read online: the state changes only after a whole read whose pages
     await rm(root, { recursive: true, force: true });
   }
 }, 120000);
+
+test("billing read online: on a fresh computer the switch never answers a request with 'The directory is updating'", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-billing-fresh-"));
+  const config = backOfficeTestConfig(root);
+  const matter = record("matters", "colleague", "Matter"), invoice = record("invoices", "colleague", "Invoice 7"), mine = record("timeEntries", "worker", "My time");
+  const records = new Map([matter, invoice, mine].map(each => [each.id, each]));
+  // The firm: `echo` honours billing online. `race`: its next answer on who sees billing waits for a sync round of this
+  // computer, as a background round that runs while a request waits for the firm.
+  let echo = false, race = false;
+  const platform = Bun.serve({ port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/intake/members") return Response.json([{ userId: "worker", name: "Worker", email: null, role: "org:admin" }]);
+    if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Test firm", revision: 1, role: "admin", updatedAt: null,
+      entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: ["worker"], billingMembers: ["worker"] } } } });
+    if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
+    if (path === "/api/back-office/billing-members") {
+      if (race) { race = false; await syncBackOffice(config); }
+      return Response.json({ revision: 1, members: null });
+    }
+    if (path === "/api/back-office/query") {
+      const query = BackOfficeRecordQuerySchema.parse(await request.json());
+      const rows = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id)) && !!each.archivedAt === query.archived);
+      return Response.json({ records: rows, total: rows.length, links: [], restricted: [], nextCursor: null });
+    }
+    if (path !== "/api/back-office") return new Response(null, { status: 404 });
+    const body = BackOfficeContainerSyncSchema.parse(await request.json());
+    for (const change of body.changes) { const next = BackOfficeRecordSchema.parse(change.data); records.set(next.id, { ...next, values: { ...records.get(next.id)?.values, ...next.values } }); }
+    const online = echo && body.billingOnline === true, reset = !body.held.some(group => group.containers.includes("core"));
+    const sent = (each: BackOfficeRecord) => !online || each.objectId === "matters" || each.ownerId === "worker";
+    return Response.json({ protocol: 2, ...(echo ? { billingOnline: online } : {}), model, views: [], held: [{ position: "p1", containers: ["core"] }],
+      updates: [{ container: "core", reset, records: [...records.values()].filter(each => reset && sent(each)), removed: [] }],
+      more: false, cursor: 1, behind: false, accepted: body.changes.map(change => change.id), conflicts: [] });
+  } });
+  const oldURL = process.env.EIGENWELT_PLATFORM_URL;
+  process.env.EIGENWELT_PLATFORM_URL = platform.url.origin;
+  await writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken: "test-platform", accessTokenExpiresAt: Date.now() + 3600000,
+    account: { userId: "worker", orgId: "firm", orgName: "Test firm", orgRole: "org:admin", userName: "Worker", userEmail: null } });
+  await scheduleOrgPolicySync(config, { force: true });
+  const server = await startServer(config), base = `http://127.0.0.1:${server.port}`;
+  const send = async (method: string, path: string, body?: unknown) => {
+    const response = await fetch(`${base}/back-office${path}${path.includes("?") ? "&" : "?"}scope=team`, { method, headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host",
+      "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: response.status, body: z.object({ code: z.string().optional() }).passthrough().parse(await response.json()) };
+  };
+  try {
+    // The first read of this computer: everything, as the firm does not echo yet.
+    expect((await send("GET", "?schema=1")).status).toBe(200);
+    const store = await backOfficeStore(config), held = (id: string) => store.raw("firm", id) !== null;
+    expect(held(invoice.id)).toBe(true);
+    // The firm echoes. A round runs while a request waits for the firm: it switches, the invoice goes, the copy starts anew.
+    echo = true;
+    race = true;
+    const replica = store.replicaId("firm");
+    const members = await send("GET", "/billing-members");
+    expect([members.status, members.body.code]).toEqual([200, undefined]);
+    expect([store.billingOnline("firm"), held(invoice.id), store.replicaId("firm") !== replica]).toEqual([true, false, true]);
+    // A request that syncs itself (a time entry change waits): the round drops the invoice held for its sharing.
+    expect((await send("GET", `/records/${invoice.id}/sharing`)).status).toBe(200);
+    expect(held(invoice.id)).toBe(true);
+    const { actor } = await backOfficeAccess(config, true);
+    store.saveRecord("firm", actor, { id: mine.id, objectId: "timeEntries", revision: 1, values: { name: "My time, longer" } });
+    const before = store.replicaId("firm");
+    const entries = await send("POST", "/query", { objectId: "timeEntries" });
+    expect([entries.status, entries.body.code]).toEqual([200, undefined]);
+    expect([held(invoice.id), store.replicaId("firm") !== before, records.get(mine.id)?.values.name]).toEqual([false, true, "My time, longer"]);
+  } finally {
+    await server.stop();
+    await closeBackOfficeStoreForTests(config);
+    await closeEigenweltConnectionForTests(config);
+    await resetOrgPolicyRuntimeForTests(config);
+    platform.stop(true);
+    if (oldURL === undefined) delete process.env.EIGENWELT_PLATFORM_URL; else process.env.EIGENWELT_PLATFORM_URL = oldURL;
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120000);

@@ -33,7 +33,7 @@ import {
 import { randomUUID } from "node:crypto";
 import {
   backOfficePlatform,
-  syncBackOffice,
+  syncInRequest,
   scheduleBackOfficeSync,
   previewBackOfficePublish,
   publishBackOffice,
@@ -205,6 +205,11 @@ export function registerBackOfficeRoutes(options: {
           store.requireAccount(access.scope, access.actor);
           store.restrictTeamAccess(access.scope, access.actor);
           const result = await action(ctx, store, Object.assign(access, { app }));
+          // A sync round that ran meanwhile may have started this computer's copy anew (a billing switch, a new
+          // replica): what the request read or wrote was before it, so the answer stands. Account and permissions
+          // are checked again as they are now.
+          const replicaId = store.replicaId(access.scope);
+          if (access.actor.replicaId && replicaId) access.actor.replicaId = replicaId;
           store.requireAccount(access.scope, access.actor);
           store.checkIntegrity();
           if (!readOnly) {
@@ -280,8 +285,7 @@ export function registerBackOfficeRoutes(options: {
     if (scope !== "local" && ctx.url.searchParams.has("manifest")) {
       scheduleBackOfficeSync(options.config);
     } else if (scope !== "local") {
-      await syncBackOffice(options.config);
-      await refreshBackOfficeActor(options.config, scope, actor);
+      await syncInRequest(options.config, scope, actor);
     }
     const metadata = {
       scope,
@@ -313,8 +317,7 @@ export function registerBackOfficeRoutes(options: {
     if (query.directoryId !== await directoryIdentity(options.config, scope, store))
       throw new ApiError(409, "back_office_directory_changed", "Open this dashboard from its original Back Office directory.");
     if (scope !== "local") {
-      await syncBackOffice(options.config);
-      await refreshBackOfficeActor(options.config, scope, actor);
+      await syncInRequest(options.config, scope, actor);
     }
     // Billing read online: the rows of a billing type and the billing records named are read at the firm.
     if (store.billingOnline(scope)) return onlineReport(options.config, store, scope, actor, query, ctx.url.searchParams.get("links") === "1");
@@ -676,10 +679,10 @@ export function registerBackOfficeRoutes(options: {
   });
   route("GET", "/members", async (_ctx, _store, { scope, actor }) => ({ members: await firmMembers(options.config, scope, actor) }));
   // Who sees billing (the firm's `backOffice.billing`): read and set by firm administrators in the billing settings.
-  route("GET", "/billing-members", async (_ctx, _store, { scope }) => firmBillingMembers(options.config, scope));
+  route("GET", "/billing-members", async (_ctx, _store, { scope, actor }) => firmBillingMembers(options.config, scope, actor));
   route("PUT", "/billing-members", async (ctx, _store, { scope, actor }) => {
     if (actor.agentId) throw new ApiError(403, "back_office_billing_admin_only", "Only a firm administrator can choose who sees billing.");
-    return firmBillingMembers(options.config, scope, await input(ctx));
+    return firmBillingMembers(options.config, scope, actor, await input(ctx));
   });
   // Erase (docs/back-office.md, "Erase"): whether the record's panel offers it, and the erase.
   // A billing type cannot be erased: read online, its record is fetched so the refusal is the same as here.
@@ -728,8 +731,7 @@ export function registerBackOfficeRoutes(options: {
     if (scope === "local") return store.applyAccessRule(scope, actor, ctx.params.object, apply);
     const result = await firmAccessRule(options.config, actor, { objectId: ctx.params.object, rule: accessRuleState(store, scope, actor, ctx.params.object).rule, apply });
     if (result.applied) {
-      await syncBackOffice(options.config);
-      await refreshBackOfficeActor(options.config, scope, actor);
+      await syncInRequest(options.config, scope, actor);
     }
     return result;
   });
@@ -970,8 +972,7 @@ export function registerBackOfficeRoutes(options: {
         .parse((await input(ctx)).id),
       actor,
     );
-    await syncBackOffice(options.config);
-    await refreshBackOfficeActor(options.config, scope, actor);
+    await syncInRequest(options.config, scope, actor);
     return { ok: true };
   });
   route("POST", "/sync/assign-local", async (ctx, store, { scope, actor }) => {
@@ -979,7 +980,7 @@ export function registerBackOfficeRoutes(options: {
     if (scope === "local" || body.directoryId !== await directoryIdentity(options.config, scope, store))
       throw new ApiError(409, "back_office_directory_changed", "These records could not be shared with the current firm.");
     assignLocalRecords(store, scope, actor, body.selection);
-    await syncBackOffice(options.config);
+    await syncInRequest(options.config, scope, actor);
     return { ok: true };
   });
   route("POST", "/sync/preview", async (_ctx, _store, { scope, actor }) => {
@@ -999,8 +1000,7 @@ export function registerBackOfficeRoutes(options: {
     return result;
   });
   route("POST", "/sync", async (_ctx, store, { scope, actor }) => {
-    await syncBackOffice(options.config);
-    await refreshBackOfficeActor(options.config, scope, actor);
+    await syncInRequest(options.config, scope, actor);
     return store.syncState(scope, actor);
   });
   // The tasks and calendar entries that link to a record, by their link fields (record index).

@@ -5,7 +5,7 @@ import { queryDirectoryRecords } from "./dashboard-query.js";
 import type { BackOfficeDataQuery } from "@legalwork/types/views";
 import { BACK_OFFICE_QUERY_MAX, type BackOfficeFilterCondition, BackOfficeRecordPageSchema, BackOfficeRecordQuerySchema, backOfficeRelationIds, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeRecordPage, type BackOfficeRecordQuery } from "./schema.js";
 import { backOfficeStore, type BackOfficeStore } from "./store.js";
-import { syncBackOffice } from "./sync.js";
+import { syncBackOffice, syncInRequest } from "./sync.js";
 import { z } from "zod";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { ApiError } from "../errors.js";
@@ -22,7 +22,7 @@ import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 export async function onlineRecordQuery(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, query: BackOfficeRecordQuery): Promise<BackOfficeRecordPage> {
   if (ONLINE_BILLING_OBJECTS.includes(query.objectId)) {
     // A time entry just made here reaches the firm first, so its list shows it.
-    if (store.billingWaiting(scope)) await syncBackOffice(config);
+    if (store.billingWaiting(scope)) await syncInRequest(config, scope, actor);
     try {
       // A record with a change waiting to be sent shows as changed here: the firm's other rows as the firm has them.
       const page = await firmRecordPage(config, query), waiting = store.billingWaitingIds(scope);
@@ -182,7 +182,7 @@ const BillingMembersSchema = z.object({ revision: z.number().int().min(0), membe
  * Who sees billing (the firm's `backOffice.billing`), for the billing settings: `admin: false` for a member who is not
  * a firm administrator (the setting is not shown); for an administrator the firm's revision and members (null: everyone).
  */
-export async function firmBillingMembers(config: ServerConfig, scope: string, change?: unknown) {
+export async function firmBillingMembers(config: ServerConfig, scope: string, actor: BackOfficeActor, change?: unknown) {
   const connection = await readEigenweltConnection(config);
   if (scope === "local" || connection.account?.orgId !== scope || connection.account.orgRole !== "org:admin") {
     if (change === undefined) return { admin: false as const };
@@ -191,7 +191,10 @@ export async function firmBillingMembers(config: ServerConfig, scope: string, ch
   const answer = BillingMembersSchema.parse(await askFirm(config, client => change === undefined ? intakeRequest(client, "GET", "/api/back-office/billing-members")
     : intakeRequest(client, "PUT", "/api/back-office/billing-members", BillingMembersSchema.parse(change))));
   // Who has finance changed: this computer's grant and copy follow.
-  if (change !== undefined) await scheduleOrgPolicySync(config, { force: true }).then(() => syncBackOffice(config)).catch(() => undefined);
+  if (change !== undefined) {
+    await scheduleOrgPolicySync(config, { force: true }).catch(() => undefined);
+    await syncInRequest(config, scope, actor);
+  }
   return { admin: true as const, ...answer };
 }
 

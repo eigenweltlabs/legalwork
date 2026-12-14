@@ -89,6 +89,14 @@ export async function backOfficePlatform(
   await requireBackOfficePrincipal(config, principal);
   return snapshot;
 }
+/**
+ * A sync inside a user's request: the request goes on with the directory as the sync left it. A round can start this
+ * computer's copy anew (a billing switch, a revocation: a new replica), and the request's actor follows (never its account).
+ */
+export async function syncInRequest(config: ServerConfig, scope: string, actor: BackOfficeActor) {
+  await syncBackOffice(config);
+  await refreshBackOfficeActor(config, scope, actor);
+}
 export async function syncBackOffice(config: ServerConfig, options: { uploadOnly?: boolean } = {}): Promise<void> {
   if (isSigningOut(config) && !options.uploadOnly) return;
   const connection = await readEigenweltConnection(config);
@@ -366,8 +374,7 @@ export async function publishBackOffice(config: ServerConfig, planId: string) {
     throw new ApiError(409, "back_office_publish", "Preview publishing your directory again.");
   if (plan.selection) assignLocalRecords(store, scope, actor, plan.selection);
   publishPlans.delete(planId);
-  await syncBackOffice(config);
-  await refreshBackOfficeActor(config, scope, actor);
+  await syncInRequest(config, scope, actor);
   return store.syncState(scope, actor);
 }
 
