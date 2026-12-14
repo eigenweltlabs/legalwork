@@ -1305,7 +1305,7 @@ export class BackOfficeStore {
     if (record.objectId === "tasks" && record.values.origin === "Intake")
       return new ApiError(409, "back_office_erase", "A task that came in through Intake cannot be erased.");
     if (record.objectId === "reviews" && record.values.status === "Running")
-      return new ApiError(409, "back_office_erase", "Stop the review before erasing it.");
+      return new ApiError(409, "back_office_erase_running", "Stop the Tabular Review before erasing it.");
     // A review goes with its earlier runs: one with signed history keeps it from going.
     for (const run of record.objectId === "reviews" ? this.runsOf(scope, record.id) : []) {
       const blocked = this.eraseBlocked(scope, run);

@@ -31,6 +31,7 @@ import { CellEditor } from "./cell-editor";
 import { DirectoryDialog, DirectoryEditorPopup, DirectoryMenu } from "./twenty-controls";
 import { HistoryPanel } from "./history-panel";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { eraseFailure, eraseHint } from "./erase-texts";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
 
@@ -108,7 +109,7 @@ export function RecordDetail({
       await cache.invalidateQueries({ queryKey: ["back-office", client.baseUrl] });
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("back_office.erase.failed"));
+      setError(eraseFailure(cause));
       setErasing(null);
     }
   };
@@ -401,7 +402,7 @@ export function RecordDetail({
       )}
       {removal.dialog}
       {erasing && <DirectoryDialog title={t("back_office.erase.title", { name: String(record.values.name) })} onClose={() => erasing === "ask" && setErasing(null)}>
-        <p>{t("back_office.erase.hint")}</p>
+        <p>{eraseHint(record.objectId)}</p>
         <p>{t("back_office.erase.kept")}</p>
         <div className="bo-modal-footer">
           <Button size="sm" variant="ghost" autoFocus disabled={erasing === "busy"} onClick={() => setErasing(null)}>{t("common.cancel")}</Button>

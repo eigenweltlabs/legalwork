@@ -272,9 +272,10 @@ export type ProjectSyncSkipped = {
   path: string;
   /**
    * A layout 2 project's notes and reviews: `item_too_large` (over 10 MB), `not_shared` (not shared with this user any more), `name_taken` (a colleague's note has the name),
-   * `erased_renamed` (an erased note had this name: the note is `newPath` now).
+   * `erased_renamed` (an erased note had this name: the note is `newPath` now), `erase_waiting` (an erased item's file could not
+   * be removed yet), `rename_waiting` (a note under an erased note's name could not be renamed yet); both are tried again.
    */
-  reason: "too_large" | "name_clash" | "failed" | "item_too_large" | "not_shared" | "name_taken" | "erased_renamed";
+  reason: "too_large" | "name_clash" | "failed" | "item_too_large" | "not_shared" | "name_taken" | "erased_renamed" | "erase_waiting" | "rename_waiting";
   newPath?: string;
 };
 

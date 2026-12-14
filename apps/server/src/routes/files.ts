@@ -28,7 +28,7 @@ import { mergeableText, mergeText } from "../text-merge.js";
 import { ensureDir, exists, shortId } from "../utils.js";
 import { readProjectDetails } from "../project-store.js";
 import { projectConnectionFolders } from "../project-connections.js";
-import { newProjectFilePath } from "../project-item-records.js";
+import { projectFileWritePath } from "../project-item-records.js";
 import { addRoute, type RequestContext, type Route } from "./registry.js";
 
 const FILE_SESSION_DEFAULT_TTL_MS = 15 * 60 * 1000;
@@ -1454,8 +1454,9 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     if (!isSupportedWorkspaceTextFilePath(named)) {
       throw new ApiError(400, "invalid_path", "Only supported text artifact files can be edited inline");
     }
-    // A new note under an erased note's name is a new note: it gets the next free name.
-    const relativePath = (await exists(resolveProjectFile(workspace, named))) ? named : await newProjectFilePath(config, workspace, named);
+    // A note whose file is not there: a new one (`createOnly`, the note dialog) under an erased note's name gets the next free
+    // name; a save from an open editor follows its note to the name it got, or is refused when the note was erased.
+    const relativePath = (await exists(resolveProjectFile(workspace, named))) ? named : await projectFileWritePath(config, workspace, named, body.createOnly === true);
 
     if (typeof body.content !== "string") {
       throw new ApiError(400, "invalid_payload", "content must be a string");

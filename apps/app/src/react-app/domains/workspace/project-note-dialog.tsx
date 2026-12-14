@@ -48,15 +48,17 @@ export function ProjectNoteDialog(props: {
           .replace(/[<>:"/\\|?*\x00-\x1f]/g, "-")
           .slice(0, 80)
           .replace(/[. ]+$/g, "") || "Note";
-      const path = `${props.folder}/${name}-${crypto.randomUUID().slice(0, 8)}.md`;
-      await props.client.writeWorkspaceFile(props.workspaceId, {
-        path,
+      // A new note: under an erased note's name the server gives it the next free one (`path`).
+      const requested = `${props.folder}/${name}-${crypto.randomUUID().slice(0, 8)}.md`;
+      const { path } = await props.client.writeWorkspaceFile(props.workspaceId, {
+        path: requested,
         content: `# ${title.trim()}\n\n`,
+        createOnly: true,
       });
       requestPanelTab({
         id: `file:${path.toLowerCase()}`,
         type: "artifact",
-        label: `${name}.md`,
+        label: path === requested ? `${name}.md` : path.split("/").at(-1) ?? path,
         preview: "markdown",
         value: path,
       });

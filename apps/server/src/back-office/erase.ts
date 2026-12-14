@@ -23,7 +23,7 @@ export async function eraseRefusal(config: ServerConfig, store: BackOfficeStore,
   // This computer's copy of a firm's note or review, kept while the firm's directory does not hold its project: the firm's copy would come back.
   if (scope === "local" && store.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_item_records'")
       && store.db.get("SELECT 1 FROM project_item_records WHERE record_id = ? AND scope <> 'local'", [id]))
-    return { record, refusal: new ApiError(409, "back_office_erase", "This item belongs to your firm's directory. Erase it there once its project syncs again.") };
+    return { record, refusal: new ApiError(409, "back_office_erase_firm_copy", "This item belongs to your firm's directory. Erase it there once its project syncs again.") };
   return { record, refusal: store.eraseRefusal(scope, actor, record, shared) };
 }
 

@@ -1,7 +1,9 @@
-import { readdir, rename, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, link, readdir, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 import { projectItemRecordId } from "./back-office/schema.js";
+import { forgetSearchText } from "./content-search.js";
 import type { BackOfficeStore } from "./back-office/store.js";
 import { syncExcluded } from "./project-file-sync.js";
 import { REVIEW_SYNC_PREFIX } from "./project-review-sync.js";
@@ -10,12 +12,14 @@ import type { SqliteHandle } from "./runtime-db.js";
 /**
  * An erased note, Tabular Review or earlier run of a layout 2 project (docs/back-office.md, "Erase"). In the erase's
  * transaction (BackOfficeStore.onErase, also for a tombstone or a refusal from the firm) what the database keeps of
- * it goes: its rows, the bases its files were merged against, the copy kept in `local`. Its files go after, at the
- * project's next pass (project_item_erased holds them until then, so a stop in between finishes at the next start).
+ * it goes: its rows, the bases its files were merged against, the copy kept in `local`. Its files go after, right
+ * after an erase here and at every pass of the project (project_item_erased holds them until they are gone, so a
+ * stop in between, or a file that cannot be removed now, is done at a later pass).
  *
  * Only an item this computer held as the erased one loses its files: one the firm had acknowledged here, or any in
  * this computer's own directory. A note file under an erased note's name that is new here keeps its text and gets
- * the next free name (renameErasedNotes); a review's or run's file under an erased id is always the erased one.
+ * the next free name (settleErasedFiles); a review's or run's file under an erased id is always the erased one.
+ * A conflict copy is a note of its own (its own record): it stays; only the conflict's prompt goes.
  */
 
 const SCHEMA = [
@@ -30,6 +34,10 @@ const tables = (db: SqliteHandle) => { for (const statement of SCHEMA) db.exec(s
 const nameKey = (name: string) => name.normalize("NFC").toLowerCase();
 const isNote = (name: string) => /^[^/]+\.md$/i.test(name) && !syncExcluded(name);
 const reviewsFolder = (root: string) => join(root, ".opencode", "legalwork", "reviews");
+const TRASH = [".legalwork", "sync-trash"];
+
+/** What of a project's erased items is still on disk because it could not be removed or renamed yet, for the sync status. */
+export type ErasedFileSkip = { path: string; reason: "erase_waiting" | "rename_waiting" };
 
 /** In the erase's transaction: what the database keeps of an erased item of a project goes. */
 export function forgetErasedItem(db: SqliteHandle, scope: string, id: string) {
@@ -55,43 +63,50 @@ export function forgetErasedItem(db: SqliteHandle, scope: string, id: string) {
   db.run("DELETE FROM project_item_records WHERE record_id = ?", [id]);
 }
 
-/** Every file of `name` in the project's sync trash (one folder per round), as `match` says. */
-async function trashed(root: string, match: (name: string) => boolean): Promise<string[]> {
-  const found: string[] = [];
-  const walk = async (dir: string): Promise<void> => {
-    for (const item of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
-      const path = join(dir, item.name);
-      if (item.isDirectory()) await walk(path);
-      else if (match(item.name)) found.push(path);
-    }
-  };
-  await walk(join(root, ".legalwork", "sync-trash"));
-  return found;
+/** The files of `item` in the sync trash: only where the notes pass and the reviews pass put them (`<round>/<name>`, `<round>/.opencode/legalwork/reviews/…`). */
+async function trashed(root: string, item: (dir: string) => Promise<string[]>): Promise<string[]> {
+  const rounds = await readdir(join(root, ...TRASH)).catch(() => []);
+  return (await Promise.all(rounds.map(round => item(join(root, ...TRASH, round))))).flat();
 }
+/** In `dir`, the files whose name `match` says. */
+const filesIn = async (dir: string, match: (name: string) => boolean) =>
+  (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter(entry => entry.isFile() && match(entry.name)).map(entry => join(dir, entry.name));
 
-/** The files of the project's erased items still here: the note (with its sync copies), or the review with its earlier runs. */
-export async function removeErasedFiles(db: SqliteHandle, root: string, projectId: string) {
+/** The files of the project's erased items still here: the note, or the review with its earlier runs, and their sync-trash copies. */
+export async function removeErasedFiles(db: SqliteHandle, root: string, projectId: string): Promise<ErasedFileSkip[]> {
   tables(db);
+  const waiting: ErasedFileSkip[] = [];
   for (const row of db.all("SELECT scope, record_id, kind, item_key FROM project_item_erased WHERE project_id = ?", [projectId])) {
-    const key = String(row.item_key), paths: string[] = [];
+    const key = String(row.item_key);
+    let paths: string[];
     if (row.kind === "note") {
       const same = (name: string) => nameKey(name) === nameKey(key);
-      for (const name of await readdir(join(root, "Notes")).catch(() => [])) if (same(name)) paths.push(join(root, "Notes", name));
-      paths.push(...await trashed(root, same));
-      for (const conflict of db.all("SELECT path, copy_path FROM project_conflicts WHERE project_id = ?", [projectId])) {
-        if (!same(String(conflict.path))) continue;
-        paths.push(join(root, "Notes", ...String(conflict.copy_path).split("/")));
-        db.run("DELETE FROM project_conflicts WHERE project_id = ? AND copy_path = ?", [projectId, String(conflict.copy_path)]);
-      }
+      paths = [...await filesIn(join(root, "Notes"), same), ...await trashed(root, dir => filesIn(dir, same))];
+      // Its conflict's prompt goes; the copy is a note of its own.
+      for (const conflict of db.all("SELECT path, copy_path FROM project_conflicts WHERE project_id = ?", [projectId]))
+        if (same(String(conflict.path))) db.run("DELETE FROM project_conflicts WHERE project_id = ? AND copy_path = ?", [projectId, String(conflict.copy_path)]);
     } else {
-      const name = key.split("/").pop() ?? key, review = `${key.slice(0, 36)}-`;
-      const same = (file: string) => file === name || (row.kind === "review" && file.startsWith(review));
-      paths.push(join(reviewsFolder(root), ...key.split("/")), ...await trashed(root, same));
-      if (row.kind === "review") for (const file of await readdir(join(reviewsFolder(root), "history")).catch(() => [])) if (file.startsWith(review)) paths.push(join(reviewsFolder(root), "history", file));
+      const name = key.split("/").at(-1) ?? key, runs = `${key.slice(0, 36)}-`;
+      const run = (file: string) => row.kind === "review" ? file.startsWith(runs) && file.endsWith(".json") : file === name;
+      const inReviews = async (folder: string) => [
+        ...row.kind === "review" ? await filesIn(folder, file => file === name) : [],
+        ...await filesIn(join(folder, "history"), run),
+      ];
+      paths = [...await inReviews(reviewsFolder(root)), ...await trashed(root, dir => inReviews(reviewsFolder(dir)))];
     }
-    for (const path of paths) await rm(path, { force: true });
-    db.run("DELETE FROM project_item_erased WHERE scope = ? AND record_id = ?", [String(row.scope), String(row.record_id)]);
+    const failed = (await Promise.all(paths.map(path => rm(path, { force: true }).then(() => false, () => true)))).some(Boolean);
+    forgetSearchText(paths);
+    if (failed) waiting.push({ path: row.kind === "note" ? key : `${REVIEW_SYNC_PREFIX}/${key}`, reason: "erase_waiting" });
+    else db.run("DELETE FROM project_item_erased WHERE scope = ? AND record_id = ?", [String(row.scope), String(row.record_id)]);
   }
+  return waiting;
+}
+
+/** Erased items whose files still wait here, of projects no longer on this computer (`kept`: the ids of those that are): they never come back. */
+export function pruneErasedFiles(db: SqliteHandle, kept: Set<string>) {
+  tables(db);
+  for (const row of db.all("SELECT DISTINCT project_id FROM project_item_erased"))
+    if (!kept.has(String(row.project_id))) db.run("DELETE FROM project_item_erased WHERE project_id = ?", [String(row.project_id)]);
 }
 
 const noteFiles = async (folder: string) =>
@@ -101,50 +116,89 @@ function takenNames(records: BackOfficeStore, projectId: string, files: string[]
   const known = records.db.all("SELECT json_extract(data, '$.values.itemKey') AS name FROM bo_records WHERE object_id = 'notes' AND json_extract(data, '$.values.project') = ?", [projectId]);
   return new Set([...files, ...known.flatMap(row => typeof row.name === "string" ? [row.name] : [])].map(nameKey));
 }
+const erasedNote = (records: BackOfficeStore, projectId: string, name: string) => records.erasedAnywhere(projectItemRecordId(projectId, "note", name));
 /** `name`, or when an erased note had it, the next name past `taken` and erased notes: `<name> (2).md`, `(3)`… */
 function freeName(records: BackOfficeStore, projectId: string, name: string, taken: Set<string>) {
-  const erased = (other: string) => records.erasedAnywhere(projectItemRecordId(projectId, "note", other));
-  if (!erased(name)) return name;
+  if (!erasedNote(records, projectId, name)) return name;
   const stem = name.replace(/\.md$/i, "");
   let next = "";
-  for (let index = 2; !next || taken.has(nameKey(next)) || erased(next); index++) next = `${stem} (${index}).md`;
+  for (let index = 2; !next || taken.has(nameKey(next)) || erasedNote(records, projectId, next); index++) next = `${stem} (${index}).md`;
   return next;
 }
 
-/** A note made in the app (`Notes/<name>.md` of a layout 2 project) under an erased note's name: the name it gets instead. */
+/** `from` as `to`, never over a file that is there: a link, or where links are not offered an exclusive copy, then `from` goes. */
+export async function moveExclusive(from: string, to: string) {
+  await link(from, to).catch(async (error: unknown) => {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") throw error;
+    await copyFile(from, to, constants.COPYFILE_EXCL);
+  });
+  // `from` cannot go: nor does its copy, so that the next pass does not make another.
+  await unlink(from).catch(async (error: unknown) => {
+    await unlink(to).catch(() => undefined);
+    throw error;
+  });
+}
+const exists = (error: unknown) => error instanceof Error && "code" in error && error.code === "EEXIST";
+
+/** Where a new note under `name` goes (the note dialog): `name`, or the next free name when an erased note had it. */
 export async function newNoteName(records: BackOfficeStore, root: string, projectId: string, name: string): Promise<string> {
-  if (!isNote(name)) return name;
-  const folder = join(root, "Notes");
-  return freeName(records, projectId, name, takenNames(records, projectId, await noteFiles(folder)));
+  return isNote(name) ? freeName(records, projectId, name, takenNames(records, projectId, await noteFiles(join(root, "Notes")))) : name;
 }
 
 /**
- * A note file under an erased note's name that this computer did not hold as that note (made here after the erase,
- * dropped in, brought back by a cloud or shared folder) is a new note: it takes the next free name, the same on
- * every computer (`<name> (2).md`, `(3)`…, past the names of files here, of the project's notes and of erased notes), and syncs as that.
- * A review's or run's file under an erased id is the erased one: it goes. The renames are kept for the sync status.
+ * Where a save from an open editor of `Notes/<name>` goes when its file is gone: `name` (not an erased note's), the name the
+ * file got because an erased note had its name (it follows), or `null`: the note was erased.
  */
-export async function settleErasedFiles(records: BackOfficeStore, root: string, projectId: string): Promise<void> {
+export function savedNoteName(records: BackOfficeStore, projectId: string, name: string): string | null {
+  if (!isNote(name) || !erasedNote(records, projectId, name)) return name;
   tables(records.db);
-  await removeErasedFiles(records.db, root, projectId);
+  const renamed = records.db.get("SELECT to_name FROM project_item_renames WHERE project_id = ? AND from_name = ?", [projectId, name]);
+  return renamed ? String(renamed.to_name) : null;
+}
+
+/**
+ * A pass's first step for a project. The files of erased items go; a note file under an erased note's name that this
+ * computer did not hold as that note (made here after the erase, dropped in, brought back by a cloud or shared folder)
+ * is a new note: it takes the next free name, the same on every computer (`<name> (2).md`, `(3)`…, past the names of
+ * files here, of the project's notes and of erased notes), and syncs as that. A review's or run's file under an erased
+ * id is the erased one: it goes. What cannot be removed or renamed now stays, is retried at the next pass and is
+ * answered for the sync status; it never syncs meanwhile (its id is erased).
+ */
+export async function settleErasedFiles(records: BackOfficeStore, root: string, projectId: string, now = Date.now()): Promise<ErasedFileSkip[]> {
+  tables(records.db);
+  records.db.run("DELETE FROM project_item_renames WHERE at <= ?", [now - RENAME_SHOWN_MS]);
+  const waiting = await removeErasedFiles(records.db, root, projectId);
   const folder = join(root, "Notes"), files = await noteFiles(folder), taken = takenNames(records, projectId, files);
   for (const name of files) {
-    const next = freeName(records, projectId, name, taken);
-    if (next === name) continue;
-    await rename(join(folder, name), join(folder, next));
-    taken.add(nameKey(next));
-    records.db.run("INSERT OR REPLACE INTO project_item_renames (project_id, from_name, to_name, at) VALUES (?, ?, ?, ?)", [projectId, name, next, Date.now()]);
+    if (!erasedNote(records, projectId, name)) continue;
+    for (;;) {
+      const next = freeName(records, projectId, name, taken);
+      taken.add(nameKey(next));
+      const moved = await moveExclusive(join(folder, name), join(folder, next)).then(() => true, (error: unknown) => exists(error) ? null : false);
+      // Another file took that name meanwhile: the next one.
+      if (moved === null) continue;
+      if (moved) records.db.run("INSERT OR REPLACE INTO project_item_renames (project_id, from_name, to_name, at) VALUES (?, ?, ?, ?)", [projectId, name, next, now]);
+      else waiting.push({ path: name, reason: "rename_waiting" });
+      break;
+    }
   }
   const reviews = reviewsFolder(root);
   for (const [dir, prefix] of [[reviews, ""], [join(reviews, "history"), "history/"]]) {
     for (const file of await readdir(dir).catch(() => [])) {
-      const live = /^[0-9a-f-]{36}\.json$/.test(file), run = /^[0-9a-f-]{36}-[0-9a-f-]{36}\.json$/.test(file);
-      if (!(prefix ? run : live)) continue;
-      const gone = records.erasedAnywhere(projectItemRecordId(projectId, "review", `${file.slice(0, 36)}.json`))
-        || (run && records.erasedAnywhere(projectItemRecordId(projectId, "run", `history/${file}`)));
-      if (gone) await rm(join(dir, file), { force: true });
+      const key = `${prefix}${file}`;
+      if (!erasedReviewFile(records, projectId, key)) continue;
+      if (await rm(join(dir, file), { force: true }).then(() => false, () => true)) waiting.push({ path: `${REVIEW_SYNC_PREFIX}/${key}`, reason: "erase_waiting" });
     }
   }
+  return waiting;
+}
+
+/** Whether a file of the reviews folder (`<id>.json`, `history/<id>-<run>.json`) is of an erased review or run: it never syncs. */
+export function erasedReviewFile(records: BackOfficeStore, projectId: string, key: string): boolean {
+  const live = /^[0-9a-f-]{36}\.json$/.test(key), run = /^history\/[0-9a-f-]{36}-[0-9a-f-]{36}\.json$/.test(key);
+  if (!live && !run) return false;
+  const review = (run ? key.slice("history/".length) : key).slice(0, 36);
+  return records.erasedAnywhere(projectItemRecordId(projectId, "review", `${review}.json`)) || (run && records.erasedAnywhere(projectItemRecordId(projectId, "run", key)));
 }
 
 /** The notes renamed this week because an erased note had their name. */

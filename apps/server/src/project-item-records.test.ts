@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -19,6 +19,7 @@ import { scheduleOrgPolicySync } from "./org-policy.js";
 import { projectSyncStatus } from "./project-sync.js";
 import type { WorkspaceInfo } from "./types.js";
 import * as items from "./project-item-records.js";
+import { moveExclusive } from "./project-item-erase.js";
 import { ITEM_NAME_TAKEN, ITEM_NOT_SHARED, itemSyncReport, syncProjectItemRecords, unsentItemChanges } from "./project-item-records.js";
 import { ensureProjectId, updateProjectFolders } from "./project-store.js";
 import { PROJECT_SYNC_SCHEMA, projectSyncStore } from "./project-sync-store.js";
@@ -419,7 +420,7 @@ describe("project items: the move from the old item sync (design E4)", () => {
     expect(store.fileBase(`items:${FIRM_ORG}:${project}`).entries().size).toBe(1);
     expect(store.reviewBase(`items:${FIRM_ORG}:${project}`).entries().size).toBe(1);
     expect(await readNote(anna)).toBe("Wie vereinbart.\n");
-    expect(itemSyncReport(anna.config, WS)).toEqual({ pending: 0, skipped: [], renamed: [] });
+    expect(itemSyncReport(anna.config, WS)).toEqual({ pending: 0, skipped: [], renamed: [], waiting: [] });
   });
 
   test("dirty: a note changed here since the old sync goes up on the firm's record", async () => {
@@ -823,9 +824,22 @@ describe("project items in Back Office", () => {
     expect(z.object({ erasable: z.boolean() }).parse(await (await request(`/back-office/records/${note.id}/erase`)).json()).erasable).toBe(true);
     expect((await request(`/back-office/records/${note.id}/erase`, {})).status).toBe(200);
     expect(await readdir(join(workspace.path, "Notes"))).toEqual([]);
-    const made = await request(`/workspace/${workspace.id}/files/content`, { path: `Notes/${NOTE}`, content: "Neu.\n" });
+    // An editor still open on it saves: refused, nothing is made.
+    const stale = await request(`/workspace/${workspace.id}/files/content`, { path: `Notes/${NOTE}`, content: "Termin, weiter.\n", baseUpdatedAt: 1 });
+    expect(await refusal(stale)).toEqual({ status: 409, code: "note_erased", message: "This note was erased." });
+    expect(await readdir(join(workspace.path, "Notes"))).toEqual([]);
+    // The note dialog makes one under its name: the next free name.
+    const made = await request(`/workspace/${workspace.id}/files/content`, { path: `Notes/${NOTE}`, content: "Neu.\n", createOnly: true });
     expect(z.object({ path: z.string() }).parse(await made.json()).path).toBe("Notes/Termin-ee006b29 (2).md");
     expect(await readFile(join(workspace.path, "Notes", "Termin-ee006b29 (2).md"), "utf8")).toBe("Neu.\n");
+    // A file brought back under the erased name is renamed by the pass; an editor open on the old name follows it.
+    await writeFile(join(workspace.path, "Notes", NOTE), "Zurück.\n");
+    await syncProjectItemRecords(config, { now: () => Date.now() + 60_000 });
+    expect((await readdir(join(workspace.path, "Notes"))).sort()).toEqual(["Termin-ee006b29 (2).md", "Termin-ee006b29 (3).md"]);
+    const followed = await request(`/workspace/${workspace.id}/files/content`, { path: `Notes/${NOTE}`, content: "Zurück, weiter.\n", baseUpdatedAt: 1, baseContent: "Zurück.\n" });
+    expect(z.object({ path: z.string() }).parse(await followed.json()).path).toBe("Notes/Termin-ee006b29 (3).md");
+    expect(await readFile(join(workspace.path, "Notes", "Termin-ee006b29 (3).md"), "utf8")).toBe("Zurück, weiter.\n");
+    expect(await readdir(join(workspace.path, "Notes"))).not.toContain(NOTE);
   });
 });
 
@@ -913,6 +927,111 @@ describe("project items: erase", () => {
     // Its id never left signed history here: a note this computer had before the update.
     expect(store.eraseRefusal(FIRM_ORG, (await backOfficeAccess(anna.config, true)).actor, { ...note, id: randomUUID() }, false)?.code).toBe("back_office_erase_signed");
     expect(await readNote(anna)).toBe("Geteilt.\n");
+  });
+
+  test("a running review, or this computer's copy of a firm's note, is refused here before the firm is asked", async () => {
+    const { firm, project, computer, sync, switches, erase, running } = await erasingFirm();
+    const anna = await computer(ANNA, "Anna");
+    await switches([anna], { notes: false, reviews: false });
+    await writeNote(anna, "Bleibt.\n");
+    running.add(REVIEW);
+    await new ReviewStore(anna.path).create(review({ status: "running" }));
+    await sync(anna);
+    const reviewId = projectItemRecordId(project, "review", `${REVIEW}.json`);
+    expect(firm.records.get(reviewId)?.values.status).toBe("Running");
+    await expect(erase(anna, reviewId)).rejects.toMatchObject({ code: "back_office_erase_running", message: "Stop the Tabular Review before erasing it." });
+    expect(firm.records.get(reviewId)?.erased).toBeUndefined();
+    // The copy kept in this computer's own directory while the firm's does not hold the project.
+    const store = await backOfficeStore(anna.config), note = store.raw(FIRM_ORG, noteId(project));
+    if (!note) throw new Error("no note");
+    const { actor } = await backOfficeAccess(anna.config, true);
+    store.transaction(() => store.db.run("INSERT INTO bo_records VALUES('local',?,?,?)", [note.id, note.objectId, JSON.stringify(note)]), { actor, action: "projectItems.suspend" });
+    await expect(eraseRecord(anna.config, store, "local", actor, note.id))
+      .rejects.toMatchObject({ code: "back_office_erase_firm_copy" });
+    expect(await readNote(anna)).toBe("Bleibt.\n");
+  });
+
+  test("erase takes only the note's own sync-trash copies; a conflict copy is a note of its own and stays", async () => {
+    const { project, computer, sync, switches, erase } = await erasingFirm();
+    const anna = await computer(ANNA, "Anna");
+    await switches([anna], { notes: false, reviews: false });
+    await writeNote(anna, "Weg.\n");
+    await writeNote(anna, "Kopie.\n", "Termin-ee006b29 (Anna, 2026-01-02 10.00).md");
+    await sync(anna);
+    const round = join(anna.path, ".legalwork", "sync-trash", "2026-01-01T00-00-00Z");
+    await mkdir(join(round, "Documents", "Mandant"), { recursive: true });
+    await writeFile(join(round, NOTE), "Alt.\n");
+    await writeFile(join(round, "Documents", "Mandant", NOTE), "Ein Dokument.\n");
+    (await projectSyncStore(anna.config)).addConflict(project, NOTE, "Termin-ee006b29 (Anna, 2026-01-02 10.00).md");
+    await erase(anna, noteId(project));
+    expect(await readFile(join(round, NOTE), "utf8").catch(() => null)).toBeNull();
+    expect(await readFile(join(round, "Documents", "Mandant", NOTE), "utf8")).toBe("Ein Dokument.\n");
+    expect(await notesOf(anna)).toEqual(["Termin-ee006b29 (Anna, 2026-01-02 10.00).md"]);
+    expect((await projectSyncStore(anna.config)).conflicts(project)).toEqual([]);
+  });
+
+  test("a file that cannot be removed or renamed now waits, says so, never syncs, and goes at a later pass", async () => {
+    const { firm, project, computer, sync, switches, erase, pass } = await erasingFirm();
+    const anna = await computer(ANNA, "Anna"), laptop = await computer(ANNA, "Anna");
+    await switches([anna, laptop], { notes: false, reviews: false });
+    await writeNote(anna, "Weg.\n");
+    await sync(anna);
+    const notes = join(anna.path, "Notes");
+    await chmod(notes, 0o555);
+    try {
+      expect(await erase(anna, noteId(project))).toMatchObject({ values: { name: "Erased" } });
+      await pass(anna);
+      expect(await readNote(anna)).toBe("Weg.\n");
+      expect((await projectSyncStatus(anna.config, workspaceOf(anna))).skipped).toContainEqual({ path: NOTE, reason: "erase_waiting" });
+    } finally {
+      await chmod(notes, 0o755);
+    }
+    await pass(anna);
+    expect(await readNote(anna)).toBeNull();
+    expect(itemSyncReport(anna.config, WS).waiting).toEqual([]);
+    // On the laptop, which never had the note, a file of its name cannot be renamed yet: it does not sync meanwhile.
+    await writeNote(laptop, "Neu.\n");
+    await chmod(join(laptop.path, "Notes"), 0o555);
+    try {
+      await sync(laptop);
+      expect(itemSyncReport(laptop.config, WS).waiting).toEqual([{ path: NOTE, reason: "rename_waiting" }]);
+      expect([...firm.records.values()].filter(record => record.objectId === "notes" && !record.erased)).toEqual([]);
+    } finally {
+      await chmod(join(laptop.path, "Notes"), 0o755);
+    }
+    await sync(laptop);
+    expect(await notesOf(laptop)).toEqual(["Termin-ee006b29 (2).md"]);
+  });
+
+  test("a rename never replaces a file that appeared under the new name", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "legalwork-erase-move-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(join(dir, "a.md"), "A\n");
+    await writeFile(join(dir, "b.md"), "B\n");
+    await expect(moveExclusive(join(dir, "a.md"), join(dir, "b.md"))).rejects.toMatchObject({ code: "EEXIST" });
+    expect([await readFile(join(dir, "a.md"), "utf8"), await readFile(join(dir, "b.md"), "utf8")]).toEqual(["A\n", "B\n"]);
+    await moveExclusive(join(dir, "a.md"), join(dir, "c.md"));
+    expect((await readdir(dir)).sort()).toEqual(["b.md", "c.md"]);
+  });
+
+  test("rename notices go after 7 days; waiting files of a project no longer here are forgotten", async () => {
+    const { project, computer, sync, switches, erase, pass, tick } = await erasingFirm();
+    const anna = await computer(ANNA, "Anna");
+    await switches([anna], { notes: false, reviews: false });
+    await writeNote(anna, "Alt.\n");
+    await sync(anna);
+    await erase(anna, noteId(project));
+    await writeNote(anna, "Neu.\n");
+    await pass(anna);
+    const db = (await backOfficeStore(anna.config)).db;
+    expect(db.all("SELECT from_name FROM project_item_renames")).toEqual([{ from_name: NOTE }]);
+    tick(8 * 86_400_000);
+    await pass(anna);
+    expect(db.all("SELECT from_name FROM project_item_renames")).toEqual([]);
+    expect(itemSyncReport(anna.config, WS).renamed).toEqual([]);
+    db.run("INSERT INTO project_item_erased VALUES ('local', ?, ?, 'note', 'Gone.md')", [randomUUID(), randomUUID()]);
+    await pass(anna);
+    expect(db.all("SELECT 1 FROM project_item_erased")).toEqual([]);
   });
 
   test("a stop between the erase and its files: the next pass removes them", async () => {

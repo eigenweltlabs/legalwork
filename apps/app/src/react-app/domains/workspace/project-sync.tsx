@@ -126,6 +126,8 @@ const SKIPPED_LABELS: Record<ProjectSyncSkipped["reason"], (path: string, newPat
   not_shared: (path) => t("project_sync.skipped_not_shared", { path }),
   name_taken: (path) => t("project_sync.skipped_name_taken", { path }),
   erased_renamed: (path, newPath) => t("project_sync.skipped_erased_renamed", { path, newPath }),
+  erase_waiting: (path) => t("project_sync.skipped_erase_waiting", { path }),
+  rename_waiting: (path) => t("project_sync.skipped_rename_waiting", { path }),
 };
 
 function memberName(member: LegalworkTaskMember): string {
