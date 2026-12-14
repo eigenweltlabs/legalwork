@@ -15,7 +15,7 @@ import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
-import { ONLINE_BILLING_OBJECTS, billingDown, isUnreachable } from "./billing-online.js";
+import { ONLINE_BILLING_OBJECTS, billingDown, billingDownMark, isUnreachable } from "./billing-online.js";
 import { firmBillingMembers, holdBilling, holdLinkedBilling, onlineRecordQuery, onlineReport } from "./billing-reads.js";
 import { firmBillingRecords } from "./firm-reads.js";
 import { projectFilePath } from "../project-file-schema.js";
@@ -352,13 +352,16 @@ export function registerBackOfficeRoutes(options: {
     const directoryId = await directoryIdentity(options.config, scope, store);
     const model = store.model(scope);
     const archivedObject = ctx.url.searchParams.get("archivedObject");
-    // Billing read online: a billing record this computer does not hold is looked up at the firm (offline: not there),
-    // in the state asked (archived with archivedObject, else active) and of the type the caller names (`objectId`):
-    // one request with the type, at most four without.
+    // Billing read online: a billing record this computer does not hold is looked up at the firm, in the state asked
+    // (archived with archivedObject, else active) and of the type the caller names (`objectId`): one request with the
+    // type, at most four without; none for a type that is not billing. Without the firm the rows held here come, and
+    // the ids not looked up are `unavailable` (billingOffline): the batch never fails as a whole.
     const named = archivedObject ?? ctx.url.searchParams.get("objectId");
     const types = named ? ONLINE_BILLING_OBJECTS.filter(type => type === named) : ONLINE_BILLING_OBJECTS;
-    const online = store.billingOnline(scope) && types.length ? await firmBillingRecords(options.config, ids.filter(id => !store.raw(scope, id)), types, Boolean(archivedObject))
-      .catch((error: unknown) => { if (isUnreachable(error)) throw billingDown(error); throw error; }) : [];
+    const asked = ids.filter(id => !store.raw(scope, id));
+    let down: unknown = null;
+    const online = store.billingOnline(scope) && types.length && asked.length ? await firmBillingRecords(options.config, asked, types, Boolean(archivedObject))
+      .catch((error: unknown) => { if (isUnreachable(error)) { down = error; return []; } throw error; }) : [];
     const firm = new Map(online.map(record => [record.id, record]));
     const rows = ids.flatMap(id => {
       const held = firm.get(id);
@@ -376,7 +379,7 @@ export function registerBackOfficeRoutes(options: {
       const visible = readableBackOfficeRecord(record, object, actor);
       return [{ record: visible }];
     });
-    return { directoryId, permissions: actor, rows };
+    return { directoryId, permissions: actor, rows, ...down ? { unavailable: asked, ...billingDownMark(down) } : {} };
   });
   route(
     "POST",

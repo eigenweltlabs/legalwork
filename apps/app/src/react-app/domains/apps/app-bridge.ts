@@ -144,8 +144,9 @@ export function createAppBridge(host: AppBridgeHost) {
     directoryId = directory.directoryId;
     return { ...directory, directoryId: directory.directoryId };
   };
-  const recordPage = async (id: string, archivedObject?: string) =>
-    reply(RecordPageSchema, await client.backOffice(`/record-page?ids=${encodeURIComponent(id)}${archivedObject ? `&archivedObject=${encodeURIComponent(archivedObject)}` : ""}`, { app: app.id })).rows[0]?.record;
+  // With its type: a type that is not billing is never asked of the firm.
+  const recordPage = async (id: string, objectId: string, archived = false) =>
+    reply(RecordPageSchema, await client.backOffice(`/record-page?ids=${encodeURIComponent(id)}&${archived ? "archivedObject" : "objectId"}=${encodeURIComponent(objectId)}`, { app: app.id })).rows[0]?.record;
 
   async function call(request: AppBridgeRequest): Promise<unknown> {
     switch (request.method) {
@@ -191,7 +192,7 @@ export function createAppBridge(host: AppBridgeHost) {
         const params = AppBridgeParams["db.get"].parse(request.params);
         requireScope("read", params.objectId);
         // The page lists what is in use; an archived record is read from its object's archive.
-        const record = await recordPage(params.id) ?? await recordPage(params.id, params.objectId);
+        const record = await recordPage(params.id, params.objectId) ?? await recordPage(params.id, params.objectId, true);
         return { record: record?.objectId === params.objectId ? record : null };
       }
       case "db.save": {

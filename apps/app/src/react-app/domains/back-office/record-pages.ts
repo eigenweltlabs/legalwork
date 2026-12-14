@@ -143,7 +143,7 @@ export async function queryAllWords(source: RecordSource, input: RecordQueryInpu
   return all;
 }
 
-const RecordPanelSchema = z.object({ rows: z.array(z.object({ record: BackOfficeRecordSchema })) });
+const RecordPanelSchema = z.object({ rows: z.array(z.object({ record: BackOfficeRecordSchema })), unavailable: z.array(z.string()).optional(), billingUnavailable: z.boolean().optional() });
 /**
  * One record by id, with the titles of what it links to. `objectId`: its type, if known
  * (else found by id, of the active records). Looked up in the active records, then the archive.
@@ -164,21 +164,35 @@ export function useRecord(source: RecordSource | undefined, id: string | null, o
         });
         if (page.records.length) return page;
       }
-      const found = RecordPanelSchema.parse(await read.client.backOffice(`/record-page?ids=${uuid.data}`, { team: read.directory.scope !== "local" })).rows[0]?.record;
+      const panel = RecordPanelSchema.parse(await read.client.backOffice(`/record-page?ids=${uuid.data}${objectId ? `&objectId=${encodeURIComponent(objectId)}` : ""}`, { team: read.directory.scope !== "local" }));
+      // A billing record the firm could not be asked for: the panel says why (billing-errors.ts).
+      if (!panel.rows.length && panel.unavailable?.includes(uuid.data))
+        throw new LegalworkServerError(503, panel.billingUnavailable ? "back_office_billing_unavailable" : "back_office_billing_offline", "");
+      const found = panel.rows[0]?.record;
       return found && found.objectId !== objectId ? queryRecords(read, { objectId: found.objectId, ids: [uuid.data], limit: 1 }, signal) : empty;
     },
   });
 }
 
-/** Records of any type by id (what tasks, deadlines and a history link to), a hundred at a time. */
-export function useLinkedRecords(client: Pick<LegalworkServerClient, "baseUrl" | "backOffice">, state: BackOfficeDirectory | undefined, ids: readonly string[]) {
-  const linkedIds = [...new Set(ids)].sort();
+/**
+ * Records by id (what tasks, deadlines and a history link to), a hundred at a time: of their type where it is known
+ * (`{ id, objectId }`, a relation field's target: a type that is not billing is never asked of the firm), else of any.
+ */
+export function useLinkedRecords(client: Pick<LegalworkServerClient, "baseUrl" | "backOffice">, state: BackOfficeDirectory | undefined, ids: readonly (string | { id: string; objectId: string })[]) {
+  const byType = new Map<string, Set<string>>();
+  for (const each of ids) {
+    const [id, type] = typeof each === "string" ? [each, ""] : [each.id, each.objectId];
+    byType.set(type, (byType.get(type) ?? new Set()).add(id));
+  }
+  const groups: [string, string[]][] = [...byType].map(([type, set]) => [type, [...set].sort()]);
+  groups.sort(([a], [b]) => a.localeCompare(b));
   return useQuery({
-    queryKey: ["native-directory", client.baseUrl, state?.directoryId, state?.permissions.userId, state?.permissions.replicaId, "names", linkedIds],
-    enabled: Boolean(state) && linkedIds.length > 0,
+    queryKey: ["native-directory", client.baseUrl, state?.directoryId, state?.permissions.userId, state?.permissions.replicaId, "names", groups],
+    enabled: Boolean(state) && groups.length > 0,
     meta: { liveBackOffice: true },
-    queryFn: async () => (await Promise.all(Array.from({ length: Math.ceil(linkedIds.length / 100) }, (_, index) =>
-      client.backOffice(`/record-page?ids=${linkedIds.slice(index * 100, index * 100 + 100).join(",")}`).then(page => RecordPanelSchema.parse(page).rows.map(row => row.record))))).flat(),
+    queryFn: async () => (await Promise.all(groups.flatMap(([type, linkedIds]) => Array.from({ length: Math.ceil(linkedIds.length / 100) }, (_, index) =>
+      client.backOffice(`/record-page?ids=${linkedIds.slice(index * 100, index * 100 + 100).join(",")}${type ? `&objectId=${encodeURIComponent(type)}` : ""}`)
+        .then(page => RecordPanelSchema.parse(page).rows.map(row => row.record)))))).flat(),
   });
 }
 type Cached = Pages | BackOfficeRecordPage;

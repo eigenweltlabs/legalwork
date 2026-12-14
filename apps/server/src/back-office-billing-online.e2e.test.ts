@@ -280,6 +280,10 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     asked = queries.length;
     expect(await named(crypto.randomUUID())).toEqual([]);
     expect(queries.length - asked).toBeLessThanOrEqual(4);
+    // With a type that is not billing nothing is asked of the firm: not found is not found.
+    asked = queries.length;
+    expect(await (await call(`/record-page?ids=${fee.id}&objectId=matters`)).json()).toMatchObject({ rows: [] });
+    expect(queries.length).toBe(asked);
     forgetFirmReads();
     const before = queries.length;
     const matters = await page("matters");
@@ -457,9 +461,10 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(shown.body.restricted).toEqual([]);
     expect(shown.body.unavailable?.sort()).toEqual([fee.id, other.id].sort());
     expect(shown.body.billingOffline).toBe(true);
-    const opened = await call(`/record-page?ids=${fee.id}`);
-    expect(opened.status).toBe(503);
-    expect(z.object({ code: z.string() }).parse(await opened.json()).code).toBe("back_office_billing_offline");
+    // A batch of linked records never fails as a whole: the rows held here, and the ids not looked up at the firm.
+    const BatchSchema = z.object({ rows: z.array(z.object({ record: z.object({ id: z.string() }) })), unavailable: z.array(z.string()).optional(), billingOffline: z.boolean().optional() });
+    const batch = BatchSchema.parse(await (await call(`/record-page?ids=${lease.id},${fee.id}`)).json());
+    expect([batch.rows.map(row => row.record.id), batch.unavailable, batch.billingOffline]).toEqual([[lease.id], [fee.id], true]);
     expect((await report("matters", ["name", "feeAgreement"], { filters: [{ field: "name", op: "eq", value: "Matter" }] })).body)
       .toMatchObject({ rows: [{ name: "Matter", feeAgreement: "Not available offline" }], billingOffline: "Billing is read online. Connect to see invoices, rates and colleagues' time." });
     const offlineReport = await report("invoices", ["name"]);

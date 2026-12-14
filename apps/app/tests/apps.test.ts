@@ -152,6 +152,17 @@ describe("bridge requests", () => {
     expect(shown).toEqual([]);
   });
 
+  test("db.get names the record's type to the server: a type that is not billing is never asked of the firm", async () => {
+    const paths: string[] = [];
+    const handle = createAppBridge({
+      client: { ...client, backOffice: async (path: string) => { paths.push(path); return { rows: [] }; } }, app: { ...app, permissions }, mode: "live",
+      context: () => context, toast: () => undefined, openRecord: () => undefined, openTask: () => undefined, askAssistant: () => false, onSaved: () => undefined,
+    });
+    const id = crypto.randomUUID();
+    expect(await handle({ lw: 1, id: 1, method: "db.get", params: { objectId: "matters", id } })).toEqual({ lw: 1, id: 1, ok: true, result: { record: null } });
+    expect(paths).toEqual([`/record-page?ids=${id}&objectId=matters`, `/record-page?ids=${id}&archivedObject=matters`]);
+  });
+
   test("an unreachable server answers unavailable", async () => {
     const { handle, shown } = bridge("live");
     expect(errorCode(await handle({ lw: 1, id: 1, method: "db.list", params: { objectId: "matters" } }))).toBe("unavailable");

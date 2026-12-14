@@ -450,7 +450,7 @@ export function HistoryPanel({
   const linkedIds = shown ? [] : (query.data?.pages ?? []).flatMap(page => page.items.flatMap(item => [...item.beforeFields, ...item.afterFields]
     .filter(field => field.type === "relation").flatMap(field => [item.before, item.after].flatMap(state => {
       const stored = BackOfficeStoredRecordSchema.safeParse(state), value = stored.success ? stored.data.values[field.id] : null;
-      return (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string");
+      return (Array.isArray(value) ? value : [value]).flatMap((id): (string | { id: string; objectId: string })[] => typeof id !== "string" ? [] : field.target ? [{ id, objectId: field.target }] : [id]);
     }))));
   const linked = useLinkedRecords(client, linkedIn, linkedIds).data;
   const records = shown ?? linked ?? [];
