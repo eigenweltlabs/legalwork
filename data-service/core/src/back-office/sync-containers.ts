@@ -23,6 +23,7 @@
 import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
+  backOfficeOwnTimeEntry,
   BACK_OFFICE_CONTAINER_PROTOCOL,
   BackOfficeContainerSyncSchema,
   BackOfficeModelSchema,
@@ -69,8 +70,8 @@ const MoveSchema = RowSchema.extend({ left: z.string(), since: z.coerce.number()
 const kindOf = (container: string) => container.split(":")[0];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** The fields served for each kind of container (and whether the caller has finance): another digest reads those containers again. */
-function digests(model: BackOfficeModel, accessKey: string | null, finance: boolean) {
+/** The fields served for each kind of container (whether the caller has finance, reads billing online): another digest reads those containers again. */
+function digests(model: BackOfficeModel, accessKey: string | null, finance: boolean, online: boolean) {
   const kinds = new Map<string, unknown[]>();
   for (const object of model.objects) {
     // A project's content is in the core without a project: its type is served for both kinds.
@@ -79,7 +80,7 @@ function digests(model: BackOfficeModel, accessKey: string | null, finance: bool
       kinds.set(kind, [...(kinds.get(kind) ?? []), [object.id, object.fields.map(field => [field.id, field.type, field.visibility ?? "normal"])]]);
   }
   return (container: string) => createHash("sha256").update(canonicalBackOfficeAudit(
-    z.json().parse([accessKey, kinds.get(kindOf(container)) ?? [], ...finance ? [] : ["no finance"]]))).digest("hex").slice(0, 8);
+    z.json().parse([accessKey, kinds.get(kindOf(container)) ?? [], ...finance ? [] : ["no finance"], ...online ? ["billing online"] : []]))).digest("hex").slice(0, 8);
 }
 
 async function rows(tx: Tx, query: ReturnType<typeof sql>): Promise<Row[]> {
@@ -101,9 +102,9 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     if (upgradeBackOfficeModel(model) !== model || await backfillPending(tx, org, model) || !(await verifyDirectoryRead(tx, org))) return null;
     const latest = Number(root.cursor), epoch = String(state.epoch).slice(0, 8);
     const { model: projected, accessKey, previewFields } = syncProjection(model, input);
-    const digest = digests(projected, accessKey, actor.finance);
     // billingOnline: billing stays at the firm but the caller's own time entries: owned and worked by them (record-query.ts).
     const online = input.billingOnline === true;
+    const digest = digests(projected, accessKey, actor.finance, online);
     const offline = online ? sql`, (r.object_id = ANY(${sql.param(BILLING)}::text[]) OR r.object_id = 'timeEntries' AND (r.data->>'ownerId' IS DISTINCT FROM ${caller.userId}
       OR EXISTS (SELECT 1 FROM back_office_time_states t WHERE t.org_id = r.org_id AND t.id = r.id AND t.kind = 'entry' AND t.worker_id <> ${caller.userId}))) AS offline` : sql``;
     const projectIds = await directoryProjectIds(tx, caller);
@@ -247,7 +248,7 @@ async function readContainers(caller: DataCaller, input: z.infer<typeof BackOffi
     if (settle.length)
       for (const record of (await serve(await recordsById(tx, org, settle))).values()) {
         const container = backOfficeRecordContainer(record);
-        if (listed.has(container) && !sent.has(record.id) && !(online && (BILLING.includes(record.objectId) || record.objectId === "timeEntries" && record.ownerId !== caller.userId)))
+        if (listed.has(container) && !sent.has(record.id) && !(online && (BILLING.includes(record.objectId) || record.objectId === "timeEntries" && !backOfficeOwnTimeEntry(record, caller.userId))))
           push(container, record);
       }
     const views = z.array(BackOfficeViewSchema).parse(root.views);
