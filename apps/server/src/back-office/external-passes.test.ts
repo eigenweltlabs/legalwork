@@ -574,12 +574,19 @@ test("an error inside LegalWork during a pass is not the system's problem: the s
   for (const id of ["A-1", "A-2"]) fake.put("matters", { id, name: id }, at());
   await connect(fake.address);
   await pass();
+  // The system failed once: that problem, and its time, stay through LegalWork's own error.
+  fake.state.mode = "error";
+  later(1);
+  await pass({ now: true });
+  const before = (await externalState(config, store, "local", me, "matters")).status?.problem;
+  expect(before).toEqual({ reason: "unreachable", at: expect.any(String) });
+  fake.state.mode = "normal";
   fake.records.matters = [];
   spyOn(store, "writeExternalItems").mockImplementation(() => { throw new Error("no such column: excluded.seen_pass"); });
   later(25 * 60);
   await pass({ now: true, confirmRemovals: true });
   const state = await externalState(config, store, "local", me, "matters");
-  expect(state.status).toMatchObject({ problem: null, count: 2, passActive: false });
+  expect(state.status).toMatchObject({ problem: before, count: 2, passActive: false });
   expect(["A-1", "A-2"].map(id => matter(id)?.archivedAt ?? null)).toEqual([null, null]);
   // Once for each type the pass ran (connect takes clients too).
   expect(said.filter(line => line.includes("excluded.seen_pass"))).toHaveLength(2);
