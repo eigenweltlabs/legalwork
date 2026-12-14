@@ -715,7 +715,7 @@ export default {
   "back_office.loading_more": "Loading records…",
   "back_office.load_failed": "These records could not be loaded.",
   "back_office.billing_offline": "Billing is read online. Connect to see invoices, rates and colleagues' time.",
-  "back_office.report_too_large": "This report covers too many entries. Filter by matter, person or month.",
+  "back_office.report_too_large": "This report covers too many entries. Narrow it to one matter or one person.",
   "back_office.firm_busy": "Your firm's server is busy. Try again in a moment.",
   "back_office.type_unavailable": "This record type is unavailable.",
   "back_office.unavailable_offline": "Not available offline",

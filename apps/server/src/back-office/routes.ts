@@ -14,10 +14,10 @@ import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
-import { billingOffline, isUnreachable } from "./billing-online.js";
+import { ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
 import { firmBillingMembers, firmBillingRecords, holdBilling, holdLinkedBilling, onlineRecordQuery, onlineReport } from "./billing-reads.js";
 import { projectFilePath } from "../project-file-schema.js";
-import { projectBackOfficeReferences, projectReferenceDirectory } from "./project-references.js";
+import { projectBackOfficeReferencesOnline, projectReferenceDirectory } from "./project-references.js";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { attachFile, attachedFile, historicalFile, fileFromHistory, fileField } from "./files.js";
@@ -345,8 +345,12 @@ export function registerBackOfficeRoutes(options: {
     const directoryId = await directoryIdentity(options.config, scope, store);
     const model = store.model(scope);
     const archivedObject = ctx.url.searchParams.get("archivedObject");
-    // Billing read online: a billing record this computer does not hold is looked up at the firm (offline: not there).
-    const online = store.billingOnline(scope) ? await firmBillingRecords(options.config, ids.filter(id => !store.raw(scope, id)))
+    // Billing read online: a billing record this computer does not hold is looked up at the firm (offline: not there),
+    // in the state asked (archived with archivedObject, else active) and of the type the caller names (`objectId`):
+    // one request with the type, at most four without.
+    const named = archivedObject ?? ctx.url.searchParams.get("objectId");
+    const types = named ? ONLINE_BILLING_OBJECTS.filter(type => type === named) : ONLINE_BILLING_OBJECTS;
+    const online = store.billingOnline(scope) && types.length ? await firmBillingRecords(options.config, ids.filter(id => !store.raw(scope, id)), types, Boolean(archivedObject))
       .catch((error: unknown) => { if (isUnreachable(error)) throw billingOffline(); throw error; }) : [];
     const firm = new Map(online.map(record => [record.id, record]));
     const rows = ids.flatMap(id => {
@@ -1070,7 +1074,7 @@ export function registerBackOfficeRoutes(options: {
       const workspace = await options.resolveWorkspace(options.config, ctx.params.id);
       const details = await readProjectDetails(workspace.path);
       const team = ctx.url.searchParams.get("scope") === "team" ? true : ctx.url.searchParams.get("scope") === "local" ? false : undefined;
-      return options.jsonResponse(projectBackOfficeReferences(await projectReferenceDirectory(options.config, team), details.fields, details.projectId));
+      return options.jsonResponse(await projectBackOfficeReferencesOnline(options.config, await projectReferenceDirectory(options.config, team), details.fields, details.projectId));
     },
   );
 }

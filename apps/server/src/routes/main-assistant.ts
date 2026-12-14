@@ -2,7 +2,7 @@ import { openTimekeepingProject, timekeepingProjectId } from "../time-capture/ch
 import { activeCaptureProfile, timekeepingEnabled, isTimekeepingProject, visibleTimekeepingProjects } from "../time-capture/profile.js";
 import { workspaceContentPath } from "../project-storage.js";
 import { registerAssistantChatRoutes } from "./assistant-chat.js";
-import { projectBackOfficeReferences, projectReferenceDirectory } from "../back-office/project-references.js";
+import { projectBackOfficeReferencesOnline, projectReferenceDirectory } from "../back-office/project-references.js";
 import { registerAssistantSessionRoutes } from "./assistant-sessions.js";
 import type { AssistantSessionQueue } from "../assistant-session-queue.js";
 import { join, resolve } from "node:path";
@@ -225,7 +225,7 @@ export function registerMainAssistantRoutes(options: {
             if (details.fields.some(field => field.type === "backoffice" && field.value)) {
               try {
                 referenceDirectory ??= projectReferenceDirectory(config);
-                const linked = projectBackOfficeReferences(await referenceDirectory, details.fields);
+                const linked = await projectBackOfficeReferencesOnline(config, await referenceDirectory, details.fields);
                 metadata += " " + linked.records.flatMap(record => Object.values(record.values).filter(value => typeof value === "string" || typeof value === "number")).join(" ");
               } catch { backOfficeUnavailable = true; }
             }

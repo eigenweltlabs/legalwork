@@ -6,8 +6,8 @@ import { connectedBackOfficePrincipal, requireBackOfficePrincipal } from "./acco
 import { queryBackOfficeRecords, readableRecordsById, readableRecordsOf } from "./record-query.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
 import type { BackOfficeDataQuery } from "@legalwork/types/views";
-import { BACK_OFFICE_QUERY_MAX, BackOfficeRecordPageSchema, BackOfficeRecordQuerySchema, backOfficeRelationIds, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeRecordPage, type BackOfficeRecordQuery } from "./schema.js";
-import type { BackOfficeStore } from "./store.js";
+import { BACK_OFFICE_QUERY_MAX, type BackOfficeFilterCondition, BackOfficeRecordPageSchema, BackOfficeRecordQuerySchema, backOfficeRelationIds, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeRecordPage, type BackOfficeRecordQuery } from "./schema.js";
+import { backOfficeStore, type BackOfficeStore } from "./store.js";
 import { syncBackOffice } from "./sync.js";
 import { z } from "zod";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
@@ -32,18 +32,43 @@ export async function askFirm<T>(config: ServerConfig, ask: (client: IntakeClien
     return await ask(client).catch((again: unknown) => { throw busy(again) ? firmBusy() : again; });
   }
 }
-/** One page of the firm's record query (POST /api/back-office/query), as the signed-in member reads it. */
+/** How long a page read from the firm is reused. */
+export const FIRM_READ_MS = 30_000;
+const firmReads = new Map<string, { at: number; page: Promise<BackOfficeRecordPage> }>();
+/** Forget every page read from the firm (tests; a sign-out). */
+export const forgetFirmReads = () => firmReads.clear();
+/**
+ * One page of the firm's record query (POST /api/back-office/query), as the signed-in member reads it. The same query in
+ * flight is asked once; its page is reused for FIRM_READ_MS, in memory only, for the same computer, member, directory,
+ * replica and state of this computer's store: any write here (store.writes), another account or directory, or a sign-out
+ * (no member) asks again.
+ */
 export async function firmRecordPage(config: ServerConfig, query: BackOfficeRecordQuery): Promise<BackOfficeRecordPage> {
-  return BackOfficeRecordPageSchema.parse(await askFirm(config, client => intakeRequest(client, "POST", "/api/back-office/query", query)));
+  const principal = await connectedBackOfficePrincipal(config);
+  if (!principal) { firmReads.clear(); throw billingOffline(); }
+  const store = await backOfficeStore(config), scope = (await readEigenweltConnection(config)).account?.orgId ?? "";
+  const key = JSON.stringify([config.configPath ?? "", principal, scope, store.replicaId(scope), store.writes, query]), now = Date.now();
+  for (const [each, read] of firmReads) if (now - read.at >= FIRM_READ_MS) firmReads.delete(each);
+  const known = firmReads.get(key);
+  if (known) return known.page;
+  const page = askFirm(config, client => intakeRequest(client, "POST", "/api/back-office/query", query)).then(answer => BackOfficeRecordPageSchema.parse(answer));
+  firmReads.set(key, { at: now, page });
+  page.catch(() => { if (firmReads.get(key)?.page === page) firmReads.delete(key); });
+  return page;
 }
 
-/** These records at the firm, of these billing types (default all): names other records link to. A type the member may not read has none. */
-export async function firmBillingRecords(config: ServerConfig, ids: readonly string[], types = ONLINE_BILLING_OBJECTS) {
+/**
+ * These records at the firm, of these billing types (default all): names other records link to. A type the member may not
+ * read has none. One request per type and archive state asked (`archived`: only that state), stopping once all are found:
+ * the firm's query takes one archive state, so a record of a known type costs at most 2 requests, one of an unknown type 8
+ * (4 when the state is known). A firm that took `archived: "any"` with `ids` would halve both.
+ */
+export async function firmBillingRecords(config: ServerConfig, ids: readonly string[], types = ONLINE_BILLING_OBJECTS, archived?: boolean) {
   const found = new Map<string, BackOfficeRecord>();
-  for (const archived of [false, true])
+  for (const state of archived === undefined ? [false, true] : [archived])
     for (const objectId of types)
       for (let start = 0, rest = ids.filter(id => !found.has(id)); start < rest.length; start += BACK_OFFICE_QUERY_MAX) {
-        const page = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ objectId, archived, ids: rest.slice(start, start + BACK_OFFICE_QUERY_MAX), limit: BACK_OFFICE_QUERY_MAX }))
+        const page = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ objectId, archived: state, ids: rest.slice(start, start + BACK_OFFICE_QUERY_MAX), limit: BACK_OFFICE_QUERY_MAX }))
           .catch((error: unknown) => { if (error instanceof ApiError && error.status === 403) return null; throw error; });
         for (const record of page?.records ?? []) found.set(record.id, record);
       }
@@ -99,20 +124,47 @@ export const linkOf = (record: BackOfficeRecord) => ({ id: record.id, objectId: 
 
 /** At most this many entries of a billing type are read for one report. */
 export const REPORT_CAP = 5000;
-export const reportTooLarge = () => new ApiError(422, "back_office_report_too_large", "This report covers too many entries. Filter by matter, person or month.");
+// Report filters (eq, ne, contains, in, exists) have no date range, so the cap names what does narrow a report.
+export const reportTooLarge = () => new ApiError(422, "back_office_report_too_large", "This report covers too many entries. Narrow it to one matter or one person.");
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** No record has this id: a filter by a name no record has keeps nothing. */
+const NO_RECORD = "00000000-0000-0000-0000-000000000000";
 /**
- * A report's rows of a billing type, read at the firm page by page; above REPORT_CAP none are read. Of the report's
- * filters only `eq` on a single relation with a record's id goes along (as "is"): the firm then keeps every entry the
- * report keeps (and those whose linked record the member cannot read), and the report filters them again as before.
+ * The report's filters the firm's query applies, as its conditions. Each keeps at least every entry the report keeps,
+ * and the report filters the rows again as before:
+ * - `eq` and `in` as "is" on text, email, select, status, number, date, datetime, boolean and relation fields (a relation by
+ *   a record's id, or by a linked record's name, first resolved to ids here: `ids`);
+ * - `contains` on text and email; `exists: false` as "empty".
+ * Not applied at the firm: `ne`, `exists: true`, currency fields and fields the member cannot filter.
  */
-async function firmReportRows(config: ServerConfig, object: BackOfficeObject, query: BackOfficeDataQuery) {
-  const conditions = (query.filters ?? []).flatMap(filter => {
+export async function firmReportConditions(object: BackOfficeObject, query: BackOfficeDataQuery, ids: (target: string, names: string[]) => Promise<string[]>) {
+  const conditions: BackOfficeFilterCondition[] = [];
+  for (const filter of query.filters ?? []) {
     const field = object.fields.find(item => item.id === filter.field);
-    return filter.op === "eq" && field?.type === "relation" && !field.multiple && typeof filter.value === "string" && UUID.test(filter.value)
-      ? [{ fieldId: field.id, operator: "is" as const, values: [filter.value] }] : [];
-  });
+    if (!field || field.type === "currency") continue;
+    const operands = filter.op === "in" ? (Array.isArray(filter.value) ? filter.value : []) : [filter.value].flat();
+    const scalars = operands.filter((value): value is string | number | boolean => ["string", "number", "boolean"].includes(typeof value));
+    if ((filter.op === "eq" || filter.op === "in") && scalars.length === operands.length && scalars.length && scalars.length <= 1000) {
+      if (field.type === "relation" && field.target) {
+        const strings = scalars.filter((value): value is string => typeof value === "string");
+        const named = strings.filter(value => !UUID.test(value));
+        const resolved = [...strings.filter(value => UUID.test(value)), ...named.length ? await ids(field.target, named) : []];
+        conditions.push({ fieldId: field.id, operator: "is", values: resolved.length ? [...new Set(resolved)].slice(0, 1000) : [NO_RECORD] });
+      } else if (["text", "email", "select", "number", "date", "datetime", "boolean"].includes(field.type))
+        conditions.push({ fieldId: field.id, operator: "is", values: scalars });
+    } else if (filter.op === "contains" && ["text", "email"].includes(field.type) && typeof filter.value === "string" && filter.value)
+      conditions.push({ fieldId: field.id, operator: "contains", values: [filter.value] });
+    else if (filter.op === "exists" && filter.value === false) conditions.push({ fieldId: field.id, operator: "empty", values: [] });
+  }
+  return conditions;
+}
+/**
+ * A report's rows of a billing type, read at the firm page by page with the filters it applies (firmReportConditions);
+ * above REPORT_CAP none are read.
+ */
+async function firmReportRows(config: ServerConfig, object: BackOfficeObject, query: BackOfficeDataQuery, ids: (target: string, names: string[]) => Promise<string[]>) {
+  const conditions = await firmReportConditions(object, query, ids);
   const base = { objectId: object.id, filterCriteria: conditions.length ? { mode: "all" as const, conditions } : null };
   const states = query.includeArchived ? [false, true] : [false];
   const totals = await Promise.all(states.map(archived => firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ ...base, archived, limit: 1 }))));
@@ -148,7 +200,14 @@ export async function onlineReport(config: ServerConfig, store: BackOfficeStore,
   queryDirectoryRecords(model, actor, () => [], { ...query, filters: [], metrics: [] });
   if (object && ONLINE_BILLING_OBJECTS.includes(object.id)) {
     // /dashboard-query synced before (a time entry made here is at the firm).
-    rows = await firmReportRows(config, object, query).catch((error: unknown) => {
+    // A linked record's name: the ids of the records of that name (held here, or at the firm for a billing type).
+    const ids = async (target: string, names: string[]) => {
+      const wanted = new Set(names);
+      if (store.billingOnline(scope) && ONLINE_BILLING_OBJECTS.includes(target)) return [...(await firmNamesTaken(config, target, names, true)).values()];
+      return [...readableRecordsOf(store, scope, actor, target), ...readableRecordsOf(store, scope, actor, target, { archived: true })]
+        .filter(record => typeof record.values.name === "string" && wanted.has(record.values.name)).map(record => record.id);
+    };
+    rows = await firmReportRows(config, object, query, ids).catch((error: unknown) => {
       if (!isUnreachable(error)) throw error;
       if (object.id !== "timeEntries") throw billingOffline();
       offline = true;
@@ -156,20 +215,22 @@ export async function onlineReport(config: ServerConfig, store: BackOfficeStore,
     });
   }
   // The billing records the rows link to: named from the firm by id; without the firm they are not available offline.
-  const firm = new Map<string, BackOfficeRecord>(), wanted = new Set<string>();
+  // What is wanted, by the type the field links to: only those types are asked.
+  const firm = new Map<string, BackOfficeRecord>(), wanted = new Map<string, string>();
   let unreachable = offline;
   const run = () => queryDirectoryRecords(model, actor, objectId => objectId === query.objectId && rows ? rows : here(objectId), query, links, id => {
     const target = store.raw(scope, id);
     return !target || !store.canRead(scope, target, actor, model);
   }, (objectId, ids) => {
     if (!ONLINE_BILLING_OBJECTS.includes(objectId)) return readableRecordsById(store, scope, actor, ids, { archived: query.includeArchived }).filter(record => record.objectId === objectId);
-    for (const id of ids) if (!firm.has(id) && !store.raw(scope, id)) wanted.add(id);
+    for (const id of ids) if (!firm.has(id) && !store.raw(scope, id)) wanted.set(id, objectId);
     return [...ids].flatMap(id => firm.get(id) ?? readableRecordsById(store, scope, actor, [id], { archived: query.includeArchived }))
       .filter(record => record.objectId === objectId && (query.includeArchived || !record.archivedAt));
   }, id => unreachable && wanted.has(id));
   let result = run();
   if (wanted.size && !offline) {
-    const found = await firmBillingRecords(config, [...wanted]).catch((error: unknown) => { if (isUnreachable(error)) return null; throw error; });
+    const found = await firmBillingRecords(config, [...wanted.keys()], [...new Set(wanted.values())], query.includeArchived ? undefined : false)
+      .catch((error: unknown) => { if (isUnreachable(error)) return null; throw error; });
     for (const record of found ?? []) firm.set(record.id, record);
     unreachable = !found;
     if (found?.length || unreachable) result = run();
@@ -222,4 +283,27 @@ export async function holdLinkedBilling(config: ServerConfig, store: BackOfficeS
     const added = backOfficeRelationIds(draft.data.values[field.id]).filter(id => !kept.has(id));
     if (added.length && field.target) await holdBilling(config, store, scope, actor, added, [field.target]);
   }
+}
+
+/**
+ * Read online: which of these names records of a billing type at the firm have (active ones; `archived` too), by id.
+ * Offline: said so. The firm compares names loosely: only exact matches are kept.
+ */
+export async function firmNamesTaken(config: ServerConfig, objectId: string, names: readonly string[], archived = false) {
+  const taken = new Map<string, string>(), all = [...new Set(names)].filter(name => name.length > 0 && name.length <= 16000), wanted = new Set(all);
+  try {
+    for (const state of archived ? [false, true] : [false])
+      for (let start = 0; start < all.length; start += 1000) {
+        let cursor: string | null = null;
+        do {
+          const page = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ objectId, archived: state, limit: BACK_OFFICE_QUERY_MAX, cursor,
+            filterCriteria: { mode: "all", conditions: [{ fieldId: "name", operator: "is", values: all.slice(start, start + 1000) }] } }));
+          for (const record of page.records) if (typeof record.values.name === "string" && wanted.has(record.values.name)) taken.set(record.id, record.values.name);
+          cursor = page.nextCursor;
+        } while (cursor);
+      }
+  } catch (error) {
+    throw isUnreachable(error) ? billingOffline() : error;
+  }
+  return taken;
 }

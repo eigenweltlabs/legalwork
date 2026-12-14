@@ -97,7 +97,7 @@ Without a connection to the firm, these lists show **Billing is read online. Con
 
 Opening, editing, archiving, restoring or sharing an invoice, billing item, fee agreement or a colleague's time entry, its history and its attachments work only while connected, and so does linking another record to one of them. Without a connection LegalWork shows the sentence above and saves nothing. A link a record already has does not need the connection, so you can still edit that record's other fields. A change you saved while connected stays on this computer until the firm has it. Links to billing records in other lists show **Not available offline**.
 
-A report on more than 5,000 billing entries is not calculated. LegalWork shows **This report covers too many entries. Filter by matter, person or month.** Narrow the report, for example to one matter or one person, and run it again.
+A report on more than 5,000 billing entries is not calculated. LegalWork shows **This report covers too many entries. Narrow it to one matter or one person.** Filter the report by one matter or one person and run it again.
 
 ## Set timekeeper rates
 

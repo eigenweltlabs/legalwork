@@ -9,7 +9,11 @@ import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import { backOfficeAccess } from "./back-office/access.js";
 import { BILLING_SWITCH_MS, backOfficeStore, closeBackOfficeStoreForTests } from "./back-office/store.js";
 import { BackOfficeContainerSyncSchema, BackOfficeFileSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeRecord } from "./back-office/schema.js";
-import { syncBackOffice } from "./back-office/sync.js";
+import { previewBackOfficePublish, syncBackOffice } from "./back-office/sync.js";
+import { forgetFirmReads } from "./back-office/billing-reads.js";
+import { projectBackOfficeReferencesOnline, projectReferenceDirectory, projectReferenceOptions, validateProjectReferences } from "./back-office/project-references.js";
+import { projectFieldSchema } from "./project-schema.js";
+import { ApiError } from "./errors.js";
 import { startServer } from "./server.js";
 import { BackOfficeRecordQuerySchema, type BackOfficeRecordPage } from "@legalwork/types/back-office-query";
 import { TimesheetStateSchema } from "@legalwork/types/timesheet";
@@ -166,7 +170,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     lease = record("matters", "colleague", "Lease"), day = "2026-11-17",
     mine = { ...record("timeEntries", "worker", "My time"), values: { name: "My time", serviceDate: day, startedAt: day, matter: lease.id, recordedMinutes: 20 } }, matter = { ...record("matters", "colleague", "Matter"), values: { name: "Matter", feeAgreement: fee.id } },
     theirs = { ...record("timeEntries", "colleague", "Their time"), values: { name: "Their time", matter: matter.id } };
-  const records = new Map([matter, lease, fee, invoice, theirs, mine].map(each => [each.id, each]));
+  const records = new Map<string, BackOfficeRecord>([matter, lease, fee, invoice, theirs, mine].map(each => [each.id, each]));
   // The firm: `echo` honours billing online; `down` answers as a gateway without the firm; `finance` off: no billing but own time;
   // `big`: the total the firm gives a type (null: its own count). `stale`: so many cursors are refused, as after a finance change.
   // `busy`: so many record queries answered 429.
@@ -230,7 +234,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const page = async (objectId: string, extra: object = {}) => {
     const response = await call("/query", { objectId, ...extra });
-    return { status: response.status, body: z.object({ records: z.array(z.object({ id: z.string() })).optional(), restricted: z.array(z.string()).optional(),
+    return { status: response.status, body: z.object({ records: z.array(z.object({ id: z.string() })).optional(), restricted: z.array(z.string()).optional(), unavailable: z.array(z.string()).optional(),
       links: z.array(z.object({ id: z.string(), title: z.string() })).optional(), billingOffline: z.boolean().optional(), code: z.string().optional(), message: z.string().optional() })
       .passthrough().parse(await response.json()) };
   };
@@ -261,6 +265,19 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(queries.at(-1)).toMatchObject({ objectId: "invoices", sortDirection: "desc", limit: 20, cursor: null });
     expect(ids(await page("timeEntries"))).toEqual([mine.id, theirs.id].sort());
     expect(ids(await page("feeAgreements"))).toEqual([fee.id]);
+    // The same read again within 30 s is not asked again; two at once are asked once.
+    let asked = queries.length;
+    expect(ids(await page("feeAgreements"))).toEqual([fee.id]);
+    await Promise.all([page("invoices", { query: "Invoice" }), page("invoices", { query: "Invoice" })]);
+    expect(queries.length - asked).toBe(1);
+    // Opened by id: one request with the type, at most four without.
+    asked = queries.length;
+    expect(z.object({ rows: z.array(z.object({ record: z.object({ id: z.string() }) })) }).parse(await (await call(`/record-page?ids=${theirs.id}&objectId=timeEntries`)).json()).rows.map(row => row.record.id)).toEqual([theirs.id]);
+    expect(queries.length - asked).toBe(1);
+    asked = queries.length;
+    expect(await named(crypto.randomUUID())).toEqual([]);
+    expect(queries.length - asked).toBeLessThanOrEqual(4);
+    forgetFirmReads();
     const before = queries.length;
     const matters = await page("matters");
     expect(ids(matters)).toEqual([matter.id, lease.id].sort());
@@ -275,34 +292,51 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect((await report("matters", ["name", "feeAgreement"], { filters: [{ field: "name", op: "eq", value: "Matter" }] })).body.rows?.[0]).toMatchObject({ name: "Matter", feeAgreement: "Fee" });
     // A cursor refused midway (finance changed): the walk starts again once, the report is whole.
     stale = 1;
+    forgetFirmReads();
     expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name).sort()).toEqual(["My time", "Their time"]);
     expect(stale).toBe(0);
     // A filter by matter goes along to the firm, and is applied here again.
     const byMatter = await report("timeEntries", ["name"], { filters: [{ field: "matter", op: "eq", value: matter.id }] });
     expect(byMatter.body.rows?.map(row => row.name)).toEqual(["Their time"]);
     expect(queries.at(-1)?.filterCriteria).toEqual({ mode: "all", conditions: [{ fieldId: "matter", operator: "is", values: [matter.id] }] });
+    // By the matter's name: resolved to its id here, then passed. A name and a text filter go along; `ne` does not.
+    const byName = await report("timeEntries", ["name"], { filters: [{ field: "matter", op: "eq", value: "Matter" }, { field: "name", op: "in", value: ["Their time", "My time"] },
+      { field: "name", op: "ne", value: "Other" }] });
+    expect(byName.body.rows?.map(row => row.name)).toEqual(["Their time"]);
+    expect(queries.at(-1)?.filterCriteria).toEqual({ mode: "all", conditions: [{ fieldId: "matter", operator: "is", values: [matter.id] },
+      { fieldId: "name", operator: "is", values: ["Their time", "My time"] }] });
+    // A name no record has keeps nothing, and the firm is asked for none of them.
+    expect((await report("timeEntries", ["name"], { filters: [{ field: "matter", op: "eq", value: "No such matter" }] })).body.rows).toEqual([]);
     // More than 5,000 entries: nothing is read, the report is refused.
     big = 5000;
+    forgetFirmReads();
     expect((await report("invoices", ["name"])).status).toBe(200);
     big = 5001;
+    forgetFirmReads();
     const counted = queries.length;
     const large = await report("invoices", ["name"]);
     expect(large.status).toBe(422);
-    expect(large.body.message).toBe("This report covers too many entries. Filter by matter, person or month.");
+    expect(large.body.message).toBe("This report covers too many entries. Narrow it to one matter or one person.");
     expect(queries.slice(counted).every(query => query.limit === 1)).toBe(true);
     big = null;
+    forgetFirmReads();
     // A cursor refused twice: the walk starts again once, then the refusal is the answer.
     stale = 2;
+    forgetFirmReads();
     expect((await report("timeEntries", ["name"])).body.code).toBe("back_office_query_cursor");
     stale = 0;
+    forgetFirmReads();
     // The firm is busy: asked once more after its Retry-After; busy twice: said so.
     busy = 1;
+    forgetFirmReads();
     expect(ids(await page("invoices"))).toEqual([invoice.id]);
     busy = 2;
+    forgetFirmReads();
     const tooBusy = await page("invoices");
     expect(tooBusy.status).toBe(429);
     expect(tooBusy.body).toMatchObject({ code: "back_office_firm_busy", message: "Your firm's server is busy. Try again in a moment." });
     busy = 0;
+    forgetFirmReads();
     // Read online, a billing record is worked on as any record: fetched from the firm and held for the write, then gone
     // once the firm has it. Edit, archive, restore, sharing, a link from another record; the erase answers as before.
     const send = async (method: string, path: string, body?: unknown) => {
@@ -347,6 +381,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect(heldHere(other.id)).toBe(false);
     // Offline: each of these says billing is read online; none is a 404 or a change queued blind.
     down = 503;
+    forgetFirmReads();
     const waitingBefore = store.pending("firm", 0).length;
     for (const [method, path, body] of [["POST", "/records", { id: invoice.id, objectId: "invoices", revision: 4, values: { name: "Offline" } }],
       ["GET", `/records/${invoice.id}/sharing`], ["GET", `/records/${invoice.id}/erase`], ["GET", `/records/${invoice.id}/files/document/${crypto.randomUUID()}`],
@@ -358,6 +393,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     expect((await send("POST", "/records", { id: lease.id, objectId: "matters", revision: records.get(lease.id)?.revision, values: { name: "Lease, renamed", feeAgreement: other.id } })).status).toBe(200);
     expect((await send("POST", "/records", { id: mine.id, objectId: "timeEntries", revision: mine.revision, values: { name: "My time, offline" } })).status).toBe(200);
     down = false;
+    forgetFirmReads();
     await syncBackOffice(config);
     // A time entry made here reaches the firm before its list and its reports are read.
     const access = await backOfficeAccess(config);
@@ -366,8 +402,31 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     const later = store.saveRecord("firm", access.actor, { revision: 0, objectId: "timeEntries", values: { name: "Made later", serviceDate: day, startedAt: day, recordedMinutes: 5 } });
     expect((await report("timeEntries", ["name"])).body.rows?.map(row => row.name)).toContain("Made later");
     expect(store.pending("firm", 0).some(entry => entry.change.id && JSON.stringify(entry.change).includes(later.id))).toBe(false);
+    // A project's invoice field: its choices and its check read the firm; offline they say so.
+    const directoryId = z.object({ directoryId: z.string() }).parse(await (await call("?schema=1")).json()).directoryId;
+    const parsedField = projectFieldSchema.parse({ id: "invoice", labelSource: "custom", label: "Invoice", type: "backoffice", objectId: "invoices", multiple: true, quickAction: false,
+      value: { directoryId, recordIds: [invoice.id] } });
+    if (parsedField.type !== "backoffice") throw new Error("A Back Office field.");
+    const invoiceField = parsedField;
+    expect((await projectReferenceOptions(config, invoiceField, "Invoice")).records.map(each => each.id)).toContain(invoice.id);
+    await validateProjectReferences(config, [], [invoiceField]);
+    expect((await projectBackOfficeReferencesOnline(config, await projectReferenceDirectory(config), [invoiceField])).fields[0]?.records.map(each => each.id)).toEqual([invoice.id]);
+    down = 503;
+    forgetFirmReads();
+    for (const attempt of [() => projectReferenceOptions(config, invoiceField, "Invoice"), () => validateProjectReferences(config, [], [invoiceField])])
+      expect(await attempt().then(() => null, (error: unknown) => error instanceof ApiError ? error.code : String(error))).toBe("back_office_billing_offline");
+    expect(await projectBackOfficeReferencesOnline(config, await projectReferenceDirectory(config), [invoiceField])).toMatchObject({ billingOffline: true });
+    down = false;
+    forgetFirmReads();
+    // Publishing local records: a local fee agreement named as one at the firm is a duplicate, read online.
+    const localActor = { userId: "worker", model: true, edit: true, finance: true };
+    const localFee = store.saveRecord("local", localActor, { create: true, revision: 0, objectId: "feeAgreements", values: { name: "Fee" } });
+    // Not yet staged for the first sync (as on a computer that had a local directory before).
+    store.transaction(() => store.db.run("DELETE FROM bo_first_sync WHERE id=?", [localFee.id]), { action: "fixture.unstaged" });
+    const preview = await previewBackOfficePublish(config);
+    expect(preview.records.filter(each => each.objectId === "feeAgreements").map(each => each.duplicate)).toEqual([true]);
     // `local` is read here, never at the firm.
-    const asked = queries.length;
+    asked = queries.length;
     expect((await fetch(`${base}/back-office/query?scope=local`, { method: "POST", headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host", "content-type": "application/json" },
       body: JSON.stringify({ objectId: "invoices" }) })).status).toBe(200);
     expect(queries.length).toBe(asked);
@@ -377,6 +436,7 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
     // A gateway's 502, 503 and 504 all mean offline.
     for (const status of [502, 504, 503] as const) {
       down = status;
+      forgetFirmReads();
       const offline = await page("invoices");
       expect(offline.status).toBe(503);
       expect(offline.body).toMatchObject({ code: "back_office_billing_offline", message: "Billing is read online. Connect to see invoices, rates and colleagues' time." });
@@ -420,7 +480,9 @@ test("billing read online: the readers ask the firm, say so when it cannot be re
       proposal, { matter: undefined, values: undefined }, [], "UTC")).not.toThrow();
     // A member without finance: no billing rows through any reader, only their own time.
     down = false;
+    forgetFirmReads();
     finance = false;
+    forgetFirmReads();
     expect((await page("invoices")).body).toMatchObject({ code: "back_office_type_unavailable", message: "This record type is unavailable." });
     expect((await page("feeAgreements")).status).toBe(403);
     expect(ids(await page("timeEntries"))).toEqual([mine.id, made.id, later.id].sort());

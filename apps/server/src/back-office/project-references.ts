@@ -4,8 +4,10 @@ import { ApiError } from "../errors.js";
 import type { ServerConfig } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore } from "./store.js";
-import { backOfficeRecordUrl, isInternalBackOfficeObject, type BackOfficeRecord } from "./schema.js";
+import { BackOfficeRecordQuerySchema, backOfficeRecordUrl, backOfficeRelationIds, isInternalBackOfficeObject, type BackOfficeRecord } from "./schema.js";
 import { queryBackOfficeRecords, readableRecordsById } from "./record-query.js";
+import { firmBillingRecords, firmRecordPage } from "./billing-reads.js";
+import { ONLINE_BILLING_OBJECTS, billingOffline, isUnreachable } from "./billing-online.js";
 
 type ReferenceField = Extract<ProjectField, { type: "backoffice" }>;
 function previousSelection(before: ProjectField[], field: ReferenceField) {
@@ -19,10 +21,28 @@ export async function projectReferenceDirectory(config: ServerConfig, team?: boo
   const model = store.model(scope);
   store.requireAccount(scope, actor);
   const linked = (record: BackOfficeRecord) => ({ ...record, url: backOfficeRecordUrl(record) });
-  return {
+  // Read online (billing-reads.ts): billing records not held here, fetched from the firm for this context.
+  const billing = new Map<string, ReturnType<typeof linked>>();
+  const context = {
     scope, actor, store, directoryId, model,
-    /** The active records of these ids the actor reads, with their url, as the whole directory lists them. */
-    records: (ids: Iterable<string>) => readableRecordsById(store, scope, actor, ids).map(linked),
+    /** The firm could not be reached for billing records this context needed. */
+    billingOffline: false,
+    /** The active records of these ids the actor reads, with their url, as the whole directory lists them (and the firm's billing records fetched). */
+    records: (ids: Iterable<string>) => {
+      const all = [...ids], held = readableRecordsById(store, scope, actor, all).map(linked), found = new Set(held.map(record => record.id));
+      return [...held, ...all.flatMap(id => found.has(id) ? [] : billing.get(id) ?? [])];
+    },
+    /** Read online: fetch these ids of these billing types from the firm, for `records`. */
+    async fetchBilling(ids: Iterable<string>, types: readonly string[] = ONLINE_BILLING_OBJECTS) {
+      const wanted = [...new Set(ids)].filter(id => !billing.has(id) && !store.raw(scope, id)), kinds = types.filter(type => ONLINE_BILLING_OBJECTS.includes(type));
+      if (!store.billingOnline(scope) || !wanted.length || !kinds.length || (!actor.finance && !kinds.includes("timeEntries"))) return;
+      try {
+        for (const record of await firmBillingRecords(config, wanted, kinds)) if (!record.archivedAt) billing.set(record.id, linked(record));
+      } catch (error) {
+        if (!isUnreachable(error)) throw error;
+        context.billingOffline = true;
+      }
+    },
     /** A type's active records the actor reads that the search and filters find, page by page (the record query). */
     *ofType(objectId: string, query = "", filterCriteria?: ReferenceField["filters"]) {
       let cursor: string | null = null;
@@ -33,6 +53,7 @@ export async function projectReferenceDirectory(config: ServerConfig, team?: boo
       } while (cursor);
     },
   };
+  return context;
 }
 function referenceObject(context: Awaited<ReturnType<typeof projectReferenceDirectory>>, field: ReferenceField) {
   const object = context.model.objects.find(object => object.id === field.objectId && !object.archived && !isInternalBackOfficeObject(object.id, context.model));
@@ -58,6 +79,8 @@ export async function validateProjectReferences(config: ServerConfig, before: Pr
   const context = await projectReferenceDirectory(config);
   for (const field of changed) {
     const object = referenceObject(context, field), kept = previousSelection(before, field);
+    await context.fetchBilling((field.value?.recordIds ?? []).filter(id => !kept.includes(id)), [field.objectId]);
+    if (context.billingOffline) throw billingOffline();
     for (const id of field.value?.recordIds ?? []) {
       if (kept.includes(id)) continue;
       if (field.value?.directoryId !== context.directoryId)
@@ -73,7 +96,8 @@ export async function validateProjectReferences(config: ServerConfig, before: Pr
 export async function projectReferenceOptions(config: ServerConfig, field: ReferenceField, query: string) {
   const context = await projectReferenceDirectory(config), object = referenceObject(context, field);
   const records = [], term = query.toLocaleLowerCase();
-  for (const record of context.ofType(field.objectId, query.trim(), field.filters))
+  await context.fetchBilling(field.value?.directoryId === context.directoryId ? field.value.recordIds : [], [field.objectId]);
+  for (const record of await referenceCandidates(config, context, field, query.trim()))
     if (matchesProjectReferenceFilters(record, object, field.filters) && String(record.values.name ?? "").toLocaleLowerCase().includes(term)) records.push(record);
   return {
     directoryId: context.directoryId,
@@ -83,12 +107,49 @@ export async function projectReferenceOptions(config: ServerConfig, field: Refer
   };
 }
 
+/** A type's active records the search and filters find: read online, a billing type's from the firm (offline: said so). */
+async function referenceCandidates(config: ServerConfig, context: Awaited<ReturnType<typeof projectReferenceDirectory>>, field: ReferenceField, query: string) {
+  if (!context.store.billingOnline(context.scope) || !ONLINE_BILLING_OBJECTS.includes(field.objectId)) return [...context.ofType(field.objectId, query, field.filters)];
+  const found = [];
+  let cursor: string | null = null;
+  try {
+    do {
+      const page = await firmRecordPage(config, BackOfficeRecordQuerySchema.parse({ objectId: field.objectId, archived: false, query, limit: 200, cursor,
+        ...field.filters?.conditions.length ? { filterCriteria: field.filters } : {} }));
+      found.push(...page.records.map(record => ({ ...record, url: backOfficeRecordUrl(record) })));
+      cursor = page.nextCursor;
+    } while (cursor);
+  } catch (error) {
+    throw isUnreachable(error) ? billingOffline() : error;
+  }
+  return found;
+}
+
+/**
+ * Read online, the billing records a project's fields name and its records link to are fetched from the firm first
+ * (`billingOffline` when it cannot be reached; those are left out).
+ */
+export async function projectBackOfficeReferencesOnline(config: ServerConfig, context: Awaited<ReturnType<typeof projectReferenceDirectory>>, projectFields: ProjectField[], projectId?: string) {
+  for (const field of projectFields)
+    if (field.type === "backoffice" && field.value?.directoryId === context.directoryId) await context.fetchBilling(field.value.recordIds, [field.objectId]);
+  let references = projectBackOfficeReferences(context, projectFields, projectId);
+  // What those records link to of billing, then once more with it.
+  const linkedIds = references.records.flatMap(record => context.model.objects.find(object => object.id === record.objectId)?.fields
+    .filter(field => field.type === "relation" && field.target && ONLINE_BILLING_OBJECTS.includes(field.target))
+    .flatMap(field => backOfficeRelationIds(record.values[field.id])) ?? []);
+  if (linkedIds.length && context.store.billingOnline(context.scope)) {
+    await context.fetchBilling(linkedIds);
+    references = projectBackOfficeReferences(context, projectFields, projectId);
+  }
+  return context.billingOffline ? { ...references, billingOffline: true as const } : references;
+}
+
 /**
  * Resolve identities with current directory permissions, never copied record names.
  * With the project's record id, its record (`project`) and what its relations link
  * to (its matters, clients and any relation the firm added) are part of it.
  */
-export function projectBackOfficeReferences(context: Awaited<ReturnType<typeof projectReferenceDirectory>>, projectFields: ProjectField[], projectId?: string) {
+export function projectBackOfficeReferences(context: Pick<Awaited<ReturnType<typeof projectReferenceDirectory>>, "scope" | "actor" | "store" | "directoryId" | "model" | "records">, projectFields: ProjectField[], projectId?: string) {
   context.store.requireAccount(context.scope, context.actor);
   const fields = projectFields.flatMap(field => field.type === "backoffice" && field.value?.directoryId === context.directoryId && !isInternalBackOfficeObject(field.objectId, context.model)
     ? [{ id: field.id, label: field.label, objectId: field.objectId, records: context.records(field.value.recordIds).filter(record => record.objectId === field.objectId) }] : []);

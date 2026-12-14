@@ -705,7 +705,7 @@ const de = {
   "back_office.loading_more": "Datensätze werden geladen…",
   "back_office.load_failed": "Diese Datensätze konnten nicht geladen werden.",
   "back_office.billing_offline": "Die Abrechnung wird online gelesen. Verbinden Sie sich, um Rechnungen, Stundensätze und die Zeiten Ihrer Kollegen zu sehen.",
-  "back_office.report_too_large": "Dieser Bericht umfasst zu viele Einträge. Filtern Sie nach Akte, Person oder Monat.",
+  "back_office.report_too_large": "Dieser Bericht umfasst zu viele Einträge. Schränken Sie ihn auf eine Akte oder eine Person ein.",
   "back_office.firm_busy": "Der Server Ihrer Kanzlei ist ausgelastet. Bitte versuchen Sie es gleich noch einmal.",
   "back_office.type_unavailable": "Diese Art von Datensätzen ist für Sie nicht verfügbar.",
   "back_office.unavailable_offline": "Offline nicht verfügbar",

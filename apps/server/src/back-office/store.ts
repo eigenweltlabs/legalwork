@@ -232,6 +232,8 @@ export function refuseAgentAccessChange(actor: BackOfficeActor) {
 
 export class BackOfficeStore {
   private transactionDepth = 0;
+  /** Committed changes since the store opened: reads remembered from the firm (billing-reads.ts) are not used across one. */
+  writes = 0;
   private lastRestricted: { signature: string; version: number } | null = null;
   private restrictionState(scope: string, actor: BackOfficeActor) {
     const row = this.db.get("SELECT data_version,(SELECT max(rowid) FROM bo_journal_entries) AS head FROM pragma_data_version");
@@ -384,7 +386,8 @@ export class BackOfficeStore {
     const savepoint = `bo_save_${level}`;
     let acquired = false,
       started = false,
-      committed = false;
+      committed = false,
+      changesBefore = 0;
     try {
       if (!level) {
         this.journal.storage.acquire();
@@ -393,7 +396,7 @@ export class BackOfficeStore {
       this.db.exec(level ? `SAVEPOINT ${savepoint}` : "BEGIN IMMEDIATE");
       started = true;
       if (this.fileFailure) throw this.fileFailure;
-      if (!level) { this.journal.begin(); this.validateFileKeys(); }
+      if (!level) { this.journal.begin(); this.validateFileKeys(); changesBefore = Number(this.db.get("SELECT total_changes() AS n")?.n); }
       const previousContext = context ? this.journal.currentContext() : null;
       if (context) this.journal.context(context.actor, context.action);
       const value = fn();
@@ -406,7 +409,7 @@ export class BackOfficeStore {
       if (!level) { refreshRecordIndex(this.db); this.journal.flush(); }
       this.db.exec(level ? `RELEASE ${savepoint}` : "COMMIT");
       committed = true;
-      if (!level) { this.journal.checkpoint(); this.cleanFileKeys(); }
+      if (!level) { this.journal.checkpoint(); this.cleanFileKeys(); if (Number(this.db.get("SELECT total_changes() AS n")?.n) !== changesBefore) this.writes++; }
       return value;
     } catch (error) {
       if (started && !committed) {

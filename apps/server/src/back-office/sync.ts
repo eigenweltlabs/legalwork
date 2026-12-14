@@ -3,8 +3,8 @@ import { SyncInbox } from "./sync-inbox.js";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { pullDirectory } from "./paged-sync.js";
 import { readableRecordsOf } from "./record-query.js";
-import { firmBillingRecords } from "./billing-reads.js";
-import { isUnreachable } from "./billing-online.js";
+import { firmBillingRecords, firmNamesTaken } from "./billing-reads.js";
+import { ONLINE_BILLING_OBJECTS, isUnreachable } from "./billing-online.js";
 import { bytes, CONTAINER_REQUEST_BYTES, ContainersUnsupported, HELD_BYTES, pullContainers } from "./container-sync.js";
 import { createHash, randomUUID } from "node:crypto";
 import { firstSyncBatch, assignLocalRecords, firstSyncStatus, unknownRecords, connectFirstSyncProjects, stageFirstSync } from "./first-sync.js";
@@ -339,7 +339,13 @@ export async function previewBackOfficePublish(config: ServerConfig) {
   const records = unknownRecords(store).map(row => store.raw("local", String(row.id))!);
   // Names the team already has, per type of a record to publish (read a page at a time).
   const taken = new Map(records.map(record => [record.objectId, new Set<unknown>()]));
-  for (const [objectId, names] of taken) for (const other of readableRecordsOf(store, scope, actor, objectId)) names.add(other.values.name);
+  for (const [objectId, names] of taken) {
+    // Read online, billing names are the firm's (offline: said so).
+    if (store.billingOnline(scope) && ONLINE_BILLING_OBJECTS.includes(objectId)) {
+      const asked = records.flatMap(record => record.objectId === objectId && typeof record.values.name === "string" ? [record.values.name] : []);
+      for (const name of (await firmNamesTaken(config, objectId, asked)).values()) names.add(name);
+    } else for (const other of readableRecordsOf(store, scope, actor, objectId)) names.add(other.values.name);
+  }
   const planId = randomUUID(), now = Date.now();
   for (const [id, plan] of publishPlans) if (plan.expires < now) publishPlans.delete(id);
   const local = store.model("local"), shared = store.model(scope);
