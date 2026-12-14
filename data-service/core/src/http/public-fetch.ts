@@ -23,18 +23,19 @@ export class PublicFetchError extends Error {
 
 // Unspecified, private, CGNAT, loopback, link-local (cloud metadata at
 // 169.254.169.254), IETF protocol assignments, benchmarking (often used
-// inside networks), multicast and reserved.
+// inside networks), the former 6to4 relay anycast, multicast and reserved.
 const BLOCKED_IPV4: [string, number][] = [
   ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16],
-  ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4],
+  ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4],
 ];
-// Unique-local, link-local, the former site-local and multicast.
-const BLOCKED_IPV6: [string, number][] = [["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8]];
+// Unique-local, link-local, the former site-local, multicast, and the tunnels and translators that reach
+// any IPv4 address (a private one too): 6to4, Teredo and NAT64 for local use.
+const BLOCKED_IPV6: [string, number][] = [["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8], ["2002::", 16], ["2001::", 32], ["64:ff9b:1::", 48]];
 const BLOCKED = new BlockList();
 for (const [network, prefix] of BLOCKED_IPV4) BLOCKED.addSubnet(network, prefix, "ipv4");
 for (const [network, prefix] of BLOCKED_IPV6) BLOCKED.addSubnet(network, prefix, "ipv6");
-/** The first six groups of IPv6 addresses that reach an IPv4 one: IPv4-mapped, IPv4-compatible (also `::` and `::1`), NAT64. */
-const IPV4_PREFIXES = new Set(["0:0:0:0:0:ffff", "0:0:0:0:0:0", "64:ff9b:0:0:0:0"]);
+/** The first six groups of IPv6 addresses that reach an IPv4 one: IPv4-mapped, IPv4-translated, IPv4-compatible (also `::` and `::1`), NAT64. */
+const IPV4_PREFIXES = new Set(["0:0:0:0:0:ffff", "0:0:0:0:ffff:0", "0:0:0:0:0:0", "64:ff9b:0:0:0:0"]);
 
 /** The eight groups of an IPv6 address; none for one with a zone, or no IPv6 address. */
 function ipv6Groups(address: string): number[] | null {
