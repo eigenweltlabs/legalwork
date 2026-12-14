@@ -30,7 +30,7 @@ export function parseEmailDraftCard(output: unknown) {
 
 /** Many mail servers refuse emails over 25 MB. Gmail even accepts them and bounces them a moment later. */
 export function largeEmailNote(bytes: number) {
-  return bytes > 25 * 1024 * 1024 ? `Attachments total ${Math.round(bytes / 1024 / 1024)} MB. Many mail servers refuse emails over 25 MB; you then get an "undeliverable" email back. Large files are safer to share as a link.` : null;
+  return bytes > 25 * 1024 * 1024 ? "Your attachments exceed 25 MB, so some mail servers may refuse to send or receive this email." : null;
 }
 
 export function EmailDraftToolCard({ part }: { part: ToolUIPart | DynamicToolUIPart }) {

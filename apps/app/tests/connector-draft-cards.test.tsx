@@ -45,5 +45,5 @@ test("provider actions separate Save, Send and Open and remove sending after suc
 
 test("emails over 25 MB get a note that mail servers may refuse them", () => {
   expect(largeEmailNote(25 * 1024 * 1024)).toBeNull();
-  expect(largeEmailNote(30 * 1024 * 1024)).toContain("Attachments total 30 MB.");
+  expect(largeEmailNote(30 * 1024 * 1024)).toBe("Your attachments exceed 25 MB, so some mail servers may refuse to send or receive this email.");
 });
