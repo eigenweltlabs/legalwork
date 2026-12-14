@@ -217,13 +217,13 @@ test("F: an erased task or entry takes nothing more, and nothing of it stays, al
   stores.push(tasks.records);
   const store = tasks.records;
   const made = tasks.createTask({ title: "Synthetic kiwi task" }, nobody);
-  tasks.recordTaskSession(made.id, { sessionId: "ses_synthetic", workspaceId: "p", kind: "run", workflowName: "Synthetic kiwi workflow" });
+  tasks.recordTaskSession(made.id, { sessionId: "ses_synthetic", workspaceId: "p", kind: "workflow", workflowName: "Synthetic kiwi workflow" });
   store.erase("local", owner, made.id);
   await tasks.sweepErased();
   await expect(tasks.addAttachment(made.id, { filename: "Synthetic-kiwi.pdf", contentType: "application/pdf", bytes: new Uint8Array([1]) })).rejects.toThrow(BACK_OFFICE_ERASED);
   expect(existsSync(join(files, made.id))).toBe(false);
   expect(() => tasks.patchTask(made.id, { note: "Synthetic kiwi note" }, nobody)).toThrow(BACK_OFFICE_ERASED);
-  expect(() => tasks.recordTaskSession(made.id, { sessionId: "ses_other", workspaceId: "p", kind: "run" })).toThrow(BACK_OFFICE_ERASED);
+  expect(() => tasks.recordTaskSession(made.id, { sessionId: "ses_other", workspaceId: "p", kind: "session" })).toThrow(BACK_OFFICE_ERASED);
   // A calendar entry whose iCal is a file: its text leaves memory too.
   const entry = calendar.create("p", { title: "Synthetic kiwi deadline", start: "2026-10-01", description: "Synthetic kiwi entry ".repeat(700) });
   store.erase("local", owner, entry.id);

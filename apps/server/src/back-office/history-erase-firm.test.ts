@@ -13,7 +13,7 @@ import { fakeFirm, FIRM_ORG, type Computer } from "../task-records.test-support.
 import { backOfficeAccess } from "./access.js";
 import { eraseRecord } from "./erase.js";
 import { localBackOfficeHistoryExport } from "./history.js";
-import { backOfficeErasedRecord, BackOfficeFilesSchema } from "./schema.js";
+import { backOfficeErasedRecord, BackOfficeFilesSchema, BackOfficeRecordSchema } from "./schema.js";
 import { backOfficeStore } from "./store.js";
 
 // Erase in a firm's directory, made and changed on this computer (docs/back-office.md, "Erase"): the firm's answer stubbed.
@@ -52,7 +52,7 @@ async function firmWithProject() {
     const current = made.firm.records.get(erase[1]);
     if (!current) return Response.json({ code: "not_found", message: "The record is unavailable." }, { status: 404 });
     const at = new Date().toISOString();
-    const tombstone = { ...backOfficeErasedRecord(current, at), revision: current.revision + 1, updatedAt: at, erased: true };
+    const tombstone = BackOfficeRecordSchema.parse({ ...backOfficeErasedRecord(current, at), revision: current.revision + 1, updatedAt: at, erased: true });
     made.firm.records.set(current.id, tombstone);
     made.firm.cursor += 1;
     return Response.json(tombstone);
@@ -127,7 +127,7 @@ test("nothing of an erased item moves between directories when sync pauses and r
   expect(store.raw("local", keptEntry.id)?.values.name).toBe("Mango kept deadline");
   for (const id of [kept.id, keptEntry.id]) {
     const current = firm.records.get(id);
-    if (current) firm.records.set(id, { ...backOfficeErasedRecord(current, new Date().toISOString()), erased: true });
+    if (current) firm.records.set(id, BackOfficeRecordSchema.parse({ ...backOfficeErasedRecord(current, new Date().toISOString()), erased: true }));
   }
   firm.cursor += 1;
 
