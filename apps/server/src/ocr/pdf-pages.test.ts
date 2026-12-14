@@ -62,12 +62,23 @@ test("a split page is one page with its own content only: no metadata, attachmen
   const annotations = node.lookup(PDFName.of("Annots"), PDFArray).asArray().map(item => split.context.lookup(item, PDFDict));
   expect(annotations.map(each => each.lookup(PDFName.of("Subtype"), PDFName).decodeText())).toEqual(["Square"]);
   expect(annotations[0]!.has(PDFName.of("P"))).toBe(false);
-  // The source keeps its other pages for further splits.
-  const first = await onePagePdf((await parsePdf(bytes, 3))!, 1);
-  expect(text(await PDFDocument.load(first!.data))).toContain("Tj");
   // A page whose PDF is larger than the engine reads is left to rendering.
   expect(await onePagePdf((await parsePdf(bytes, 3))!, 2, page!.data.byteLength - 1)).toBeUndefined();
   expect((await onePagePdf((await parsePdf(bytes, 3))!, 2, page!.data.byteLength))?.data).toEqual(page!.data);
+});
+
+test("text in a font the page does not carry is left to rendering; text in a font it carries travels as text", async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage([200, 200]).drawText("Embedded text", { x: 10, y: 170, size: 12 });
+  const bytes = await pdf.save();
+  // The standard Helvetica comes without glyphs: an engine without that font would see a blank page.
+  expect(await onePagePdf((await parsePdf(bytes, 1))!, 1)).toBeUndefined();
+  const font = pdf.context.enumerateIndirectObjects().map(([, object]) => object)
+    .find((object): object is PDFDict => object instanceof PDFDict && object.get(PDFName.of("Subtype")) === PDFName.of("Type1"))!;
+  font.set(PDFName.of("FontDescriptor"), pdf.context.register(pdf.context.obj({ Type: "FontDescriptor", FontName: "Helvetica",
+    FontFile2: pdf.context.register(pdf.context.stream("glyphs")) })));
+  const page = await onePagePdf((await parsePdf(await pdf.save(), 1))!, 1);
+  expect(text(await PDFDocument.load(page!.data))).toContain("Tj");
 });
 
 test("a page whose content cannot be read, an encrypted file and a different page count are left to rendering", async () => {

@@ -1,4 +1,4 @@
-import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, ParseSpeeds } from "pdf-lib";
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFStream, ParseSpeeds } from "pdf-lib";
 import type { PDFContext, PDFObject } from "pdf-lib";
 import { nativeCanvas } from "../document-preparation/lazy-assets.js";
 import { OCR_MAX_PAGE_BYTES, OcrError } from "./types.js";
@@ -15,6 +15,9 @@ const ANNOTATION_LINKS = ["P", "Parent", "Popup", "IRT", "Dest", "A", "AA", "PA"
 const RESOURCE_KINDS = new Set(["XObject", "Font", "ExtGState", "ColorSpace", "Pattern", "Shading", "Properties"]);
 const NAME = /\/([^\s()<>[\]{}/%]*)/g;
 const decodeName = (token: string) => token.replace(/#([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+// Fonts that draw from a font program. Type0 draws through its descendant, Type3 with content streams of its own.
+const PROGRAM_FONTS = new Set(["Type1", "MMType1", "TrueType", "CIDFontType0", "CIDFontType2"]);
+const FONT_PROGRAMS = ["FontFile", "FontFile2", "FontFile3"].map((key) => PDFName.of(key));
 // The longer side of an A4 page, in points.
 const A4 = 842;
 
@@ -61,12 +64,32 @@ function usedResources(context: PDFContext, resources: PDFDict, names: Set<strin
   return result;
 }
 
+function* dictionaries(object: PDFObject | undefined): Generator<PDFDict> {
+  if (object instanceof PDFStream) yield* dictionaries(object.dict);
+  else if (object instanceof PDFDict) { yield object; for (const [, value] of object.entries()) yield* dictionaries(value); }
+  else if (object instanceof PDFArray) for (const value of object.asArray()) yield* dictionaries(value);
+}
+
+/**
+ * Whether every font of the document carries its glyphs. A font without them, such as the standard Helvetica most
+ * generators leave out, is drawn from the reader's own fonts; an engine that has none sees a blank page.
+ */
+function fontsCarried(document: PDFDocument) {
+  for (const [, object] of document.context.enumerateIndirectObjects()) for (const dictionary of dictionaries(object)) {
+    const subtype = dictionary.get(PDFName.of("Subtype"));
+    if (!(subtype instanceof PDFName) || !PROGRAM_FONTS.has(subtype.decodeText()) || !dictionary.has(PDFName.of("BaseFont"))) continue;
+    const descriptor = document.context.lookup(dictionary.get(PDFName.of("FontDescriptor")));
+    if (!(descriptor instanceof PDFDict) || !FONT_PROGRAMS.some((key) => descriptor.has(key))) return false;
+  }
+  return true;
+}
+
 /**
  * The page as a PDF of its own, for an engine that reads PDF pages: its content, images and visible annotations as they
  * are, without rendering. No metadata, outline, attachments, form tree or other page travels, nor resources that only other
  * pages draw (some producers list every page's images for each page). Changes the page in `source`, the caller's own parse.
- * undefined: the page's content cannot be read, or its PDF is larger than maxBytes (a high-resolution scan); render it
- * instead.
+ * undefined: the page's content cannot be read, it draws with a font it does not carry, or its PDF is larger than
+ * maxBytes (a high-resolution scan); render it instead.
  */
 export async function onePagePdf(source: PDFDocument, pageNumber: number, maxBytes = OCR_MAX_PAGE_BYTES, index = pageNumber - 1): Promise<OcrPage | undefined> {
   const page = source.getPage(index), node = page.node, context = source.context;
@@ -87,6 +110,7 @@ export async function onePagePdf(source: PDFDocument, pageNumber: number, maxByt
   const target = await PDFDocument.create({ updateMetadata: false });
   const [copied] = await target.copyPages(source, [index]);
   target.addPage(copied);
+  if (!fontsCarried(target)) return undefined;
   const data = new Uint8Array(await target.save({ addDefaultPage: false, updateFieldAppearances: false }));
   if (data.byteLength > Math.min(maxBytes, OCR_MAX_PAGE_BYTES)) return undefined;
   const box = page.getCropBox(), turned = Math.abs(page.getRotation().angle) % 180 === 90;
