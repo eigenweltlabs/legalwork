@@ -10,6 +10,9 @@ import { backOfficeTestConfig } from "./config.test-support.js";
 import { fakeFirm, fakeSource } from "./external.test-support.js";
 import { EXTERNAL_LIMITS, ExternalCallError, externalDetails, externalKeys, externalState, httpJsonConnector, runExternalPasses, saveExternalKey, saveExternalSource, updateExternalNow } from "./external.js";
 import { externalRecordId } from "./external-ids.js";
+import { nativePluginTools } from "../opencode-plugins/native-plugin-test-support.js";
+import ProjectPlugin from "../opencode-plugins/legalwork-project-tools.js";
+import { BACK_OFFICE_GUIDANCE } from "../opencode-plugins/back-office-tools.js";
 import { backOfficeStore, closeBackOfficeStoreForTests, type BackOfficeStore } from "./store.js";
 import { defaultBackOfficeModel, externalSource, type BackOfficeActor, type BackOfficeExternal, type BackOfficeModel } from "./schema.js";
 import type { ServerConfig } from "../types.js";
@@ -306,12 +309,29 @@ test("the routes: a person connects, changes the key and updates; the agent neve
     expect(await call("/objects/matters/external", body, "PUT", true)).toMatchObject({ status: 403, body: { code: "back_office_external_agent" } });
     expect(await call("/objects/matters/external/key", { accessKey: ACCESS }, "PUT", true)).toMatchObject({ status: 403 });
     expect(await call("/objects/matters/external/update", { confirmRemovals: true }, "POST", true)).toMatchObject({ status: 403 });
+    expect(await call("/objects/matters/external/key", undefined, "DELETE", true)).toMatchObject({ status: 403 });
     expect(await call("/objects/tasks/external", { ...body, revision: first.body.revision }, "PUT")).toMatchObject({ status: 400 });
     expect(await call("/objects/matters/external", { ...body, accessKey: WRONG }, "PUT")).toMatchObject({ status: 422, body: { code: "external_unreachable", details: { reason: "refused" } } });
     expect(await call("/objects/matters/external", body, "PUT")).toMatchObject({ status: 200, body: { here: "connected", external: { runner: "computer" } } });
     expect(await call("/objects/matters/external/update", {})).toMatchObject({ status: 200, body: { status: { count: 1 } } });
     const id = String(matter("A-1")?.id);
     expect(await call(`/records/${id}/external`)).toMatchObject({ status: 200, body: { system: "Kanzleisystem", problem: null } });
+    // The agent reads details with its tool, and changes, disconnects or confirms nothing.
+    const previous = { url: process.env.LEGALWORK_SERVER_URL, token: process.env.LEGALWORK_SERVER_TOKEN };
+    process.env.LEGALWORK_SERVER_URL = `http://127.0.0.1:${server.port}`; process.env.LEGALWORK_SERVER_TOKEN = "owner";
+    const crm = await nativePluginTools(ProjectPlugin, { directory: root });
+    try {
+      expect(JSON.parse(await crm.tool.legalwork_back_office_record_details.execute({ id }))).toMatchObject({ system: "Kanzleisystem", cached: false, problem: null, details: [] });
+      expect(BACK_OFFICE_GUIDANCE.split("legalwork_back_office_record_details with the record id").length).toBe(2);
+      expect(Object.keys(crm.tool).filter(name => name.includes("external"))).toEqual([]);
+    } finally {
+      await crm.close();
+      if (previous.url === undefined) delete process.env.LEGALWORK_SERVER_URL; else process.env.LEGALWORK_SERVER_URL = previous.url;
+      if (previous.token === undefined) delete process.env.LEGALWORK_SERVER_TOKEN; else process.env.LEGALWORK_SERVER_TOKEN = previous.token;
+    }
+    const changed = { ...body, revision: store.model("local").revision, external: { ...body.external, key: store.model("local").objects.find(object => object.id === "matters")?.external?.key, system: "Anderes System" } };
+    expect(await call("/objects/matters/external", changed, "PUT", true)).toMatchObject({ status: 403, body: { code: "back_office_external_agent" } });
+    expect(await call("/objects/matters/external", { revision: store.model("local").revision, external: null }, "PUT", true)).toMatchObject({ status: 403, body: { code: "back_office_external_agent" } });
     expect(await call("/objects/matters/external/key", { accessKey: WRONG }, "PUT")).toMatchObject({ status: 422 });
     expect(await call("/objects/matters/external/key", undefined, "DELETE")).toMatchObject({ status: 200, body: { here: "not_connected" } });
     expect(await call("/objects/matters/external/key", { accessKey: ACCESS }, "PUT")).toMatchObject({ status: 200, body: { here: "connected" } });
