@@ -30,6 +30,7 @@ import {
   externalSource,
   validateBackOfficeValues,
   withBackOfficeSharing,
+  type BackOfficeActor,
   type BackOfficeExternal,
   type BackOfficeModel,
   type BackOfficeObject,
@@ -42,13 +43,14 @@ import { backOfficeExternalPasses, backOfficeExternalRecords, backOfficeExternal
 import { type DataCaller } from "../host/contract.ts";
 import { IntakeError } from "../http/errors.ts";
 import { decryptSecret, encryptSecret, type SecretContext } from "../secrets/crypto.ts";
+import { mayChangeAccess, trackAccess } from "./access-changes.ts";
 import { externalRecordId } from "./external-ids.ts";
 import { EXTERNAL, EXTERNAL_LIMITS, ExternalCallError, externalProblemText, firmConnector } from "./external-source.ts";
-import { canReadDirectoryRecord } from "./permissions.ts";
+import { readableIds } from "./record-query.ts";
 import { matterProjectId } from "./matter-projects.ts";
 import { withBackOfficeRevisions } from "./revision-history.ts";
 import { directoryActor } from "./service.ts";
-import { accessRecords, erasedRecord, recordsById } from "./sync-page.ts";
+import { erasedRecord, recordsById } from "./sync-page.ts";
 
 /** Who owns what another system brings: no member, as no member owns Intake's tasks. */
 export const EXTERNAL_OWNER = "firm:external";
@@ -62,12 +64,17 @@ export const ExternalSourceChangeSchema = z.object({
 });
 const SOURCE_PROBLEMS = z.enum(["unreachable", "refused", "invalid_answer", "too_large", "address", "timeout"]);
 export const ExternalRefreshSchema = z.object({
-  key: z.uuid(), objectId: ObjectIdSchema, now: z.boolean().optional(), confirmRemovals: z.literal(true).optional(), ...agent,
+  key: z.uuid(), objectId: ObjectIdSchema, now: z.boolean().optional(), confirmRemovals: z.never().optional(), ...agent,
+});
+/** Removals a full pass held, confirmed by a firm admin as the status showed them: that pass and their number. */
+export const ExternalRemovalsSchema = z.object({
+  key: z.uuid(), objectId: ObjectIdSchema, heldPass: z.number().int().positive(), heldRemovals: z.number().int().positive(), ...agent,
 });
 export const ExternalPassSchema = z.union([
   z.object({ key: z.uuid(), objectId: ObjectIdSchema, start: z.literal(true), now: z.boolean().optional(), full: z.literal(true).optional(), ...agent }),
+  // Removals are confirmed by their own request (ExternalRemovalsSchema), never with a page.
   z.object({ key: z.uuid(), objectId: ObjectIdSchema, pass: z.uuid(), items: z.array(ExternalItemSchema).max(EXTERNAL_PAGE_ITEMS), done: z.boolean(),
-    confirmRemovals: z.boolean().optional(), ...agent }),
+    confirmRemovals: z.never().optional(), ...agent }),
   // A pass that failed at the source: it ends uncompleted, the index as it is.
   z.object({ key: z.uuid(), objectId: ObjectIdSchema, pass: z.uuid(), problem: SOURCE_PROBLEMS, ...agent }),
 ]);
@@ -81,8 +88,16 @@ export type ExternalPageAnswer = {
 export type ExternalSourceState = {
   key: string; objectId: "matters" | "clients"; system: string; runner: BackOfficeExternal["runner"]; keySaved: boolean;
   lastUpdatedAt: string | null; lastFullAt: string | null; count: number; problem: { reason: ExternalProblem; at: string } | null;
-  heldRemovals: number | null; passActive: boolean;
+  heldRemovals: number | null; heldPass: number | null; passActive: boolean;
 };
+/** Who a pass, a confirmation or an answer is for: what they may read decides what it touches and tells. */
+type Reader = { caller: DataCaller; actor: BackOfficeActor; model: BackOfficeModel };
+/**
+ * The writes of one transaction to a source's index: at `seq`, with who reads what tracked
+ * (access-changes.ts). `trusted`: the firm's server read the source itself, so it writes records its
+ * caller cannot read too (and tells nothing of them); a computer's pages never touch those.
+ */
+type IndexWrite = { tx: Tx; reader: Reader; object: BackOfficeObject; external: BackOfficeExternal; seq: number; access: ReturnType<typeof trackAccess>; trusted: boolean };
 
 const AGENT = "Only a person can connect, change or disconnect another system, or update its records: the type's Settings in Back Office > Data model.";
 const ADMINS = "Only firm administrators may connect, change or disconnect another system.";
@@ -94,6 +109,8 @@ const NOT_CONNECTED = "This system is not connected to this record type. Refresh
 const LOST = "Another computer is updating these records.";
 const KEY_FOR_ADDRESS = "The access key was saved for the old address. Enter it again for the new address.";
 const CONFIRM = "Only firm administrators may remove records the other system no longer has.";
+const REMOVALS_CHANGED = "The records to remove changed. Look again.";
+const TAKEN = "Another record has this record's id.";
 const FIRM_RUNS = "Your firm's server updates these records.";
 const COMPUTERS_RUN = "The computers in your office update these records and read their details.";
 const NO_RECORD = "The record is unavailable.";
@@ -102,9 +119,11 @@ const NOT_EXTERNAL = "This record does not come from another system.";
 const iso = (column: string) => sql.raw(`to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`);
 const StateRowSchema = z.object({
   last_completed_start: z.string().nullable(), last_full_at: z.string().nullable(), problem: z.enum(["unreachable", "refused", "invalid_answer", "too_large",
-    "address", "timeout", "removals_held"]).nullable(), problem_at: z.string().nullable(), held_removals: z.number().nullable(), active: z.boolean(),
+    "address", "timeout", "removals_held"]).nullable(), problem_at: z.string().nullable(), held_removals: z.number().nullable(), held_pass: z.coerce.number().nullable(),
+  active: z.boolean(),
 });
 const CountSchema = z.object({ count: z.number() });
+const StaleSchema = z.object({ id: z.string() });
 const rows = async <T>(tx: Tx, schema: z.ZodType<T>, query: ReturnType<typeof sql>) => z.array(schema).parse((await tx.execute(query)).rows);
 
 /** Of a source and type: their records here that still come from it and are not archived. */
@@ -113,18 +132,22 @@ const current = (orgId: string, key: string, objectId: string) => sql`FROM back_
   WHERE e.org_id = ${orgId} AND e.source_key = ${key} AND e.object_id = ${objectId}
     AND r.data->>'archivedAt' IS NULL AND r.data->>'sourceId' = 'external:' || e.source_key::text || ':' || e.external_id`;
 
-async function sourceState(tx: Tx, orgId: string, object: BackOfficeObject, external: BackOfficeExternal): Promise<ExternalSourceState> {
-  const objectId = ObjectIdSchema.parse(object.id);
+/** Of these records, those the reader may read (the decision sync and the record query make). */
+const shownTo = (tx: Tx, reader: Reader, ids: Iterable<string>) => readableIds(tx, reader.caller, reader.actor, reader.model, ids);
+
+/** A type's source as `reader` sees it: `count` is of its records they may read. */
+async function sourceState(tx: Tx, reader: Reader, object: BackOfficeObject, external: BackOfficeExternal): Promise<ExternalSourceState> {
+  const objectId = ObjectIdSchema.parse(object.id), orgId = reader.caller.orgId;
   const [pass] = await rows(tx, StateRowSchema, sql`SELECT ${iso("last_completed_start")} AS last_completed_start, ${iso("last_full_at")} AS last_full_at,
-    problem, ${iso("problem_at")} AS problem_at, held_removals, COALESCE(pass_id IS NOT NULL AND lease_until > now(), false) AS active
+    problem, ${iso("problem_at")} AS problem_at, held_removals, held_pass, COALESCE(pass_id IS NOT NULL AND lease_until > now(), false) AS active
     FROM back_office_external_passes WHERE org_id = ${orgId} AND source_key = ${external.key} AND object_id = ${objectId}`);
-  const [{ count }] = await rows(tx, CountSchema, sql`SELECT count(*)::int AS count ${current(orgId, external.key, objectId)}`);
+  const ids = await rows(tx, StaleSchema, sql`SELECT e.record_id::text AS id ${current(orgId, external.key, objectId)}`);
   const saved = await sealedRow(tx, orgId, external.key);
   return {
     key: external.key, objectId, system: external.system, runner: external.runner, keySaved: saved?.address === external.address,
-    lastUpdatedAt: pass?.last_completed_start ?? null, lastFullAt: pass?.last_full_at ?? null, count,
+    lastUpdatedAt: pass?.last_completed_start ?? null, lastFullAt: pass?.last_full_at ?? null, count: (await shownTo(tx, reader, ids.map(row => row.id))).size,
     problem: pass?.problem && pass.problem_at ? { reason: pass.problem, at: pass.problem_at } : null,
-    heldRemovals: pass?.held_removals ?? null, passActive: pass?.active ?? false,
+    heldRemovals: pass?.held_removals ?? null, heldPass: pass?.held_pass ?? null, passActive: pass?.active ?? false,
   };
 }
 
@@ -153,12 +176,12 @@ async function storedModel(tx: Tx, orgId: string, lock: boolean) {
 
 /** GET /api/back-office/external: the firm's sources, by type; which runners it serves. Members. */
 export async function externalSources(caller: DataCaller) {
-  await directoryActor(caller);
+  const actor = await directoryActor(caller);
   return db.transaction(async tx => {
     const stored = await storedModel(tx, caller.orgId, false);
     const sources: ExternalSourceState[] = [];
     for (const object of stored?.model.objects ?? [])
-      if (object.external) sources.push(await sourceState(tx, caller.orgId, object, object.external));
+      if (object.external) sources.push(await sourceState(tx, { caller, actor, model: stored.model }, object, object.external));
     return { sources, runners: ["computer", "firm"] };
   });
 }
@@ -172,7 +195,7 @@ export async function externalSources(caller: DataCaller) {
  * the same address.
  */
 export async function changeExternalSource(caller: DataCaller, raw: unknown) {
-  await directoryActor(caller);
+  const actor = await directoryActor(caller);
   const input = ExternalSourceChangeSchema.parse(raw);
   if (input.agentId) throw new IntakeError(403, "forbidden", AGENT);
   if (caller.orgRole !== "org:admin") throw new IntakeError(403, "forbidden", ADMINS);
@@ -222,16 +245,17 @@ export async function changeExternalSource(caller: DataCaller, raw: unknown) {
           await tx.delete(backOfficeExternalSources).where(and(eq(backOfficeExternalSources.orgId, caller.orgId), eq(backOfficeExternalSources.sourceKey, before.key)));
       }
     }
-    return { model: changes ? candidate : model, source: input.external ? await sourceState(tx, caller.orgId, changed, input.external) : null };
+    const now = changes ? candidate : model;
+    return { model: now, source: input.external ? await sourceState(tx, { caller, actor, model: now }, changed, input.external) : null };
   });
 }
 
 /** The type `objectId` from the source `key`, which `runner` calls. */
-function sourceOf(model: BackOfficeModel, key: string, objectId: string, runner: BackOfficeExternal["runner"]) {
+function sourceOf(model: BackOfficeModel, key: string, objectId: string, runner?: BackOfficeExternal["runner"]) {
   const object = model.objects.find(item => item.id === objectId && !item.archived);
   const external = object?.external;
   if (!object || !external || external.key !== key) throw new IntakeError(409, "conflict", NOT_CONNECTED);
-  if (external.runner !== runner) throw new IntakeError(409, "conflict", runner === "computer" ? FIRM_RUNS : COMPUTERS_RUN);
+  if (runner && external.runner !== runner) throw new IntakeError(409, "conflict", runner === "computer" ? FIRM_RUNS : COMPUTERS_RUN);
   return { object, external };
 }
 const computerSource = (model: BackOfficeModel, key: string, objectId: string) => sourceOf(model, key, objectId, "computer");
@@ -239,43 +263,44 @@ const computerSource = (model: BackOfficeModel, key: string, objectId: string) =
 /**
  * POST /api/back-office/external/pass: a computer starts a pass (`start`) when one is due (full:
  * 24 hours after the last full one, else 15 minutes after the last start; `now`: at once; `full`: a
- * full one at once) and no other computer holds the lease (5 minutes, renewed by each page), uploads
- * a page of it (the last with `done`), or ends it with the source's `problem`.
+ * full one at once, for firm admins) and no other computer holds the lease (5 minutes, renewed by
+ * each page), uploads a page of it (the last with `done`), or ends it with the source's `problem`.
+ * A page never touches a record its caller cannot read, nor tells anything of one.
  */
 export async function externalPass(caller: DataCaller, raw: unknown) {
-  await directoryActor(caller);
+  const actor = await directoryActor(caller);
   const input = ExternalPassSchema.parse(raw);
   if (input.agentId) throw new IntakeError(403, "forbidden", AGENT);
   if ("start" in input) return startPass(caller, input);
-  if ("problem" in input) return failedPass(caller, input);
-  if (input.confirmRemovals && caller.orgRole !== "org:admin") throw new IntakeError(403, "forbidden", CONFIRM);
+  if ("problem" in input) return failedPass(caller, actor, input);
   return withBackOfficeRevisions(caller, "external.index", async tx => {
     const stored = await storedModel(tx, caller.orgId, true);
     if (!stored) throw new IntakeError(409, "conflict", NOT_CONNECTED);
     const { object, external } = computerSource(stored.model, input.key, input.objectId);
-    const held = await tx.update(backOfficeExternalPasses).set({ leaseUntil: sql`now() + interval '5 minutes'` }).where(and(
-      eq(backOfficeExternalPasses.orgId, caller.orgId), eq(backOfficeExternalPasses.sourceKey, external.key), eq(backOfficeExternalPasses.objectId, object.id),
-      eq(backOfficeExternalPasses.passId, input.pass), sql`${backOfficeExternalPasses.leaseUntil} > now()`)).returning({ full: backOfficeExternalPasses.full });
-    if (!held.length) throw new IntakeError(409, "conflict", LOST);
-    const seq = stored.root.cursor + 1;
-    const written = await writeExternalItems(tx, caller.orgId, stored.model, object, external, input.items, seq, input.pass);
-    const finished = input.done ? await finishPass(tx, caller.orgId, stored.model, object, external, held[0].full, Boolean(input.confirmRemovals), seq, input.pass) : null;
-    if (written.changed || finished?.archived)
-      await tx.update(backOfficeModels).set({ cursor: seq }).where(eq(backOfficeModels.orgId, caller.orgId));
-    const heldRemovals = finished ? finished.heldRemovals : (await sourceState(tx, caller.orgId, object, external)).heldRemovals;
+    const where = passWhere(caller.orgId, external.key, object.id);
+    const [held] = await tx.update(backOfficeExternalPasses).set({ leaseUntil: sql`now() + interval '5 minutes'` }).where(and(where,
+      eq(backOfficeExternalPasses.passId, input.pass), sql`${backOfficeExternalPasses.leaseUntil} > now()`))
+      .returning({ full: backOfficeExternalPasses.full, number: backOfficeExternalPasses.number, heldRemovals: backOfficeExternalPasses.heldRemovals });
+    if (!held) throw new IntakeError(409, "conflict", LOST);
+    const write: IndexWrite = { tx, reader: { caller, actor, model: stored.model }, object, external, seq: stored.root.cursor + 1, access: trackAccess(tx, caller.orgId), trusted: false };
+    const written = await writeExternalItems(write, input.items, held.number);
+    if (written.heldBack) await tx.update(backOfficeExternalPasses).set({ heldBack: true }).where(where);
+    const finished = input.done ? await finishPass(write, held.full, held.number) : null;
+    if (written.changed || finished?.changed) await tx.update(backOfficeModels).set({ cursor: write.seq }).where(eq(backOfficeModels.orgId, caller.orgId));
+    await write.access.finish(stored.model, write.seq);
     const answer: ExternalPageAnswer = { written: written.written, unchanged: written.unchanged, archived: finished?.archived ?? 0, restored: written.restored,
-      refused: written.refused, heldRemovals };
+      refused: written.refused, heldRemovals: finished ? finished.heldRemovals : held.heldRemovals };
     return answer;
   });
 }
 
 const DueSchema = z.object({ leased: z.boolean(), full: z.boolean(), due: z.boolean(), changed_since: z.string().nullable(), busy: z.boolean(),
-  pass_id: z.string().nullable(), started_full: z.boolean(), cursor: z.string().nullable() });
+  pass_id: z.string().nullable(), started_full: z.boolean(), cursor: z.string().nullable(), number: z.coerce.number() });
 
 /**
  * The pass row of a source and type, locked: whether a lease holds, a full pass is due (a day after the
- * last one, or never completed; `full`: asked for at once, an admin's "Remove N"), any pass is due
- * (15 minutes after the last start), and where an incremental one starts (5 minutes for clock skew).
+ * last one, or never completed; `full`: asked for at once, an admin's), any pass is due (15 minutes
+ * after the last start), and where an incremental one starts (5 minutes for clock skew).
  */
 async function passRow(tx: Tx, orgId: string, key: string, objectId: string, full: boolean) {
   await tx.insert(backOfficeExternalPasses).values({ orgId, sourceKey: key, objectId }).onConflictDoNothing();
@@ -283,37 +308,41 @@ async function passRow(tx: Tx, orgId: string, key: string, objectId: string, ful
     (last_full_at IS NULL OR last_completed_start IS NULL OR last_full_at < now() - interval '24 hours' OR ${full}) AS full,
     (started_at IS NULL OR started_at < now() - interval '15 minutes') AS due,
     to_char((last_completed_start - interval '5 minutes') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS changed_since,
-    COALESCE(slice_until > now(), false) AS busy, pass_id::text AS pass_id, "full" AS started_full, cursor
+    COALESCE(slice_until > now(), false) AS busy, pass_id::text AS pass_id, "full" AS started_full, cursor, number
     FROM back_office_external_passes WHERE org_id = ${orgId} AND source_key = ${key} AND object_id = ${objectId} FOR UPDATE`);
   return state;
 }
 const passWhere = (orgId: string, key: string, objectId: string) =>
   and(eq(backOfficeExternalPasses.orgId, orgId), eq(backOfficeExternalPasses.sourceKey, key), eq(backOfficeExternalPasses.objectId, objectId));
+/** A new pass of a source and type: the next number, nothing held back yet. */
+const passStart = (pass: string, full: boolean) => ({ passId: pass, number: sql`${backOfficeExternalPasses.number} + 1`, full, heldBack: false,
+  startedAt: sql`now()`, leaseUntil: sql`now() + interval '5 minutes'` });
 
 /** A pass the source failed: its lease released, the problem kept for the type's Settings; nothing archived. */
-async function failedPass(caller: DataCaller, input: { key: string; objectId: string; pass: string; problem: z.infer<typeof SOURCE_PROBLEMS> }) {
+async function failedPass(caller: DataCaller, actor: BackOfficeActor, input: { key: string; objectId: string; pass: string; problem: z.infer<typeof SOURCE_PROBLEMS> }) {
   return db.transaction(async tx => {
     const stored = await storedModel(tx, caller.orgId, false);
     if (!stored) throw new IntakeError(409, "conflict", NOT_CONNECTED);
     const { object, external } = computerSource(stored.model, input.key, input.objectId);
     const ended = await tx.update(backOfficeExternalPasses).set({ passId: null, leaseUntil: null, problem: input.problem, problemAt: sql`now()` }).where(and(
-      eq(backOfficeExternalPasses.orgId, caller.orgId), eq(backOfficeExternalPasses.sourceKey, external.key), eq(backOfficeExternalPasses.objectId, object.id),
-      eq(backOfficeExternalPasses.passId, input.pass), sql`${backOfficeExternalPasses.leaseUntil} > now()`)).returning({ key: backOfficeExternalPasses.sourceKey });
+      passWhere(caller.orgId, external.key, object.id), eq(backOfficeExternalPasses.passId, input.pass), sql`${backOfficeExternalPasses.leaseUntil} > now()`))
+      .returning({ key: backOfficeExternalPasses.sourceKey });
     if (!ended.length) throw new IntakeError(409, "conflict", LOST);
-    return { source: await sourceState(tx, caller.orgId, object, external) };
+    return { source: await sourceState(tx, { caller, actor, model: stored.model }, object, external) };
   });
 }
 
 async function startPass(caller: DataCaller, input: { key: string; objectId: string; now?: boolean; full?: true }) {
+  // A full pass ahead of its time is a firm admin's; for anyone else, only when one is due.
+  const full = Boolean(input.full) && caller.orgRole === "org:admin";
   return db.transaction(async tx => {
     const stored = await storedModel(tx, caller.orgId, false);
     if (!stored) throw new IntakeError(409, "conflict", NOT_CONNECTED);
     const { object, external } = computerSource(stored.model, input.key, input.objectId);
-    const state = await passRow(tx, caller.orgId, external.key, object.id, Boolean(input.full));
-    if (state.leased || !(state.full || state.due || input.now || input.full)) return { pass: null };
+    const state = await passRow(tx, caller.orgId, external.key, object.id, full);
+    if (state.leased || !(state.full || state.due || input.now || full)) return { pass: null };
     const pass = randomUUID();
-    await tx.update(backOfficeExternalPasses).set({ passId: pass, full: state.full, startedAt: sql`now()`, leaseUntil: sql`now() + interval '5 minutes'` })
-      .where(passWhere(caller.orgId, external.key, object.id));
+    await tx.update(backOfficeExternalPasses).set(passStart(pass, state.full)).where(passWhere(caller.orgId, external.key, object.id));
     return { pass, full: state.full, changedSince: state.full ? null : state.changed_since };
   });
 }
@@ -330,17 +359,20 @@ async function mappedIds(tx: Tx, orgId: string, key: string, objectId: string, i
 const AdoptedSchema = z.object({ id: z.string(), source: z.string() });
 
 /**
- * Writes a page of their records (`items`) as the index of `object`, at `seq`, in a signed
- * transaction. Each item's record: the one its row names; else the one record of the type the
- * firm had with their id as its source ID and no source of its own yet (an import), adopted
- * under its id; else a new one under externalRecordId, owned by no member, shared by the
- * type's rule, with its automatic project. Written only when its index values, marker or
- * archive differ (an archived one is restored); each one here is seen by `pass`, also when refused
- * (none: a record's details, read outside a pass, leave what the passes saw).
- * A record with an `external:` marker is its source's: never adopted, whatever their id is.
+ * Writes a page of their records (`items`) as the index of `object`, in a signed transaction. Each
+ * item's record: the one its row names; else the one record of the type the firm had with their id
+ * as its source ID and no source of its own yet (an import), adopted under its id; else a new one
+ * under externalRecordId, owned by no member, shared by the type's rule, with its automatic project
+ * (a record already there that this source did not index is never taken over: refused). Written
+ * only when its index values, marker or archive differ (an archived one is restored); each one here
+ * is seen by pass number `pass`, also when refused (none: a record's details, read outside a pass,
+ * leave what the passes saw). A record the caller cannot read is, unless `trusted`, neither written
+ * nor restored, but seen, and answered as unchanged whatever came (`heldBack`: it differed); a trusted
+ * write of one is answered as unchanged too. A record with an `external:` marker is its source's:
+ * never adopted, whatever their id is.
  */
-export async function writeExternalItems(tx: Tx, orgId: string, model: BackOfficeModel, object: BackOfficeObject, external: BackOfficeExternal,
-  items: ExternalItem[], seq: number, pass: string | null) {
+export async function writeExternalItems(write: IndexWrite, items: ExternalItem[], pass: number | null) {
+  const { tx, reader: { caller: { orgId }, model }, object, external, seq, access } = write;
   const page = [...new Map(items.map(item => [item.id, item])).values()];
   const ids = page.map(item => item.id);
   const mapped = await mappedIds(tx, orgId, external.key, object.id, ids);
@@ -360,49 +392,67 @@ export async function writeExternalItems(tx: Tx, orgId: string, model: BackOffic
   const idOf = (objectId: string, theirs: readonly string[]) => theirs.map(id => related.get(objectId)?.get(id) ?? externalRecordId(external.key, objectId, id));
   const targets = new Map(page.map(item => [item.id, mapped.get(item.id) ?? adopted.get(item.id) ?? externalRecordId(external.key, object.id, item.id)]));
   const existing = new Map((await recordsById(tx, orgId, targets.values())).map(record => [record.id, record]));
+  const shown = await shownTo(tx, write.reader, existing.keys());
   const now = new Date().toISOString();
-  const result = { written: 0, unchanged: 0, restored: 0, refused: [] as { id: string; message: string }[] };
+  const result = { written: 0, unchanged: 0, restored: 0, refused: [] as { id: string; message: string }[], changed: false, heldBack: false };
   const seen: string[] = [];
   for (const item of page) {
     const id = targets.get(item.id) ?? externalRecordId(external.key, object.id, item.id);
     const before = existing.get(id), sourceId = externalSource(external.key, item.id), index = externalIndexValues(model, object, item, idOf);
+    const hidden = Boolean(before && !shown.has(id));
+    // Not this source's: no write, no row, and of a record the caller cannot read not even that it is there.
+    if (before && (before.objectId !== object.id || !mapped.has(item.id) && !adopted.has(item.id))) {
+      if (hidden) result.unchanged++;
+      else result.refused.push({ id: item.id, message: TAKEN });
+      continue;
+    }
+    const values = before && { ...before.values, ...index };
+    const same = Boolean(before && values && !before.archivedAt && before.sourceId === sourceId && canonicalBackOfficeAudit(values) === canonicalBackOfficeAudit(before.values));
+    if (hidden && !write.trusted) {
+      seen.push(item.id);
+      result.unchanged++;
+      if (!same) result.heldBack = true;
+      continue;
+    }
     try {
-      if (before && before.objectId !== object.id) throw new IntakeError(409, "conflict", "Another record has this record's id.");
       if (await erasedRecord(tx, orgId, before)) throw new IntakeError(409, "conflict", BACK_OFFICE_ERASED);
       if (!before) {
         const values = { ...defaultBackOfficeValues(object), ...index };
         valid(object, values);
         const record = withBackOfficeSharing(BackOfficeRecordSchema.parse({ id, objectId: object.id, values, sourceId, ownerId: EXTERNAL_OWNER, access: "members", members: [],
           revision: 1, schemaRevision: model.revision, createdAt: now, updatedAt: now, archivedAt: null }), backOfficeNewSharing(object));
+        if (mayChangeAccess(model, undefined, record)) await access.note(model, [record]);
         await tx.insert(backOfficeRecords).values({ orgId, id, objectId: object.id, data: record, revision: record.revision, seq });
-        await matterProject(tx, orgId, model, record, seq, now);
+        await matterProject(write, record, now);
         result.written++;
-      } else {
-        const values = { ...before.values, ...index };
-        if (!before.archivedAt && before.sourceId === sourceId && canonicalBackOfficeAudit(values) === canonicalBackOfficeAudit(before.values)) result.unchanged++;
-        else {
-          valid(object, values);
-          const record = BackOfficeRecordSchema.parse({ ...before, values, sourceId, archivedAt: null, revision: before.revision + 1, schemaRevision: model.revision, updatedAt: now });
-          await tx.update(backOfficeRecords).set({ data: record, revision: record.revision, seq }).where(and(eq(backOfficeRecords.orgId, orgId), eq(backOfficeRecords.id, id)));
-          await followingProject(tx, orgId, model, before, record, seq, now);
-          if (before.archivedAt) result.restored++;
-          else result.written++;
-        }
+        result.changed = true;
+      } else if (same || !values) result.unchanged++;
+      else {
+        valid(object, values);
+        const record = BackOfficeRecordSchema.parse({ ...before, values, sourceId, archivedAt: null, revision: before.revision + 1, schemaRevision: model.revision, updatedAt: now });
+        if (mayChangeAccess(model, before, record)) await access.note(model, [record]);
+        await tx.update(backOfficeRecords).set({ data: record, revision: record.revision, seq }).where(and(eq(backOfficeRecords.orgId, orgId), eq(backOfficeRecords.id, id)));
+        await followingProject(write, before, record, now);
+        result.changed = true;
+        if (hidden) result.unchanged++;
+        else if (before.archivedAt) result.restored++;
+        else result.written++;
       }
       seen.push(item.id);
     } catch (error) {
       if (!(error instanceof IntakeError || error instanceof z.ZodError)) throw error;
-      result.refused.push({ id: item.id, message: error.message });
+      if (hidden) result.unchanged++;
+      else result.refused.push({ id: item.id, message: error.message });
       // A record that is here is still theirs, also when this write of it was refused.
-      if (before && before.objectId === object.id) seen.push(item.id);
+      if (before) seen.push(item.id);
     }
   }
   if (seen.length)
     await tx.insert(backOfficeExternalRecords).values(seen.map(externalId => ({ orgId, sourceKey: external.key, objectId: object.id, externalId,
-      recordId: targets.get(externalId) ?? externalRecordId(external.key, object.id, externalId), seenPass: pass ?? randomUUID() })))
+      recordId: targets.get(externalId) ?? externalRecordId(external.key, object.id, externalId), seenPass: pass ?? 0 })))
       .onConflictDoUpdate({ target: [backOfficeExternalRecords.orgId, backOfficeExternalRecords.sourceKey, backOfficeExternalRecords.objectId, backOfficeExternalRecords.externalId],
-        set: { recordId: sql`excluded.record_id`, ...pass ? { seenPass: pass } : {} } });
-  return { ...result, changed: result.written + result.restored > 0 };
+        set: { recordId: sql`excluded.record_id`, ...pass === null ? {} : { seenPass: pass } } });
+  return result;
 }
 
 /** Values a record of `object` may have, else the conflict why not. */
@@ -415,16 +465,17 @@ function valid(object: BackOfficeObject, values: BackOfficeRecord["values"]) {
 }
 
 /** A new matter's automatic project (backOfficeMatterProject), as a matter a member makes gets it. */
-async function matterProject(tx: Tx, orgId: string, model: BackOfficeModel, record: BackOfficeRecord, seq: number, now: string) {
+async function matterProject({ tx, reader: { caller: { orgId }, model }, seq, access }: IndexWrite, record: BackOfficeRecord, now: string) {
   const project = backOfficeMatterProject(model, record, matterProjectId(record.id));
   if (!project || (await recordsById(tx, orgId, [project.id])).length) return;
   const automatic = withBackOfficeSharing(BackOfficeRecordSchema.parse({ ...project, revision: 1, schemaRevision: model.revision,
     access: "members", members: [], ownerId: record.ownerId, createdAt: now, updatedAt: now, archivedAt: null }), project.sharing);
+  if (mayChangeAccess(model, undefined, automatic)) await access.note(model, [automatic]);
   await tx.insert(backOfficeRecords).values({ orgId, id: automatic.id, objectId: automatic.objectId, data: automatic, revision: automatic.revision, seq }).onConflictDoNothing();
 }
 
 /** A matter's untouched automatic project follows its name and archive (backOfficeMatterProjectUpdate), until someone opens it. */
-async function followingProject(tx: Tx, orgId: string, model: BackOfficeModel, before: BackOfficeRecord, after: BackOfficeRecord, seq: number, now: string) {
+async function followingProject({ tx, reader: { caller: { orgId }, model }, seq, access }: IndexWrite, before: BackOfficeRecord, after: BackOfficeRecord, now: string) {
   if (after.objectId !== "matters") return;
   const [project] = await recordsById(tx, orgId, [matterProjectId(after.id)]);
   if (!project) return;
@@ -433,10 +484,10 @@ async function followingProject(tx: Tx, orgId: string, model: BackOfficeModel, b
   if (!update) return;
   const next = BackOfficeRecordSchema.parse({ ...project, values: { ...project.values, ...update.values }, revision: project.revision + 1, schemaRevision: model.revision,
     updatedAt: now, archivedAt: update.archived === undefined ? project.archivedAt : update.archived ? after.archivedAt : null });
+  if (mayChangeAccess(model, project, next)) await access.note(model, [next]);
   await tx.update(backOfficeRecords).set({ data: next, revision: next.revision, seq }).where(and(eq(backOfficeRecords.orgId, orgId), eq(backOfficeRecords.id, next.id)));
 }
 
-const StaleSchema = z.object({ id: z.string() });
 /** `run` signed as `action`, by whoever signs the transaction. */
 async function asAction<T>(tx: Tx, action: string, run: () => Promise<T>) {
   const [{ saved }] = await rows(tx, z.object({ saved: z.string() }), sql`SELECT current_setting('app.back_office_action') AS saved`);
@@ -446,39 +497,87 @@ async function asAction<T>(tx: Tx, action: string, run: () => Promise<T>) {
   return result;
 }
 
+/** Archives these records of the source (`external.removed`), with their untouched automatic projects; how many of them the reader may read. */
+async function archiveRecords(write: IndexWrite, ids: string[], shown: ReadonlySet<string>) {
+  const { tx, reader: { caller: { orgId }, model }, seq, access } = write;
+  return asAction(tx, "external.removed", async () => {
+    const now = new Date().toISOString();
+    let archived = 0;
+    for (const before of await recordsById(tx, orgId, ids)) {
+      const record = BackOfficeRecordSchema.parse({ ...before, archivedAt: now, revision: before.revision + 1, schemaRevision: model.revision, updatedAt: now });
+      if (mayChangeAccess(model, before, record)) await access.note(model, [record]);
+      await tx.update(backOfficeRecords).set({ data: record, revision: record.revision, seq }).where(and(eq(backOfficeRecords.orgId, orgId), eq(backOfficeRecords.id, record.id)));
+      await followingProject(write, before, record, now);
+      if (shown.has(record.id)) archived++;
+    }
+    return archived;
+  });
+}
+
 /**
- * The end of a pass (`pass`). A full one archives (`external.removed`) the records of the source
- * it did not see (marked by another pass), with their untouched automatic projects; more than
- * max(20, 10 % rounded up) of the type's records from the source, or all of them, are held instead
- * (`removals_held`), unless a firm admin confirms. Held removals stay until a full pass ends with
- * none held; any completed pass reached the source, so it clears another problem.
+ * The end of pass number `pass`. A full one archives the records of the source it did not see
+ * (seen last by an earlier pass), with their untouched automatic projects; more than max(20, 10 %
+ * rounded up) of the type's records from the source, or all of them, are held instead
+ * (`removals_held`, `held_pass`) until a firm admin confirms them (confirmExternalRemovals). Held
+ * removals stay until a full pass ends with none held; any completed pass reached the source, so it
+ * clears another problem. A pass that held back a change of a record its caller cannot read, or did
+ * not archive one (untrusted), moves neither `last_completed_start` (the next incremental pass
+ * repeats the window) nor `last_full_at` (a full pass stays due).
  */
-export async function finishPass(tx: Tx, orgId: string, model: BackOfficeModel, object: BackOfficeObject, external: BackOfficeExternal,
-  full: boolean, confirmRemovals: boolean, seq: number, pass: string) {
-  const where = and(eq(backOfficeExternalPasses.orgId, orgId), eq(backOfficeExternalPasses.sourceKey, external.key), eq(backOfficeExternalPasses.objectId, object.id));
-  let archived = 0, heldRemovals: number | null = null;
+export async function finishPass(write: IndexWrite, full: boolean, pass: number) {
+  const { tx, reader: { caller: { orgId } }, object, external } = write;
+  let archived = 0, heldRemovals: number | null = null, heldBack = false, changed = false;
   if (full) {
-    const stale = await rows(tx, StaleSchema, sql`SELECT e.record_id::text AS id ${current(orgId, external.key, object.id)}
-      AND e.seen_pass <> ${pass}::uuid`);
+    const stale = (await rows(tx, StaleSchema, sql`SELECT e.record_id::text AS id ${current(orgId, external.key, object.id)} AND e.seen_pass < ${pass}`)).map(row => row.id);
+    const shown = await shownTo(tx, write.reader, stale);
+    const removable = write.trusted ? stale : stale.filter(id => shown.has(id));
+    heldBack = removable.length < stale.length;
     const [{ count }] = await rows(tx, CountSchema, sql`SELECT count(*)::int AS count ${current(orgId, external.key, object.id)}`);
-    if ((stale.length > Math.max(20, Math.ceil(count / 10)) || (stale.length && stale.length === count)) && !confirmRemovals) heldRemovals = stale.length;
-    else if (stale.length) await asAction(tx, "external.removed", async () => {
-      const now = new Date().toISOString();
-      for (const before of await recordsById(tx, orgId, stale.map(row => row.id))) {
-        const record = BackOfficeRecordSchema.parse({ ...before, archivedAt: now, revision: before.revision + 1, schemaRevision: model.revision, updatedAt: now });
-        await tx.update(backOfficeRecords).set({ data: record, revision: record.revision, seq }).where(and(eq(backOfficeRecords.orgId, orgId), eq(backOfficeRecords.id, record.id)));
-        await followingProject(tx, orgId, model, before, record, seq, now);
-        archived++;
-      }
-    });
+    if (removable.length > Math.max(20, Math.ceil(count / 10)) || (removable.length && removable.length === count)) heldRemovals = removable.length;
+    else if (removable.length) {
+      archived = await archiveRecords(write, removable, shown);
+      changed = true;
+    }
   }
-  await tx.update(backOfficeExternalPasses).set({
-    passId: null, leaseUntil: null, lastCompletedStart: sql`started_at`,
-    ...(full ? { lastFullAt: sql`started_at`, heldRemovals, problem: heldRemovals === null ? null : "removals_held", problemAt: heldRemovals === null ? null : sql`now()` }
+  const kept = sql`${backOfficeExternalPasses.heldBack} OR ${heldBack}::boolean`;
+  const [row] = await tx.update(backOfficeExternalPasses).set({
+    passId: null, leaseUntil: null, heldBack: false, lastCompletedStart: sql`CASE WHEN ${kept} THEN last_completed_start ELSE started_at END`,
+    ...(full ? { lastFullAt: sql`CASE WHEN ${kept} THEN last_full_at ELSE started_at END`, heldRemovals, heldPass: heldRemovals === null ? null : pass,
+      problem: heldRemovals === null ? null : "removals_held", problemAt: heldRemovals === null ? null : sql`now()` }
       : { problem: sql`CASE WHEN held_removals IS NOT NULL THEN 'removals_held' END`,
         problemAt: sql`CASE WHEN held_removals IS NOT NULL THEN COALESCE(CASE WHEN problem = 'removals_held' THEN problem_at END, now()) END` }),
-  }).where(where);
-  return { archived, heldRemovals: full ? heldRemovals : (await sourceState(tx, orgId, object, external)).heldRemovals };
+  }).where(passWhere(orgId, external.key, object.id)).returning({ heldRemovals: backOfficeExternalPasses.heldRemovals });
+  return { archived, changed, heldRemovals: row?.heldRemovals ?? null };
+}
+
+/**
+ * POST /api/back-office/external/removals: a firm admin confirms the removals the status shows
+ * (`heldPass`, `heldRemovals`): exactly the records of the source and type that pass did not see
+ * and no pass has seen since, archived only while they are as many as sent; else 409, nothing done.
+ */
+export async function confirmExternalRemovals(caller: DataCaller, raw: unknown) {
+  const actor = await directoryActor(caller);
+  const input = ExternalRemovalsSchema.parse(raw);
+  if (input.agentId) throw new IntakeError(403, "forbidden", AGENT);
+  if (caller.orgRole !== "org:admin") throw new IntakeError(403, "forbidden", CONFIRM);
+  return withBackOfficeRevisions(caller, "external.removed", async tx => {
+    const stored = await storedModel(tx, caller.orgId, true);
+    if (!stored) throw new IntakeError(409, "conflict", NOT_CONNECTED);
+    const { object, external } = sourceOf(stored.model, input.key, input.objectId);
+    const where = passWhere(caller.orgId, external.key, object.id);
+    const [row] = await tx.select({ heldPass: backOfficeExternalPasses.heldPass, heldRemovals: backOfficeExternalPasses.heldRemovals }).from(backOfficeExternalPasses).where(where).for("update");
+    const stale = (await rows(tx, StaleSchema, sql`SELECT e.record_id::text AS id ${current(caller.orgId, external.key, object.id)} AND e.seen_pass < ${input.heldPass}`)).map(item => item.id);
+    const write: IndexWrite = { tx, reader: { caller, actor, model: stored.model }, object, external, seq: stored.root.cursor + 1, access: trackAccess(tx, caller.orgId), trusted: false };
+    const shown = await shownTo(tx, write.reader, stale);
+    if (row?.heldPass !== input.heldPass || row.heldRemovals !== input.heldRemovals || stale.length !== input.heldRemovals || shown.size !== stale.length)
+      throw new IntakeError(409, "conflict", REMOVALS_CHANGED);
+    const archived = await archiveRecords(write, stale, shown);
+    await tx.update(backOfficeExternalPasses).set({ heldRemovals: null, heldPass: null,
+      problem: sql`CASE WHEN problem = 'removals_held' THEN NULL ELSE problem END`, problemAt: sql`CASE WHEN problem = 'removals_held' THEN NULL ELSE problem_at END` }).where(where);
+    await tx.update(backOfficeModels).set({ cursor: write.seq }).where(eq(backOfficeModels.orgId, caller.orgId));
+    await write.access.finish(stored.model, write.seq);
+    return { archived, source: await sourceState(tx, write.reader, object, external) };
+  });
 }
 
 /** Where a firm-run pass is at the source, between its slices: the next cursor, pages so far, and the cursors it had (hashed). */
@@ -489,34 +588,33 @@ const cursorDigest = (cursor: string) => createHash("sha256").update(cursor).dig
 /**
  * POST /api/back-office/external/refresh: the firm's server runs the pass of a source it calls, for at
  * most EXTERNAL.ms a request (`more`: call again), under the same lease, due rules, removal by pass id
- * and guard as the computers' passes. One request at a time runs it (`slice_until`): another gets
- * `more: false` and nothing done. A failed call ends the pass with its problem, the index as it is.
+ * and guard as the computers' passes (held removals: confirmExternalRemovals). One request at a time
+ * runs it (`slice_until`): another gets `more: false` and nothing done. A failed call ends the pass
+ * with its problem, the index as it is. The counts are of records the caller may read.
  */
 export async function refreshExternal(caller: DataCaller, raw: unknown) {
-  await directoryActor(caller);
+  const actor = await directoryActor(caller);
   const input = ExternalRefreshSchema.parse(raw);
   if (input.agentId) throw new IntakeError(403, "forbidden", AGENT);
-  if (input.confirmRemovals && caller.orgRole !== "org:admin") throw new IntakeError(403, "forbidden", CONFIRM);
-  const until = Date.now() + EXTERNAL.ms, confirm = Boolean(input.confirmRemovals);
+  const until = Date.now() + EXTERNAL.ms;
   const counts = { written: 0, archived: 0, restored: 0 };
   const claimed = await db.transaction(async tx => {
     const stored = await storedModel(tx, caller.orgId, false);
     if (!stored) throw new IntakeError(409, "conflict", NOT_CONNECTED);
     const { object, external } = sourceOf(stored.model, input.key, input.objectId, "firm");
     const accessKey = await sealedKey(tx, caller.orgId, external);
-    const state = await passRow(tx, caller.orgId, external.key, object.id, confirm);
+    const state = await passRow(tx, caller.orgId, external.key, object.id, false);
     const where = passWhere(caller.orgId, external.key, object.id);
     const found = { object, external, accessKey, changedSince: state.changed_since };
     if (state.busy) return { ...found, pass: null };
     if (state.leased && state.pass_id) {
       await tx.update(backOfficeExternalPasses).set({ sliceUntil: sql`now() + interval '1 minute'` }).where(where);
-      return { ...found, pass: state.pass_id, full: state.started_full, slice: sliceOf(state.cursor) };
+      return { ...found, pass: state.pass_id, number: state.number, full: state.started_full, slice: sliceOf(state.cursor) };
     }
-    if (!(state.full || state.due || input.now || confirm)) return { ...found, pass: null };
+    if (!(state.full || state.due || input.now)) return { ...found, pass: null };
     const pass = randomUUID();
-    await tx.update(backOfficeExternalPasses).set({ passId: pass, full: state.full, startedAt: sql`now()`, leaseUntil: sql`now() + interval '5 minutes'`,
-      sliceUntil: sql`now() + interval '1 minute'`, cursor: null }).where(where);
-    return { ...found, pass, full: state.full, slice: sliceOf(null) };
+    await tx.update(backOfficeExternalPasses).set({ ...passStart(pass, state.full), sliceUntil: sql`now() + interval '1 minute'`, cursor: null }).where(where);
+    return { ...found, pass, number: state.number + 1, full: state.full, slice: sliceOf(null) };
   });
   const { object, external, pass } = claimed;
   const where = passWhere(caller.orgId, external.key, object.id);
@@ -542,10 +640,11 @@ export async function refreshExternal(caller: DataCaller, raw: unknown) {
           const held = await tx.update(backOfficeExternalPasses).set({ leaseUntil: sql`now() + interval '5 minutes'`, cursor: JSON.stringify(slice) })
             .where(and(where, eq(backOfficeExternalPasses.passId, pass), sql`${backOfficeExternalPasses.leaseUntil} > now()`)).returning({ full: backOfficeExternalPasses.full });
           if (!held.length) throw new IntakeError(409, "conflict", LOST);
-          const seq = stored.root.cursor + 1;
-          const written = await writeExternalItems(tx, caller.orgId, stored.model, current.object, current.external, page.items, seq, pass);
-          const finished = next ? null : await finishPass(tx, caller.orgId, stored.model, current.object, current.external, held[0].full, confirm, seq, pass);
-          if (written.changed || finished?.archived) await tx.update(backOfficeModels).set({ cursor: seq }).where(eq(backOfficeModels.orgId, caller.orgId));
+          const write: IndexWrite = { tx, reader: { caller, actor, model: stored.model }, ...current, seq: stored.root.cursor + 1, access: trackAccess(tx, caller.orgId), trusted: true };
+          const written = await writeExternalItems(write, page.items, claimed.number);
+          const finished = next ? null : await finishPass(write, held[0].full, claimed.number);
+          if (written.changed || finished?.changed) await tx.update(backOfficeModels).set({ cursor: write.seq }).where(eq(backOfficeModels.orgId, caller.orgId));
+          await write.access.finish(stored.model, write.seq);
           return { written: written.written, restored: written.restored, archived: finished?.archived ?? 0 };
         });
         counts.written += step.written;
@@ -563,7 +662,10 @@ export async function refreshExternal(caller: DataCaller, raw: unknown) {
     }
     await db.update(backOfficeExternalPasses).set({ sliceUntil: null }).where(where);
   }
-  const source = await db.transaction(tx => sourceState(tx, caller.orgId, object, external));
+  const source = await db.transaction(async tx => {
+    const stored = await storedModel(tx, caller.orgId, false);
+    return stored ? sourceState(tx, { caller, actor, model: stored.model }, object, external) : null;
+  });
   return { more, source, ...counts };
 }
 
@@ -577,7 +679,7 @@ export async function externalRecordDetails(caller: DataCaller, id: string) {
   const found = await db.transaction(async tx => {
     const stored = await storedModel(tx, caller.orgId, false);
     const [record] = await recordsById(tx, caller.orgId, [id]);
-    if (!stored || !record || !canReadDirectoryRecord(record, [record, ...await accessRecords(tx, caller.orgId, stored.model, [record])], actor, stored.model))
+    if (!stored || !record || !(await shownTo(tx, { caller, actor, model: stored.model }, [id])).has(id))
       throw new IntakeError(404, "not_found", NO_RECORD);
     const object = stored.model.objects.find(item => item.id === record.objectId && !item.archived);
     const theirs = object && externalOf(object, record);
@@ -597,11 +699,13 @@ export async function externalRecordDetails(caller: DataCaller, id: string) {
     const stored = await storedModel(tx, caller.orgId, true);
     const current = stored && stored.model.objects.find(item => item.id === object.id && !item.archived);
     if (!stored || !current?.external || current.external.key !== external.key) return;
-    const [pass] = await tx.select({ id: backOfficeExternalPasses.passId }).from(backOfficeExternalPasses)
+    const [pass] = await tx.select({ number: backOfficeExternalPasses.number }).from(backOfficeExternalPasses)
       .where(and(passWhere(caller.orgId, external.key, object.id), sql`${backOfficeExternalPasses.leaseUntil} > now()`));
-    const seq = stored.root.cursor + 1;
-    if ((await writeExternalItems(tx, caller.orgId, stored.model, current, current.external, [details.item], seq, pass?.id ?? null)).changed)
-      await tx.update(backOfficeModels).set({ cursor: seq }).where(eq(backOfficeModels.orgId, caller.orgId));
+    const write: IndexWrite = { tx, reader: { caller, actor, model: stored.model }, object: current, external: current.external, seq: stored.root.cursor + 1,
+      access: trackAccess(tx, caller.orgId), trusted: true };
+    if ((await writeExternalItems(write, [details.item], pass?.number ?? null)).changed)
+      await tx.update(backOfficeModels).set({ cursor: write.seq }).where(eq(backOfficeModels.orgId, caller.orgId));
+    await write.access.finish(stored.model, write.seq);
   });
   return { fetchedAt, details: details.details, url: details.url ?? null };
 }

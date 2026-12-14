@@ -728,14 +728,15 @@ export const backOfficeExternalSources = pgTable("back_office_external_sources",
 /** Which record of ours each record of another system is, and which pass last saw it (migrations/0016). */
 export const backOfficeExternalRecords = pgTable("back_office_external_records", {
   orgId: text("org_id").notNull(), sourceKey: uuid("source_key").notNull(), objectId: text("object_id").notNull(), externalId: text("external_id").notNull(),
-  recordId: uuid("record_id").notNull(), seenPass: uuid("seen_pass").notNull(),
+  recordId: uuid("record_id").notNull(), seenPass: bigint("seen_pass", { mode: "number" }).notNull(),
 }, t => [primaryKey({ columns: [t.orgId, t.sourceKey, t.objectId, t.externalId] }), unique("back_office_external_records_org_id_record_id_key").on(t.orgId, t.recordId),
   foreignKey({ columns: [t.orgId, t.recordId], foreignColumns: [backOfficeRecords.orgId, backOfficeRecords.id] }).onDelete("cascade"),
   ...rowSecurityPolicies("back_office_external_records")]).enableRLS();
 /** The passes over another system's records, one at a time per source and type by lease (migrations/0016). */
 export const backOfficeExternalPasses = pgTable("back_office_external_passes", {
   orgId: text("org_id").notNull(), sourceKey: uuid("source_key").notNull(), objectId: text("object_id").notNull(),
-  passId: uuid("pass_id"), full: boolean("full").notNull().default(false),
+  passId: uuid("pass_id"), number: bigint("number", { mode: "number" }).notNull().default(0), full: boolean("full").notNull().default(false),
+  heldBack: boolean("held_back").notNull().default(false), heldPass: bigint("held_pass", { mode: "number" }),
   startedAt: timestamp("started_at", { withTimezone: true, mode: "string" }), leaseUntil: timestamp("lease_until", { withTimezone: true, mode: "string" }),
   sliceUntil: timestamp("slice_until", { withTimezone: true, mode: "string" }), cursor: text("cursor"), lastCompletedStart: timestamp("last_completed_start", { withTimezone: true, mode: "string" }),
   lastFullAt: timestamp("last_full_at", { withTimezone: true, mode: "string" }), problem: text("problem"),

@@ -4681,7 +4681,7 @@ describe("Back Office access at the firm", () => {
       /** Made up: it may appear nowhere the firm keeps or answers. */
       const ACCESS_KEY = "made-up-access-key-7Qx2-Kanzleisystem";
       const source: BackOfficeExternal = { key, system: "Kanzleisystem", kind: "http-json", runner: "computer", address: "https://records.example.test/v1" };
-      const EXTERNAL = "/api/back-office/external", PASS = "/api/back-office/external/pass";
+      const EXTERNAL = "/api/back-office/external", PASS = "/api/back-office/external/pass", REMOVALS = "/api/back-office/external/removals";
       type Uploaded = { written: number; unchanged: number; archived: number; restored: number; refused: { id: string; message: string }[]; heldRemovals: number | null; message?: string };
       type Started = { pass: string | null; full?: boolean; changedSince?: string | null };
       const answers: string[] = [];
@@ -4704,14 +4704,13 @@ describe("Back Office access at the firm", () => {
         ask<Uploaded>("POST", PASS, bearer, { key, objectId: "matters", pass, items, done, ...extra }, status);
       const item = (id: string, name = `Akte ${id}`) => ({ id, name, fileNumber: `F-${id}` });
       /** One whole pass of `items`, in pages of 200; what its last page answered. */
-      const passOf = async (bearer: string, items: unknown[], { now = true, objectId = "matters", confirmRemovals = false } = {}) => {
+      const passOf = async (bearer: string, items: unknown[], { now = true, objectId = "matters" } = {}) => {
         const { pass } = await start(bearer, now, objectId);
         expect(pass).not.toBeNull();
         let last: Uploaded | null = null;
         for (let at = 0; at === 0 || at < items.length; at += 200) {
           resetIntakeRateLimits();
-          last = await ask<Uploaded>("POST", PASS, bearer, { key, objectId, pass, items: items.slice(at, at + 200), done: at + 200 >= items.length,
-            ...(confirmRemovals ? { confirmRemovals } : {}) });
+          last = await ask<Uploaded>("POST", PASS, bearer, { key, objectId, pass, items: items.slice(at, at + 200), done: at + 200 >= items.length });
         }
         if (!last) throw new Error("no page");
         return last;
@@ -4862,14 +4861,17 @@ describe("Back Office access at the firm", () => {
         await passOf(memberToken, [...page, ...many]);
         await dayLater();
         expect(await passOf(memberToken, [], { now: false })).toMatchObject({ archived: 0, heldRemovals: 33 });
-        const [held] = (await ask<{ sources: { heldRemovals: number | null; problem: { reason: string } | null; count: number }[] }>("GET", EXTERNAL, memberToken)).sources;
-        expect(held).toMatchObject({ heldRemovals: 33, problem: { reason: "removals_held" }, count: 33 });
-        // Only a firm admin removes them, with the next full pass ("Remove 33 matters": at once, a full one).
+        const [held] = (await ask<{ sources: { heldRemovals: number | null; heldPass: number | null; problem: { reason: string } | null; count: number }[] }>("GET", EXTERNAL, memberToken)).sources;
+        expect(held).toMatchObject({ heldRemovals: 33, heldPass: expect.any(Number), problem: { reason: "removals_held" }, count: 33 });
+        // Only a firm admin removes them ("Remove 33 matters"), by their own request for what the status showed; never with a page.
         resetIntakeRateLimits();
-        const confirmed = await start(memberToken, true, "matters", { full: true });
-        expect(confirmed.full).toBe(true);
-        expect((await upload(memberToken, confirmed.pass, [], true, { confirmRemovals: true }, 403)).message).toBe("Only firm administrators may remove records the other system no longer has.");
-        expect(await upload(adminToken, confirmed.pass, [], true, { confirmRemovals: true })).toMatchObject({ archived: 33, heldRemovals: null });
+        expect((await ask("POST", PASS, adminToken, { key, objectId: "matters", pass: randomUUID(), items: [], done: true, confirmRemovals: true }, 400)).code).toBe("invalid_request");
+        const confirm = { key, objectId: "matters", heldPass: held.heldPass, heldRemovals: 33 };
+        expect((await ask("POST", REMOVALS, memberToken, confirm, 403)).message).toBe("Only firm administrators may remove records the other system no longer has.");
+        expect((await ask("POST", REMOVALS, adminToken, { ...confirm, agentId: "back-office" }, 403)).message)
+          .toBe("Only a person can connect, change or disconnect another system, or update its records: the type's Settings in Back Office > Data model.");
+        expect((await ask("POST", REMOVALS, adminToken, { ...confirm, heldRemovals: 32 }, 409)).message).toBe("The records to remove changed. Look again.");
+        expect(await ask("POST", REMOVALS, adminToken, confirm)).toMatchObject({ archived: 33, source: { heldRemovals: null, heldPass: null, problem: null } });
         expect((await ask<{ sources: { count: number; problem: null }[] }>("GET", EXTERNAL, memberToken)).sources[0]).toMatchObject({ count: 0, problem: null });
 
         // Signed as the member who uploaded: indexed, removed; the index and the history verify.
@@ -4989,18 +4991,18 @@ describe("Back Office access at the firm", () => {
         await sync(memberToken);
         const state = async () => (await ask<{ sources: { problem: { reason: string } | null; heldRemovals: number | null; count: number }[] }>("GET", EXTERNAL, memberToken)).sources[0];
         /** A full pass at once ("Remove N"), its items in pages, then its closing request, as the computer sends them. */
-        const full = async (items: ReturnType<typeof item>[], confirmRemovals = false) => {
+        const full = async (items: ReturnType<typeof item>[]) => {
           resetIntakeRateLimits();
-          const { pass } = await start(memberToken, true, "matters", { full: true });
+          const { pass } = await start(adminToken, true, "matters", { full: true });
           for (let at = 0; at < items.length; at += 200) await upload(memberToken, pass, items.slice(at, at + 200));
-          return upload(confirmRemovals ? adminToken : memberToken, pass, [], true, confirmRemovals ? { confirmRemovals } : {});
+          return upload(memberToken, pass, [], true);
         };
         expect(await full([item("A-1"), item("A-2"), item("A-3")])).toMatchObject({ archived: 0, heldRemovals: null });
 
         const [a1, a2, a3] = ["A-1", "A-2", "A-3"].map((id) => externalRecordId(key, "matters", id));
         // The clock steps back during a pass: its start reads later than when it saw A-1 and A-2. Only A-3 goes.
         resetIntakeRateLimits();
-        const { pass } = await start(memberToken, true, "matters", { full: true });
+        const { pass } = await start(adminToken, true, "matters", { full: true });
         await upload(memberToken, pass, [item("A-1"), item("A-2")]);
         await owner("UPDATE back_office_external_passes SET started_at = now() + interval '1 hour' WHERE org_id = $1", [orgId]);
         expect(await upload(memberToken, pass, [], true)).toMatchObject({ archived: 1, heldRemovals: null });
@@ -5013,9 +5015,9 @@ describe("Back Office access at the firm", () => {
           await client.query("INSERT INTO back_office_erasures (org_id, record_id) VALUES ($1, $2)", [orgId, a3]);
         });
         resetIntakeRateLimits();
-        const again = await start(memberToken, true, "matters", { full: true });
+        const again = await start(adminToken, true, "matters", { full: true });
         expect((await upload(memberToken, again.pass, [item("A-1"), item("A-2"), item("A-3")])).refused).toEqual([{ id: "A-3", message: "This item was erased." }]);
-        expect(await owner("SELECT external_id FROM back_office_external_records WHERE org_id = $1 AND seen_pass = $2 ORDER BY 1", [orgId, again.pass]))
+        expect(await owner("SELECT external_id FROM back_office_external_records e WHERE org_id = $1 AND seen_pass = (SELECT number FROM back_office_external_passes p WHERE p.org_id = $1 AND p.pass_id = $2) ORDER BY 1", [orgId, again.pass]))
           .toEqual([{ external_id: "A-1" }, { external_id: "A-2" }, { external_id: "A-3" }]);
         expect(await upload(memberToken, again.pass, [], true)).toMatchObject({ archived: 0, heldRemovals: null });
 
@@ -5069,6 +5071,149 @@ describe("Back Office access at the firm", () => {
         await connect(adminToken, "matters", null);
         expect(await owner("SELECT 1 FROM back_office_external_sources WHERE org_id = $1", [orgId])).toEqual([]);
         await verified();
+      });
+
+      it("tells every protocol 2 computer when a pass changes who may read: a matter moved to a client the member may not read, and its automatic project, go", async () => {
+        const [adminToken, memberToken] = await withThird();
+        const following = withRule("matters", { newRecords: "linked", follow: { fieldId: "clients" } });
+        expect((await sync(adminToken, [modelChange({ ...following, objects: following.objects.map((object) => object.id === "matters" ? { ...object, createProjects: true } : object) })])).conflicts).toEqual([]);
+        await connect(adminToken);
+        await sync(memberToken);
+        await connect(adminToken, "clients");
+        await sync(memberToken);
+        resetIntakeRateLimits();
+        await passOf(memberToken, [{ id: "K-1", name: "Geheim" }, { id: "K-2", name: "Offen" }], { objectId: "clients" });
+        const [k1, matter] = [externalRecordId(key, "clients", "K-1"), externalRecordId(key, "matters", "M-1")];
+        resetIntakeRateLimits();
+        const client = (await sync(adminToken)).records.find((row) => row.id === k1);
+        if (!client) throw new Error("The client is not served.");
+        expect((await one(adminToken, edit(client, { sharing: { entries: [{ kind: "user", id: admin, role: "manage" }], follows: false } }, ["sharing"]))).conflict).toBeNull();
+        resetIntakeRateLimits();
+        await passOf(memberToken, [{ ...item("M-1"), clientIds: ["K-2"] }]);
+        const desk = computer(memberToken);
+        resetIntakeRateLimits();
+        await desk.pull();
+        expect(desk.ids()).toEqual(expect.arrayContaining([matter, matterProjectId(matter)]));
+        // The source moves the matter to K-1: the member's computer drops both, as when a member's change does it.
+        resetIntakeRateLimits();
+        expect(await passOf(memberToken, [{ ...item("M-1"), clientIds: ["K-1"] }])).toMatchObject({ written: 1 });
+        resetIntakeRateLimits();
+        const pulled = await desk.pull();
+        resetIntakeRateLimits();
+        // The matter by its id; its project with the project's container, which the member no longer reads.
+        expect(pulled.removed).toContain(matter);
+        expect(desk.ids().filter((id) => id === matter || id === matterProjectId(matter))).toEqual([]);
+        expect((await owner<{ id: string }>("SELECT record_id::text AS id FROM back_office_access_changes WHERE org_id = $1", [orgId])).map((row) => row.id))
+          .toEqual(expect.arrayContaining([matter, matterProjectId(matter)]));
+        // And back: the admin's pass moves it to K-2 again; the member's computer receives it.
+        resetIntakeRateLimits();
+        await passOf(adminToken, [{ ...item("M-1"), clientIds: ["K-2"] }]);
+        resetIntakeRateLimits();
+        await desk.pull();
+        expect(desk.ids()).toEqual(expect.arrayContaining([matter, matterProjectId(matter)]));
+        await verified();
+      }, 120_000);
+
+      it("never lets a member's pass touch or tell a record they cannot read; repeats the window until a reader's pass writes it; a full pass ahead of time is an admin's", async () => {
+        const [adminToken, memberToken] = await withThird();
+        await connect(adminToken);
+        await sync(memberToken);
+        expect((await passOf(memberToken, [item("A-1"), item("A-2"), item("A-3")])).written).toBe(3);
+        const a1 = externalRecordId(key, "matters", "A-1");
+        resetIntakeRateLimits();
+        const record = (await sync(adminToken)).records.find((row) => row.id === a1);
+        if (!record) throw new Error("The matter is not served.");
+        expect((await one(adminToken, edit(record, { sharing: { entries: [{ kind: "user", id: admin, role: "manage" }], follows: false } }, ["sharing"]))).conflict).toBeNull();
+        resetIntakeRateLimits();
+        expect(await served(memberToken)).not.toContain(a1);
+        const state = async (bearer: string) => (await ask<{ sources: { count: number; lastUpdatedAt: string | null; lastFullAt: string | null }[] }>("GET", EXTERNAL, bearer)).sources[0];
+        expect([(await state(memberToken)).count, (await state(adminToken)).count]).toEqual([2, 3]);
+
+        // The same answer whatever comes for it; nothing written; a change of it keeps the window for the next pass.
+        resetIntakeRateLimits();
+        expect(await passOf(memberToken, [item("A-1")])).toMatchObject({ written: 0, unchanged: 1, restored: 0, refused: [] });
+        const watermark = (await state(adminToken)).lastUpdatedAt;
+        expect(await passOf(memberToken, [item("A-1", "Vom Mitglied")])).toMatchObject({ written: 0, unchanged: 1, restored: 0, refused: [] });
+        expect((await stored(a1))?.values.name).toBe("Akte A-1");
+        expect((await state(adminToken)).lastUpdatedAt).toBe(watermark);
+        // A full pass of the member's without it archives nothing of it, nor counts it; a full pass stays due.
+        resetIntakeRateLimits();
+        const early = await start(memberToken, true, "matters", { full: true });
+        expect(early).toMatchObject({ full: false });
+        await upload(memberToken, early.pass, [], true);
+        await dayLater();
+        const lastFull = (await state(adminToken)).lastFullAt;
+        resetIntakeRateLimits();
+        expect(await passOf(memberToken, [item("A-2"), item("A-3")], { now: false })).toMatchObject({ archived: 0, heldRemovals: null });
+        expect((await stored(a1))?.archivedAt).toBeNull();
+        expect((await state(adminToken)).lastFullAt).toBe(lastFull);
+        resetIntakeRateLimits();
+        const due = await start(memberToken, true);
+        expect(due).toMatchObject({ full: true });
+        await upload(memberToken, due.pass, [item("A-1", "Vom Mitglied"), item("A-2"), item("A-3")], true);
+        // An admin's pass, who reads it, writes it; then the window moves on.
+        resetIntakeRateLimits();
+        expect(await passOf(adminToken, [item("A-1", "Muster ./. Beispiel")])).toMatchObject({ written: 1 });
+        expect((await stored(a1))?.values.name).toBe("Muster ./. Beispiel");
+        expect((await state(adminToken)).lastUpdatedAt).not.toBe(watermark);
+        // Archived by an admin's full pass: the member's pass does not restore it.
+        resetIntakeRateLimits();
+        const { pass } = await start(adminToken, true, "matters", { full: true });
+        expect(await upload(adminToken, pass, [item("A-2"), item("A-3")], true)).toMatchObject({ archived: 1 });
+        resetIntakeRateLimits();
+        expect(await passOf(memberToken, [item("A-1", "Muster ./. Beispiel")])).toMatchObject({ written: 0, unchanged: 1, restored: 0 });
+        expect((await stored(a1))?.archivedAt).not.toBeNull();
+        await verified();
+      }, 120_000);
+
+      it("removes held records only as confirmed: the pass that held them and their number, by its own request", async () => {
+        const [adminToken, memberToken] = await withThird();
+        await connect(adminToken);
+        await sync(memberToken);
+        const all = Array.from({ length: 30 }, (_, index) => item(`C-${index}`));
+        await passOf(memberToken, all);
+        const full = async (items: ReturnType<typeof item>[]) => {
+          resetIntakeRateLimits();
+          const { pass } = await start(adminToken, true, "matters", { full: true });
+          return upload(memberToken, pass, items, true);
+        };
+        const status = async () => (await ask<{ sources: { heldPass: number | null; heldRemovals: number | null }[] }>("GET", EXTERNAL, adminToken)).sources[0];
+        expect(await full(all.slice(0, 5))).toMatchObject({ heldRemovals: 25 });
+        const first = await status();
+        // An incremental pass sees 3 of them again: what was shown no longer holds; nothing goes.
+        resetIntakeRateLimits();
+        await passOf(memberToken, all.slice(5, 8));
+        expect((await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: first.heldPass, heldRemovals: 25 }, 409)).message)
+          .toBe("The records to remove changed. Look again.");
+        expect((await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: first.heldPass, heldRemovals: 22 }, 409)).message)
+          .toBe("The records to remove changed. Look again.");
+        // A later full pass that sees nothing holds 30: confirming the first one's still archives nothing.
+        expect(await full([])).toMatchObject({ heldRemovals: 30 });
+        expect((await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: first.heldPass, heldRemovals: 25 }, 409)).message)
+          .toBe("The records to remove changed. Look again.");
+        // A full pass with 5: 25 held; confirmed, exactly those 25 go.
+        expect(await full(all.slice(0, 5))).toMatchObject({ heldRemovals: 25 });
+        const last = await status();
+        resetIntakeRateLimits();
+        expect(await ask("POST", REMOVALS, adminToken, { key, objectId: "matters", heldPass: last.heldPass, heldRemovals: 25 }))
+          .toMatchObject({ archived: 25, source: { count: 5, heldRemovals: null, heldPass: null, problem: null } });
+        expect((await Promise.all(all.map((row) => stored(externalRecordId(key, "matters", row.id))))).filter((row) => !row?.archivedAt).map((row) => row?.sourceId))
+          .toEqual(all.slice(0, 5).map((row) => `external:${key}:${row.id}`));
+        await verified();
+      }, 120_000);
+
+      it("never takes over a record made at a derived id while the type was not connected", async () => {
+        const [adminToken, memberToken] = await withThird();
+        const planted = externalRecordId(key, "matters", "X-1");
+        await saved(memberToken, create("matters", { name: "Eigene Akte" }, { id: planted }));
+        resetIntakeRateLimits();
+        await connect(adminToken);
+        await sync(memberToken);
+        resetIntakeRateLimits();
+        expect(await passOf(memberToken, [item("X-1")])).toMatchObject({ written: 0, refused: [{ id: "X-1", message: "Another record has this record's id." }] });
+        expect(await stored(planted)).toMatchObject({ values: { name: "Eigene Akte" }, ownerId: member });
+        expect((await stored(planted))?.sourceId).toBeUndefined();
+        expect(await owner("SELECT 1 FROM back_office_external_records WHERE org_id = $1", [orgId])).toEqual([]);
       });
 
       it("takes a full pass of many records in pages of at most 200, clients before matters, linked by their ids, and stays verifiable", async () => {
