@@ -629,7 +629,7 @@ export class TaskStore {
     for (const statement of PROJECT_SYNC_SCHEMA) db.exec(statement);
     const store = new TaskStore(records, filesDir);
     openStores.set(records, store);
-    records.onErase((_scope, id) => store.forgetErasedRows([id]));
+    records.onErase((scope, id) => store.forgetErasedRows(scope, id));
     await store.sweepErased();
     await store.migrateLocal();
     store.migrateLinks();
@@ -1935,7 +1935,7 @@ export class TaskStore {
         continue;
       }
       // Erased meanwhile (by its owner, on any computer): the copy kept here goes, with what waited for it.
-      if (this.records.erasedAnywhere(id)) {
+      if (this.records.isErased(this.scope, id) || this.records.isErased("local", id)) {
         this.forgetKeptCopy(id);
         done += 1;
         continue;
@@ -2292,25 +2292,35 @@ export class TaskStore {
    * Erased tasks (docs/back-office.md, "Erase"): what this computer keeps beside their records goes, in the erase's
    * transaction (BackOfficeStore.onErase), and their row of the old task tables.
    */
-  private forgetErasedRows(ids: string[]) {
+  private forgetErasedRows(scope: string, id: string) {
     const tables = ["task_notes", "task_attachments", "task_notifications", "task_record_details", "task_projects", "task_text_conflicts", "task_parts_outbox", "task_sessions"];
     if (this.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'")) tables.push("tasks");
-    for (const id of ids) for (const table of tables) this.db.run(`DELETE FROM ${table} WHERE ${table === "tasks" ? "id" : "task_id"} = ?`, [id]);
+    if (!this.heldElsewhere(scope, id)) for (const table of tables) this.db.run(`DELETE FROM ${table} WHERE ${table === "tasks" ? "id" : "task_id"} = ?`, [id]);
+  }
+  /**
+   * Whether another record lives under the id of a task erased in `scope`, in another directory, other than that task's
+   * copy kept in `local` (task_firm_copies of `scope`). The rows and files beside a task know its id only, not its
+   * directory: they then stay, as that record's.
+   */
+  private heldElsewhere(scope: string, id: string) {
+    return Boolean(this.db.get(
+      `SELECT 1 FROM bo_records r WHERE r.id = ?1 AND r.scope <> ?2 AND NOT EXISTS (SELECT 1 FROM bo_erasures e WHERE e.scope = r.scope AND e.id = r.id)
+         AND NOT (r.scope = 'local' AND EXISTS (SELECT 1 FROM task_firm_copies c WHERE c.task_id = r.id AND c.org_id = ?2))`, [id, scope]));
   }
   /** A firm's task kept here whose record was erased: the copy and what this computer keeps of it go (its files at the next sweepErased). */
   private forgetKeptCopy(id: string) {
     this.transaction(() => {
       this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
       this.db.run("DELETE FROM task_firm_copies WHERE task_id = ?", [id]);
-      this.forgetErasedRows([id]);
+      this.forgetErasedRows(this.scope, id);
     });
   }
   /** The attachment files of erased tasks, after the erase; at a start, also what an interrupted erase left. */
   async sweepErased(): Promise<void> {
-    const ids = this.db.all("SELECT id FROM bo_erasures").map((row) => text(row.id));
-    const left = ids.filter((id) => this.db.get("SELECT 1 FROM task_notes WHERE task_id = ? UNION ALL SELECT 1 FROM task_attachments WHERE task_id = ?", [id, id]));
-    if (left.length) this.transaction(() => this.forgetErasedRows(left));
-    for (const id of ids) if (existsSync(join(this.filesDir, id))) await rm(join(this.filesDir, id), { recursive: true, force: true });
+    const erased = this.db.all("SELECT scope, id FROM bo_erasures").map((row) => ({ scope: text(row.scope), id: text(row.id) })).filter(({ scope, id }) => !this.heldElsewhere(scope, id));
+    const left = erased.filter(({ id }) => this.db.get("SELECT 1 FROM task_notes WHERE task_id = ? UNION ALL SELECT 1 FROM task_attachments WHERE task_id = ?", [id, id]));
+    if (left.length) this.transaction(() => { for (const { scope, id } of left) this.forgetErasedRows(scope, id); });
+    for (const { id } of erased) if (existsSync(join(this.filesDir, id))) await rm(join(this.filesDir, id), { recursive: true, force: true });
   }
 
   /** What this computer keeps beside the records of `taskIds`: notes, attachments and their files, notifications. */

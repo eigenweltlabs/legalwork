@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { ensureProjectId } from "../project-store.js";
+import { runtimeDbPath } from "../runtime-db.js";
 import { PROJECT_SYNC_SCHEMA } from "../project-sync-store.js";
 import { syncCalendarRecords } from "../calendar/records.js";
 import { calendarStore } from "../calendar/store.js";
@@ -156,4 +158,37 @@ test("nothing of an erased item moves between directories when sync pauses and r
     expect(firm.records.has(id)).toBe(false);
     expect(benStore.raw(FIRM_ORG, id)).toBeNull();
   }
+});
+
+test("a firm's erase takes nothing of another directory's record under the same id", async () => {
+  const { firm, anna, sync } = await firmWithProject();
+  await sync(anna);
+  const tasks = await taskStore(anna.config), calendar = await calendarStore(anna.config), store = await backOfficeStore(anna.config);
+  const task = tasks.createTask({ title: "Guava firm task" }, ANNA);
+  tasks.patchTask(task.id, { note: "Guava note" }, ANNA);
+  await tasks.addAttachment(task.id, { filename: "guava.pdf", contentType: "application/pdf", bytes: new Uint8Array([1, 2, 3]) });
+  tasks.recordTaskSession(task.id, { sessionId: "ses_guava", workspaceId: WS, kind: "session" });
+  const entry = calendar.create(WS, { title: "Guava deadline", start: "2026-10-04" });
+  await sync(anna);
+  // This computer's own records under the same ids: not the firm's items, nor copies of them.
+  const local = { userId: "local", model: true, edit: true, finance: true };
+  store.saveRecord("local", local, { id: task.id, create: true, revision: 0, objectId: "tasks", values: { name: "Guava local task" } });
+  store.saveRecord("local", local, { id: entry.id, create: true, revision: 0, objectId: "calendarEntries", values: { name: "Guava local deadline", start: "2026-10-05" } });
+  const parts = () => store.db.get(`SELECT (SELECT COUNT(1) FROM task_notes WHERE task_id = ?1) + (SELECT COUNT(1) FROM task_attachments WHERE task_id = ?1)
+    + (SELECT COUNT(1) FROM task_sessions WHERE task_id = ?1) + (SELECT COUNT(1) FROM calendar_projects WHERE item_id = ?2) AS n`, [task.id, entry.id])?.n;
+  const before = parts();
+  expect(before).toBe(4);
+  for (const id of [task.id, entry.id]) {
+    const current = firm.records.get(id);
+    if (current) firm.records.set(id, BackOfficeRecordSchema.parse({ ...backOfficeErasedRecord(current, new Date().toISOString()), revision: current.revision + 1, erased: true }));
+  }
+  firm.cursor += 1;
+  await sync(anna);
+  for (const id of [task.id, entry.id]) expect(store.isErased(FIRM_ORG, id)).toBe(true);
+  await tasks.sweepErased();
+  expect(store.raw("local", task.id)?.values.name).toBe("Guava local task");
+  expect(store.raw("local", entry.id)).not.toBeNull();
+  // The rows and files beside a task or entry know only its id: they stay, as the local record's.
+  expect(parts()).toBe(before);
+  expect(existsSync(join(dirname(runtimeDbPath(anna.config)), "task-attachments", task.id))).toBe(true);
 });

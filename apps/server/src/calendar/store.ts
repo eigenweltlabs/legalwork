@@ -125,7 +125,7 @@ export class CalendarStore {
     openStores.set(store.records, store);
     // An erased entry (docs/back-office.md, "Erase"): what Calendar keeps of it goes in the erase's transaction; at a start, what an earlier one left.
     store.records.onErase((scope, id) => store.forgetErased(id, scope));
-    for (const row of store.db.all("SELECT e.id FROM bo_erasures e JOIN calendar_items c ON c.id = e.id")) store.forgetErased(String(row.id));
+    for (const row of store.db.all("SELECT e.scope, e.id FROM bo_erasures e JOIN calendar_items c ON c.id = e.id")) store.forgetErased(String(row.id), String(row.scope));
     store.migrateOld();
     store.migrateLinks();
     return store;
@@ -703,10 +703,10 @@ export class CalendarStore {
         continue;
       }
       // Erased meanwhile (by its owner, on any computer): the copy kept here goes.
-      if (this.records.erasedAnywhere(id)) {
+      if (this.records.isErased(this.scope, id) || this.records.isErased("local", id)) {
         this.transaction(() => {
           this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
-          this.forgetErased(id);
+          this.forgetErased(id, this.scope);
         });
         done += 1;
         continue;
@@ -889,7 +889,10 @@ export class CalendarStore {
   /** An erased entry (docs/back-office.md, "Erase"): what this computer keeps beside its record goes, its rows of the old calendar tables too. */
   forgetErased(id: string, scope = "local") {
     // Erased at the firm: a copy of it kept here goes too.
-    if (scope !== "local" && this.db.get("SELECT 1 FROM calendar_firm_copies WHERE item_id = ?", [id])) this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
+    if (scope !== "local" && this.db.get("SELECT 1 FROM calendar_firm_copies WHERE item_id = ? AND org_id = ?", [id, scope])) this.db.run("DELETE FROM bo_records WHERE scope = 'local' AND id = ?", [id]);
+    // The rows beside an entry know its id only: another directory's record under that id keeps them.
+    if (this.db.get(`SELECT 1 FROM bo_records r WHERE r.id = ?1 AND r.scope <> ?2 AND NOT EXISTS (SELECT 1 FROM bo_erasures e WHERE e.scope = r.scope AND e.id = r.id)
+        AND NOT (r.scope = 'local' AND EXISTS (SELECT 1 FROM calendar_firm_copies c WHERE c.item_id = r.id AND c.org_id = ?2))`, [id, scope])) return;
     for (const table of ["calendar_history", "calendar_conflicts", "calendar_projects", "calendar_sessions", "calendar_firm_copies", "calendar_record_conflicts", "calendar_kept_local"])
       this.db.run(`DELETE FROM ${table} WHERE item_id = ?`, [id]);
     this.db.run("DELETE FROM calendar_items WHERE id = ?", [id]);
