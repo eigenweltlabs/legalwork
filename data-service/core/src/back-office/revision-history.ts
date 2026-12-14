@@ -659,8 +659,11 @@ export async function withBackOfficeRevisions<T>(
     }
     await assertProjection(tx, stream, history.expected, key);
     const value = await run(tx);
+    // The model's revisions first: a request that changes the model and writes records stamped with its new
+    // revision (a sync with a model change, a backfill) saves the model last, but every record entry names a
+    // model revision that is signed before it. Otherwise in the order written.
     const pending = await tx.execute(
-      sql`SELECT * FROM back_office_revision_pending WHERE org_id=${caller.orgId} AND transaction_id=txid_current() ORDER BY id`,
+      sql`SELECT * FROM back_office_revision_pending WHERE org_id=${caller.orgId} AND transaction_id=txid_current() ORDER BY entity_type <> 'model', id`,
     );
     for (const raw of pending.rows) {
       const row = PendingSchema.parse(raw);
