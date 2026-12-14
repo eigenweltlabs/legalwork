@@ -46,6 +46,7 @@ const ENFORCED_TEXT = {
   language: "org_policy.set_language",
   "personalization.personality": "org_policy.set_personality",
   branding: "org_policy.set_branding",
+  "chat.promptSuggestions": { on: "org_policy.prompt_suggestions_on", off: "org_policy.prompt_suggestions_off" },
   "reviews.defaults": "org_policy.set_reviews",
   "updates.channel": "org_policy.set_release_channel",
   "updates.autoCheck": { on: "org_policy.auto_check_on", off: "org_policy.auto_check_off" },

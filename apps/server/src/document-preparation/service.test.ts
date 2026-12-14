@@ -133,6 +133,16 @@ test("bounds workspace sources and output paths, rejects missing model and suppo
   await expect(documentPath(root, join(other, "contract.pdf"))).rejects.toThrow("outside");
   const manager = new OcrManager(join(root, "ocr"));
   await expect(new DocumentPreparation(manager).start(root, { files: ["contract.pdf"] })).rejects.toThrow("Download");
+  // Cloud OCR turned off by the firm: the review falls back to the small local model and sends nothing.
+  let status: "ready" | "disabled" = "ready";
+  const cloud = new OcrManager(join(root, "cloud-ocr"), undefined, undefined, {
+    status: async () => status,
+    recognize: async () => { throw new Error("no page may be sent"); },
+  });
+  await cloud.setDefault("cloud-google-eu");
+  status = "disabled";
+  expect((await cloud.memberSettings()).defaultEngineId).toBe("local-fast");
+  await expect(new DocumentPreparation(cloud).start(root, { files: ["contract.pdf"] })).rejects.toThrow("Download the selected OCR model");
   const image = await openDocument(new Uint8Array(await readFile(new URL("../ocr/fixtures/bilingual.png", import.meta.url))), "image");
   expect(image.pageCount).toBe(1); expect((await image.page(1, new AbortController().signal)).nativeText).toBe(""); await image.close();
   await symlink(other, join(root, ".opencode"));

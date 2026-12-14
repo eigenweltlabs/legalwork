@@ -112,7 +112,7 @@ const adapters: Record<ServerEngineSettings["kind"], OcrApiAdapter> = {
   },
 };
 
-async function limitedJson(response: Response): Promise<unknown> {
+export async function limitedJson(response: Response): Promise<unknown> {
   if (!response.body) throw new OcrError("invalid-response", "The OCR server returned no response body.");
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];

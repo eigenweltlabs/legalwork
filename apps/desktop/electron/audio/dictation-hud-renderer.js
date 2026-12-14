@@ -239,7 +239,6 @@ bridge.onState((value) => {
   meetingStartedAt = value.meeting?.startedAt;
   document.body.dataset.meetingAvailable = "true";
   document.getElementById("start").disabled = false;
-  document.getElementById("microphone-menu").setAttribute("aria-label", value.locale === "de" ? "Mikrofon auswählen" : "Choose microphone");
   const detected = value.state === "idle" ? value.meeting?.detected : null;
   document.getElementById("meeting-prompt").hidden = !detected;
   document.getElementById("meeting-title").textContent = detected ? `${labels.meetingDetected} · ${detected.app}` : "";
@@ -381,5 +380,4 @@ document.getElementById("start").addEventListener("contextmenu", event => {
   event.preventDefault();
   if (currentState === "idle") bridge.action("microphone-menu");
 });
-document.getElementById("microphone-menu").addEventListener("click", () => bridge.action("microphone-menu"));
 bridge.action("ready");

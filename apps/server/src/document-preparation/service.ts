@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { PageStructure } from "@legalwork/types/document-structure";
 import { ReviewOcrSchema } from "../reviews/schema.js";
 import { ApiError } from "../errors.js";
-import { createConfiguredOcrService } from "../ocr/index.js";
+import { cloudOcrStatusMessage, createConfiguredOcrService } from "../ocr/index.js";
 import { OcrManager } from "../ocr/manager.js";
 import { languageSchema, OcrError } from "../ocr/types.js";
 import type { OcrEngineInfo } from "../ocr/types.js";
@@ -54,11 +54,21 @@ export async function documentPath(workspace: string, input: string) {
 }
 
 async function snapshot(ocr: OcrManager): Promise<Snapshot> {
-  const settings = await ocr.store.read();
+  const settings = await ocr.memberSettings();
   const engine = settings.engines.find(engine => engine.id === settings.defaultEngineId);
   if (!engine) throw new ApiError(400, "ocr_not_ready", "Choose an OCR model in Settings → AI Providers.");
   if (engine.kind === "local" && (ocr.runtime.busy || !await ocr.runtime.ready(engine.model)))
     throw new ApiError(400, "ocr_not_ready", "Download the selected OCR model in Settings → AI Providers, then retry the review.");
+  if (engine.kind === "cloud-ocr") {
+    const status = await ocr.cloud?.status(engine.model) ?? "not-offered";
+    if (status !== "ready")
+      throw new ApiError(400, "ocr_not_ready", `${cloudOcrStatusMessage(status)} To use another OCR model, choose it in Settings → AI Providers.`);
+    // The managed engine resolves the account for each page; no key is pinned here.
+    return {
+      service: createConfiguredOcrService({ ...settings, engines: [engine] }, { localRuntime: ocr.runtime.local, resolveApiKey: async () => undefined, cloudRuntime: ocr.cloud }),
+      fingerprint: digest(JSON.stringify(engine)),
+    };
+  }
   const key = engine.kind !== "local" && engine.apiKeyRef !== null ? await ocr.vault.get(engine.apiKeyRef) : undefined;
   if (engine.kind !== "local" && engine.apiKeyRef !== null && !key)
     throw new ApiError(400, "ocr_key_required", "Add the selected model's API key in Settings → AI Providers, then retry.");

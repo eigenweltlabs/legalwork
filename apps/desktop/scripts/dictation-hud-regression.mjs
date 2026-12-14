@@ -75,6 +75,10 @@ app.whenReady().then(async () => {
     assert.equal(hud.dock, "bottom", "previously saved top positions move to bottom");
     const window = hud.window;
     assert.ok(window);
+    if (process.platform === "darwin") {
+      assert.equal(window.isHiddenInMissionControl(), true, "the mini bar stays out of Mission Control");
+      assert.equal(window.isVisibleOnAllWorkspaces(), true, "the mini bar still follows the user across Spaces");
+    }
     const idleMeeting = { detectionEnabled: true, detectionSupported: true, detected: null, state: "idle", recordingId: null, startedAt: null, error: null };
     await hud.setStatus({ ...status, miniBarEnabled: false });
     for (const phase of ["idle", "starting", "listening", "transcribing", "success", "error"]) {
@@ -553,6 +557,7 @@ app.whenReady().then(async () => {
     await window.webContents.executeJavaScript("document.getElementById('start').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}))");
     await delay(50);
     assert.deepEqual(actions, ["microphone-menu"], "the idle tile's context menu reaches the native bridge");
+    assert.equal(await window.webContents.executeJavaScript("document.getElementById('microphone-menu')"), null, "microphone selection has no button of its own; it stays on the context menu");
     const microphoneState = {
       selection: "auto", selectedName: null, activeName: null, resolvedDeviceId: "mac",
       devices: [{ id: "mac", name: "Mac microphone", available: true, builtIn: true, bluetooth: false },

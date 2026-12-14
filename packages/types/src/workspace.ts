@@ -155,6 +155,12 @@ export type ProjectFolderStatus = ProjectFolder & {
    * cloud connection's name), e.g. ["Clients", "Acme"].
    */
   location: string[];
+  /**
+   * local: the sync app it is in, when it is in a folder that app syncs on its
+   * own, not in a drive of its own here (a tresor synced to a folder of its
+   * choice). `location` is then its path in that app, e.g. ["Test", "1016-00004"].
+   */
+  service?: string;
   /** legal-storage: its path in the Files page's `firm` storage. */
   storagePath?: string;
   /** `online`: a folder of connected storage, never copied here; the agent reaches it through the connection. */

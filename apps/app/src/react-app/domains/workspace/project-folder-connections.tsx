@@ -78,6 +78,8 @@ export function folderPlace(folder: ProjectFolderStatus, drive?: StorageRoot): s
   const inDrive = folder.kind === "local" && drive?.localPath && folder.path?.startsWith(drive.localPath)
     ? folder.path.slice(drive.localPath.length).split(/[\\/]+/).filter(Boolean) : null;
   if (drive && inDrive) return [drive.name, ...inDrive.slice(0, -1)].join(" › ");
+  // In a folder its sync app syncs on its own (a tresor synced to a folder of its choice): by its path in that app.
+  if (folder.kind === "local" && folder.service) return [drive?.name ?? folder.service, ...folder.location.slice(0, -1)].join(" › ");
   const root = folder.kind === "legal-storage" ? t("files.legalwork_storage") : folder.kind === "cloud" ? folder.remote?.connectionName ?? t("project_folders.cloud_hint") : t("folders.on_computer");
   return [root, ...folder.location.slice(0, -1)].join(" › ");
 }
