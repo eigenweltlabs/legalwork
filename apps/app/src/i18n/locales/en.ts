@@ -9588,6 +9588,8 @@ export default {
   "back_office.external.since": "(since {time})",
   "back_office.external.held_one": "{count} {name} is no longer in {system}. Nothing was removed.",
   "back_office.external.held_other": "{count} {name} are no longer in {system}. Nothing was removed.",
+  "back_office.external.held_admin_one": "A firm administrator who can open it can remove it.",
+  "back_office.external.held_admin_other": "A firm administrator who can open them can remove them.",
   "back_office.external.this_computer_connected": "This computer: Connected",
   "back_office.external.this_computer_not_connected": "This computer: Not connected",
   "back_office.external.not_connected_hint": "This computer has no access key for the system's address. If the address was changed, enter the access key again to keep this computer updating.",

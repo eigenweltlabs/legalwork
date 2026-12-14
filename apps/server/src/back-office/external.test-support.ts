@@ -49,14 +49,16 @@ export function fakeFirm() {
   const uploads: { pass: string; items: ExternalItem[]; done: boolean }[] = [];
   const problems: { pass: string; problem: string }[] = [], removals: unknown[] = [];
   const state = { lease: null as string | null, refreshes: 2, revision: 1, details: null as unknown, detailsStatus: 200, missing: false,
-    start: { full: true, changedSince: null as string | null }, removalsChanged: false, due: true, archived: null as number | null };
+    start: { full: true, changedSince: null as string | null }, removalsChanged: false, due: true, archived: null as number | null,
+    refreshPass: null as string | null, passesStarted: [] as string[], listed: [] as { key: string; objectId: string; runner: string }[] };
   const source = (key: string, objectId: string) => ({ key, objectId, system: "Kanzleisystem", runner: "computer", keySaved: false, lastUpdatedAt: null, lastFullAt: null, count: 0,
-    problem: null, heldRemovals: null, passActive: Boolean(state.lease) });
+    problem: null, heldRemovals: null, passActive: Boolean(state.lease || state.refreshPass) });
   const call: FirmCall = async (method, path, body) => {
     sent.push({ method, path, body });
     const input = typeof body === "object" && body !== null ? Object.fromEntries(Object.entries(body)) : {};
     if (state.missing) throw new ApiError(404, "intake_not_found", "Not found.");
-    if (method === "GET" && path === "/api/back-office/external") return { sources: [] };
+    if (method === "GET" && path === "/api/back-office/external")
+      return { sources: state.listed.map(item => ({ ...source(item.key, item.objectId), runner: item.runner })) };
     if (method === "POST" && path === "/api/back-office/external/pass") {
       if (input.start) {
         if (state.lease || !state.due) return { pass: null };
@@ -81,8 +83,12 @@ export function fakeFirm() {
       return { archived: state.archived ?? Number(input.heldRemovals), source: source(String(input.key), String(input.objectId)) };
     }
     if (method === "POST" && path === "/api/back-office/external/refresh") {
-      const answer = { source: { ...source(String(input.key), String(input.objectId)), runner: "firm" } };
-      return state.due ? { more: --state.refreshes > 0, ...answer } : { more: false, written: 0, archived: 0, restored: 0, ...answer };
+      // The firm's server's pass: started by a refresh when due, continued by the next while it says more.
+      if (!state.due && !state.refreshPass) return { more: false, written: 0, archived: 0, restored: 0, source: { ...source(String(input.key), String(input.objectId)), runner: "firm" } };
+      if (!state.refreshPass) state.passesStarted.push(state.refreshPass = crypto.randomUUID());
+      const more = --state.refreshes > 0;
+      if (!more) state.refreshPass = null;
+      return { more, source: { ...source(String(input.key), String(input.objectId)), runner: "firm" } };
     }
     if (method === "GET" && path.startsWith("/api/back-office/external/records/")) {
       if (state.detailsStatus === 200) return state.details;

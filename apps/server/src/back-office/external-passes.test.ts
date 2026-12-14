@@ -752,3 +752,24 @@ test("against the firm: an early Update now the firm answers as not due shows th
   expect(firm.sent.filter(entry => entry.path === "/api/back-office/external/refresh").map(entry => entry.body)).toEqual([{ key: other.key, objectId: "matters", now: true }]);
   expect(synced).toEqual([]);
 }, 60_000);
+
+test("against the firm's server as the runner: a pass cut off after 50 requests goes on at the next check, the same pass, with no problem", async () => {
+  const { key } = firmDirectory("firm", "https://records.example.test/v1"), firm = fakeFirm(), access = { scope: "firm", actor: firmActor };
+  firm.state.listed = [{ key, objectId: "matters", runner: "firm" }];
+  firm.state.refreshes = 70;
+  const refreshes = () => firm.sent.filter(entry => entry.path === "/api/back-office/external/refresh").length;
+  const status = async () => (await externalState(config, store, "firm", firmActor, "matters", firm.call)).status;
+  await runExternalPasses(config, { access, firm: firm.call, at, sync: () => undefined });
+  expect(refreshes()).toBe(50);
+  expect(await status()).toMatchObject({ passActive: true, problem: null });
+  // The next minute check goes on at once, not after 15 minutes.
+  later(EXTERNAL_CHECK_MS / 60_000);
+  await runExternalPasses(config, { access, firm: firm.call, at, sync: () => undefined });
+  expect(refreshes()).toBe(70);
+  expect(firm.state.passesStarted).toHaveLength(1);
+  expect(await status()).toMatchObject({ passActive: false, problem: null });
+  // Done: the next check waits for the 15 minutes again.
+  later(EXTERNAL_CHECK_MS / 60_000);
+  await runExternalPasses(config, { access, firm: firm.call, at, sync: () => undefined });
+  expect(refreshes()).toBe(70);
+}, 60_000);

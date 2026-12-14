@@ -363,6 +363,8 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
  * Each computer with a saved key calls a source of the computer runner (one at a time by the pass's lease); for the
  * firm runner it asks the firm to go on while it answers `more`. After each record round and every 15 minutes.
  */
+/** Passes run by the firm's server that stopped at the request limit with more to do (directory, source, type). */
+const continuing = new Set<string>();
 /** An update that stopped for a reason inside LegalWork or the firm: said once, with its message (which never holds a key). */
 const stopped = (error: unknown) => console.warn("[back-office] Records from another system: the update stopped", error instanceof Error ? error.message : "unknown error");
 
@@ -383,14 +385,18 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
         // Without this directory's key for this address, this computer does not call the system at all.
         const accessKey = await keys.get(scope, source);
         if (accessKey) await computerPass(run, type, source, accessKey);
-      } else if (scope !== "local" && store.externalDue(scope, source.key, type, run.at(), run.now)) {
-        const call = await run.firm();
-        let wrote = false;
+      } else if (scope !== "local" && (continuing.has(`${scope}\n${source.key}\n${type}`) || store.externalDue(scope, source.key, type, run.at(), run.now))) {
+        // The firm's server pages the system in slices; a pass cut off after 50 of them goes on at the next check.
+        const call = await run.firm(), id = `${scope}\n${source.key}\n${type}`;
+        let wrote = false, more = false;
         for (let request = 0; request < 50; request++) {
           const answer = RefreshAnswerSchema.parse(await call("POST", "/api/back-office/external/refresh", { key: source.key, objectId: type, now: run.now }));
           wrote = changed(answer) || wrote;
-          if (!answer.more) break;
+          more = answer.more;
+          if (!more) break;
         }
+        if (more) continuing.add(id);
+        else continuing.delete(id);
         if (wrote) run.sync();
       }
     } catch (error) {

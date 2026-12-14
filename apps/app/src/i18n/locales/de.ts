@@ -9935,6 +9935,8 @@ const de = {
   "back_office.external.since": "(seit {time})",
   "back_office.external.held_one": "{count} {name} ist nicht mehr in {system}. Nichts wurde entfernt.",
   "back_office.external.held_other": "{count} {name} sind nicht mehr in {system}. Nichts wurde entfernt.",
+  "back_office.external.held_admin_one": "Eine Administratorin bzw. ein Administrator der Kanzlei mit Zugriff auf diesen Eintrag kann ihn entfernen.",
+  "back_office.external.held_admin_other": "Eine Administratorin bzw. ein Administrator der Kanzlei mit Zugriff auf diese Einträge kann sie entfernen.",
   "back_office.external.this_computer_connected": "Dieser Computer: Verbunden",
   "back_office.external.this_computer_not_connected": "Dieser Computer: Nicht verbunden",
   "back_office.external.not_connected_hint": "Dieser Computer hat keinen Zugangsschlüssel für die Adresse des Systems. Wenn die Adresse geändert wurde, geben Sie den Zugangsschlüssel erneut ein, damit dieser Computer weiter aktualisiert.",
