@@ -495,8 +495,12 @@ export class BackOfficeStore {
     const account = this.connectedAccount();
     if (!account || account.orgId !== scope || account.userId !== actor.userId || account.principalKey !== actor.principalKey)
       throw new ApiError(409, "back_office_account_changed", "The connected account changed.");
-    if (actor.replicaId && actor.replicaId !== this.replicaId(scope))
-      throw new ApiError(409, "back_office_replica_changed", "The directory is updating.");
+    const current = this.replicaId(scope);
+    if (actor.replicaId && actor.replicaId !== current) {
+      // A copy started anew only to let billing copies go (read online) takes nobody's access away: the request goes on.
+      if (current && this.releasedOnlySince(current, actor.replicaId)) actor.replicaId = current;
+      else throw new ApiError(409, "back_office_replica_changed", "The directory is updating.");
+    }
   }
   requireAccount(scope: string, actor: BackOfficeActor) {
     this.requireIdentity(scope, actor);
@@ -568,6 +572,7 @@ export class BackOfficeStore {
       const replicaId = randomUUID();
       this.db.run("UPDATE bo_replicas SET data=? WHERE scope=?", [JSON.stringify({ ...previous, position: undefined, held: undefined, replicaId }), scope]);
       this.replicaRevocations.set(replicaId, this.revocations(scope));
+      if (previous.replicaId) this.replicaParents.set(replicaId, { from: previous.replicaId, revocation });
     }
     this.journal.retire(scope);
   }
@@ -1498,6 +1503,7 @@ export class BackOfficeStore {
   }
   /** A held copy this computer no longer keeps (billing read online): with its text conflicts and its place in a rebase. */
   private dropHeld(scope: string, id: string) {
+    this.heldAt.delete(`${scope}\n${id}`);
     this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [scope, id]);
     this.db.run("DELETE FROM bo_text_conflicts WHERE scope=? AND record_id=?", [scope, id]);
     const key = `"${id}"`;
@@ -1530,12 +1536,48 @@ export class BackOfficeStore {
     const needed = this.billingNeededIds(scope);
     return this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id IN (SELECT value FROM json_each(?))", [scope, JSON.stringify(ONLINE_BILLING_OBJECTS)])
       .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))))
-      .filter(record => !needed.has(record.id) && !spare.has(record.id) && !keptBillingRecord(scope, actor.userId, record));
+      .filter(record => !needed.has(record.id) && !spare.has(record.id) && !keptBillingRecord(scope, actor.userId, record) && !this.heldForRequest(scope, record.id));
+  }
+  /**
+   * Read online, held billing copies a request still needs. A hold is numbered (holdSeq) and pinned to the request that
+   * took it (its actor) until the request ends (releaseBilling); a round (beginBillingRound) lets go only copies held
+   * before it began and pinned by no request.
+   */
+  private holdSeq = 0;
+  private heldAt = new Map<string, number>();
+  private roundFrom = new Map<string, number>();
+  private pins = new Map<BackOfficeActor, Set<string>>();
+  pinBilling(scope: string, holder: BackOfficeActor, ids: readonly string[]) {
+    const at = ++this.holdSeq, pinned = this.pins.get(holder) ?? new Set<string>();
+    for (const id of ids) {
+      this.heldAt.set(`${scope}\n${id}`, at);
+      pinned.add(`${scope}\n${id}`);
+    }
+    this.pins.set(holder, pinned);
+  }
+  releaseBilling(holder: BackOfficeActor) { this.pins.delete(holder); }
+  beginBillingRound(scope: string) { this.roundFrom.set(scope, ++this.holdSeq); }
+  private heldForRequest(scope: string, id: string) {
+    const key = `${scope}\n${id}`;
+    for (const pinned of this.pins.values()) if (pinned.has(key)) return true;
+    return (this.heldAt.get(key) ?? 0) > (this.roundFrom.get(scope) ?? Infinity);
   }
   /** Copies retired because access to records was reduced (revocations), by scope: a request that read meanwhile reads again. */
   private revocationCount = new Map<string, number>();
   /** Per replica started here (retireCache): the revocations before it. */
   private replicaRevocations = new Map<string, number>();
+  /** Per replica started here: the one it replaced, and whether access was reduced then. */
+  private replicaParents = new Map<string, { from: string; revocation: boolean }>();
+  /** Whether `current` follows `earlier` only through copies started anew to let billing copies go (no revocation). */
+  private releasedOnlySince(current: string | null, earlier: string) {
+    for (let at = current, steps = 0; at && steps < 1000; steps++) {
+      if (at === earlier) return true;
+      const parent = this.replicaParents.get(at);
+      if (!parent || parent.revocation) return false;
+      at = parent.from;
+    }
+    return false;
+  }
   revocations(scope: string) { return this.revocationCount.get(scope) ?? 0; }
   /**
    * Whether access to records was reduced after a request read from its copy: `replicaId` the copy it read last (a
@@ -1550,8 +1592,10 @@ export class BackOfficeStore {
    * read after (receive). A record already held is kept as it is.
    */
   holdBilling(scope: string, actor: BackOfficeActor, records: readonly BackOfficeRecord[]) {
+    if (!this.billingOnline(scope)) return;
+    this.pinBilling(scope, actor, records.filter(record => ONLINE_BILLING_OBJECTS.includes(record.objectId)).map(record => record.id));
     const fresh = records.filter(record => ONLINE_BILLING_OBJECTS.includes(record.objectId) && !this.raw(scope, record.id));
-    if (!fresh.length || !this.billingOnline(scope)) return;
+    if (!fresh.length) return;
     this.transaction(() => {
       this.requireAccount(scope, actor);
       for (const record of fresh) if (!this.raw(scope, record.id))

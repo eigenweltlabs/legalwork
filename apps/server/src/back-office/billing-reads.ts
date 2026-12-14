@@ -33,8 +33,7 @@ export async function onlineRecordQuery(config: ServerConfig, store: BackOfficeS
       if (!isUnreachable(error)) throw error;
       if (query.objectId !== "timeEntries") throw billingDown(error);
       // Only the member's own time: a colleague's entry a change here still needs is held, never listed.
-      const held = queryBackOfficeRecords(store, scope, actor, query), own = held.records.filter(record => keptBillingRecord(scope, actor.userId, record));
-      const page = { ...held, records: own, total: Math.max(0, held.total - (held.records.length - own.length)) };
+      const page = queryBackOfficeRecords(store, scope, actor, query, record => keptBillingRecord(scope, actor.userId, record));
       return { ...unavailableOffline(store, scope, page, billingTargets(store, scope, query.objectId)), ...billingDownMark(error) };
     }
   }
@@ -213,7 +212,10 @@ export async function firmBillingMembers(config: ServerConfig, scope: string, ac
  */
 export async function holdBilling(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, ids: readonly unknown[], types: readonly string[] = ONLINE_BILLING_OBJECTS) {
   if (!store.billingOnline(scope)) return;
-  const wanted = [...new Set(ids.filter((id): id is string => typeof id === "string" && UUID.test(id) && !store.raw(scope, id)))];
+  const asked = [...new Set(ids.filter((id): id is string => typeof id === "string" && UUID.test(id)))];
+  // Held here already: kept for this request too, until it ends (store.pinBilling).
+  store.pinBilling(scope, actor, asked.filter(id => store.raw(scope, id)));
+  const wanted = asked.filter(id => !store.raw(scope, id));
   const billing = types.filter(type => ONLINE_BILLING_OBJECTS.includes(type));
   if (!wanted.length || !billing.length) return;
   const found = await firmBillingRecords(config, wanted, billing).catch((error: unknown) => {

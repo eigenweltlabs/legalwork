@@ -206,8 +206,9 @@ export function registerBackOfficeRoutes(options: {
           if (!APP_ROUTES.has(`${method} ${path}`)) throw appRefused("Apps cannot use this part of Back Office.");
           if (!access.actor.agentId) access.actor = { ...access.actor, agentId: `app:${app.id}` };
         }
+        let opened: BackOfficeStore | undefined;
         try {
-          const store = await backOfficeStore(options.config);
+          const store = opened = await backOfficeStore(options.config);
           store.checkIntegrity();
           store.requireAccount(access.scope, access.actor);
           store.restrictTeamAccess(access.scope, access.actor);
@@ -253,6 +254,9 @@ export function registerBackOfficeRoutes(options: {
               },
             );
           throw error;
+        } finally {
+          // The billing copies this request held may go at the next round that agrees (store.pinBilling).
+          opened?.releaseBilling(access.actor);
         }
       },
     );
@@ -634,7 +638,12 @@ export function registerBackOfficeRoutes(options: {
       }).parse(body);
       return editLocalCopy(store, scope, actor, local, await firmChoices(store, scope, local.objectId));
     }
-    const record = save(body);
+    // Read online, a billing record's copy that went anyway (a round before this request's hold) is held once more.
+    const record = await Promise.resolve().then(() => save(body)).catch(async (error: unknown) => {
+      if (!(error instanceof ApiError && error.code === "back_office_record" && typeof body.id === "string" && store.billingOnline(scope) && !store.raw(scope, body.id))) throw error;
+      await holdBilling(options.config, store, scope, actor, [body.id], typeof body.objectId === "string" ? [body.objectId] : undefined);
+      return save(body);
+    });
     // A project's record changed here: its project takes the change.
     if (record.objectId === "projects") void syncProjectRecords(options.config, new Set([record.id])).catch(() => undefined);
     return { record };

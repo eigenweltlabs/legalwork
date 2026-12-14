@@ -128,6 +128,8 @@ async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: b
       return;
     }
     const store = await backOfficeStore(config);
+    // Billing copies held from now on stay through this round (read online).
+    store.beginBillingRound(scope);
     const firm = `${config.configPath}:${backOfficeDirectoryKey(connection.platformURL!, scope)}`;
     try {
       store.restrictTeamAccess(scope, actor);

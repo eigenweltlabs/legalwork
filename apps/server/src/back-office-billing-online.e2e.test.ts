@@ -981,3 +981,128 @@ test("billing read online: this computer holds the time entries the firm echoes;
     await rm(root, { recursive: true, force: true });
   }
 }, 120000);
+
+test("billing read online: a held copy stays for the save that needs it, and what an offline list leaves out it does not count", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-billing-holds-"));
+  const config = backOfficeTestConfig(root);
+  const day = "2026-11-19", me = timeMemberContactId("firm", "worker"), colleague = timeMemberContactId("firm", "colleague");
+  const entry = (name: string, ownerId: string, timekeeper: string | null) => ({ ...record("timeEntries", ownerId, name),
+    values: { name, serviceDate: day, startedAt: day, recordedMinutes: 10, hourlyRate: { amountMinor: 10000, currency: "EUR" }, ...timekeeper ? { timekeeper } : {} } });
+  const matter = record("matters", "colleague", "Matter"), mine = entry("Mine", "worker", null), forMe = entry("For me", "colleague", me),
+    // A member saves no colleague's time entry (the store refuses it): the rows saved one after another are invoices.
+    first = record("invoices", "colleague", "Invoice, first"), theirs = Array.from({ length: 20 }, (_, index) => record("invoices", "colleague", `Invoice ${index}`)),
+    colleagueTime = entry("Theirs", "colleague", colleague), items = [record("billingItems", "colleague", "Item 1"), record("billingItems", "colleague", "Item 2")],
+    linked = [record("invoices", "colleague", "Linked 1"), record("invoices", "colleague", "Linked 2")];
+  const records = new Map<string, BackOfficeRecord>([matter, mine, forMe, first, colleagueTime, ...theirs, ...items, ...linked].map(each => [each.id, each]));
+  // `between`: run once when the firm is asked for this record, as between a request's hold and its save.
+  let between: { id: string; run: () => Promise<void> } | null = null;
+  // The firm: echoes billing online, takes every change and sends it back on the next read; `gate` holds its next answer.
+  let gate: Promise<void> | null = null, down = false;
+  const changed = new Set<string>();
+  const platform = Bun.serve({ port: 0, async fetch(request) {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/intake/members") return Response.json([{ userId: "worker", name: "Worker", email: null, role: "org:member" }, { userId: "colleague", name: "Colleague", email: null, role: "org:member", canRecordTimeFor: true }]);
+    if (path === "/api/desktop/policy") return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Test firm", revision: 1, role: "member", updatedAt: null,
+      entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: ["worker"], billingMembers: ["worker"] } } } });
+    if (path === "/api/desktop/policy/secrets") return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
+    if (down && path.startsWith("/api/back-office")) return new Response("Gateway", { status: 503 });
+    if (path === "/api/back-office/query") {
+      const query = BackOfficeRecordQuerySchema.parse(await request.json());
+      const hook = between;
+      if (hook && query.ids?.includes(hook.id)) { between = null; await hook.run(); }
+      const rows = [...records.values()].filter(each => each.objectId === query.objectId && (!query.ids || query.ids.includes(each.id)) && !!each.archivedAt === query.archived);
+      return Response.json({ records: rows, total: rows.length, links: [], restricted: [], nextCursor: null });
+    }
+    if (path !== "/api/back-office") return new Response(null, { status: 404 });
+    const body = BackOfficeContainerSyncSchema.parse(await request.json());
+    await Bun.sleep(5);
+    if (gate) await gate;
+    for (const change of body.changes) {
+      const next = BackOfficeRecordSchema.parse(change.data);
+      records.set(next.id, { ...next, values: { ...records.get(next.id)?.values, ...next.values } });
+      changed.add(next.id);
+    }
+    const reset = !body.held.some(group => group.containers.includes("core"));
+    const carried = reset ? [matter.id, mine.id, forMe.id] : [...changed];
+    changed.clear();
+    return Response.json({ protocol: 2, billingOnline: body.billingOnline === true, model, views: [], held: [{ position: "p1", containers: ["core"] }],
+      updates: [{ container: "core", reset, records: carried.flatMap(id => records.get(id) ?? []), removed: [] }],
+      more: false, cursor: 1, behind: false, accepted: body.changes.map(change => change.id), conflicts: [] });
+  } });
+  const oldURL = process.env.EIGENWELT_PLATFORM_URL;
+  process.env.EIGENWELT_PLATFORM_URL = platform.url.origin;
+  await writeEigenweltConnection(config, { platformURL: platform.url.origin, platformToken: "test-platform", accessTokenExpiresAt: Date.now() + 3600000,
+    account: { userId: "worker", orgId: "firm", orgName: "Test firm", orgRole: "org:member", userName: "Worker", userEmail: null } });
+  await scheduleOrgPolicySync(config, { force: true });
+  const server = await startServer(config), base = `http://127.0.0.1:${server.port}`;
+  const send = async (method: string, path: string, body?: unknown) => {
+    const response = await fetch(`${base}/back-office${path}?scope=team`, { method, headers: { authorization: "Bearer fixture", "x-legalwork-host-token": "host",
+      "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: response.status, body: z.object({ code: z.string().optional() }).passthrough().parse(await response.json()) };
+  };
+  try {
+    const store = await backOfficeStore(config), held = () => store.db.all("SELECT id FROM bo_records WHERE scope='firm' ORDER BY id").map(row => String(row.id));
+    const own = [matter.id, mine.id, forMe.id].sort();
+    await syncBackOffice(config);
+    await syncBackOffice(config);
+    expect([store.billingOnline("firm"), held()]).toEqual([true, own]);
+    // A round that began before a hold and ends after it keeps that copy: the save goes on.
+    let open = () => {};
+    gate = new Promise(resolve => { open = resolve; });
+    const round = syncBackOffice(config);
+    await Bun.sleep(50);
+    expect((await send("POST", "/billing-holds", { objectId: "invoices", ids: [first.id] })).status).toBe(200);
+    gate = null;
+    open();
+    await round;
+    expect(held()).toContain(first.id);
+    const saved = await send("POST", "/records", { id: first.id, objectId: "invoices", revision: 1, values: { name: "Invoice, first, checked" } });
+    expect([saved.status, saved.body.code]).toEqual([200, undefined]);
+    // A whole round between a request's hold and its save (here: while the firm is asked for the invoice a billing item
+    // now links to) lets go of no copy the request holds.
+    let keptThrough = false;
+    between = { id: linked[0]!.id, run: async () => { await syncBackOffice(config); keptThrough = store.raw("firm", items[0]!.id) !== null; } };
+    const linking = await send("POST", "/records", { id: items[0]!.id, objectId: "billingItems", revision: 1, values: { invoice: linked[0]!.id } });
+    expect([linking.status, linking.body.code, keptThrough]).toEqual([200, undefined, true]);
+    // A copy that went anyway (here: taken away as a full read would) is held once more, and the save goes on.
+    between = { id: linked[1]!.id, run: async () => {
+      store.transaction(() => store.db.run("DELETE FROM bo_records WHERE scope='firm' AND id=?", [items[1]!.id]), { action: "fixture.gone" });
+    } };
+    const again = await send("POST", "/records", { id: items[1]!.id, objectId: "billingItems", revision: 1, values: { invoice: linked[1]!.id } });
+    expect([again.status, again.body.code, records.get(items[1]!.id)?.values.invoice ?? null]).toEqual([200, undefined, null]);
+    await syncBackOffice(config);
+    expect(records.get(items[1]!.id)?.values.invoice).toBe(linked[1]!.id);
+    // Twenty rows saved one after another, each save starting a round: every save goes on, and once the last round has
+    // agreed and nothing waits to be sent, none of the colleague's billing records is held.
+    for (const each of theirs) {
+      const answer = await send("POST", "/records", { id: each.id, objectId: "invoices", revision: 1, values: { name: `${each.values.name}, checked` } });
+      expect([each.values.name, answer.status, answer.body.code]).toEqual([each.values.name, 200, undefined]);
+    }
+    for (let round = 0; round < 3; round++) await syncBackOffice(config);
+    expect(store.pending("firm", 0)).toEqual([]);
+    expect(held()).toEqual(own);
+    expect(theirs.every(each => records.get(each.id)?.values.name === `${each.values.name}, checked`)).toBe(true);
+    // Offline, a colleague's entry is held (a request held it, no round has agreed since): the list, its total, its sums
+    // and its groups cover the member's own entries only.
+    expect((await send("POST", "/billing-holds", { objectId: "timeEntries", ids: [colleagueTime.id] })).status).toBe(200);
+    down = true;
+    forgetFirmReads();
+    expect(held()).toContain(colleagueTime.id);
+    const PageSchema = z.object({ records: z.array(z.object({ id: z.string() })), total: z.number(), billingOffline: z.boolean().optional(),
+      sums: z.array(z.object({ fieldId: z.string(), currency: z.string(), amount: z.number() })).optional(),
+      groups: z.array(z.object({ value: z.string().nullable(), count: z.number() })).optional() });
+    const offline = PageSchema.parse((await send("POST", "/query", { objectId: "timeEntries", sumFields: ["hourlyRate"], groupField: "timekeeper" })).body);
+    expect([offline.records.map(each => each.id).sort(), offline.total, offline.billingOffline]).toEqual([[mine.id, forMe.id].sort(), 2, true]);
+    expect(offline.sums).toEqual([{ fieldId: "hourlyRate", currency: "EUR", amount: 200 }]);
+    expect(offline.groups?.sort((a, b) => String(a.value).localeCompare(String(b.value)))).toEqual([{ value: me, count: 1 }, { value: null, count: 1 }]
+      .sort((a, b) => String(a.value).localeCompare(String(b.value))));
+  } finally {
+    await server.stop();
+    await closeBackOfficeStoreForTests(config);
+    await closeEigenweltConnectionForTests(config);
+    await resetOrgPolicyRuntimeForTests(config);
+    platform.stop(true);
+    if (oldURL === undefined) delete process.env.EIGENWELT_PLATFORM_URL; else process.env.EIGENWELT_PLATFORM_URL = oldURL;
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120000);

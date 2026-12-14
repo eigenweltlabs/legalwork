@@ -111,14 +111,18 @@ export async function changeChatEntry(config: ServerConfig, state: TimesheetStat
     if (resetClock) { values.serviceDate = newDate; values.startedAt = newDate; values.endedAt = null; }
     // Read online, an entry of the firm's is held for the change (holdBilling).
     await holdBilling(config, store, access.scope, actor, [row.id], ["timeEntries"]);
-    revision = store.transaction(() => {
-      // The one-time confirmation is bound to the entire row the user reviewed.
-      const current = store.raw(access.scope, row.id);
-      if (!current || current.revision !== input.revision || current.archivedAt || !ownRecord(access, current)) throw stale();
-      if (!openRecord(current)) throw new ApiError(403, "workday_entry_locked", "This time entry is locked for the requested change.");
-      return store.saveRecord(access.scope, actor, { id: row.id, objectId: "timeEntries", revision: input.revision, values,
-        ...(input.action === "remove_entry" ? { archived: true } : {}) }).revision;
-    });
+    try {
+      revision = store.transaction(() => {
+        // The one-time confirmation is bound to the entire row the user reviewed.
+        const current = store.raw(access.scope, row.id);
+        if (!current || current.revision !== input.revision || current.archivedAt || !ownRecord(access, current)) throw stale();
+        if (!openRecord(current)) throw new ApiError(403, "workday_entry_locked", "This time entry is locked for the requested change.");
+        return store.saveRecord(access.scope, actor, { id: row.id, objectId: "timeEntries", revision: input.revision, values,
+          ...(input.action === "remove_entry" ? { archived: true } : {}) }).revision;
+      });
+    } finally {
+      store.releaseBilling(actor);
+    }
     if (access.scope !== "local") scheduleBackOfficeSync(config);
   } else {
     if (!entry) throw stale();
