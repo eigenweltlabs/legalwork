@@ -23,8 +23,10 @@ async function older(change: string) {
   const root = await mkdtemp(join(tmpdir(), "legalwork-timesheet-indexes-"));
   roots.push(root);
   const path = join(root, "back-office.sqlite"), storage = memoryBackOfficeAuditStorage();
-  const open = async () => {
-    const store = new BackOfficeStore(await openSqlite(path), storage);
+  const open = async (exec?: (sql: string) => void) => {
+    const db = await openSqlite(path), run = db.exec;
+    if (exec) db.exec = sql => { exec(sql); run(sql); };
+    const store = new BackOfficeStore(db, storage);
     stores.push(store);
     return store;
   };
@@ -46,7 +48,7 @@ async function older(change: string) {
   for (const name of indexes) db.exec(`DROP INDEX ${name}`);
   db.exec(change);
   db.close();
-  return { open, run, evidence };
+  return { open, run, evidence, path };
 }
 const indexesOf = (store: BackOfficeStore) =>
   store.db.all("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='bo_timesheets' AND sql IS NOT NULL ORDER BY name").map(row => row.name);
@@ -75,4 +77,26 @@ test("a store made before the timesheet indexes gets them, uses them, and keeps 
   stores.pop();
   const reopened = await open();
   expect(() => reopened.checkIntegrity()).not.toThrow();
+});
+
+test("a timesheet index that differs from the wanted one is made again; a store whose indexes are right is left alone", async () => {
+  // The earlier group index was partial, and the digest index did not exist yet.
+  const { open, path } = await older("SELECT 1");
+  (await open()).close();
+  stores.pop();
+  const db = await openSqlite(path);
+  db.exec("DROP INDEX bo_timesheets_group; DROP INDEX bo_timesheets_digest");
+  db.exec("CREATE INDEX bo_timesheets_group ON bo_timesheets(scope,json_extract(data,'$.value.groupId')) WHERE json_extract(data,'$.kind')='entry'");
+  db.close();
+  const first = await open();
+  expect(indexesOf(first)).toEqual(indexes);
+  expect(String(first.db.get("SELECT sql FROM sqlite_master WHERE name='bo_timesheets_group'")?.sql)).not.toContain("WHERE");
+  const plan = first.db.all(`EXPLAIN QUERY PLAN SELECT data FROM bo_timesheets WHERE scope=? AND +json_extract(data,'$.kind')='entry'
+    AND json_extract(data,'$.value.groupId') IN (?,?)`, ["local", "a", "b"]).map(row => String(row.detail)).join(" | ");
+  expect(plan).toContain("bo_timesheets_group (scope=? AND <expr>=?)");
+  first.close();
+  stores.pop();
+  const statements: string[] = [];
+  await open(sql => statements.push(sql));
+  expect(statements.filter(sql => /\b(CREATE|DROP) INDEX\b(?! IF NOT EXISTS)/.test(sql) && sql.includes("bo_timesheets_"))).toEqual([]);
 });
