@@ -17,7 +17,11 @@ async function handle(req: Request) {
       : undefined;
     const query = new URL(req.url).searchParams;
     const list = (name: string) => query.get(name)?.split(",");
-    const window = TimesheetWindowSchema.keyof().options.some(name => query.has(name))
+    // Each window part once (a list comma-separated): a repeated one is refused, not cut to its first.
+    const fields = TimesheetWindowSchema.keyof().options;
+    if (fields.some(name => query.getAll(name).length > 1))
+      return intakeError(400, "invalid_request", "Check the timesheet operation and the entry revisions.");
+    const window = fields.some(name => query.has(name))
       ? TimesheetWindowSchema.parse({ from: query.get("from") ?? undefined, to: query.get("to") ?? undefined, workerIds: list("workerIds"),
         matterIds: list("matterIds"), groupIds: list("groupIds"), proposalDigests: list("proposalDigests") })
       : undefined;

@@ -2149,6 +2149,13 @@ describe("Back Office access at the firm", () => {
       await book(adminToken, proposal, "2026-03-05", digest);
       await book(adminToken, group, "2026-04-01");
       for (let day = 1; day <= 20; day++) await book(adminToken, randomUUID(), new Date(Date.UTC(2025, 0, day)).toISOString().slice(0, 10));
+      // An invoice of the firm, which no window of bookings answers.
+      const billed = await book(adminToken, randomUUID(), "2025-02-01");
+      resetIntakeRateLimits();
+      const issued = await call("POST", "/api/back-office/timesheet", adminToken, { type: "createInvoice", requestId: randomUUID(), invoice: {
+        matterId: matter.id, clientId: client.id, period: { from: billed.date, to: billed.date }, entries: [{ id: billed.id, revision: billed.revision }],
+        adjustmentVersions: [], wording: [], pricing: { mode: "hourly" } } });
+      expect(issued.status, await issued.clone().text()).toBe(200);
       // The member's own suggestion under the same digest, submitted to the admin, and a booking in a project the member can no longer read.
       const suggested = await book(memberToken, theirs, "2026-03-06", digest);
       await sheet(memberToken, "", { type: "submit", entries: [{ id: suggested.id, revision: suggested.revision }] });
@@ -2159,10 +2166,11 @@ describe("Back Office access at the firm", () => {
       }));
       const adminFull = await sheet(adminToken), memberFull = await sheet(memberToken);
       expect(adminFull.entries.some((item) => item.id === suggested.id)).toBe(true);
+      expect(adminFull.invoices).toHaveLength(1);
       expect(memberFull.entries.some((item) => item.id === lost.id)).toBe(false);
 
       /** The whole answer cut entry by entry as LegalWork's inTimesheetWindow (packages/types), by the keys as answered to this caller. */
-      const local = (state: Sheet, window: { [key: string]: string[] }) => ({ ...state, window, entries: state.entries.filter((item) =>
+      const local = (state: Sheet, window: { [key: string]: string[] }) => ({ ...state, window, invoices: [], entries: state.entries.filter((item) =>
         (!window.workerIds || window.workerIds.includes(item.workerId)) && (!!item.groupId && !!window.groupIds?.includes(item.groupId) ||
           !!item.proposalDigest && !!window.proposalDigests?.includes(item.proposalDigest))) });
       const query = (window: { [key: string]: string[] }) => "?" + new URLSearchParams(Object.entries(window).map(([key, value]) => [key, value.join(",")]));
@@ -2192,6 +2200,13 @@ describe("Back Office access at the firm", () => {
       expect(await ids(memberToken, { groupIds: [unreadable, theirs] })).toEqual(["2026-03-06"]);
       // With dates, all of it together.
       expect(await ids(adminToken, { groupIds: [proposal, group], from: ["2026-03-01"], to: ["2026-03-31"] })).toEqual(["2026-03-05"]);
+      // A window of dates still answers its invoices.
+      const day = adminFull.invoices[0].issuedAt.slice(0, 10);
+      expect((await sheet(adminToken, `?from=${day}&to=${day}`)).invoices).toEqual(adminFull.invoices);
+      // A part given twice is refused, not cut to its first.
+      for (const twice of [`groupIds=${group}&groupIds=${proposal}`, `proposalDigests=${digest}&proposalDigests=${"b".repeat(64)}`, `workerIds=${admin}&workerIds=${member}`,
+        `matterIds=${matter.id}&matterIds=${matter.id}`, "from=2026-03-01&from=2026-03-02", "to=2026-03-01&to=2026-03-02"])
+        expect((await sheet(adminToken, `?${twice}`, undefined, 400)) as unknown).toEqual({ code: "invalid_request", message: "Check the timesheet operation and the entry revisions." });
       // More than 100, a malformed digest, an empty list: the existing 400.
       for (const bad of [`?groupIds=${Array.from({ length: 101 }, () => randomUUID()).join(",")}`, `?proposalDigests=${"a".repeat(63)}`,
         `?proposalDigests=${"A".repeat(64)}`, `?proposalDigests=${Array.from({ length: 101 }, (_, i) => i.toString(16).padStart(64, "0")).join(",")}`, "?groupIds="])
@@ -2214,6 +2229,10 @@ describe("Back Office access at the firm", () => {
       expect(plans[0]).toMatch(/Index Scan using back_office_time_states_group[^]*Index Cond: .*groupId/);
       expect(plans[1]).toMatch(/Index Scan using back_office_time_states_proposal[^]*Index Cond: .*proposalDigest/);
       expect(await ids(adminToken, { groupIds: [proposal, group] })).toEqual(["2026-03-05", "2026-04-01"]);
+      // The invoice rows are not read: with the invoice's state unreadable, a window of bookings answers as before, one of dates fails.
+      await signed("test.unreadable", sql`UPDATE back_office_time_states SET data = jsonb_set(data, '{issuedInvoice}', '"unlesbar"') WHERE org_id = ${orgId} AND kind = 'invoice'`);
+      expect(await sheet(adminToken, query({ groupIds: [proposal, group] }))).toEqual({ ...local(adminFull, { groupIds: [proposal, group] }), canInvoice: expect.any(Boolean) });
+      await sheet(adminToken, `?from=${day}&to=${day}`, undefined, 400);
     }, 300_000);
 
     describe("invoice numbers as the timesheet always counted them", () => {

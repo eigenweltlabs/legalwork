@@ -111,10 +111,12 @@ function windowRows(caller: DataCaller, window: TimesheetWindow, command?: Times
   // Bookings by request id or suggestion digest (back_office_time_states_group, _proposal).
   const booked = [...window.groupIds ? [sql`t.data #>> '{timesheet,entry,groupId}' = ANY(${sql.param(window.groupIds)}::text[])`] : [],
     ...window.proposalDigests ? [sql`t.data #>> '{timesheet,entry,proposalDigest}' = ANY(${sql.param(window.proposalDigests)}::text[])`] : []];
+  // A window of bookings answers no invoices: their rows are not read.
+  const bookings = !!(window.groupIds || window.proposalDigests);
   const wanted = [
     sql.join([sql`t.kind = 'entry'`, ...dates, ...matters, ...window.workerIds ? [sql`t.worker_id = ANY(${sql.param(window.workerIds)}::text[])`] : [],
       ...booked.length ? [sql`(${sql.join(booked.map(item => sql`(${item})`), sql` OR `)})`] : []], sql` AND `),
-    sql.join([sql`t.kind = 'invoice'`, ...dates, ...matters], sql` AND `),
+    ...bookings ? [] : [sql.join([sql`t.kind = 'invoice'`, ...dates, ...matters], sql` AND `)],
   ];
   const ids = !command || command.type === "policy" ? []
     : command.type === "create" ? [stableId(["time-create", caller.userId, command.requestId])]
@@ -563,7 +565,7 @@ export async function firmTimesheet(caller: DataCaller, command?: TimesheetAppro
       !!entry.proposalDigest && !!window?.proposalDigests?.includes(entry.proposalDigest));
     const inWindow = (entry: TimeEntry) => !window || inDates(entry.date) && (!window.workerIds || window.workerIds.includes(entry.workerId)) &&
       (!window.matterIds || window.matterIds.includes(entry.matterId)) && (!(window.groupIds || window.proposalDigests) || booked(entry));
-    const invoiceInWindow = (record: StoredRecord, invoice: TimeInvoice) => !window || inDates(invoice.issuedAt.slice(0, 10)) &&
+    const invoiceInWindow = (record: StoredRecord, invoice: TimeInvoice) => !window || !(window.groupIds || window.proposalDigests) && inDates(invoice.issuedAt.slice(0, 10)) &&
       (!window.matterIds || window.matterIds.includes(emptyText(record.values.matter)));
     const entries = [...records.values()].flatMap(record => {
       const item = read(record);
