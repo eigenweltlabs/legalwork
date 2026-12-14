@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ApiError } from "../errors.js";
+import { intakeRequest } from "../eigenwelt-intake.js";
 import { startServer } from "../server.js";
 import { matterProjectId } from "./matter-projects.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
@@ -171,7 +172,8 @@ test("failures keep the index, say only why, write nothing, and never show the k
     EXTERNAL_LIMITS.ms = limit;
   }
   fake.state.mode = "normal";
-  await externalKeys(config).set(String(store.model("local").objects.find(object => object.id === "matters")?.external?.key), WRONG);
+  const marked = store.model("local").objects.find(object => object.id === "matters")?.external;
+  if (marked) await externalKeys(config).set("local", marked, WRONG);
   await pass({ now: true });
   expect(await problem()).toBe("refused");
   fake.stop();
@@ -233,21 +235,23 @@ test("against the firm: computer-run pages go up in parts of 200, a failure says
   sources.push(fake);
   for (let n = 0; n < 450; n++) fake.put("matters", { id: `A-${n}`, name: `Akte ${n}` }, at());
   const { key, matterId } = firmDirectory("computer", fake.address), firm = fakeFirm(), access = { scope: "firm", actor: firmActor };
-  await externalKeys(config).set(key, ACCESS);
+  await externalKeys(config).set("firm", { key, address: fake.address }, ACCESS);
   await runExternalPasses(config, { access, firm: firm.call, at });
   expect(firm.sent[0]).toEqual({ method: "POST", path: "/api/back-office/external/pass", body: { key, objectId: "matters", start: true, now: false } });
   expect(firm.uploads.map(upload => [upload.items.length, upload.done])).toEqual([[200, false], [200, false], [50, false], [0, true]]);
   // Another computer's lease: nothing is called.
   firm.state.lease = "held";
   const calls = fake.state.calls.length;
+  later(16);
   await runExternalPasses(config, { access, firm: firm.call, at });
   expect(fake.state.calls.length).toBe(calls);
   firm.state.lease = null;
-  await externalKeys(config).set(key, WRONG);
+  await externalKeys(config).set("firm", { key, address: fake.address }, WRONG);
+  later(16);
   await runExternalPasses(config, { access, firm: firm.call, at });
   expect(firm.problems).toEqual([{ pass: expect.any(String), problem: "refused" }]);
   // "Remove N matters" asks for a full pass and confirms at its end.
-  await externalKeys(config).set(key, ACCESS);
+  await externalKeys(config).set("firm", { key, address: fake.address }, ACCESS);
   await updateExternalNow(config, store, "firm", firmActor, "matters", true, firm.call);
   expect(firm.sent.find(entry => entry.body && typeof entry.body === "object" && "full" in entry.body)?.body).toMatchObject({ start: true, now: true, full: true });
   expect(firm.uploads.at(-1)).toMatchObject({ done: true, confirmRemovals: true });
@@ -268,6 +272,7 @@ test("against the firm: computer-run pages go up in parts of 200, a failure says
   const firmRun = fakeFirm();
   await saveExternalSource(config, store, "firm", firmActor, "matters", { revision: store.model("firm").revision, external: { system: "Kanzleisystem", kind: "http-json", runner: "firm", address: "https://records.example.test/v1" }, accessKey: ACCESS }, firmRun.call);
   expect(firmRun.sent.find(entry => entry.method === "PUT")?.body).toMatchObject({ accessKey: ACCESS, external: { runner: "firm" } });
+  later(16);
   await runExternalPasses(config, { access, firm: firmRun.call, at });
   expect(firmRun.sent.filter(entry => entry.path === "/api/back-office/external/refresh").map(entry => entry.body)).toEqual([{ key: other.key, objectId: "matters", now: false }, { key: other.key, objectId: "matters", now: false }]);
   firmRun.state.details = { fetchedAt: at(), details: [{ label: "Gegenstand", value: "Baurecht" }], url: null };
@@ -315,7 +320,7 @@ test("the routes: a person connects, changes the key and updates; the agent neve
     expect((await call("/model", { revision: model.revision, model: { ...model, objects: model.objects.map(({ external: _external, ...object }) => object) } }, "PUT")).body.model.objects
       .find((object: { id: string }) => object.id === "matters").external).toMatchObject({ runner: "computer" });
     expect(await call("/objects/matters/external", { revision: store.model("local").revision, external: null }, "PUT")).toMatchObject({ status: 200, body: { external: null, here: "not_needed" } });
-    expect(await externalKeys(config).get(String(matter("A-1")?.sourceId).split(":")[1])).toBeNull();
+    expect(await externalKeys(config).get("local", { key: String(matter("A-1")?.sourceId).split(":")[1], address: fake.address })).toBeNull();
   } finally {
     await server.stop();
   }
@@ -413,4 +418,111 @@ test("a record the index cannot write counts as seen: a full pass keeps it and s
   await pass();
   expect(matter("A-0")).toMatchObject({ values: { name: "A-0" }, archivedAt: null });
   expect(store.writeExternalItems("local", me, "matters", [{ id: "A-0", name: "Umbenannt" }], at(), null).refused).toEqual([{ id: "A-0", message: "Kept elsewhere." }]);
+}, 60_000);
+
+/** A server that counts what reaches it and answers an empty page. */
+function sniffer() {
+  const seen: string[] = [];
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch(request) {
+    seen.push(new URL(request.url).pathname);
+    return Response.json({ items: [], nextCursor: null });
+  } });
+  sources.push({ stop: () => server.stop(true) });
+  return { address: `http://127.0.0.1:${server.port}/other`, seen };
+}
+const markedModel = (external: BackOfficeExternal): BackOfficeModel => {
+  const model = defaultBackOfficeModel();
+  return { ...model, objects: model.objects.map(object => object.id === "matters" ? { ...object, external } : object) };
+};
+const receiveFirm = (model: BackOfficeModel, cursor = 1) =>
+  store.receive("firm", { protocol: 1, model, views: [], cursor, accepted: [], conflicts: [], records: [] }, firmActor);
+
+test("a saved key belongs to one directory, one source and one address: a changed address needs it again, and nothing calls an address without one", async () => {
+  const fake = source();
+  const key = String((await connect(fake.address)).external?.key);
+  const other = sniffer();
+  // Here: a new address without the key is refused, and nothing is called.
+  expect(await failing(() => saveExternalSource(config, store, "local", me, "matters", { revision: store.model("local").revision,
+    external: { system: "Kanzleisystem", kind: "http-json", runner: "computer", address: other.address } }))).toMatchObject({ status: 400, message: "Enter the access key." });
+  expect(other.seen).toEqual([]);
+  // A firm's model that names the same source, or moves it to another address: this computer's key is not its key.
+  const firm = fakeFirm(), access = { scope: "firm", actor: firmActor };
+  for (const [address, cursor] of [[fake.address, 1], [other.address, 2]] as const) {
+    receiveFirm(markedModel({ key, system: "Kanzleisystem", kind: "http-json", runner: "computer", address }), cursor);
+    const calls = fake.state.calls.length;
+    await runExternalPasses(config, { access, firm: firm.call, at, now: true });
+    expect([fake.state.calls.length, other.seen.length, firm.sent.filter(entry => entry.path !== "/api/back-office/external").length]).toEqual([calls, 0, 0]);
+    expect((await externalState(config, store, "firm", firmActor, "matters", firm.call)).here).toBe("not_connected");
+  }
+  // Entered for the firm's directory, it is that directory's: removing it there keeps this computer's own.
+  receiveFirm(markedModel({ key, system: "Kanzleisystem", kind: "http-json", runner: "computer", address: fake.address }), 3);
+  await saveExternalKey(config, store, "firm", firmActor, "matters", ACCESS, firm.call);
+  expect((await externalState(config, store, "firm", firmActor, "matters", firm.call)).here).toBe("connected");
+  await saveExternalKey(config, store, "firm", firmActor, "matters", null, firm.call);
+  expect((await externalState(config, store, "local", me, "matters")).here).toBe("connected");
+  // The firm moves the address after the key was entered: the next pass calls nothing.
+  await saveExternalKey(config, store, "firm", firmActor, "matters", ACCESS, firm.call);
+  receiveFirm(markedModel({ key, system: "Kanzleisystem", kind: "http-json", runner: "computer", address: other.address }), 4);
+  later(30);
+  await runExternalPasses(config, { access, firm: firm.call, at, now: true });
+  expect(other.seen).toEqual([]);
+}, 60_000);
+
+test("nothing is asked and no sync is made while no pass is due, for either runner", async () => {
+  const fake = fakeSource(ACCESS, 500);
+  sources.push(fake);
+  fake.put("matters", { id: "A-1", name: "Muster" }, at());
+  let syncs = 0;
+  const sync = () => { syncs++; };
+  for (const runner of ["firm", "computer"] as const) {
+    const address = runner === "firm" ? "https://records.example.test/v1" : fake.address, firm = fakeFirm(), access = { scope: "firm", actor: firmActor };
+    receiveFirm(markedModel({ key: runner === "firm" ? "8a4f2c1e-3b5d-4e6f-9a7b-0c1d2e3f4a5b" : "1b4f2c1e-3b5d-4e6f-9a7b-0c1d2e3f4a5c", system: "Kanzleisystem", kind: "http-json", runner, address }), runner === "firm" ? 1 : 2);
+    if (runner === "computer") await saveExternalKey(config, store, "firm", firmActor, "matters", ACCESS, firm.call);
+    firm.state.refreshes = 0;
+    await runExternalPasses(config, { access, firm: firm.call, at, sync });
+    const sent = firm.sent.length, calls = fake.state.calls.length, made = syncs;
+    expect(sent).toBeGreaterThan(0);
+    for (let round = 0; round < 10; round++) {
+      later(1);
+      await runExternalPasses(config, { access, firm: firm.call, at, sync });
+    }
+    expect([firm.sent.length - sent, fake.state.calls.length - calls, syncs - made]).toEqual([0, 0, 0]);
+    // A refresh that wrote nothing makes no sync; "Update now" asks at once.
+    expect(syncs).toBe(runner === "firm" ? 0 : 1);
+    await runExternalPasses(config, { access, firm: firm.call, at, sync, now: true });
+    expect(firm.sent.length).toBeGreaterThan(sent);
+    syncs = 0;
+  }
+}, 60_000);
+
+test("the source's answers: no link-local address, an id stays one part of the path, and an answer that names the access key writes nothing", async () => {
+  expect(await failing(() => httpJsonConnector({ address: "http://169.254.169.254/v1" }, ACCESS).search({ type: "matters", limit: 1 }))).toMatchObject({ reason: "address" });
+  const other = sniffer();
+  for (const id of ["..", "."]) expect(await failing(() => httpJsonConnector({ address: other.address }, ACCESS).get({ type: "matters", id }))).toMatchObject({ reason: "invalid_answer" });
+  expect(other.seen).toEqual([]);
+  // A name that resolves to this computer is called at the address it was checked at, under its own name.
+  const host = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: request => Response.json({ items: [{ id: "A-1", name: String(request.headers.get("host")) }], nextCursor: null }) });
+  sources.push({ stop: () => host.stop(true) });
+  expect((await httpJsonConnector({ address: `http://localhost:${host.port}/v1` }, ACCESS).search({ type: "matters", limit: 1 })).items[0].name).toBe(`localhost:${host.port}`);
+  const fake = source();
+  fake.put("matters", { id: "A-1", name: "Muster" }, at());
+  fake.details.set("A-1", { details: [{ label: "Notiz", value: `Schlüssel ${ACCESS}` }] });
+  await connect(fake.address);
+  await pass();
+  const id = String(matter("A-1")?.id);
+  expect(await externalDetails(config, store, "local", me, id)).toMatchObject({ problem: "invalid_answer", details: [] });
+  fake.put("matters", { id: "A-2", name: `Akte ${ACCESS}` }, at());
+  later(16);
+  await pass();
+  expect(matter("A-2")).toBeNull();
+  expect((await externalState(config, store, "local", me, "matters")).status?.problem?.reason).toBe("invalid_answer");
+  await keyNowhere(ACCESS);
+}, 60_000);
+
+test("a firm's refusal under the external routes passes on only its code, message and reason", async () => {
+  const firm = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => Response.json({ code: "external_unreachable", message: "No.", reason: "refused", extra: "firm-internal" }, { status: 422 }) });
+  sources.push({ stop: () => firm.stop(true) });
+  const error = await failing(() => intakeRequest({ platformURL: `http://127.0.0.1:${firm.port}`, platformToken: "made-up-token" }, "PUT", "/api/back-office/external", {}));
+  expect(error).toMatchObject({ status: 422, code: "external_unreachable", details: { code: "external_unreachable", message: "No.", reason: "refused" } });
+  expect(JSON.stringify(error instanceof ApiError ? error.details : null)).not.toContain("firm-internal");
 }, 60_000);

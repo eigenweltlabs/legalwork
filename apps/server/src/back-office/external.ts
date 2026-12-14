@@ -35,17 +35,25 @@ export class ExternalCallError extends Error {
   }
 }
 
-// http:// only to the office network or this computer: private, link-local and loopback addresses.
+// http:// only to the office network or this computer: private and loopback addresses (and 100.64/10), never link-local.
 const office = new BlockList();
-for (const [network, prefix] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["127.0.0.0", 8], ["169.254.0.0", 16], ["100.64.0.0", 10]] satisfies [string, number][])
+for (const [network, prefix] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["127.0.0.0", 8], ["100.64.0.0", 10]] satisfies [string, number][])
   office.addSubnet(network, prefix, "ipv4");
-for (const [network, prefix] of [["::1", 128], ["fc00::", 7], ["fe80::", 10]] satisfies [string, number][]) office.addSubnet(network, prefix, "ipv6");
-async function officeAddress(hostname: string) {
-  const host = hostname.replace(/^\[|\]$/g, "");
+for (const [network, prefix] of [["::1", 128], ["fc00::", 7]] satisfies [string, number][]) office.addSubnet(network, prefix, "ipv6");
+/** Where an http:// address is called: resolved once and checked, then called at that address under its own name (Host). */
+async function pinned(url: URL) {
+  if (url.protocol !== "http:") return { target: url, host: undefined };
+  const host = url.hostname.replace(/^\[|\]$/g, "");
   const addresses = isIP(host) ? [host] : await lookup(host, { all: true }).then(found => found.map(item => item.address), () => null);
   if (!addresses) throw new ExternalCallError("unreachable");
-  return addresses.length > 0 && addresses.every(address => office.check(address, isIP(address) === 6 ? "ipv6" : "ipv4"));
+  if (!addresses.length || !addresses.every(address => office.check(address, isIP(address) === 6 ? "ipv6" : "ipv4"))) throw new ExternalCallError("address");
+  const target = new URL(url), address = addresses.find(item => isIP(item) === 4) ?? addresses[0];
+  target.hostname = isIP(address) === 6 ? `[${address}]` : address;
+  return { target, host: url.host };
 }
+/** Whether any text in an answer holds the access key: such an answer is not taken. */
+const holds = (value: unknown, key: string): boolean => typeof value === "string" ? value.includes(key)
+  : Array.isArray(value) ? value.some(item => holds(item, key)) : typeof value === "object" && value !== null && Object.values(value).some(item => holds(item, key));
 
 /** The body, at most EXTERNAL_LIMITS.bytes. */
 async function limitedText(response: Response) {
@@ -70,13 +78,15 @@ async function limitedText(response: Response) {
  */
 export function httpJsonConnector(source: Pick<BackOfficeExternal, "address">, accessKey: string): ExternalConnector {
   const call = async <T>(path: string, query: Record<string, string | undefined>, schema: z.ZodType<T>): Promise<T | null> => {
-    const url = new URL(source.address);
-    url.pathname = url.pathname.replace(/\/+$/, "") + path;
+    const url = new URL(source.address), expected = url.pathname.replace(/\/+$/, "") + path;
+    url.pathname = expected;
+    // An id such as ".." would name another path: it stays exactly one part of it, or nothing is called.
+    if (url.pathname !== expected) throw new ExternalCallError("invalid_answer");
     for (const [name, value] of Object.entries(query)) if (value !== undefined) url.searchParams.set(name, value);
-    if (url.protocol === "http:" && !(await officeAddress(url.hostname))) throw new ExternalCallError("address");
+    const { target, host } = await pinned(url);
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), EXTERNAL_LIMITS.ms);
     try {
-      const response = await fetch(url, { headers: { authorization: `Bearer ${accessKey}`, accept: "application/json" }, redirect: "manual", signal: controller.signal });
+      const response = await fetch(target, { headers: { authorization: `Bearer ${accessKey}`, accept: "application/json", ...(host ? { host } : {}) }, redirect: "manual", signal: controller.signal });
       if (response.status === 404) return null;
       if (response.status === 401 || response.status === 403) throw new ExternalCallError("refused");
       if (response.status !== 200) throw new ExternalCallError("unreachable");
@@ -84,7 +94,7 @@ export function httpJsonConnector(source: Pick<BackOfficeExternal, "address">, a
       let parsed: unknown;
       try { parsed = JSON.parse(text); } catch { throw new ExternalCallError("invalid_answer"); }
       const answer = schema.safeParse(parsed);
-      if (!answer.success) throw new ExternalCallError("invalid_answer");
+      if (!answer.success || holds(parsed, accessKey)) throw new ExternalCallError("invalid_answer");
       return answer.data;
     } catch (error) {
       if (error instanceof ExternalCallError) throw error;
@@ -107,9 +117,11 @@ export function httpJsonConnector(source: Pick<BackOfficeExternal, "address">, a
   };
 }
 
-// This computer's access keys, by source key: a namespace of their own in the encrypted vault (as app secrets).
-const KeysSchema = z.record(z.string(), z.strictObject({ accessKey: z.string().min(1).max(4096), updatedAt: z.string() }));
+// This computer's access keys: a namespace of their own in the encrypted vault (as app secrets). A key belongs to one
+// directory, one source and the exact address it was entered for; it is given out only for all three.
+const KeysSchema = z.record(z.string(), z.strictObject({ accessKey: z.string().min(1).max(4096), address: z.string(), updatedAt: z.string() }));
 const KEYS = "external-sources";
+const entry = (scope: string, key: string) => `${scope}\n${key}`;
 export function externalKeys(config: Pick<ServerConfig, "configPath">) {
   const vault = new OAuthVault(oauthVaultPath(config));
   const all = async () => (await vault.getEntry(KEYS, KeysSchema)) ?? {};
@@ -119,9 +131,13 @@ export function externalKeys(config: Pick<ServerConfig, "configPath">) {
     await vault.setEntry(KEYS, KeysSchema, keys);
   });
   return {
-    get: async (key: string) => (await all())[key]?.accessKey ?? null,
-    set: (key: string, accessKey: string) => change(keys => { keys[key] = { accessKey, updatedAt: new Date().toISOString() }; }),
-    remove: (key: string) => change(keys => { delete keys[key]; }),
+    get: async (scope: string, source: Pick<BackOfficeExternal, "key" | "address">) => {
+      const saved = (await all())[entry(scope, source.key)];
+      return saved?.address === source.address ? saved.accessKey : null;
+    },
+    set: (scope: string, source: Pick<BackOfficeExternal, "key" | "address">, accessKey: string) =>
+      change(keys => { keys[entry(scope, source.key)] = { accessKey, address: source.address, updatedAt: new Date().toISOString() }; }),
+    remove: (scope: string, key: string) => change(keys => { delete keys[entry(scope, key)]; }),
   };
 }
 
@@ -142,11 +158,14 @@ export const ExternalSourceStateSchema = z.object({
 });
 export type ExternalSourceState = z.infer<typeof ExternalSourceStateSchema>;
 const StartAnswerSchema = z.union([z.object({ pass: z.uuid(), full: z.boolean(), changedSince: z.string().nullable() }), z.object({ pass: z.null() })]);
-const RefreshAnswerSchema = z.object({ more: z.boolean(), source: ExternalSourceStateSchema });
+/** What a firm's answer says it changed (absent: nothing to fetch for it). */
+const ChangedSchema = z.object({ written: z.number().int().default(0), archived: z.number().int().default(0), restored: z.number().int().default(0) });
+const changed = (answer: z.infer<typeof ChangedSchema>) => answer.written + answer.archived + answer.restored > 0;
+const RefreshAnswerSchema = ChangedSchema.extend({ more: z.boolean(), source: ExternalSourceStateSchema });
 const FirmDetailsSchema = z.object({ fetchedAt: z.string(), details: ExternalDetailsSchema.shape.details, url: ExternalDetailsSchema.shape.url });
 const PASS = "/api/back-office/external/pass";
 
-type Run = { config: ServerConfig; scope: string; actor: BackOfficeActor; store: BackOfficeStore; firm: () => Promise<FirmCall>; at: () => string; now: boolean; confirmRemovals: boolean };
+type Run = { sync: () => void; scope: string; actor: BackOfficeActor; store: BackOfficeStore; firm: () => Promise<FirmCall>; at: () => string; now: boolean; confirmRemovals: boolean };
 const externalType = (objectId: string): objectId is BackOfficeExternalType => objectId === "matters" || objectId === "clients";
 
 /** Pages through the source: `take` gets each page and the cursor after it. */
@@ -183,11 +202,15 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
     }
     return;
   }
+  // The firm is asked only when a pass is due by this computer's own 15 minutes, or asked for now.
+  if (!store.externalDue(scope, source.key, type, at(), run.now || run.confirmRemovals)) return;
   const firm = await run.firm();
+  let wrote = false;
   const started = StartAnswerSchema.parse(await firm("POST", PASS, { key: source.key, objectId: type, start: true, now: run.now, ...(run.confirmRemovals ? { full: true } : {}) }));
   if (!started.pass) return;
-  const pass = started.pass, send = (items: ExternalItem[], done: boolean) =>
-    firm("POST", PASS, { key: source.key, objectId: type, pass, items, done, ...(done && run.confirmRemovals ? { confirmRemovals: true } : {}) });
+  const pass = started.pass, send = async (items: ExternalItem[], done: boolean) => {
+    wrote = changed(ChangedSchema.parse(await firm("POST", PASS, { key: source.key, objectId: type, pass, items, done, ...(done && run.confirmRemovals ? { confirmRemovals: true } : {}) }))) || wrote;
+  };
   try {
     await pageThrough(connector, type, started.changedSince, async items => {
       for (let start = 0; start < items.length; start += EXTERNAL_LIMITS.upload) await send(items.slice(start, start + EXTERNAL_LIMITS.upload), false);
@@ -198,7 +221,7 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
     if (error instanceof ExternalCallError) await firm("POST", PASS, { key: source.key, objectId: type, pass, problem: error.reason }).catch(() => undefined);
     else if (!(error instanceof ApiError && error.status === 409)) throw error;
   }
-  scheduleBackOfficeSync(run.config);
+  if (wrote) run.sync();
 }
 
 /**
@@ -207,7 +230,7 @@ async function computerPass(run: Run, type: BackOfficeExternalType, source: Back
  * firm runner it asks the firm to go on while it answers `more`. After each record round and every 15 minutes.
  */
 export async function runExternalPasses(config: ServerConfig, options: { only?: string; now?: boolean; confirmRemovals?: boolean; at?: () => string; firm?: FirmCall;
-  access?: { scope: string; actor: BackOfficeActor } } = {}) {
+  access?: { scope: string; actor: BackOfficeActor }; sync?: () => void } = {}) {
   return vaultLock(`external-passes:${config.configPath ?? "default"}`, async () => {
     const { scope, actor } = options.access ?? await backOfficeAccess(config);
     const store = await backOfficeStore(config), keys = externalKeys(config);
@@ -215,17 +238,22 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
       ? [{ type: object.id, source: object.external }] : []).sort((a, b) => a.type === b.type ? 0 : a.type === "clients" ? -1 : 1);
     if (!sources.length) return;
     let firm: Promise<FirmCall> | null = null;
-    const run: Run = { config, scope, actor, store, now: Boolean(options.now), confirmRemovals: Boolean(options.confirmRemovals),
+    const run: Run = { sync: options.sync ?? (() => scheduleBackOfficeSync(config)), scope, actor, store, now: Boolean(options.now), confirmRemovals: Boolean(options.confirmRemovals),
       at: options.at ?? (() => new Date().toISOString()), firm: () => firm ??= options.firm ? Promise.resolve(options.firm) : firmCall(config, actor) };
     for (const { type, source } of sources) {
       if (source.runner === "computer") {
-        const accessKey = await keys.get(source.key);
+        // Without this directory's key for this address, this computer does not call the system at all.
+        const accessKey = await keys.get(scope, source);
         if (accessKey) await computerPass(run, type, source, accessKey);
-      } else if (scope !== "local") {
+      } else if (scope !== "local" && store.externalDue(scope, source.key, type, run.at(), run.now || run.confirmRemovals)) {
         const call = await run.firm();
-        for (let request = 0; request < 50; request++)
-          if (!RefreshAnswerSchema.parse(await call("POST", "/api/back-office/external/refresh", { key: source.key, objectId: type, now: run.now, ...(run.confirmRemovals ? { confirmRemovals: true } : {}) })).more) break;
-        scheduleBackOfficeSync(config);
+        let wrote = false;
+        for (let request = 0; request < 50; request++) {
+          const answer = RefreshAnswerSchema.parse(await call("POST", "/api/back-office/external/refresh", { key: source.key, objectId: type, now: run.now, ...(run.confirmRemovals ? { confirmRemovals: true } : {}) }));
+          wrote = changed(answer) || wrote;
+          if (!answer.more) break;
+        }
+        if (wrote) run.sync();
       }
     }
   });
@@ -257,7 +285,7 @@ function runSoon(config: ServerConfig) {
 export async function externalState(config: ServerConfig, store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, firm?: FirmCall) {
   const model = store.model(scope), object = model.objects.find(item => item.id === objectId && !item.archived);
   if (!object) throw new ApiError(404, "back_office_object", "The object is unavailable.");
-  const source = object.external ?? null, keySaved = Boolean(source && await externalKeys(config).get(source.key));
+  const source = object.external ?? null, keySaved = Boolean(source && await externalKeys(config).get(scope, source));
   let status: ExternalSourceState | null = null, available = true;
   if (scope === "local") {
     const row = source && store.externalPassState(scope, source.key, objectId), at = Date.now();
@@ -329,10 +357,11 @@ export async function saveExternalSource(config: ServerConfig, store: BackOffice
   const clients = model.objects.find(item => item.id === "clients");
   const takeClients = objectId === "matters" && external && body.alsoClients;
   const dropClients = objectId === "matters" && (!external || body.alsoClients === false) && clients?.external && clients.external.key === (current?.key ?? external?.key);
-  // Test first: nothing is saved when the system cannot be reached.
-  const accessKey = external?.runner === "computer" ? body.accessKey ?? await externalKeys(config).get(external.key) : body.accessKey;
-  if (external?.runner === "computer") {
-    if (!accessKey) throw new ApiError(400, "back_office_external_key", "Enter the access key.");
+  // Test first: nothing is saved when the system cannot be reached. A changed address always needs the key again.
+  const accessKey = external?.runner === "computer" ? body.accessKey ?? await externalKeys(config).get(scope, external) : body.accessKey;
+  if (external && (external.runner === "computer" ? !accessKey : current && current.address !== external.address && !accessKey))
+    throw new ApiError(400, "back_office_external_key", "Enter the access key.");
+  if (external?.runner === "computer" && accessKey) {
     await testSource(external, accessKey, objectId);
     if (takeClients) await testSource(external, accessKey, "clients");
   }
@@ -367,9 +396,9 @@ export async function saveExternalSource(config: ServerConfig, store: BackOffice
     if (!firm) await syncBackOffice(config);
   }
   const keys = externalKeys(config);
-  if (external?.runner === "computer" && body.accessKey) await keys.set(external.key, body.accessKey);
-  // Disconnected: this computer's key goes once no type takes records from that system any more.
-  if (!external && current && !store.model(scope).objects.some(item => item.external?.key === current.key)) await keys.remove(current.key);
+  if (external?.runner === "computer" && body.accessKey) await keys.set(scope, external, body.accessKey);
+  // Disconnected: this directory's key goes once no type of it takes records from that system any more.
+  if (!external && current && !store.model(scope).objects.some(item => item.external?.key === current.key)) await keys.remove(scope, current.key);
   runSoon(config);
   return externalState(config, store, scope, actor, objectId, firm);
 }
@@ -382,9 +411,9 @@ export async function saveExternalKey(config: ServerConfig, store: BackOfficeSto
     throw new ApiError(409, "back_office_external_runner", "Your firm's server reaches this system. A firm administrator changes its access key in the type's Settings.");
   if (accessKey) {
     await testSource(source, accessKey, objectId);
-    await externalKeys(config).set(source.key, accessKey);
+    await externalKeys(config).set(scope, source, accessKey);
     runSoon(config);
-  } else await externalKeys(config).remove(source.key);
+  } else await externalKeys(config).remove(scope, source.key);
   return externalState(config, store, scope, actor, objectId, firm);
 }
 
@@ -429,7 +458,7 @@ export async function externalDetails(config: ServerConfig, store: BackOfficeSto
       return last(firmReason(error) ?? "unreachable");
     }
   }
-  const accessKey = await externalKeys(config).get(source.key);
+  const accessKey = await externalKeys(config).get(scope, source);
   if (!accessKey) return last("not_connected");
   let found;
   try {

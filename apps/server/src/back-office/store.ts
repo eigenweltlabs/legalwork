@@ -2102,6 +2102,15 @@ export class BackOfficeStore {
     [scope, key, objectId, pass, Number(full), at, new Date(time + EXTERNAL_LEASE_MS).toISOString()]);
     return { pass, full, changedSince: full || !row?.last_completed_start ? null : new Date(Date.parse(row.last_completed_start) - EXTERNAL_SKEW_MS).toISOString() };
   }
+  /** Whether this computer asks the firm about a source now: every 15 minutes, or at once (`now`). Kept per directory, source and type. */
+  externalDue(scope: string, key: string, objectId: string, at: string, now: boolean) {
+    const started = this.externalPassState(scope, key, objectId)?.started_at, since = started ? Date.parse(at) - Date.parse(started) : Infinity;
+    // A start in the future: this computer's clock went back, and the 15 minutes count again from now.
+    if (!now && since < EXTERNAL_PASS_MS && since > -EXTERNAL_SKEW_MS) return false;
+    this.db.run(`INSERT INTO bo_external_passes(scope,source_key,object_id,started_at) VALUES(?,?,?,?)
+      ON CONFLICT(scope,source_key,object_id) DO UPDATE SET started_at=excluded.started_at`, [scope, key, objectId, at]);
+    return true;
+  }
   /** Each page renews the lease; false: the pass is no longer this one. */
   renewExternalPass(scope: string, key: string, objectId: string, pass: string, cursor: string | null, at: string) {
     return Boolean(this.db.get("UPDATE bo_external_passes SET lease_until=?,cursor=? WHERE scope=? AND source_key=? AND object_id=? AND pass_id=? RETURNING 1",
