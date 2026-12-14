@@ -1,4 +1,5 @@
 import { isSigningOut, syncDownloadSignal, syncUploadSignal } from "../signout-sync.js";
+import { backgroundWork, onBackgroundSettle } from "../background-work.js";
 import { SyncInbox } from "./sync-inbox.js";
 import { scheduleOrgPolicySync } from "../org-policy.js";
 import { pullDirectory } from "./paged-sync.js";
@@ -86,7 +87,10 @@ export async function backOfficePlatform(
   await requireBackOfficePrincipal(config, principal);
   return snapshot;
 }
-export async function syncBackOffice(config: ServerConfig, options: { uploadOnly?: boolean } = {}): Promise<void> {
+export function syncBackOffice(config: ServerConfig, options: { uploadOnly?: boolean } = {}): Promise<void> {
+  return backgroundWork(config, syncBackOfficeNow(config, options));
+}
+async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: boolean }): Promise<void> {
   if (isSigningOut(config) && !options.uploadOnly) return;
   const connection = await readEigenweltConnection(config);
   if (!connection.account || !connection.platformURL || !connection.platformToken) return;
@@ -285,6 +289,7 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
   });
 }
 const retryDelay = new Map<string, number>();
+onBackgroundSettle(cancelScheduledBackOfficeSync);
 export function cancelScheduledBackOfficeSync(config: ServerConfig) {
   const key = config.configPath ?? "default";
   retryDelay.delete(key);

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { backgroundWork } from "./background-work.js";
 import { copyFile, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -70,16 +71,20 @@ async function mirrorOf(config: ServerConfig, folderId: string) {
   mirrors.set(config, resolved);
   const known = resolved.get(folderId);
   if (known && Date.now() - known.at < 30_000) return known.mirror;
-  const asked = resolveMirror(config, folderId).then((mirror) => {
+  // Answered after the 2 s: it still goes on, as the server's work (background-work.ts).
+  const asked = backgroundWork(config, resolveMirror(config, folderId).then((mirror) => {
     resolved.set(folderId, { at: Date.now(), mirror });
     return mirror;
-  });
+  }));
   if (known) {
     known.at = Date.now();
     void asked.catch(() => undefined);
     return known.mirror;
   }
-  return Promise.race([asked, pause(2_000).then(() => resolveMirror(config, folderId, { offline: true }))]);
+  // Slower than 2 s: this computer's own knowledge. Answered sooner, nothing more is looked up.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((done) => { timer = setTimeout(done, 2_000); });
+  return Promise.race([asked.finally(() => clearTimeout(timer)), late.then(() => resolveMirror(config, folderId, { offline: true }))]);
 }
 
 /** A connected storage folder: its connection and the folder's path there. */
@@ -206,7 +211,7 @@ export async function settleProjects(config: ServerConfig): Promise<void> {
 }
 
 // A project whose main folder's mirror is now ready works in it at once, not from the next sync round.
-onMirrorReady((config) => void settleProjects(config).catch((error: unknown) => console.warn("[legal-storage] Projects could not move into their folders.", error instanceof Error ? error.message : error)));
+onMirrorReady((config) => void backgroundWork(config, settleProjects(config)).catch((error: unknown) => console.warn("[legal-storage] Projects could not move into their folders.", error instanceof Error ? error.message : error)));
 
 /** The Legal storage folders layout 2 projects on this computer connect: their mirrors are kept. */
 export async function refreshMirrorDemand(config: ServerConfig): Promise<void> {
@@ -524,7 +529,7 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
     if (current.kind === "legal-storage" && (current.path || current.remote)) {
       copyErrors.delete(id);
       copyRuns.delete(id);
-      void runCopy(config, workspace, current);
+      void backgroundWork(config, runCopy(config, workspace, current));
       return workspace;
     }
     if (current.kind === "legal-storage" || (current.kind === "local" ? !current.path : !current.remote))
@@ -534,7 +539,7 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
     // Copied to be shared, it goes with the project at once, like any LegalStorage folder.
     const replaced: ProjectFolder = { id, kind: "legal-storage", name: created.name, folderId: created.id, ...(current.path ? { path: current.path } : {}), ...(current.remote ? { remote: current.remote } : {}), shared: true };
     const settled = await change(config, workspace, (folders) => folders.map((folder) => folder.id === id ? replaced : folder), [id]);
-    void runCopy(config, settled, replaced);
+    void backgroundWork(config, runCopy(config, settled, replaced));
     return settled;
   });
   copyLocks.set(id, next);
@@ -545,7 +550,7 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
 /** Each round, unfinished copies go on (a restart's too); a failed one waits for the user to copy again. */
 export async function resumeCopies(config: ServerConfig): Promise<void> {
   for (const workspace of config.workspaces) {
-    for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.kind === "legal-storage" && (folder.path || folder.remote)) void runCopy(config, workspace, folder);
+    for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.kind === "legal-storage" && (folder.path || folder.remote)) void backgroundWork(config, runCopy(config, workspace, folder));
   }
 }
 

@@ -4,6 +4,7 @@
 // state the type's Settings show. An access key goes only to the source it belongs to (computer runner)
 // or once to the firm (firm runner): never into a record, the model, a sync body, history, a log line,
 // a status or an error. Errors and status say only why (ExternalProblem).
+import { backgroundWork } from "../background-work.js";
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { BlockList, connect, isIP } from "node:net";
@@ -370,7 +371,7 @@ const stopped = (error: unknown) => console.warn("[back-office] Records from ano
 
 export async function runExternalPasses(config: ServerConfig, options: { only?: string; now?: boolean; at?: () => string; firm?: FirmCall;
   access?: { scope: string; actor: BackOfficeActor }; sync?: () => void } = {}) {
-  return vaultLock(`external-passes:${config.configPath ?? "default"}`, async () => {
+  return backgroundWork(config, vaultLock(`external-passes:${config.configPath ?? "default"}`, async () => {
     const { scope, actor } = options.access ?? await backOfficeAccess(config);
     const store = await backOfficeStore(config), keys = externalKeys(config);
     const sources = store.model(scope).objects.flatMap(object => object.external && !object.archived && externalType(object.id) && (!options.only || options.only === object.id)
@@ -402,7 +403,7 @@ export async function runExternalPasses(config: ServerConfig, options: { only?: 
     } catch (error) {
       stopped(error);
     }
-  });
+  }));
 }
 
 const timers = new Map<string, { interval: ReturnType<typeof setInterval>; soon?: ReturnType<typeof setTimeout> }>();

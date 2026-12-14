@@ -2,6 +2,7 @@
 // "Project records"). The record holds the project's details; `.legalwork/project.json`
 // keeps the field definitions, the details that have no place in the firm-wide type,
 // and a copy of the record's values, which older code paths and project sync read.
+import { backgroundWork } from "../background-work.js";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField, ProjectRecordReference, ProjectSyncRole, ProjectSyncSettings } from "@legalwork/types/workspace";
@@ -151,7 +152,7 @@ function queued<T>(workspace: WorkspaceInfo, run: () => Promise<T>): Promise<T> 
  * effort: the details are returned regardless.
  */
 export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo, created: { templateId?: unknown } = {}): Promise<ProjectDetails> {
-  return queued(workspace, async () => {
+  return backgroundWork(config, queued(workspace, async () => {
     const details = await readProjectDetails(workspace.path);
     // A folder out of reach (a disconnected drive) is left alone: it gets its id when it is back.
     if (!isProject(workspace) || !(await stat(workspace.path).then(entry => entry.isDirectory(), () => false))) return details;
@@ -162,7 +163,7 @@ export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo
       console.warn("[back-office] A project's record could not be updated yet.", error instanceof Error ? error.message : error);
       return readProjectDetails(workspace.path);
     }
-  });
+  }));
 }
 
 async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details: ProjectDetails, created: { templateId?: unknown }): Promise<ProjectDetails | null> {

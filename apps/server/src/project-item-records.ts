@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { backgroundWork, onBackgroundSettle } from "./background-work.js";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -582,6 +583,9 @@ const reportKey = (config: ServerConfig, workspaceId: string) => `${config.confi
  * may have read before the change); a record round soon when anything was written.
  */
 export function syncProjectItemRecords(config: ServerConfig, options: ProjectItemsOptions = {}): Promise<void> {
+  return backgroundWork(config, syncProjectItemRecordsInTurn(config, options));
+}
+function syncProjectItemRecordsInTurn(config: ServerConfig, options: ProjectItemsOptions): Promise<void> {
   const key = config.configPath ?? "default";
   const current = running.get(key);
   if (!current) {
@@ -598,11 +602,17 @@ export function syncProjectItemRecords(config: ServerConfig, options: ProjectIte
   }
   const entry: { options: ProjectItemsOptions; promise: Promise<void> } = { options, promise: current.catch(() => undefined).then(() => {
     following.delete(key);
-    return syncProjectItemRecords(config, entry.options);
+    return syncProjectItemRecordsInTurn(config, entry.options);
   }) };
   following.set(key, entry);
   return entry.promise;
 }
+
+onBackgroundSettle(config => {
+  const key = config.configPath ?? "default";
+  clearTimeout(timers.get(key));
+  timers.delete(key);
+});
 
 /** A pass soon, coalescing a burst of changes in a project's notes or reviews into one. */
 export function scheduleProjectItemSync(config: ServerConfig, delayMs = 450): void {

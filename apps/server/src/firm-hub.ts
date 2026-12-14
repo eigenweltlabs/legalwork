@@ -1,4 +1,5 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { backgroundWork } from "./background-work.js";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -369,7 +370,7 @@ export function scheduleFirmHubSync(config: ServerConfig, options: { force?: boo
       runtime.running = null;
     }
   })();
-  return runtime.running;
+  return backgroundWork(config, runtime.running);
 }
 
 /** Hear what changed (`engine`: the engine config needs a rebuild); returns the unsubscribe. */

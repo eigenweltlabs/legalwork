@@ -1,4 +1,5 @@
 import { loadAttachedFile } from "../back-office/file-sync.js";
+import { backgroundWork } from "../background-work.js";
 import { scheduleBackOfficeSync } from "../back-office/sync.js";
 import type { ServerConfig } from "../types.js";
 import { calendarStore } from "./store.js";
@@ -18,7 +19,7 @@ export function syncCalendarRecords(config: ServerConfig, options: { complete?: 
   if (current) return current;
   const run = syncNow(config, options.complete ?? false).finally(() => running.delete(key));
   running.set(key, run);
-  return run;
+  return backgroundWork(config, run);
 }
 
 async function syncNow(config: ServerConfig, complete: boolean): Promise<void> {

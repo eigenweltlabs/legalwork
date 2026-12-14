@@ -1,4 +1,5 @@
 import { announceSyncChange } from "./app-sync-events.js";
+import { backgroundWork } from "./background-work.js";
 import { scheduleBackOfficeSync, syncBackOffice } from "./back-office/sync.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import {
@@ -51,7 +52,7 @@ export function syncTaskRecords(config: ServerConfig, options: { complete?: bool
   if (current) return current;
   const run = syncTaskRecordsNow(config, options.complete ?? false).finally(() => running.delete(key));
   running.set(key, run);
-  return run;
+  return backgroundWork(config, run);
 }
 
 async function syncTaskRecordsNow(config: ServerConfig, complete: boolean): Promise<void> {
