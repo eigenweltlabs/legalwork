@@ -18,6 +18,8 @@ export const ExternalStateSchema = z.object({
   external: BackOfficeExternalSchema.nullable(),
   canChange: z.boolean(),
   available: z.boolean(),
+  /** The firm's server calls other systems (its host decides); without it only the computers are offered. */
+  firmRunner: z.boolean().default(false),
   here: z.enum(["not_needed", "connected", "not_connected"]),
   status: z.object({
     lastUpdatedAt: z.string().nullable(), count: z.number(), heldRemovals: z.number().nullable(), heldPass: z.number().nullable().default(null), passActive: z.boolean(),
@@ -31,6 +33,7 @@ export const externalProblemText = (reason: z.infer<typeof ExternalProblemSchema
   t(runner === "firm" && (reason === "address" || reason === "unreachable") ? `back_office.external.problem_firm.${reason}` : `back_office.external.problem.${reason}`);
 /** A failed call to the system in this screen's words; other refusals as the server words them, as the neighbouring settings show them. */
 export const externalFailure = (error: unknown, runner?: BackOfficeExternal["runner"]) => {
+  if (error instanceof LegalworkServerError && error.code === "back_office_external_firm_runner_off") return t("back_office.external.firm_runner_off");
   const reason = error instanceof LegalworkServerError ? ExternalProblemSchema.safeParse(z.object({ reason: z.unknown() }).safeParse(error.details).data?.reason) : null;
   if (reason?.success) return externalProblemText(reason.data, runner);
   return error instanceof Error ? error.message : t("back_office.model_failed");
@@ -85,12 +88,15 @@ export function ConnectComputerDialog({ client, team, objectId, system, onClose,
 }
 
 /** Connect a system, or change its connection: name, who reaches it, address, access key. */
-function ConnectSystemDialog({ client, team, model, object, current, keyHere, revision, onClose, onDone }: {
+function ConnectSystemDialog({ client, team, firmRunner, model, object, current, keyHere, revision, onClose, onDone }: {
+  firmRunner: boolean;
   client: LegalworkServerClient; team: boolean; model: BackOfficeModel; object: BackOfficeObject; current: BackOfficeExternal | null; keyHere: boolean; revision: number;
   onClose: () => void; onDone: (state: ExternalState) => Promise<void>;
 }) {
   const [system, setSystem] = useState(current?.system ?? "");
-  const [runner, setRunner] = useState<BackOfficeExternal["runner"]>(current?.runner ?? "computer");
+  // In a firm whose server calls no other systems, the computers are the only way: no choice is shown.
+  const choice = !team || firmRunner;
+  const [runner, setRunner] = useState<BackOfficeExternal["runner"]>(choice ? current?.runner ?? "computer" : "computer");
   const [address, setAddress] = useState(current?.address ?? "");
   const [accessKey, setAccessKey] = useState("");
   const clients = model.objects.find(item => item.id === "clients");
@@ -128,7 +134,7 @@ function ConnectSystemDialog({ client, team, model, object, current, keyHere, re
           <Input value={system} maxLength={60} onChange={event => setSystem(event.target.value)} disabled={busy} />
           <span className="bo-muted">{t("back_office.external.system_hint")}</span>
         </label>
-        <fieldset className="space-y-2">
+        {choice ? <fieldset className="space-y-2">
           <legend>{t("back_office.external.runner")}</legend>
           <RadioGroup value={runner} onValueChange={value => setRunner(value === "firm" ? "firm" : "computer")} disabled={busy} aria-label={t("back_office.external.runner")}>
             <label className="flex items-start gap-2">
@@ -140,7 +146,7 @@ function ConnectSystemDialog({ client, team, model, object, current, keyHere, re
               <span>{t("back_office.external.runner_firm")}<br /><span className="bo-muted">{t(team ? "back_office.external.runner_firm_hint" : "back_office.external.runner_firm_needs_sync")}</span></span>
             </label>
           </RadioGroup>
-        </fieldset>
+        </fieldset> : null}
         <label>
           {t("back_office.external.address")}
           <Input value={address} inputMode="url" autoComplete="off" onChange={event => setAddress(event.target.value)} disabled={busy} />
@@ -243,7 +249,8 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
           <p>{t(object.id === "clients" ? "back_office.external.connected_clients"
             : model.objects.some(item => item.id === "clients" && item.external?.key === source.key) ? "back_office.external.connected_matters_clients" : "back_office.external.connected_matters",
           { plural: shown.plural, system: source.system })}</p>
-          <p className={status?.problem ? "bo-error" : "bo-muted"} role="status">
+          {/* Saved as run by the firm's server, which calls no other systems here: said in place of the address problem. */}
+          {team && source.runner === "firm" && !data.firmRunner ? <p className="bo-error" role="status">{t("back_office.external.firm_runner_off_status")}</p> : <p className={status?.problem ? "bo-error" : "bo-muted"} role="status">
             {status?.problem
               ? `${status.problem.reason === "removals_held" ? [t("back_office.external.held", { count: held, name: named(held), system: source.system }),
                 // In a firm's directory, a member who is not an administrator learns who can remove them.
@@ -251,7 +258,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
               : status?.passActive ? t("back_office.external.updating")
               : status?.lastUpdatedAt ? t("back_office.external.status", { time: time(status.lastUpdatedAt), count: status.count, name: named(status.count) })
               : status ? t("back_office.external.not_updated") : null}
-          </p>
+          </p>}
           {data.here !== "not_needed" ? (
             <div className="space-y-1">
               <p>{t(data.here === "connected" ? "back_office.external.this_computer_connected" : "back_office.external.this_computer_not_connected")}</p>
@@ -275,7 +282,7 @@ export function ExternalSettings({ client, team, model, object, onChanged }: {
       )}
       {removed !== null ? <p className="bo-muted" role="status">{t("back_office.external.removed", { count: removed, name: named(removed) })}</p> : null}
       {error && !dialog ? <p className="bo-error" role="alert">{error}</p> : null}
-      {dialog === "connect" ? <ConnectSystemDialog client={client} team={team} model={model} object={object} current={source} keyHere={data.here === "connected"} revision={data.revision} onClose={() => setDialog(null)} onDone={done} /> : null}
+      {dialog === "connect" ? <ConnectSystemDialog client={client} team={team} firmRunner={data.firmRunner} model={model} object={object} current={source} keyHere={data.here === "connected"} revision={data.revision} onClose={() => setDialog(null)} onDone={done} /> : null}
       {dialog === "computer" && source ? <ConnectComputerDialog client={client} team={team} objectId={object.id} system={source.system} onClose={() => setDialog(null)} onDone={next => { setDialog(null); show(next); }} /> : null}
       {(dialog === "remove" || dialog === "disconnect") && source ? (
         <DirectoryDialog title={dialog === "remove" ? t("back_office.external.remove_title", { count: held, name: named(held) }) : t("back_office.external.disconnect_title", { system: source.system })} onClose={() => setDialog(null)}>

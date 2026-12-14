@@ -50,7 +50,8 @@ export function fakeFirm() {
   const problems: { pass: string; problem: string }[] = [], removals: unknown[] = [];
   const state = { lease: null as string | null, refreshes: 2, revision: 1, details: null as unknown, detailsStatus: 200, missing: false,
     start: { full: true, changedSince: null as string | null }, removalsChanged: false, due: true, archived: null as number | null,
-    refreshPass: null as string | null, passesStarted: [] as string[], listed: [] as { key: string; objectId: string; runner: string }[] };
+    refreshPass: null as string | null, passesStarted: [] as string[], listed: [] as { key: string; objectId: string; runner: string; problem?: { reason: string; at: string } }[],
+    runners: ["computer", "firm"] as string[] | undefined };
   const source = (key: string, objectId: string) => ({ key, objectId, system: "Kanzleisystem", runner: "computer", keySaved: false, lastUpdatedAt: null, lastFullAt: null, count: 0,
     problem: null, heldRemovals: null, passActive: Boolean(state.lease || state.refreshPass) });
   const call: FirmCall = async (method, path, body) => {
@@ -58,7 +59,8 @@ export function fakeFirm() {
     const input = typeof body === "object" && body !== null ? Object.fromEntries(Object.entries(body)) : {};
     if (state.missing) throw new ApiError(404, "intake_not_found", "Not found.");
     if (method === "GET" && path === "/api/back-office/external")
-      return { sources: state.listed.map(item => ({ ...source(item.key, item.objectId), runner: item.runner })) };
+      return { sources: state.listed.map(item => ({ ...source(item.key, item.objectId), runner: item.runner, problem: item.problem ?? null })),
+        ...(state.runners ? { runners: state.runners } : {}) };
     if (method === "POST" && path === "/api/back-office/external/pass") {
       if (input.start) {
         if (state.lease || !state.due) return { pass: null };
@@ -94,6 +96,10 @@ export function fakeFirm() {
       if (state.detailsStatus === 200) return state.details;
       throw new ApiError(state.detailsStatus, "external_unreachable", "No.", { reason: "unreachable" });
     }
+    // A host that keeps the firm's server from calling other systems refuses runner firm, as eigenwelt-intake.ts passes it on.
+    const off = "Your firm's server does not call other systems. Choose the computers in your office.";
+    if (method === "PUT" && path === "/api/back-office/external" && !state.runners?.includes("firm") && JSON.stringify(input.external ?? null).includes('"runner":"firm"'))
+      throw new ApiError(409, "firm_runner_off", off, { code: "firm_runner_off", message: off });
     if (method === "PUT" && path === "/api/back-office/external") return { model: { revision: ++state.revision }, source: null };
     throw new ApiError(404, "intake_not_found", "Not found.");
   };

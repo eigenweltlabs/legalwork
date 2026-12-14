@@ -773,3 +773,26 @@ test("against the firm's server as the runner: a pass cut off after 50 requests 
   await runExternalPasses(config, { access, firm: firm.call, at, sync: () => undefined });
   expect(refreshes()).toBe(70);
 }, 60_000);
+
+test("whether the firm's server calls other systems comes from its answer; where it does not, runner firm is refused in LegalWork's words and the change to the computers goes through", async () => {
+  const fake = fakeSource(ACCESS, 500);
+  sources.push(fake);
+  fake.put("matters", { id: "A-1", name: "Muster" }, at());
+  const { key } = firmDirectory("firm", "https://records.example.test/v1"), firm = fakeFirm();
+  firm.state.listed = [{ key, objectId: "matters", runner: "firm", problem: { reason: "address", at: at() } }];
+  const state = () => externalState(config, store, "firm", firmActor, "matters", firm.call);
+  expect((await state()).firmRunner).toBe(true);
+  firm.state.runners = undefined;
+  expect((await state()).firmRunner).toBe(false);
+  firm.state.runners = ["computer"];
+  expect(await state()).toMatchObject({ firmRunner: false, external: { runner: "firm" }, status: { problem: { reason: "address" } } });
+  const settings = (runner: BackOfficeExternal["runner"], address: string) => saveExternalSource(config, store, "firm", firmActor, "matters",
+    { revision: store.model("firm").revision, external: { key, system: "Kanzleisystem", kind: "http-json", runner, address }, accessKey: ACCESS }, firm.call);
+  expect(await failing(() => settings("firm", "https://records.example.test/v1")))
+    .toMatchObject({ status: 409, code: "back_office_external_firm_runner_off", message: "Your firm's server does not call other systems. Choose the computers in your office." });
+  // To the computers in the office: tested here with this computer's key, then saved at the firm.
+  await settings("computer", fake.address);
+  expect(firm.sent.filter(entry => entry.method === "PUT").at(-1)?.body).toMatchObject({ objectId: "matters", external: { runner: "computer", address: fake.address } });
+  // The key stays on this computer for a source the computers call.
+  expect(JSON.stringify(firm.sent.filter(entry => entry.method === "PUT").at(-1))).not.toContain(ACCESS);
+}, 60_000);

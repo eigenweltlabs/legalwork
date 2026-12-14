@@ -9997,6 +9997,8 @@ const de = {
   "back_office.external.runner_firm": "Vom Server Ihrer Kanzlei",
   "back_office.external.runner_firm_hint": "Wählen Sie dies, wenn das System eine Webadresse hat.",
   "back_office.external.runner_firm_needs_sync": "Erfordert die Datensatz-Synchronisierung Ihrer Kanzlei.",
+  "back_office.external.firm_runner_off": "Der Server Ihrer Kanzlei ruft keine anderen Systeme auf. Wählen Sie die Computer in Ihrer Kanzlei.",
+  "back_office.external.firm_runner_off_status": "Der Server Ihrer Kanzlei ruft keine anderen Systeme auf. Stellen Sie dies auf die Computer in Ihrer Kanzlei um.",
   "back_office.external.address": "Adresse",
   "back_office.external.address_hint": "Beginnt mit https:// oder, für ein System im Netzwerk Ihrer Kanzlei, mit http://. Sie darf weder den Zugangsschlüssel noch einen Benutzernamen oder ein Passwort enthalten.",
   "back_office.external.address_changed": "Sie haben die Adresse geändert. Geben Sie den Zugangsschlüssel erneut ein.",
