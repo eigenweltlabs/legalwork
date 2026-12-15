@@ -2549,7 +2549,7 @@ export function SessionRoute() {
   const homeModel = useChatModelPreferences(homeAssistant, homePage ? providerListQuery.data : undefined);
   const { picker: homePicker, startup: homeModelStartup } = useClassPicker({
     client, account: eigenweltEntitlementsQuery, providers: providerListQuery,
-    scope: homePage ? "home:" + (homeProjectId ?? "assistant") : null, previous: homeModel,
+    scope: homePage ? "home:" + (homeProjectId ?? "assistant") : null, previous: homeModel, assistant: homeAssistant,
   });
   const homeSelection = homePicker?.model ?? homeModel.model;
   const homeModelBehavior = useModelBehavior({ providerList: providerListQuery.data, defaultModel: homeSelection,
