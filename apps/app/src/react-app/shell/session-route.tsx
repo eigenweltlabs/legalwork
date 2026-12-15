@@ -2547,8 +2547,10 @@ export function SessionRoute() {
   useEffect(() => () => useWorkdayRoute.setState({ mounted: false, workspace: null }), []);
   const homeAssistant = !homeProjectId || workspaces.find(item => item.id === homeProjectId)?.preset === "main-assistant";
   const homeModel = useChatModelPreferences(homeAssistant, homePage ? providerListQuery.data : undefined);
-  const homePicker = useClassPicker(homePage ? eigenweltEntitlementsQuery.data : undefined, providerListQuery.data,
-    "home:" + (homeProjectId ?? "assistant"), homeModel);
+  const { picker: homePicker, startup: homeModelStartup } = useClassPicker({
+    client, account: eigenweltEntitlementsQuery, providers: providerListQuery,
+    scope: homePage ? "home:" + (homeProjectId ?? "assistant") : null, previous: homeModel,
+  });
   const homeSelection = homePicker?.model ?? homeModel.model;
   const homeModelBehavior = useModelBehavior({ providerList: providerListQuery.data, defaultModel: homeSelection,
     modelVariant: homePicker ? homePicker.variant : homeModel.variant });
@@ -2562,6 +2564,7 @@ export function SessionRoute() {
 
   const handleHomeSend = async (text: string, attachments: HomeDraftAttachment[]) => {
     if (homeSending.current) return;
+    if (homeModelStartup) throw new Error(t("provider_auth.loading_models"));
     if (homeAssistant && !assistantIncluded) {
       setAssistantUpgrade("intro");
       throw new Error(t("assistant.upgrade_included"));
@@ -3018,6 +3021,7 @@ export function SessionRoute() {
             onConnect={() => void sessionProviderAuthStore.openProviderAuthModal({ returnFocusTarget: "composer" })}
             selectedModel={homeSelection}
             classPicker={homePicker}
+            modelStartup={homeModelStartup}
             modelLocked={soloEigenweltModel}
             onModelChange={homeModel.onModelChange}
             modelVariant={homeModelBehavior.modelVariantValue}

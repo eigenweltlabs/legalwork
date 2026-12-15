@@ -2,7 +2,7 @@ import { useId, useRef, useState, type CSSProperties, type ReactNode, type RefOb
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Info } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { t } from "@/i18n";
-import type { ClassPicker } from "@/react-app/kernel/use-class-picker";
+import type { ClassPicker, ModelPickerStartup } from "@/react-app/kernel/use-class-picker";
 import { ProviderIcon } from "@/react-app/design-system/provider-icon";
 import { groupModels, sameModel, stops, type Candidate } from "@/react-app/kernel/model-routing";
 import "./class-model-select.css";
@@ -16,6 +16,17 @@ function Dial({ position, dragging }: { position: number; dragging: boolean }) {
     <span className="lw-dial-arc" />
     <span className="lw-dial-knob" />
   </span>;
+}
+
+export function StartingModelSelect({ position, retry }: ModelPickerStartup) {
+  if (retry) return <button type="button" className="lw-model-pill px-2" onClick={retry}>
+    {t("provider_auth.refresh_models")}
+  </button>;
+  const label = t("provider_auth.loading_models");
+  return <button type="button" className="lw-model-pill" disabled aria-busy="true" aria-label={label} title={label}>
+    {position === undefined ? <span className="size-[30px] rounded-full bg-gray-3 motion-safe:animate-pulse" />
+      : <Dial position={position} dragging={false} />}
+  </button>;
 }
 
 function difficultyLabels() {

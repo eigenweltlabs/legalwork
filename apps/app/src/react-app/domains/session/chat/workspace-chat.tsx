@@ -68,7 +68,9 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
       useSessionModelStore.getState().initialize(key, defaults);
   }, [key, props.assistantDate, timekeeping, defaults]);
   const account = useEigenweltEntitlements({ client: props.client, workspaceId: props.workspaceId, enabled: false });
-  const classPicker = useClassPicker(timekeeping ? undefined : account.data, providers.data, props.sessionId, baseSelection);
+  const { picker: classPicker, startup: modelStartup } = useClassPicker({
+    client: props.client, account, providers, scope: timekeeping ? null : props.sessionId, previous: baseSelection,
+  });
   const selection = classPicker
     ? { model: classPicker.model, variant: classPicker.variant }
     : baseSelection;
@@ -122,11 +124,12 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
     onModelVariantChange: variant => selectBehavior(selection.model, variant),
   };
   return <div className="h-full min-h-0" data-workspace-chat={props.sessionId} data-workspace-tab-active={props.active !== false}>
-    <SessionSurface {...props} {...interactions} {...modelSettings} classPicker={classPicker}
+    <SessionSurface {...props} {...interactions} {...modelSettings} classPicker={classPicker} modelStartup={modelStartup}
       assistantHeader={props.renderAssistantHeader?.(modelSettings) ?? props.assistantHeader}
       modelLabel={classPicker?.current.title ?? resolveModelDisplayName(selection.model.modelID)} modelUnavailable={unavailable}
       onModelClick={() => picker.setOpen(true)} onChangeModel={select}
       onSendDraft={(draft, id, options) => {
+        if (modelStartup) throw new Error(t("provider_auth.loading_models"));
         if (props.timekeeping && (unavailable || !providers.data || !selection.model.providerID || !selection.model.modelID)) throw new Error(t("session_route.model_unavailable"));
         return props.onSendDraft(props.timekeeping ? { ...draft, modelContext: [draft.modelContext, props.timekeeping.context].filter(Boolean).join("\n\n") } : draft, id, { ...options, modelSelection: { model: selection.model, variant: behavior.modelVariantValue } });
       }}

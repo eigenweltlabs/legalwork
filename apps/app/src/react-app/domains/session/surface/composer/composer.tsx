@@ -33,8 +33,8 @@ import { formatBytes, isMacPlatform } from "@/app/utils";
 import { t } from "@/i18n";
 import { FusionModelMultiSelect } from "@/components/fusion-model-multi-select";
 import { ModelBehaviorSelect } from "@/components/model-behavior-select";
-import { ClassModelSelect } from "@/components/class-model-select";
-import type { ClassPicker } from "@/react-app/kernel/use-class-picker";
+import { ClassModelSelect, StartingModelSelect } from "@/components/class-model-select";
+import type { ClassPicker, ModelPickerStartup } from "@/react-app/kernel/use-class-picker";
 import { ModelSelect } from "@/components/model-select";
 import { ComposerSendButton, ComposerSurface } from "./composer-surface";
 import { OwDotTicker } from "@/react-app/shell/dot-ticker";
@@ -87,6 +87,7 @@ type ComposerProps = {
   statusLabel: string;
   modelPickerOpen: boolean;
   classPicker?: ClassPicker | null;
+  modelStartup?: ModelPickerStartup;
   selectedModel: ModelRef;
   /** Single provider, single model: show a plain label, no picker. */
   modelLocked?: boolean;
@@ -1159,7 +1160,7 @@ export function ReactSessionComposer(props: ComposerProps) {
                   </PopoverContent>
                 </Popover>
 
-                {!props.classPicker && <ModelSelect
+                {!props.modelStartup && !props.classPicker && <ModelSelect
                   open={props.modelPickerOpen}
                   value={props.selectedModel}
                   onOpenChange={props.onModelPickerOpenChange}
@@ -1171,7 +1172,7 @@ export function ReactSessionComposer(props: ComposerProps) {
                   <span className="text-xs font-medium text-red-10">{t("composer.model_unavailable")}</span>
                 ) : null}
 
-                {!props.classPicker && <ModelBehaviorSelect
+                {!props.modelStartup && !props.classPicker && <ModelBehaviorSelect
                   value={props.modelVariant}
                   label={props.modelVariantLabel}
                   options={props.modelBehaviorOptions}
@@ -1248,6 +1249,7 @@ export function ReactSessionComposer(props: ComposerProps) {
 
               {/* Busy-session sends enter the queue; Stop pauses pending messages. */}
               <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
+                {props.modelStartup && <StartingModelSelect {...props.modelStartup} />}
                 {props.classPicker && <ClassModelSelect picker={props.classPicker} disabled={props.busy}
                   open={props.assistantName ? assistantPickerOpen : props.modelPickerOpen}
                   onOpenChange={props.assistantName ? setAssistantPickerOpen : props.onModelPickerOpenChange}>
