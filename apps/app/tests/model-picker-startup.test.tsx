@@ -85,7 +85,9 @@ test("Home keeps the draft and sends with the cached Default while the account r
   await render();
   expect(container.querySelector('[aria-busy="true"].lw-model-pill')).not.toBeNull();
   expect(container.textContent).not.toContain("Eigenwelt Europe");
-  await act(async () => container.querySelector<HTMLButtonElement>(".lw-task-card")!.click());
+  const { $getRoot, getNearestEditorFromDOMNode } = await import("lexical");
+  const editor = getNearestEditorFromDOMNode(container.querySelector('[contenteditable="true"]')!)!;
+  await act(async () => editor.update(() => $getRoot().selectEnd().insertText("Review the draft")));
   expect(container.querySelector<HTMLButtonElement>(".lw-home-send")?.disabled).toBe(true);
   await act(async () => { container.querySelector("form")!.dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true })); });
   expect(sent).toEqual([]);

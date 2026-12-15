@@ -196,7 +196,7 @@
 }
 .lw-workspace-shell {
   --lw-sidebar-transition-duration: 250ms;
-  --lw-chat-sidebar-fill: color-mix(in srgb, var(--lw-canvas) 65%, var(--lw-sidebar));
+  --lw-chat-sidebar-fill: #fbfbfb;
   --lw-pane-tabstrip-height: 44px;
   padding-top: var(--lw-window-bar-height);
   padding-bottom: var(--lw-window-empty-rail-width);
@@ -360,7 +360,7 @@ html.legalwork-electron.legalwork-platform-mac .lw-window-navigation {
   --sidebar-foreground: color-mix(in srgb, var(--lw-text-primary) 77%, var(--lw-chat-sidebar-fill));
   --sidebar-accent-foreground: var(--sidebar-foreground);
   --foreground: var(--sidebar-foreground);
-  --muted-foreground: color-mix(in srgb, var(--lw-text-primary) 48%, var(--lw-chat-sidebar-fill));
+  --muted-foreground: color-mix(in srgb, var(--lw-text-primary) 60%, var(--lw-chat-sidebar-fill));
   --sidebar-accent: color-mix(in srgb, var(--lw-text-primary) 5%, var(--lw-chat-sidebar-fill));
   color: var(--sidebar-foreground);
   overflow: hidden;
@@ -371,6 +371,48 @@ html.legalwork-electron.legalwork-platform-mac .lw-window-navigation {
      a lighter pixel where they meet the seam. */
   border-right: 0;
   background: var(--lw-chat-sidebar-fill);
+}
+.lw-chat-sidebar .lw-sidebar-section-label {
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: normal;
+  color: light-dark(#8c8d8e, var(--muted-foreground));
+}
+/* Keep the actions reachable by keyboard without taking space from idle titles. */
+.lw-session-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+.lw-session-row:is(:hover, :has(:focus-visible, [data-popup-open])) {
+  .lw-session-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .lw-session-indicators {
+    display: none;
+  }
+  .lw-session-title {
+    /* Three 24px buttons with two 2px gaps. */
+    margin-inline-end: 4.75rem;
+  }
+}
+@media (hover: none) {
+  .lw-session-row:not(:has(:focus-visible)) {
+    .lw-session-actions {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .lw-session-actions > button:not([aria-haspopup]) {
+      display: none;
+    }
+    .lw-session-title {
+      margin-inline-end: 0;
+    }
+    .lw-session-indicators {
+      display: flex;
+      margin-inline-end: 1.5rem;
+    }
+  }
 }
 /* The right file sidebar: white like the content, the left sidebar's type, and
    a plain line between them. */

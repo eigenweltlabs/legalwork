@@ -30,9 +30,11 @@ Workspace settings include authorized folders. Global settings include model pro
 
 **Projects** and **Project Home** provide matter details, linked folders and separate pages for files, chats, tasks, calendar, reviews and dashboards. See [Projects and sharing](projects-sharing.md). Sharing a project through the firm is different from the remote-worker connection described below.
 
-Project menus provide the actions available in this context, including renaming and opening another window. Choose **Remove project** and confirm to take a project out of the sidebar. The project shows **Removing…** with a loading indicator while the server responds. Its actions and data loading pause during removal, and the row disappears when the server confirms it. If removal fails, the project remains available and LegalWork reports the failed removal. Its saved chats and files on disk remain preserved. A workspace export is not a backup of every cloud account, secret or remote source.
+Right-click a project in the sidebar to pin it, rename it or open it in another window. Choose **Remove project** and confirm to take a project out of the sidebar. The project shows **Removing…** with a loading indicator while the server responds. Its actions and data loading pause during removal, and the row disappears when the server confirms it. If removal fails, the project remains available and LegalWork reports the failed removal. Its saved chats and files on disk remain preserved. A workspace export is not a backup of every cloud account, secret or remote source.
 
 ## Conversations
+
+Hover over a project or focus it with the keyboard to start a **New chat** or open the **Project overview** tab with the house icon. Click the folder icon to show or hide its chats. If the project has no active chats, choose **New chat** under its name to start one there.
 
 Long conversations load older messages automatically as you scroll up. LegalWork keeps only a few nearby batches loaded to keep memory use under control. Messages outside that window stay saved and load again when you scroll back. Loading another batch keeps the message you are reading in place. Use **Jump to latest** to return to the newest messages.
 
@@ -90,7 +92,7 @@ Steer is available for ordinary prompts, including prompts with attachments. She
 
 If a message is rejected, its draft stays available with the reason. An unconfirmed delivery can already have reached the engine; inspect the chat before resuming it. Assistant follow-ups pause after a definite rejection or three unsuccessful delivery checks. Resume them explicitly after resolving the cause.
 
-Use a conversation's action menu to rename, pin, archive or delete it. Archiving preserves the conversation; deletion is a different action. Sidebar groups organize conversations, and moving a chat into a group does not move its underlying documents. Search can locate earlier chats by title or message text. Opening a previous chat is the way to resume its context; a new chat is not an assurance that the assistant remembers every prior conversation.
+A clock at the end of a conversation title marks a scheduled chat. Hover over the conversation or focus it with the keyboard to pin or archive it. Open the three-dot menu to rename, pin, archive or delete the conversation. Archiving keeps the chat available to restore. Sidebar groups organize conversations, and moving a chat into a group does not move its underlying documents. Search can locate earlier chats by title or message text. Opening a previous chat is the way to resume its context; a new chat is not an assurance that the assistant remembers every prior conversation.
 
 Tool activity stays in one compact row while the assistant works through consecutive actions. The label updates in place, for example **Using browser**, then **Reviewing results…**, with an action count. Brief pauses keep the previous label to avoid flicker. Completed activity remains expandable; select the row to see individual actions. Failed actions and declined permissions remain marked. Scrolling up lets you read earlier messages without status updates pulling you back to the bottom.
 
@@ -117,6 +119,10 @@ After the agent finishes, background browser pages and their preview tiles stay 
 Reloading the LegalWork window keeps its browser pages and text you have entered open. Closing the app can still discard unsaved website changes; save those changes on the website before quitting.
 
 Connect cloud storage and other services through **App library > Integrations**. Their account permissions apply separately from local folder permissions. A separately operated LegalWork server uses its own URL and access token and must remain reachable; its credentials and files belong to that server. Adding a remote agent as a workspace is no longer supported. Treat connection tokens as credentials.
+
+## Navigating workspace tabs
+
+When the tabs no longer fit, point at the tab bar and roll the mouse wheel down to see tabs to the right or up to see tabs to the left. You can also use the arrows at either end or swipe sideways on a trackpad. Scrolling keeps the current tab open and selected.
 
 ## Keyboard shortcuts
 

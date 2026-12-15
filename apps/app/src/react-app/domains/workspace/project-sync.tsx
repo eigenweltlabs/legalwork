@@ -110,7 +110,7 @@ export function ProjectFolderIcon(props: { workspaceId: string; open: boolean; p
   return (
     <span className="relative flex shrink-0" title={label}>
       {props.plain
-        ? <PlainIcon data-workspace-icon={props.workspaceId} className="size-[15px] opacity-75" strokeWidth={1.9} aria-hidden="true" />
+        ? <PlainIcon data-workspace-icon={props.workspaceId} className="size-[15px] text-[color:var(--lw-text-primary)]" strokeWidth={1.35} aria-hidden="true" />
         : <WorkspaceIcon workspaceId={props.workspaceId} sizeClass="size-5" open={props.open} shared={shared} />}
       {attention ? (
         <span className={cn("absolute -right-0.5 top-0 size-2 rounded-full", state === "offline" ? "bg-muted-foreground" : "bg-warning")} />
