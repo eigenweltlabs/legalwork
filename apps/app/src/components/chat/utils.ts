@@ -13,7 +13,7 @@ import { APP_BUILD_TOOLS, appBuildPath } from "@/react-app/domains/apps/app-buil
 import { viewToolOutcome } from "@/react-app/domains/views/view-generation";
 import { isReasoningUIPart, isToolUIPart, type DynamicToolUIPart, type FileUIPart, type ReasoningUIPart, type ToolUIPart, type UIMessage } from "ai"
 import type { ThreadStatus } from "@/lib/messages"
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 import { attachmentFilename } from "@/app/lib/attachment-filename";
 
 interface MessageGroup {
@@ -64,15 +64,46 @@ export function getMediaBadge(part: FileUIPart) {
   return part.filename?.split(".").pop()?.toUpperCase() ?? null
 }
 
-export function getMessageCreated(message: UIMessage): number | null {
+export function getMessageTime(message: UIMessage, field: "created" | "completedAt"): number | null {
   const metadata: unknown = message.metadata
   if (!metadata || typeof metadata !== "object" || !("opencode" in metadata)) return null
 
   const opencode: unknown = metadata.opencode
-  if (!opencode || typeof opencode !== "object" || !("created" in opencode)) return null
+  if (!opencode || typeof opencode !== "object") return null
 
-  const created: unknown = opencode.created
-  return typeof created === "number" ? created : null
+  const value: unknown = Reflect.get(opencode, field)
+  return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
+export function getMessageCreated(message: UIMessage) {
+  return getMessageTime(message, "created")
+}
+
+const durationFormats = new Map<string, Intl.NumberFormat>()
+
+function durationUnit(value: number, unit: "hour" | "minute" | "second") {
+  if (!value) return ""
+  const locale = currentLocale()
+  const key = `${locale}:${unit}`
+  let format = durationFormats.get(key)
+  if (!format) {
+    format = new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "narrow", maximumFractionDigits: 1 })
+    durationFormats.set(key, format)
+  }
+  return format.format(value)
+}
+
+// Use saved engine times so the duration stays the same when reopening a chat.
+export function turnWorkLabel(start: number | null, end: number | null) {
+  if (start === null || end === null || end <= start) return t("tool_run.work_details")
+  const elapsed = end - start
+  const seconds = elapsed < 10_000 ? Math.max(0.1, Math.round(elapsed / 100) / 10) : Math.round(elapsed / 1000)
+  const duration = [
+    durationUnit(Math.floor(seconds / 3600), "hour"),
+    durationUnit(Math.floor(seconds / 60) % 60, "minute"),
+    durationUnit(seconds % 60, "second"),
+  ].filter(Boolean).join(" ")
+  return t("tool_run.worked_for", { duration })
 }
 
 // Formatters are costly to create; toLocale*String builds a new one per call.
