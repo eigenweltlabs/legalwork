@@ -59,7 +59,9 @@ When you first use the dial, LegalWork checks your saved choice for the chat or 
 
 Click the info icon to the left of the model name to see how LegalWork chooses a model. Click the model name below the slider to search by model or provider. Eigenwelt models appear in order of **Default**, **High**, then **Low**, with unclassified models last. A dial to the right of each Eigenwelt model shows its difficulty. Hover over the dial to see whether the model participates in automatic price selection. Models without a difficulty have a dotted circle.
 
-Picking any model from the list replaces the dial with its name for this chat, even if you pick the same model the slider selected. If the model offers thinking levels, choose a level beside its name. Click the name and select **Use defaults** beside the dial to switch back.
+When you choose a difficulty or pick a model by name, LegalWork remembers that choice for **New Chat** and **Home** on this device. A manual choice includes the thinking level. Each existing chat keeps its own selection. The personal Assistant has a separate preference. If a project does not allow your choice, LegalWork uses an available option there and keeps your preference for other projects.
+
+Picking any model from the list replaces the dial with its name, even if you pick the same model the slider selected. If the model offers thinking levels, choose a level beside its name. Click the name and select **Use defaults** beside the dial to switch back.
 
 Only admins can set slider defaults. LegalWork uses the firm's default for the selected position when available. Otherwise, it selects the model with the lowest weighted price. The Model API ranks the models by price. The dial compares enabled Eigenwelt models across the regions your firm allows. Models disabled for your firm, seat or project are excluded. Models connected through your own provider are available for manual selection only.
 
