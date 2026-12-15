@@ -33,6 +33,8 @@ import { formatBytes, isMacPlatform } from "@/app/utils";
 import { t } from "@/i18n";
 import { FusionModelMultiSelect } from "@/components/fusion-model-multi-select";
 import { ModelBehaviorSelect } from "@/components/model-behavior-select";
+import { ClassModelSelect } from "@/components/class-model-select";
+import type { ClassPicker } from "@/react-app/kernel/use-class-picker";
 import { ModelSelect } from "@/components/model-select";
 import { ComposerSendButton, ComposerSurface } from "./composer-surface";
 import { OwDotTicker } from "@/react-app/shell/dot-ticker";
@@ -84,6 +86,7 @@ type ComposerProps = {
   modelUnavailableLabelHidden?: boolean;
   statusLabel: string;
   modelPickerOpen: boolean;
+  classPicker?: ClassPicker | null;
   selectedModel: ModelRef;
   /** Single provider, single model: show a plain label, no picker. */
   modelLocked?: boolean;
@@ -329,6 +332,7 @@ export function ReactSessionComposer(props: ComposerProps) {
   }, [props.uploading, props.disabled, props.draft, props.attachments, props.onSend, dictation.active]);
 
   const slashCommandQuery = getSlashCommandQuery(props.draft);
+  const [assistantPickerOpen, setAssistantPickerOpen] = useState(false);
   const slashOpenNext = !props.assistantName && slashCommandQuery !== null;
   const slashQuery = slashCommandQuery ?? "";
   const mentionMatch = props.draft.match(/@([^\s@]*)$/);
@@ -1155,25 +1159,25 @@ export function ReactSessionComposer(props: ComposerProps) {
                   </PopoverContent>
                 </Popover>
 
-                <ModelSelect
+                {!props.classPicker && <ModelSelect
                   open={props.modelPickerOpen}
                   value={props.selectedModel}
                   onOpenChange={props.onModelPickerOpenChange}
                   onChange={props.onModelChange}
                   disabled={props.busy}
                   locked={props.modelLocked}
-                />
+                />}
                 {props.modelUnavailable && !props.modelUnavailableLabelHidden ? (
                   <span className="text-xs font-medium text-red-10">{t("composer.model_unavailable")}</span>
                 ) : null}
 
-                <ModelBehaviorSelect
+                {!props.classPicker && <ModelBehaviorSelect
                   value={props.modelVariant}
                   label={props.modelVariantLabel}
                   options={props.modelBehaviorOptions}
                   onChange={props.onModelVariantChange}
                   disabled={props.busy}
-                />
+                />}
 
                 {props.onToggleFusion ? (
                   <span className="relative inline-flex">
@@ -1243,7 +1247,13 @@ export function ReactSessionComposer(props: ComposerProps) {
               </div>
 
               {/* Busy-session sends enter the queue; Stop pauses pending messages. */}
-              <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-end justify-end gap-1.5">
+              <div className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
+                {props.classPicker && <ClassModelSelect picker={props.classPicker} disabled={props.busy}
+                  open={props.assistantName ? assistantPickerOpen : props.modelPickerOpen}
+                  onOpenChange={props.assistantName ? setAssistantPickerOpen : props.onModelPickerOpenChange}>
+                  <ModelBehaviorSelect value={props.modelVariant} label={props.modelVariantLabel}
+                    options={props.modelBehaviorOptions} onChange={props.onModelVariantChange} disabled={props.busy} />
+                </ClassModelSelect>}
                 <ComposerDictationButton dictation={dictation} disabled={props.inputDisabled || props.realtimeVoiceActive} />
                 {!props.assistantName && props.realtimeVoiceSupported && props.onToggleRealtimeVoice ? (
                   <button

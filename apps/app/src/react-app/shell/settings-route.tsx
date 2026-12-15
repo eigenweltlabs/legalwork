@@ -937,6 +937,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const refreshEigenweltModels = useCallback(async (): Promise<{ modelCount: number; changed: boolean }> => {
     if (!legalworkClient || !hubWorkspaceId) return { modelCount: 0, changed: false };
     const result = await legalworkClient.eigenweltRefreshModels(hubWorkspaceId);
+    invalidateEigenweltEntitlements();
     await providerAuthStore.refreshProviders({ dispose: true });
     return result;
   }, [legalworkClient, hubWorkspaceId, providerAuthStore]);
@@ -1122,6 +1123,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         local.setPrefs((previous) => ({
           ...previous,
           defaultModel: { providerID: input.providerId, modelID: modelId },
+          modelAutoSelected: false,
           modelVariant: null,
         }));
       }
@@ -2547,6 +2549,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             local.setPrefs((prev) => ({
               ...prev,
               defaultModel: next,
+              modelAutoSelected: false,
               modelVariant: prev.defaultModel?.providerID === next.providerID && prev.defaultModel.modelID === next.modelID
                 ? prev.modelVariant
                 : null,

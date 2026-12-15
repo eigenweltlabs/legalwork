@@ -9,6 +9,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Welcome | First-run account, folder, audio and integration setup, and the choice of what is in the sidebar | [Getting started](getting-started.md) |
 | Save logins for the in-app browser | Save your own logins for legal research websites so you and your agent can use them | [Research databases](integrations.md#research-databases) |
 | Help above Settings | Open a blank chat in your last project or reach the support person on duty when signed in | [Get support in chat](troubleshooting.md#get-support-in-chat) |
+| Model dial in the message box | Choose a difficulty level or pick a model and its thinking level for this chat | [Model picker](models-fusion.md#choose-a-model-in-the-message-box) |
 | Home / New Chat | Start an assistant conversation, attach inputs and choose a model | [Chats](workspaces-chats.md) |
 | Chat and document tabs, View > Select Tab | Continue work, switch tabs with Cmd/Ctrl+1–9, respond to approvals, inspect files and use the terminal | [Chats](workspaces-chats.md), [Files](files-documents.md) |
 | Shield icon in the top-right of a chat | Choose the chat's sandbox and network settings, restore inheritance or retry a status check | [Sandboxing](settings-privacy.md#sandboxing) |

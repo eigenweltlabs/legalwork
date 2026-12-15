@@ -274,6 +274,7 @@ import {
 } from "./eigenwelt-auth.js";
 import {
   eigenweltPaidManifestRevision,
+  manifestRouting,
   parseManifestModels,
   readCachedEigenweltPaidManifest,
   refreshEigenweltPaidManifest,
@@ -3615,7 +3616,7 @@ function createRoutes(
       lastModelsRevision = modelsRevision;
       await rebuildEngineConfigFile(workspace);
     }
-    return jsonResponse({ ...view, modelsRevision, servedModelIds });
+    return jsonResponse({ ...view, modelsRevision, servedModelIds, modelRouting: await manifestRouting(cachedManifest) });
   });
 
   // Manual "Refresh models": re-pull the gateway manifest into the GLOBAL

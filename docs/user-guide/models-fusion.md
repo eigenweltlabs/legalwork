@@ -49,10 +49,23 @@ For Azure, open **Settings > AI Providers > Add provider**, choose **Azure**, an
 
 After adding a deployment, reconnect Azure to reload its deployment list. If discovery fails, the provider can show its general catalog instead of your resource's deployments. Check the resource name, key, network access and Azure firewall rules before retrying. Switching accounts loads the new account's deployments.
 
-Choosing a model in a regular chat also sets the default for new regular chats.
-Existing chats keep their own selections. The personal Assistant has its own
-model and thinking effort under **Customize assistant > Advanced**; regular chat
-choices do not change them. See [Personal Assistant](assistant.md).
+### Choose a model in the message box
+
+On **Home** or in a chat, click the dial beside the microphone to open **Choose difficulty**. If you have no saved choice, the slider starts at **Default** when available. Choose **Low**, **Default** or **High** to see which model will answer. You can also use the arrow keys to skip unavailable positions.
+
+When you first use the dial, LegalWork checks your saved choice for the chat or Assistant. If the dial would select that exact model in the same region, it opens at that difficulty. Otherwise, an available saved model keeps its name and thinking level. If your model is unavailable, the dial uses an available position.
+
+Click the info icon to the left of the model name to see how LegalWork chooses a model. Click the model name below the slider to search by model or provider. Eigenwelt models appear in order of **Default**, **High**, then **Low**, with unclassified models last. A dial to the right of each Eigenwelt model shows its difficulty. Hover over the dial to see whether the model participates in automatic price selection. Models without a difficulty have a dotted circle.
+
+Picking any model from the list replaces the dial with its name for this chat, even if you pick the same model the slider selected. If the model offers thinking levels, choose a level beside its name. Click the name and select **Use defaults** beside the dial to switch back.
+
+Only admins can set slider defaults. LegalWork uses the firm's default for the selected position when available. Otherwise, it selects the model with the lowest weighted price. The Model API ranks the models by price. The dial compares enabled Eigenwelt models across the regions your firm allows. Models disabled for your firm, seat or project are excluded. Models connected through your own provider are available for manual selection only.
+
+In the Model API, admins open **Models > Default models** and choose any enabled Eigenwelt model for each position. The dial next to a model shows its usual difficulty. You can assign it to another position or use it for several positions. Select **Automatic** to restore price selection. Click **Save changes**.
+
+The **Members & plans** table shows each member's model access. Use **Edit > Model access** to change it. All three levels are available by default. A default model still needs to be available to the member. Refresh the models in **Settings > AI Providers** after a change.
+
+Without model classes, the regular picker sets the default for new regular chats. The personal Assistant also has model and thinking settings under **Customize assistant > Advanced**. See [Personal Assistant](assistant.md).
 
 When upgrading from the earlier engine, LegalWork keeps custom providers and their selected models. You do not need to recreate a provider. Models you excluded from that provider stay excluded from the project's model selection.
 
