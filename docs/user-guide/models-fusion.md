@@ -51,6 +51,8 @@ After adding a deployment, reconnect Azure to reload its deployment list. If dis
 
 ### Choose a model in the message box
 
+While LegalWork starts, you can type your message. **Send** becomes available once LegalWork has checked which models the project can use. If **Refresh models** appears in the message box, click it to retry. Your draft stays in place.
+
 On **Home** or in a chat, click the dial beside the microphone to open **Choose difficulty**. If you have no saved choice, the slider starts at **Default** when available. Choose **Low**, **Default** or **High** to see which model will answer. You can also use the arrow keys to skip unavailable positions.
 
 When you first use the dial, LegalWork checks your saved choice for the chat or Assistant. If the dial would select that exact model in the same region, it opens at that difficulty. Otherwise, an available saved model keeps its name and thinking level. If your model is unavailable, the dial uses an available position.

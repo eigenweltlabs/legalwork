@@ -204,6 +204,7 @@ export type SessionSurfaceProps = {
   modelLabel: string;
   onModelClick: () => void;
   classPicker?: import("@/react-app/kernel/use-class-picker").ClassPicker | null;
+  modelStartup?: import("@/react-app/kernel/use-class-picker").ModelPickerStartup;
   modelPickerOpen: boolean;
   modelUnavailable?: boolean;
   /** Single provider serving a single model: plain model label, no Fusion. */
@@ -558,9 +559,9 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const { config: shellConfig } = useShellConfig();
   // While the engine starts its model list is empty; that is not a missing model.
   const engineStarting = useEngineStarting();
-  const modelUnavailable = !engineStarting && Boolean(props.modelUnavailable);
+  const modelUnavailable = !engineStarting && !props.modelStartup && Boolean(props.modelUnavailable);
   // No model connected at all (free tier retired): offer trial / BYO inline.
-  const noModelNoticeVisible = !props.selectedModel.providerID;
+  const noModelNoticeVisible = !props.modelStartup && !props.selectedModel.providerID;
   // The selection points at a provider that is no longer connected and
   // nothing else is; refined below once the trial state is known.
   const lockedOutCandidate =
@@ -573,7 +574,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
     // Also needed while a connect notice may show: a firm on the Knowledge
     // Hub plan is signed in with no model and gets its own wording.
     enabled:
-      Boolean(props.assistantDate) || props.selectedModel.providerID === "eigenwelt" || noModelNoticeVisible || lockedOutCandidate,
+      Boolean(props.modelStartup || props.assistantDate) || props.selectedModel.providerID === "eigenwelt" || noModelNoticeVisible || lockedOutCandidate,
   });
   const eigenweltPlan = eigenweltEntitlementsQuery.data?.entitlements?.plan ?? null;
   const subscriptionEndedNoticeVisible = hasEndedEigenweltSubscription(eigenweltEntitlementsQuery.data) &&
@@ -631,6 +632,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const onboardingNeeded = Boolean(props.assistantOnboarding?.state.needed);
   const showOnboarding = props.assistantOnboarding && (onboardingNeeded || props.assistantOnboarding.state.sessionId === props.sessionId);
   const modelSendBlocked =
+    Boolean(props.modelStartup) ||
     modelUnavailable ||
     noModelNoticeVisible ||
     subscriptionEndedNoticeVisible ||
@@ -1245,7 +1247,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const queueFailure = (error: unknown) => toast.error(t("composer.queue_failed"), { description: error instanceof Error ? error.message : String(error) });
   /** `steer` delivers a plain message into the running task instead of waiting behind it. */
   const queueDraft = async (text: string, steer = false) => {
-    if (props.assistantOnboarding?.state.needed && props.assistantOnboarding.state.step === "avatar") return;
+    if (sendBlocked) return;
     if ((!text && attachments.length === 0) || queueSubmitting.current) return;
     handleDismissPromptSuggestion();
     queueSubmitting.current = true; setQueueSaving(true);
@@ -2282,6 +2284,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
         modelUnavailableLabelHidden={lockedOutNoticeVisible}
         statusLabel={statusLabel(snapshot ?? undefined, chatStreaming)}
         classPicker={props.classPicker}
+        modelStartup={props.modelStartup}
         modelPickerOpen={props.modelPickerOpen}
         selectedModel={props.selectedModel}
         onModelPickerOpenChange={props.onModelPickerOpenChange}
