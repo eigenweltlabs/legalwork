@@ -243,11 +243,6 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
     if (contractError) throw contractError;
     expect(steps.get("parent")).toBeGreaterThanOrEqual(11); expect(steps.get("child")).toBeGreaterThanOrEqual(2);
     const recovered = captures.filter(capture => capture.trajectory === "parent");
-    // The fixture calls tools without emitting prose. Progress cues must stay
-    // in the conversation at the same boundaries across requests and retries.
-    const reminders = (capture: typeof recovered[number]) => capture.request.messages.filter(message => JSON.stringify(message.content).includes("If more tools are needed"));
-    expect(recovered.slice(0, 6).map(capture => reminders(capture).length)).toEqual([0, 1, 1, 1, 1, 2]);
-    expect(captures.filter(capture => capture.trajectory === "child").flatMap(reminders)).toHaveLength(0);
     for (const index of [7, 9]) expect(JSON.stringify(recovered[index].request.messages).includes("[LegalWork tool recovery]"), `saved guidance in request ${index}`).toBe(true);
     expect(JSON.stringify(recovered[7].request.messages)).toContain("Today's date is now: Tue Nov 03 2026");
     expect(JSON.stringify(recovered[9].request.messages)).toContain("caught");

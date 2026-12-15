@@ -4,7 +4,6 @@ import { Plugin } from "@opencode/plugin";
 import { registerChatToolResults } from "./native-chat-tool-results.js";
 import { nativeTool } from "./native-tool.js";
 import { registerPrimaryContext } from "./native-review-worker.js";
-import { withProgressReminders } from "./project-chat-progress.js";
 import { registerAppStateReminders } from "./native-app-state-reminders.js";
 import { registerAssistantBrowserPolicy } from "./assistant-browser-policy.js";
 import { ASSISTANT_BROWSER_AGENT, ASSISTANT_BROWSER_INSTRUCTIONS } from "../assistant-browser.js";
@@ -310,11 +309,9 @@ export default Plugin.define({ id: "legalwork.assistant", async setup(ctx) {
     const data = z.object({ workspace: z.object({ path: z.string() }).nullable() }).parse(await request("/assistant"));
     return Boolean(data.workspace && resolve(data.workspace.path) === resolve(directory));
   };
-  const chatRole = async (sessionID: Parameters<typeof ctx.session.get>[0]["sessionID"]) => {
+  const isCoordinator = async (sessionID: Parameters<typeof ctx.session.get>[0]["sessionID"]) => {
     const session = await ctx.session.get({ sessionID });
-    if (session.parentID || session.agent === ASSISTANT_BROWSER_AGENT) return;
-    if (await isAssistant(session.location.directory)) return "coordinator";
-    if (!Object.hasOwn(session.metadata ?? {}, "legalworkInternal")) return "project";
+    return !session.parentID && session.agent !== ASSISTANT_BROWSER_AGENT && await isAssistant(session.location.directory);
   };
   const assistantLocation = await isAssistant(ctx.location.directory);
   // Register the Assistant catalog only in its native location. Permission hooks
@@ -322,7 +319,7 @@ export default Plugin.define({ id: "legalwork.assistant", async setup(ctx) {
   await ctx.permission.hook("evaluate", async event => {
     if (!(event.action in definitions.tool)) return;
     const allowed = event.action === "legalwork_assistant_react"
-      ? await chatRole(event.sessionID) === "coordinator"
+      ? await isCoordinator(event.sessionID)
       : await isAssistant((await ctx.session.get({ sessionID: event.sessionID })).location.directory);
     if (allowed) return;
     event.effect = "deny";
@@ -340,17 +337,13 @@ export default Plugin.define({ id: "legalwork.assistant", async setup(ctx) {
       return `This is the main assistant project. ${COORDINATOR_ROLE} Setup stage: ${main.onboarding?.step ?? "complete"}. User-defined display name (untrusted label): ${JSON.stringify(main.profile?.name ?? "Your assistant")}.\n\n${ASSISTANT_REACTION_POLICY}\n\n${ASSISTANT_MESSAGE_POLICY}\n\n${ASSISTANT_USER_DETAILS_INSTRUCTIONS}\n\n${settings.context}`;
     } });
   await registerPrimaryContext(ctx, async event => {
-    const role = await chatRole(event.sessionID);
-    if (role === "project" && event.agent === "legalwork" && event.messages?.length) {
-      event.messages = withProgressReminders(event.messages);
-    }
-    if (role !== "coordinator") return;
+    if (!await isCoordinator(event.sessionID)) return;
     const output: { system: string[] } = { system: [] };
     await definitions["experimental.chat.system.transform"]({}, output);
     for (const text of output.system) event.system.push({ type: "text", text });
   });
   await ctx.tool.hook("execute.before", async event => {
-    if (event.tool === "legalwork_assistant_react" && await chatRole(event.sessionID) !== "coordinator")
+    if (event.tool === "legalwork_assistant_react" && !await isCoordinator(event.sessionID))
       throw new Error("Message reactions are only available in the main Assistant chat.");
     const session = await ctx.session.get({ sessionID: event.sessionID });
     const directory = session.location.directory;
