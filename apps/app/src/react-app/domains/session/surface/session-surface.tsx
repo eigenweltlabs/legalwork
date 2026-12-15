@@ -203,6 +203,7 @@ export type SessionSurfaceProps = {
   developerMode: boolean;
   modelLabel: string;
   onModelClick: () => void;
+  classPicker?: import("@/react-app/kernel/use-class-picker").ClassPicker | null;
   modelPickerOpen: boolean;
   modelUnavailable?: boolean;
   /** Single provider serving a single model: plain model label, no Fusion. */
@@ -2280,6 +2281,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
         engineStarting={engineStarting}
         modelUnavailableLabelHidden={lockedOutNoticeVisible}
         statusLabel={statusLabel(snapshot ?? undefined, chatStreaming)}
+        classPicker={props.classPicker}
         modelPickerOpen={props.modelPickerOpen}
         selectedModel={props.selectedModel}
         onModelPickerOpenChange={props.onModelPickerOpenChange}

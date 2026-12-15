@@ -14,6 +14,8 @@ import { useProviderListQuery, isModelAvailableInConnectedProviders } from "@/re
 import { chatModelKey, isOnDeviceTimekeepingModel, resolveTimekeepingChatModel, useSessionModelStore } from "./session-model-store";
 import { resolveModelDisplayName } from "@/app/utils";
 import type { ModelRef } from "@/app/types";
+import { useClassPicker } from "@/react-app/kernel/use-class-picker";
+import { useEigenweltEntitlements } from "../../connections/eigenwelt-entitlements";
 import { useChatModelPreferences } from "@/react-app/kernel/use-chat-model-preferences";
 import { t } from "@/i18n";
 
@@ -49,21 +51,27 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
   const stored = useSessionModelStore(state => state.selections[key]);
   const providers = useProviderListQuery({ client, baseUrl: props.opencodeBaseUrl, directory: props.workspaceRoot || undefined });
   const assistant = useChatModelPreferences(Boolean(props.assistantDate), providers.data);
-  const defaults = useMemo(() => ({ model: props.selectedModel, variant: props.modelVariant }), [props.selectedModel, props.modelVariant]);
+  const defaults = useMemo(() => ({ model: props.selectedModel, variant: props.modelVariant, autoSelected: assistant.autoSelected }),
+    [props.selectedModel, props.modelVariant, assistant.autoSelected]);
   const timekeeping = Boolean(props.timekeeping);
   const savedModel = props.timekeeping?.model;
   const foreignModel = Boolean(savedModel?.workspaceId && savedModel.workspaceId !== props.workspaceId);
   const savedChoiceKey = JSON.stringify([key, savedModel?.workspaceId, savedModel?.providerID, savedModel?.modelID]);
   const changingFrom = useRef<string | null>(null);
-  const selection = useMemo(() => {
-    if (props.assistantDate) return { model: assistant.model ?? { providerID: "", modelID: "" }, variant: assistant.variant };
+  const baseSelection = useMemo(() => {
+    if (props.assistantDate) return { model: assistant.model ?? { providerID: "", modelID: "" }, variant: assistant.variant, autoSelected: assistant.autoSelected };
     if (foreignModel && savedModel) return { model: savedModel, variant: null };
     return timekeeping ? resolveTimekeepingChatModel(providers.data, stored, savedModel, defaults) : stored ?? defaults;
-  }, [props.assistantDate, assistant.model, assistant.variant, foreignModel, timekeeping, providers.data, stored, savedModel, defaults]);
+  }, [props.assistantDate, assistant.model, assistant.variant, assistant.autoSelected, foreignModel, timekeeping, providers.data, stored, savedModel, defaults]);
   useEffect(() => {
     if (!props.assistantDate && !timekeeping && defaults.model.providerID && defaults.model.modelID)
       useSessionModelStore.getState().initialize(key, defaults);
   }, [key, props.assistantDate, timekeeping, defaults]);
+  const account = useEigenweltEntitlements({ client: props.client, workspaceId: props.workspaceId, enabled: false });
+  const classPicker = useClassPicker(timekeeping ? undefined : account.data, providers.data, props.sessionId, baseSelection);
+  const selection = classPicker
+    ? { model: classPicker.model, variant: classPicker.variant }
+    : baseSelection;
   const picker = useModelPicker({ client, baseUrl: props.opencodeBaseUrl, workspaceRoot: props.workspaceRoot, listenForDefaults: false });
   // Matching IDs can refer to different endpoints in different projects.
   const unavailable = foreignModel || Boolean(providers.data && !isModelAvailableInConnectedProviders(providers.data, selection.model));
@@ -89,6 +97,7 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
     }
   };
   const select = (model: ModelRef) => {
+    classPicker?.select(model);
     if (props.assistantDate) assistant.onModelChange(model);
     else {
       chooseSessionModel(model, selection.model.providerID === model.providerID && selection.model.modelID === model.modelID ? selection.variant : null, true);
@@ -97,6 +106,7 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
     picker.setCompactOpen(false); picker.setOpen(false);
   };
   const selectBehavior = (model: ModelRef, variant: string | null) => {
+    if (classPicker) return classPicker.select(model, variant);
     if (props.assistantDate) assistant.onSelectionChange({ model, variant });
     else chooseSessionModel(model, variant, false);
   };
@@ -112,9 +122,9 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
     onModelVariantChange: variant => selectBehavior(selection.model, variant),
   };
   return <div className="h-full min-h-0" data-workspace-chat={props.sessionId} data-workspace-tab-active={props.active !== false}>
-    <SessionSurface {...props} {...interactions} {...modelSettings}
+    <SessionSurface {...props} {...interactions} {...modelSettings} classPicker={classPicker}
       assistantHeader={props.renderAssistantHeader?.(modelSettings) ?? props.assistantHeader}
-      modelLabel={resolveModelDisplayName(selection.model.modelID)} modelUnavailable={unavailable}
+      modelLabel={classPicker?.current.title ?? resolveModelDisplayName(selection.model.modelID)} modelUnavailable={unavailable}
       onModelClick={() => picker.setOpen(true)} onChangeModel={select}
       onSendDraft={(draft, id, options) => {
         if (props.timekeeping && (unavailable || !providers.data || !selection.model.providerID || !selection.model.modelID)) throw new Error(t("session_route.model_unavailable"));

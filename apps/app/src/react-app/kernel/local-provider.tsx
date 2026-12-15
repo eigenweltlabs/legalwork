@@ -61,6 +61,8 @@ export type LocalPreferences = {
   hideAppMode: HideAppMode;
   modelVariant: string | null;
   defaultModel: ModelRef | null;
+  /** A provider fallback is not a saved choice to carry into the dial. */
+  modelAutoSelected?: boolean;
   /** Independent model and thinking effort for the personal Assistant. */
   assistantModel?: ModelSelection | null;
   /**

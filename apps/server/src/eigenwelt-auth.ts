@@ -60,6 +60,7 @@ import { eigenweltPlatformUrl, validateEigenweltDataUrl, validateEigenweltPlatfo
 export { eigenweltPlatformUrl, validateEigenweltPlatformUrl } from "./eigenwelt-endpoints.js";
 
 export type EigenweltManifestModel = OpenCodeModelConfig & {
+  routing?: import("@legalwork/types/model-routing").ModelRouting;
   id: string;
   name?: string;
   description?: string;

@@ -278,6 +278,7 @@ export type EigenweltEntitlementsView = {
   modelsRevision?: string | null;
   /** The ids of the models the server's engine config serves right now. */
   servedModelIds?: string[];
+  modelRouting?: Record<string, import("@legalwork/types/model-routing").ModelRouting>;
 };
 
 /** Payload delivered once "Sign in with Eigenwelt" completes in the browser. */

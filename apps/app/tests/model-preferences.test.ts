@@ -47,6 +47,16 @@ describe("independent Assistant model preferences", () => {
     expect(readModelPreference(connected, true)).toEqual({ model: personal, variant: "high" });
   });
 
+  test("new provider fallbacks are distinguishable from saved choices after a restart", () => {
+    const prefs: ModelPreferences = { defaultModel: initial, modelVariant: null, modelAutoSelected: true };
+    const reloaded = initializeAssistantModel(prefs);
+    expect(readModelPreference(reloaded, true).autoSelected).toBe(true);
+    expect(readModelPreference(reloaded, false).autoSelected).toBe(true);
+    const chosen = updateModelPreference(reloaded, false, { model: initial, variant: null });
+    expect(readModelPreference(chosen, false).autoSelected).toBeUndefined();
+    expect(readModelPreference(chosen, true).autoSelected).toBe(true);
+  });
+
   test("reselecting a model keeps effort, changing model or provider resets it", () => {
     const selection = { model: initial, variant: "high" };
     expect(changeModel(selection, { ...initial }).variant).toBe("high");
