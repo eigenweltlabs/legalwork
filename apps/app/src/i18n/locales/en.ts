@@ -3864,6 +3864,8 @@ export default {
   "tool_run.using_browser": "Using browser",
   "tool_run.reviewing_results": "Reviewing results…",
   "tool_run.completed": "Completed",
+  "tool_run.worked_for": "Worked for {duration}",
+  "tool_run.work_details": "Work details",
   "tool_run.action_count_one": "{count} action",
   "tool_run.action_count": "{count} actions",
   "tool_activity.checking_app_capabilities": "Checking app capabilities",
