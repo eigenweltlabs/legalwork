@@ -276,11 +276,18 @@ export function snapshotToUIMessages(snapshot: LegalworkSessionSnapshot): UIMess
   const recoveryStops = toolRecoveryStoppedTurns(snapshot);
   return snapshot.messages.flatMap((message) => {
     const created = message.info.time?.created;
+    const completedAt = message.info.role === "assistant" ? message.info.time.completed : undefined;
+    const error = message.info.role === "assistant" ? message.info.error : undefined;
     const summary = message.info.role === "assistant" && "summary" in message.info && message.info.summary === true;
     const uiMessage = {
       id: message.info.id,
       role: message.info.role,
-      metadata: { opencode: { ...(typeof created === "number" ? { created } : {}), ...(summary ? { summary: true } : {}), ...(message.info.role === "assistant" && (message.info.time.completed || message.info.error) ? { completed: true } : {}) } },
+      metadata: { opencode: {
+        ...(typeof created === "number" ? { created } : {}),
+        ...(summary ? { summary: true } : {}),
+        ...(completedAt || error ? { completed: true } : {}),
+        ...(completedAt ? { completedAt } : {}),
+      } },
       parts: message.parts.flatMap<UIMessage["parts"][number]>((part) => {
         if (part.type === "text") {
           if (part.synthetic || part.ignored) return [];
@@ -326,7 +333,6 @@ export function snapshotToUIMessages(snapshot: LegalworkSessionSnapshot): UIMess
     // reconcile to one message instead of duplicating — while a later turn's
     // error still gets its own message. An empty assistant carcass for the
     // errored turn is dropped so the error reads as that turn's outcome.
-    const error = message.info.role === "assistant" && "error" in message.info ? message.info.error : undefined;
     if (!error && !recoveryStops.has(message.info.id)) return [uiMessage];
 
     const providerId = message.info.role === "assistant" ? message.info.providerID : undefined;

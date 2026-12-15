@@ -4,7 +4,7 @@ import type { LegalworkSessionSnapshot } from "../src/app/lib/legalwork-server";
 import { projectMessage, projectSession } from "../src/app/lib/opencode-view";
 import { deriveRenderedSessionMessages } from "../src/react-app/domains/session/surface/session-render-state";
 import { snapshotToUIMessages } from "../src/react-app/domains/session/sync/usechat-adapter";
-import { formatMessageTimestamp } from "../src/components/chat/utils";
+import { formatMessageTimestamp, getMessageCreated, getMessageTime, turnWorkLabel } from "../src/components/chat/utils";
 
 const session = projectSession({ id: "ses_render_identity", title: "Synthetic render identity", projectID: "project", location: { directory: "/fixture" }, cost: 0,
   tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, time: { created: 1, updated: 1 } });
@@ -32,4 +32,18 @@ test("message timestamps format like the locale-aware originals", () => {
   const old = new Date(2020, 0, 2, 9, 5).getTime();
   const day = new Date(old).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   expect(formatMessageTimestamp(old)).toBe(`${day}, ${new Date(old).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`);
+});
+
+test("reopening a turn uses its saved completion time for the work label", () => {
+  const [message] = snapshotToUIMessages({
+    ...snapshot,
+    messages: [{
+      info: { ...snapshot.messages[0]!.info, role: "assistant", time: { created: 10_000, completed: 18_500 } },
+      parts: [],
+    }],
+  });
+  expect(turnWorkLabel(getMessageCreated(message!), getMessageTime(message!, "completedAt"))).toBe("Worked for 8.5s");
+  expect(turnWorkLabel(0, 60_000)).toBe("Worked for 1m");
+  expect(turnWorkLabel(0, 3_690_000)).toBe("Worked for 1h 1m 30s");
+  expect(turnWorkLabel(500, 300)).toBe("Work details");
 });

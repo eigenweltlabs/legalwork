@@ -3866,6 +3866,8 @@ const de = {
   "tool_run.using_browser": "Browser wird verwendet",
   "tool_run.reviewing_results": "Ergebnisse werden geprüft…",
   "tool_run.completed": "Abgeschlossen",
+  "tool_run.worked_for": "{duration} gearbeitet",
+  "tool_run.work_details": "Arbeitsschritte",
   "tool_run.action_count_one": "{count} Aktion",
   "tool_run.action_count": "{count} Aktionen",
   "tool_activity.checking_app_capabilities": "App-Funktionen prüfen",
