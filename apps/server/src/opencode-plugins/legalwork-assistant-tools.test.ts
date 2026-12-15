@@ -6,6 +6,46 @@ import AssistantPlugin, { ASSISTANT_REACTION_POLICY, ASSISTANT_USER_DETAILS_INST
 import { ASSISTANT_DELEGATION_WAIT_INSTRUCTIONS, ASSISTANT_MESSAGE_POLICY } from "../assistant-handoff.js";
 import { nativePluginTestRuntime, nativeTestInvocation, nativeToolBefore } from "./native-plugin-test-support.js";
 
+test("only project chats get progress reminders, after a missed opening or four calls since visible text", async () => {
+  const previousUrl = process.env.LEGALWORK_SERVER_URL, previousToken = process.env.LEGALWORK_SERVER_TOKEN;
+  const runtime = nativePluginTestRuntime("/Matter");
+  const server = Bun.serve({ port: 0, fetch: () => Response.json({ workspace: { path: "/Assistant" } }) });
+  process.env.LEGALWORK_SERVER_URL = server.url.origin;
+  process.env.LEGALWORK_SERVER_TOKEN = "fixture";
+  const user = { role: "user", content: [{ type: "text", text: "Test OCR" }] };
+  const quiet = { role: "assistant", content: [{ type: "reasoning" }, { type: "text", text: " " }, { type: "tool-call" }] };
+  const update = { role: "assistant", content: [{ type: "text", text: "I'll check the PDF." }, { type: "tool-call" }] };
+  const tool = { role: "tool", content: [{ type: "tool-result" }] };
+  const render = async (messages: unknown[], sessionID = "project", agent = "legalwork") => {
+    const event = { sessionID, agent, system: [], messages, tools: {} };
+    await runtime.hook("session", "context", event);
+    return event.messages;
+  };
+  try {
+    await runtime.start(AssistantPlugin);
+    const silent = [user, quiet, tool];
+    const reminder = { role: "system", content: [{ type: "text", text: expect.stringContaining("If more tools are needed") }] };
+    expect(await render(silent)).toEqual([...silent, reminder]);
+    expect(await render([...silent, tool])).toEqual([...silent, tool, reminder]);
+    const three = [user, update, tool, quiet, tool, quiet, tool];
+    expect(await render(three)).toEqual(three);
+    expect(await render([...three, quiet, tool])).toEqual([...three, quiet, tool, reminder]);
+    expect(await render([...three, update, tool])).toEqual([...three, update, tool]);
+    expect(await render([...three, ...silent])).toEqual([...three, ...silent, reminder]);
+    runtime.sessions.set("child", { parentID: "project" });
+    runtime.sessions.set("internal", { metadata: { legalworkInternal: "fixture" } });
+    for (const id of ["child", "internal"]) expect(await render(silent, id)).toEqual(silent);
+    expect(await render(silent, "task", "scheduled-task")).toEqual(silent);
+    runtime.move("/Assistant");
+    expect(await render(silent, "coordinator")).toEqual(silent);
+    expect(runtime.synthetics).toHaveLength(0);
+  } finally {
+    await runtime.close(); server.stop(true);
+    if (previousUrl === undefined) delete process.env.LEGALWORK_SERVER_URL; else process.env.LEGALWORK_SERVER_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.LEGALWORK_SERVER_TOKEN; else process.env.LEGALWORK_SERVER_TOKEN = previousToken;
+  }
+});
+
 test("only the Assistant coordinator receives reaction tools and coordinator instructions", async () => {
   const previousUrl = process.env.LEGALWORK_SERVER_URL, previousToken = process.env.LEGALWORK_SERVER_TOKEN;
   const runtime = nativePluginTestRuntime("/Matter");
