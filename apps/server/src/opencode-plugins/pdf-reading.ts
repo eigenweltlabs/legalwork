@@ -180,6 +180,7 @@ export function pdfReading() {
           const native = Schema.isSchema(tool.input) ? Schema.toJsonSchemaDocument(tool.input).schema : tool.input;
           const fields = "properties" in native ? native.properties : undefined;
           if (!fields || typeof fields !== "object" || Object.keys(pdfReadOptions.shape).some(key => Object.hasOwn(fields, key))) return;
+          tool.description += " OCR is available for PDFs with `ocr: true`.";
           tool.input = { ...native, properties: { ...fields, ...pdfFields } };
           // Native text/directory results and PDF extraction envelopes are both retained truthfully.
           tool.output = z.toJSONSchema(z.json());
