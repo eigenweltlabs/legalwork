@@ -26,6 +26,8 @@ const { t } = await import("../../src/i18n");
 const tresorit: ProjectFolderStatus = { id: crypto.randomUUID(), kind: "local", name: "1001-00002", path: "/Users/anna/Tresorit/demodms/1001-00002", shared: true, state: "ready", location: [] };
 const legal: ProjectFolderStatus = { id: crypto.randomUUID(), kind: "legal-storage", name: "10002", folderId: crypto.randomUUID(), storagePath: "Mandanten/10002", shared: true, state: "ready", location: ["Mandanten", "10002"] };
 const papers: ProjectFolderStatus = { id: crypto.randomUUID(), kind: "local", name: "Unterlagen", path: "/Users/anna/Documents/Unterlagen", shared: false, state: "ready", location: ["Documents", "Unterlagen"] };
+const personal: ProjectFolderStatus = { id: crypto.randomUUID(), kind: "cloud", name: "Working notes", shared: false, state: "online", location: ["Working notes"],
+  remote: { id: crypto.randomUUID(), connectionId: "connector:google-drive:anna-account", connectionName: "Google Drive", connectionFingerprint: "a".repeat(64), folder: { path: "Working notes", name: "Working notes" } } };
 const status: ProjectSyncStatus = {
   workspaceId: "workspace-1", connected: true, mode: "synced", role: "owner", viewerUserId: "anna", ownerUserId: "anna",
   settings: { access: "members", memberIds: ["ben"], scope: { documents: false, notes: true, tasks: true, recordings: false, metadata: true, reviews: true, calendar: true } },
@@ -35,7 +37,7 @@ const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   projectSyncStatus: async () => status,
   listTaskMembers: async () => ({ members: [{ userId: "anna", name: "Anna", email: null, role: "owner" }, { userId: "ben", name: "Ben", email: null, role: "member" }] }),
-  projectFolderConnections: async () => ({ layout: 2 as const, folders: [tresorit, legal, papers] }),
+  projectFolderConnections: async () => ({ layout: 2 as const, folders: [tresorit, legal, papers, personal] }),
   projectFolderAccess: async () => ({ gaps: [{ folderConnectionId: legal.id, folderId: legal.folderId ?? "", name: legal.name, userIds: ["ben"] }] }),
   storageRoots: async () => ({ roots: [{ id: "firm", name: "LegalStorage", kind: "firm" as const, writable: true },
     { id: "disk:tresorit", name: "Tresorit", kind: "disk" as const, service: "Tresorit", writable: true, localPath: "/Users/anna/Tresorit" }] }),
@@ -72,6 +74,9 @@ try {
   assert.ok(byLabel(t("project_folders.include_named", { name: "1001-00002" })));
   assert.ok(byLabel(t("project_folders.include_named", { name: "10002" })));
   assert.equal(byLabel(t("project_folders.include_named", { name: "Unterlagen" })), null, "A folder only here has no connection to share");
+  assert.ok(text().includes(t("filing.device_only")));
+  assert.ok(text().includes(t("filing.personal_only")));
+  assert.equal(byLabel(t("project_folders.include_named", { name: personal.name })), null);
   assert.ok(text().includes("Tresorit › demodms"), "A folder in Tresorit reads from Tresorit");
   // Only the Tresorit folder's access LegalWork can't see: its ⓘ opens the note on click.
   const notes = document.querySelectorAll<HTMLButtonElement>(`[aria-label="${t("project_folders.access_unchecked_label")}"]`);

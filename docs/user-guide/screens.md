@@ -24,7 +24,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Back Office > Data model > object > New field > Folder | Add a folder field, or select an existing one in Fields to set its name, storage, path and naming pattern | [Folder fields](back-office.md#add-or-edit-a-folder-field) |
 | Back Office > Data model > object > Settings > Folder creation | Configure automatic folder creation, hierarchy and client or matter requirements | [Folder creation](back-office.md#configure-folder-creation) |
 | Back Office > record > Folders | Open, add, reorder or remove private or shared folders | [Folder fields](back-office.md#folder-fields) |
-| Back Office > record > Share > What is shared > Folder connections | Share individual folder links with people who can see the record or keep them private | [Folder fields](back-office.md#folder-fields) |
+| Back Office > record > Share > What is shared > Folder connections | Link or create the first folder and choose which connections to share with people who can see the record | [Folder fields](back-office.md#folder-fields) |
 | Files > folder > Link to record… | Link to a Back Office record and follow its badge back to the record | [Folder links](files-documents.md#link-a-folder-to-a-client-or-matter) |
 | Back Office > record > Share | See and change who sees a record, with roles and following | [Who sees what](back-office.md#who-sees-what) |
 | Back Office > Data model > object > Settings > Who sees new … | Set who sees new records of a type; Apply to existing | [Who sees what](back-office.md#who-sees-what) |

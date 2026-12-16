@@ -1,4 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as locations from "../folder-location.js";
+import * as clouds from "../cloud-folder.js";
+import { captureDrive, markRecordDrive, resolveDrive } from "../file-storage/record-drives.js";
+import { FOLDER_MARKER, folderMarker, writeRecordMarker } from "../shared-folders.js";
 import { openSqlite } from "../runtime-db.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { BackOfficeStore } from "./store.js";
@@ -59,6 +66,76 @@ test("a local path stays on its device and can never be shared", async () => {
   expect(device.kind === "device" && dir.path(device)).toBe("/private/example");
 });
 
+test("a network folder follows a record across different mount points without publishing a device path", async () => {
+  const { dir, other, parent, field, store } = await setup();
+  const root = await mkdtemp(join(tmpdir(), "record-mount-"));
+  const share = { server: "files.test", share: "Team", path: "" };
+  const path = join(root, "Anna", "Cases");
+  const elsewhere = join(root, "Ben", "Cases");
+  const spies = [
+    spyOn(locations, "folderLocation").mockImplementation(async path => ({ kind: "network" as const, ...share, path: path.endsWith("Legacy") ? "Legacy" : "Cases", volume: "Anna" })),
+    spyOn(locations, "networkMounts").mockResolvedValue([{ root: join(root, "Ben"), volume: "Ben", share }]),
+    spyOn(clouds, "cloudRoots").mockResolvedValue([]),
+  ];
+  try {
+    await mkdir(elsewhere, { recursive: true });
+    const target = await captureDrive(dir, path);
+    const link = dir.attach(parent, field, target, dir.visibility(parent, target));
+    expect(link.values.visibility).toBe("inherited");
+    expect(JSON.stringify(store.pending("firm", 100))).not.toContain(root);
+    expect((await resolveDrive(dir, target))?.path).toBe(path);
+    const [remote] = other.onPage("disk:team", ["device:" + elsewhere]);
+    expect(remote.parent.id).toBe(parent.id);
+    expect((await resolveDrive(other, remote.locator))?.path).toBe(elsewhere);
+    expect(dir.attach(parent, field, await captureDrive(dir, path), "inherited").id).toBe(link.id);
+
+    const legacy = dir.bind(join(root, "Legacy"));
+    const old = dir.attach(parent, field, legacy, "private");
+    const updated = await captureDrive(dir, join(root, "Legacy"));
+    expect(dir.attach(parent, field, updated, "inherited").id).toBe(old.id);
+    expect(dir.list(parent.id).find(item => item.link.id === old.id)?.link.values.visibility).toBe("private");
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a sync folder needs a matching marker on another account and preserves existing storage badges", async () => {
+  const { dir, other, parent, field } = await setup();
+  const root = await mkdtemp(join(tmpdir(), "record-sync-"));
+  const path = join(root, "Cases");
+  const service = "Nextcloud";
+  const spies = [
+    spyOn(locations, "folderLocation").mockResolvedValue({ kind: "cloud", service, path: "Cases" }),
+    spyOn(locations, "networkMounts").mockResolvedValue([]),
+    spyOn(clouds, "cloudRoots").mockResolvedValue([{ service, root }]),
+  ];
+  try {
+    await mkdir(path);
+    const target = await captureDrive(dir, path);
+    if (target.kind !== "storage" || !target.id) throw new Error("Missing portable reference");
+    const link = dir.attach(parent, field, target, "private");
+    expect(other.list(parent.id)).toHaveLength(0);
+    expect(await folderMarker(path)).toEqual([]);
+    dir.change(parent.id, link.id, "inherited", link.revision);
+    const remote = other.list(parent.id)[0].locator;
+    expect(await resolveDrive(other, remote)).toBeUndefined();
+    const record = { directoryId: "firm", objectId: "clients" as const, recordId: crypto.randomUUID() };
+    await writeRecordMarker(path, record);
+    await markRecordDrive(dir, target);
+    const marker = await readFile(join(path, FOLDER_MARKER), "utf8");
+    expect(JSON.parse(marker).record).toEqual(record);
+    expect(marker).not.toContain(parent.id);
+    expect(marker).not.toContain(root);
+    await writeRecordMarker(path, null);
+    expect(await folderMarker(path)).toEqual([target.id]);
+    expect((await resolveDrive(other, remote))?.path).toBe(path);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 import { folderName, provision, type FilingStorage } from "./folder-provision.js";
 import { BackOfficeObjectSchema, FolderFieldSchema, type FolderLocator } from "./schema.js";
 function provider() {
@@ -71,7 +148,7 @@ function provider() {
     async create(base, name) {
       const path = [base.path, name].filter(Boolean).join("/");
       calls.push(base.storageId + "/" + path);
-      const ref: FolderLocator = { kind: "storage", storageId: base.storageId, fingerprint: "d".repeat(64), path };
+      const ref: FolderLocator = base.storageId === "firm" ? locator() : { kind: "storage", storageId: "team:" + base.storageId, fingerprint: "d".repeat(64), path };
       paths.set(JSON.stringify(ref), { storageId: base.storageId, path });
       return { storageId: base.storageId, path, locator: ref };
     },
@@ -98,8 +175,8 @@ for (const [layout, expected] of [
     expect(calls).toEqual([...expected]);
     expect(dir.list(matter.id)).toHaveLength(1);
     expect(dir.list(client.id)).toHaveLength(1);
-    expect(dir.list(client.id)[0].link.values.visibility).toBe("private");
-    expect(dir.list(matter.id)[0].link.values.visibility).toBe("private");
+    expect(dir.list(client.id)[0].link.values.visibility).toBe("inherited");
+    expect(dir.list(matter.id)[0].link.values.visibility).toBe("inherited");
     expect(folderName("{client.name} - {name}", matter, client)).toBe("ABC - Lease");
   });
 test("a private matter reuses an existing shared client folder without changing its visibility", async () => {
@@ -108,10 +185,32 @@ test("a private matter reuses an existing shared client folder without changing 
   const matter = store.saveRecord("firm", owner, { objectId: "matters", revision: 0, values: { name: "Appeal", clients: [client.id] } });
   const { storage, calls } = provider();
   await provision(dir, storage, client, dir.field(client), { visibility: "inherited" });
-  await provision(dir, storage, matter, field, {});
+  await provision(dir, storage, matter, field, { visibility: "private" });
   expect(calls).toEqual(["firm/ABC", "firm/ABC/Appeal"]);
   expect(dir.list(client.id).map(item => item.link.values.visibility)).toEqual(["inherited"]);
   expect(dir.list(matter.id).map(item => item.link.values.visibility)).toEqual(["private"]);
+});
+
+test("automatic filing reuses a private client and keeps the nested matter private", async () => {
+  const { store, dir, field } = await setup();
+  const client = store.saveRecord("firm", owner, { objectId: "clients", revision: 0, values: { name: "ABC" } });
+  const matter = store.saveRecord("firm", owner, { objectId: "matters", revision: 0, values: { name: "Appeal", clients: [client.id] } });
+  const { storage, calls } = provider();
+  await provision(dir, storage, client, dir.field(client), { visibility: "private" });
+  await provision(dir, storage, matter, field, {});
+  await provision(dir, storage, matter, field, {});
+  expect(calls).toEqual(["firm/ABC", "firm/ABC/Appeal"]);
+  expect(dir.list(client.id)[0].link.values.visibility).toBe("private");
+  expect(dir.list(matter.id)[0].link.values.visibility).toBe("private");
+});
+
+test("only organization connections can publish a DMS link", async () => {
+  const { dir, parent, field } = await setup();
+  const personal: FolderLocator = { kind: "storage", storageId: "sharepoint", fingerprint: "a".repeat(64), path: "Cases" };
+  expect(dir.visibility(parent, personal)).toBe("private");
+  expect(dir.visibility(parent, { ...personal, storageId: "team:" + crypto.randomUUID() })).toBe("inherited");
+  const link = dir.attach(parent, field, personal, "private");
+  expect(() => dir.change(parent.id, link.id, "inherited", link.revision)).toThrow();
 });
 
 test("private client placement cannot be used for a shared matter and ambiguous clients need a choice", async () => {
@@ -173,6 +272,7 @@ test("a viewer may save a private reference but cannot publish it or change a sh
   );
   const inherited = dir.attach(matter, field, locator(), "inherited");
   expect(other.canShare(matter)).toBe(false);
+  expect(other.visibility(matter, locator())).toBe("private");
   const own = other.attach(matter, field, locator(), "private");
   expect(() => other.change(matter.id, own.id, "inherited", own.revision)).toThrow("view-only");
   expect(() => other.change(matter.id, inherited.id, "remove", inherited.revision)).toThrow("view-only");

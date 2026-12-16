@@ -345,7 +345,7 @@ try {
   assert.ok(!document.body.textContent?.includes(t("project_folders.none_chosen")));
   assert.ok(!document.body.textContent?.includes(t("project_folders.main_hint")), "One folder needs no word on the main folder");
   await act(async () => button(t("projects.create")).click());
-  assert.deepEqual(submissions.at(-1)?.folders, [{ private: true, kind: "legal-storage", folderId: clientsFolderId }]);
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }]);
   assert.equal(submissions.at(-1)?.name, "Acme: claim");
   // Change… replaces the main folder; removing the last folder brings back the project's own.
   await render(false);
@@ -384,7 +384,7 @@ try {
   await act(async () => button(t("folders.use_named", { name: "Klage" })).click());
   assert.ok(document.body.textContent?.includes(`${t("files.legalwork_storage")} › Acme`), "The folder shows where it is");
   await act(async () => button(t("projects.create")).click());
-  assert.deepEqual(submissions.at(-1)?.folders, [{ private: true, kind: "legal-storage", folderId: "made:Acme/Klage" }]);
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Acme/Klage" }]);
   // A sync app's folder on this computer is a place too: its folder is linked where it is here.
   await render(false);
   await render(true, null, "workspace-1");
@@ -406,11 +406,11 @@ try {
   await act(async () => button(t("project_folders.add_drive_no")).click());
   assert.ok(document.body.textContent?.includes("Nextcloud"), "The folder shows where it is");
   await act(async () => button(t("projects.create")).click());
-  assert.deepEqual(submissions.at(-1)?.folders, [{ private: true, kind: "local", path: "/Users/test/Nextcloud/Akten" }]);
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten" }]);
   // A linked matter brings the folders that name it; unlinking it takes them away again, never a folder the user chose.
   recordFolders.set(alpha.id, [
     { kind: "legal-storage", folderId: "alpha-files", name: "Alpha files", path: "Clients/Alpha files", readOnly: true },
-    { kind: "local", path: "/Users/test/Nextcloud/Akten/Alpha", name: "Alpha" },
+    { kind: "local", path: "/Users/test/Nextcloud/Akten/Alpha", name: "Alpha", private: true },
   ]);
   recordFolders.set(beta.id, [{ kind: "legal-storage", folderId: clientsFolderId, name: "Clients", path: "Clients" }]);
   catalog.templates[0] = defaultProjectTemplates()[0];
@@ -460,7 +460,7 @@ try {
   await linkMatter("Beta");
   assert.deepEqual(folderNames(), ["Clients", "Alpha"], "A folder the user removed does not come back while its matter stays linked");
   await act(async () => button(t("projects.create")).click());
-  assert.deepEqual(submissions.at(-1)?.folders, [{ private: true, kind: "legal-storage", folderId: clientsFolderId }, { private: true, kind: "local", path: "/Users/test/Nextcloud/Akten/Alpha" }]);
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }, { kind: "local", path: "/Users/test/Nextcloud/Akten/Alpha", private: true }], "A private matter folder stays private on the project");
   // A matter without a folder: one is made for it where the user chooses, used, and linked to the matter.
   await render(false);
   await render(true, null, "workspace-1");
@@ -524,7 +524,7 @@ try {
   await act(async()=>button(t("projects.create")).click());
   assert.equal(filing.at(-1)?.recordId,alpha.id);
   assert.equal(filing.at(-1)?.action,"provision");
-  assert.deepEqual(submissions.at(-1)?.folders,[{private:true,kind:"legal-storage",folderId:madeFolderId}]);
+  assert.deepEqual(submissions.at(-1)?.folders,[{kind:"legal-storage",folderId:madeFolderId}]);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

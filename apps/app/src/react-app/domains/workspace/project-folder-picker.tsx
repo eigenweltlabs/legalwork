@@ -89,7 +89,8 @@ export function driveOf(drives: StorageRoot[], path: string | undefined): Storag
  * Not claimed while this computer's drives are not known yet (`undefined`),
  * nor for a shared folder: only a folder on a drive or in a sync app is shared.
  */
-export function onlyHere(drives: StorageRoot[] | undefined, folder: Pick<ProjectFolder, "kind" | "path" | "shared">): boolean {
+export function onlyHere(drives: StorageRoot[] | undefined, folder: Pick<ProjectFolder, "kind" | "path" | "shared"> & { deviceOnly?: boolean }): boolean {
+  if (folder.deviceOnly !== undefined) return folder.deviceOnly;
   return drives !== undefined && folder.kind === "local" && !folder.shared && !driveOf(drives, folder.path);
 }
 

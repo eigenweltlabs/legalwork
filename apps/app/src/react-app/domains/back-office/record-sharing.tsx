@@ -338,7 +338,7 @@ function RecordShareDialog(props: RecordShareProps & { onClose: () => void }) {
   const base: BackOfficeSharing | null = data ? { entries: data.entries.map(plainEntry), follows: data.follows } : null;
   const current = draft ?? base;
   const folders = useRecordFolderSharing({
-    client: props.client, userId: props.userId, object: props.object, recordId: props.record.id, busy, foldersOnly: props.foldersOnly,
+    client: props.client, userId: props.userId, object: props.object, recordId: props.record.id, busy,
     directoryId: !unavailable && props.model.templateVersion >= 14 && !props.record.archivedAt ? props.directoryId : undefined,
   });
   const peopleChanged = Boolean(draft && base && !sameSharing(draft, base));

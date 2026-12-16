@@ -29,7 +29,7 @@ const ANNA = "user_anna", BEN = "user_ben";
 const WS = "akte";
 type Desk = Computer & { path: string; workspace: WorkspaceInfo };
 
-const cloud = (name: string): ProjectRemoteFolder => ({ id: randomUUID(), connectionId: "sharepoint", connectionName: "SharePoint", connectionFingerprint: "a".repeat(64), folder: { path: `Akten/${name}`, name } });
+const cloud = (name: string): ProjectRemoteFolder => ({ id: randomUUID(), connectionId: "team:sharepoint", connectionName: "SharePoint", connectionFingerprint: "a".repeat(64), folder: { path: `Akten/${name}`, name } });
 const legal = (name: string, shared = true): ProjectFolder => ({ id: randomUUID(), kind: "legal-storage", name, folderId: randomUUID(), shared });
 
 /**
@@ -81,13 +81,24 @@ const workspaceOf = (desk: Desk) => desk.config.workspaces.find((entry) => entry
 const outbox = async (desk: Desk) => (await backOfficeStore(desk.config)).pending(FIRM_ORG, 0);
 
 describe("folder connections as records", () => {
+  test("personal storage stays with its owner and cannot be shared manually", async () => {
+    const { computer, sync, record } = await connectionsFirm();
+    const anna = await computer(ANNA), ben = await computer(BEN);
+    const personal = { ...cloud("Private"), connectionId: "sharepoint" };
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: personal.connectionId, path: personal.folder.path }, async () => personal);
+    await expect(setConnectionShared(anna.config, workspaceOf(anna), personal.id, true)).rejects.toThrow("team connection");
+    await sync(anna, ben);
+    expect(record(personal)?.values.shared).toBe(false);
+    expect(await names(ben)).toEqual(["Akte"]);
+  });
+
   test("a connection changed here goes into its record; shared, it reaches a colleague; not shared, only the owner's other computer", async () => {
     const { firm, project, computer, sync, record } = await connectionsFirm();
     const anna = await computer(ANNA), annas = await computer(ANNA), ben = await computer(BEN);
     const acme = cloud("Acme");
     const papers = join(anna.root, "Unterlagen");
     await mkdir(papers);
-    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: "Akten/Acme" }, async () => acme);
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "team:sharepoint", path: "Akten/Acme" }, async () => acme);
     await addConnection(anna.config, workspaceOf(anna), { kind: "local", path: papers });
     await sync(anna, ben, annas);
     expect(record(acme)?.values).toMatchObject({ name: "Acme", project, kind: "Cloud storage", position: 1, shared: true, connectionId: acme.id });
@@ -112,8 +123,8 @@ describe("folder connections as records", () => {
     const anna = await computer(ANNA), annas = await computer(ANNA);
     await sync(anna, annas);
     const here = cloud("Hier"), there = cloud("Dort");
-    await addConnection(annas.config, workspaceOf(annas), { kind: "cloud", connectionId: "sharepoint", path: there.folder.path }, async () => there);
-    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: here.folder.path }, async () => here);
+    await addConnection(annas.config, workspaceOf(annas), { kind: "cloud", connectionId: "team:sharepoint", path: there.folder.path }, async () => there);
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "team:sharepoint", path: here.folder.path }, async () => here);
     await sync(annas, anna, annas);
     expect([record(here)?.values.name, record(there)?.values.name]).toEqual(["Hier", "Dort"]);
     expect(await names(anna)).toEqual(["Akte", "Hier", "Dort"]);
@@ -124,7 +135,7 @@ describe("folder connections as records", () => {
     const { computer, sync } = await connectionsFirm();
     const first = cloud("Erste"), second = cloud("Zweite");
     const anna = await computer(ANNA);
-    for (const remote of [first, second]) await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: remote.folder.path }, async () => remote);
+    for (const remote of [first, second]) await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "team:sharepoint", path: remote.folder.path }, async () => remote);
     const ben = await computer(BEN);
     await sync(anna, ben);
     expect(await names(ben)).toEqual(["Akte", "Erste", "Zweite"]);
@@ -173,7 +184,7 @@ describe("folder connections as records", () => {
     const { firm, computer, sync, record } = await connectionsFirm({ entries: [{ kind: "user", id: BEN, role: "view" }], follows: false });
     const ben = await computer(BEN);
     const mine = cloud("Meins");
-    await addConnection(ben.config, workspaceOf(ben), { kind: "cloud", connectionId: "sharepoint", path: mine.folder.path }, async () => mine);
+    await addConnection(ben.config, workspaceOf(ben), { kind: "cloud", connectionId: "team:sharepoint", path: mine.folder.path }, async () => mine);
     await sync(ben, ben);
     expect(record(mine)).toBeUndefined();
     expect((await foldersOf(ben)).find((folder) => folder.id === mine.id)).toMatchObject({ shared: false });
@@ -181,7 +192,7 @@ describe("folder connections as records", () => {
 
     const anna = await computer(ANNA);
     const acme = cloud("Acme");
-    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: acme.folder.path }, async () => acme);
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "team:sharepoint", path: acme.folder.path }, async () => acme);
     await sync(anna);
     firm.connectionRefusal = "Folder connections must belong to this firm.";
     await setConnectionShared(anna.config, workspaceOf(anna), acme.id, false);
@@ -197,7 +208,7 @@ describe("folder connections as records", () => {
     firm.model = defaultBackOfficeModel(12);
     const anna = await computer(ANNA);
     const acme = cloud("Acme");
-    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: acme.folder.path }, async () => acme);
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "team:sharepoint", path: acme.folder.path }, async () => acme);
     await sync(anna);
     expect(record(acme)).toBeUndefined();
     expect(unsentConnectionChanges((await backOfficeStore(anna.config)).db, (await readProjectDetails(anna.path)).projectId ?? "")).toBe(1);
@@ -259,7 +270,7 @@ describe("folder connections: the move from the old project sync", () => {
     });
     cleanups.push(async () => { spy.mockRestore(); });
     const privat = cloud("Privat");
-    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: "Akten/Privat" }, async () => privat);
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "team:sharepoint", path: "Akten/Privat" }, async () => privat);
     await held;
     await setConnectionShared(anna.config, workspaceOf(anna), privat.id, false);
     release();
@@ -274,7 +285,7 @@ describe("folder connections: the move from the old project sync", () => {
     const anna = await computer(ANNA), ben = await computer(BEN);
     await sync(anna);
     const privat = cloud("Privat");
-    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: "Akten/Privat" }, async () => privat);
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "team:sharepoint", path: "Akten/Privat" }, async () => privat);
     await settleSyncWork(anna.config);
     // Made private: noted, and before project.json says so, a pass runs (the one the connection started, say).
     const write = store.updateProjectFolders;
@@ -300,7 +311,7 @@ describe("folder connections: the move from the old project sync", () => {
     const anna = await computer(ANNA), ben = await computer(BEN);
     await sync(anna);
     const privat = cloud("Privat");
-    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "sharepoint", path: "Akten/Privat" }, async () => privat);
+    await addConnection(anna.config, workspaceOf(anna), { kind: "cloud", connectionId: "team:sharepoint", path: "Akten/Privat" }, async () => privat);
     await setConnectionShared(anna.config, workspaceOf(anna), privat.id, false);
     await settleSyncWork(anna.config);
     await sync(anna);

@@ -383,7 +383,7 @@ export const folderFieldRequest = z.discriminatedUnion("action", [
 export type FolderFieldRequest = z.infer<typeof folderFieldRequest>;
 export type FolderFieldEntry = {
   linkId: string; revision: number; fieldId: string; primary: boolean; visibility: "private" | "inherited"; owned: boolean;
-  location?: FolderLocation; folder?: RecordFolder; deviceOnly?:boolean;
+  location?: FolderLocation; folder?: RecordFolder; deviceOnly?: boolean; personalOnly?: boolean;
 };
 export type FolderFieldResult = { canShare?:boolean; entries: FolderFieldEntry[]; legacy?: RecordFolder[] };
 export type FolderTag = { objectId: string; recordId: string; name: string; private: boolean };

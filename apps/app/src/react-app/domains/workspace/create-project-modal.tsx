@@ -332,12 +332,12 @@ export function CreateProjectModal(props: {
             : {...target,action:"provision",clientId:filingClients[first]?.recordIds[0],projectName});
           const main = result.entries.find(item=>item.primary) ?? result.entries[0];
           if (!main?.folder) throw new Error(t("filing.unavailable"));
-          inputs = [pickedFolder(main.folder).input,...(folders?.slice(1) ?? [])];
+          inputs = [pickedFolder({ ...main.folder, private: main.folder.private || main.visibility === "private" }).input,...(folders?.slice(1) ?? [])];
           void cache.invalidateQueries({queryKey:["storage-children"]});
         }
       }
       await props.onConfirm({name:projectName,templateId,...(editedFields!==null?{projectFields:editedFields}:{}),
-        templateLanguage:currentLocale(),initializeFromFolders:setup,...(inputs ? { folders: inputs.map(input => ({ ...input, private: true })) } : { folderMode: "default" })});
+        templateLanguage:currentLocale(),initializeFromFolders:setup,...(inputs ? { folders: inputs } : { folderMode: "default" })});
     } catch (cause) {setTemplateError(cause instanceof Error?cause.message:t("storage.failed"));}
     finally {setPreparing(false);}
   };
@@ -483,10 +483,15 @@ export function CreateProjectModal(props: {
   );
 }
 
-const folderKey = (folder: PickedFolder) => JSON.stringify(folder.input);
+const folderKey = (folder: PickedFolder) => JSON.stringify({ ...folder.input, private: undefined });
 
 /** A folder found for a matter, as if the user had chosen it in the folder dialog. */
 function pickedFolder(folder: RecordFolder): PickedFolder {
+  const picked = folderChoice(folder);
+  return folder.private ? { ...picked, input: { ...picked.input, private: true } } : picked;
+}
+
+function folderChoice(folder: RecordFolder): PickedFolder {
   if (folder.kind === "local") return computerFolder(folder.path);
   if (folder.kind === "cloud") return {input:{kind:"cloud",connectionId:folder.connectionId,path:folder.path},
     kind:"cloud",name:folder.name,location:folder.path,readOnly:folder.readOnly};

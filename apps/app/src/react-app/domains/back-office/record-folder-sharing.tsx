@@ -6,10 +6,11 @@ import type { FolderFieldEntry, FolderFieldResult } from "@legalwork/types/file-
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
+import { EmptyFolderConnections, type FolderDraft } from "../workspace/empty-folder-connections";
 import { InfoNote } from "../workspace/project-folder-connections";
 import { FolderKindIcon, onlyHere, useLegalStorage } from "../workspace/project-folder-picker";
 import { folderFieldLabel } from "./labels";
-import { folderFieldQuery } from "./record-folders";
+import { folderFieldQuery, selectionOf } from "./record-folders";
 
 type Change = Pick<FolderFieldEntry, "fieldId" | "linkId" | "revision" | "visibility">;
 
@@ -20,7 +21,6 @@ export function useRecordFolderSharing(props: {
   recordId: string;
   object: BackOfficeObject;
   busy: boolean;
-  foldersOnly?: boolean;
 }) {
   const { client, directoryId, userId, recordId, object } = props;
   const cache = useQueryClient();
@@ -31,6 +31,11 @@ export function useRecordFolderSharing(props: {
   const options = fields.map(({ target }) => folderFieldQuery(client, places.workspaceId, target));
   const queries = useQueries({ queries: options });
   const [changes, setChanges] = useState<Change[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, FolderDraft | undefined>>({});
+  const additions = fields.flatMap(({ field, target }, index) => {
+    const draft = drafts[field.id];
+    return draft ? [{ draft, target, index }] : [];
+  });
   const rows = fields.flatMap(({ field }, index) => {
     const data = queries[index].data;
     return (data?.entries ?? []).map(entry => ({ entry, field, canShare: data?.canShare === true }));
@@ -38,7 +43,7 @@ export function useRecordFolderSharing(props: {
 
   // Withdraw links before widening the audience. Publish only after the new audience is saved.
   const save = async (savePeople: () => Promise<void>) => {
-    if (!changes.length) return savePeople();
+    if (!changes.length && !additions.length) return savePeople();
     if (!places.workspaceId || !directoryId) throw new Error(t("filing.load_failed"));
     const updated = new Map<string, FolderFieldResult>();
     try {
@@ -58,6 +63,15 @@ export function useRecordFolderSharing(props: {
           setChanges(current => current.filter(item => item !== change));
         }
       }
+      for (const { draft, target, index } of additions) {
+        const selection = selectionOf(draft.folder);
+        if (!selection) throw new Error(t("filing.unavailable"));
+        const result = await client.folderFields(places.workspaceId, {
+          ...target, action: "attach", selection, visibility: draft.shared ? "inherited" : "private",
+        });
+        cache.setQueryData(options[index].queryKey, result);
+        setDrafts(current => ({ ...current, [target.fieldId]: undefined }));
+      }
     } catch (error) {
       // Reload the actual switches after a conflict or partial save. A retry needs current revisions.
       setChanges([]);
@@ -73,9 +87,9 @@ export function useRecordFolderSharing(props: {
     }
   };
 
-  const failed = queries.some(query => query.isError);
   const pending = places.loading || queries.some(query => query.isLoading);
-  const section = fields.length && (rows.length || failed || pending || props.foldersOnly) ? (
+  const failed = queries.some(query => query.isError) || (!pending && !places.workspaceId);
+  const section = fields.length ? (
     <section>
       <h3 className="mb-2 text-sm font-medium">{t("project_sync.scope_title")}</h3>
       <div className="rounded-xl border border-border">
@@ -84,15 +98,15 @@ export function useRecordFolderSharing(props: {
           <InfoNote label={t("project_folders.connections_about")}>{t("filing.share_hint")}</InfoNote>
         </div>
         {failed && <p role="alert" className="px-4 py-2 text-sm text-destructive">{t("filing.load_failed")}</p>}
-        {!rows.length && !failed && <p className="px-4 py-2 text-sm text-muted-foreground">{t(pending ? "projects.loading" : "filing.no_links")}</p>}
+        {pending && !rows.length && <p className="px-4 py-2 text-sm text-muted-foreground">{t("projects.loading")}</p>}
         <ul className="divide-y divide-border">
           {rows.map(({ entry, field, canShare }) => {
             const { folder, location, linkId, fieldId, revision } = entry;
             const change = changes.find(item => item.fieldId === fieldId && item.linkId === linkId);
             const on = (change?.visibility ?? entry.visibility) === "inherited";
             const local = folder?.kind === "local" && !location;
-            const deviceOnly = entry.deviceOnly || (local && onlyHere(places.drives, { ...folder, shared: entry.visibility === "inherited" }));
-            const editable = entry.owned && canShare && !deviceOnly && (Boolean(folder) || entry.visibility === "inherited");
+            const deviceOnly = entry.deviceOnly ?? (local && onlyHere(places.drives, { ...folder, shared: entry.visibility === "inherited" }));
+            const editable = entry.owned && canShare && (entry.visibility === "inherited" || (folder && !deviceOnly && !entry.personalOnly));
             const name = folder?.name ?? t("filing.unavailable");
             const root = places.roots.find(item => item.id === location?.storageId);
             const parent = location?.path.split("/").slice(0, -1).map(part => part.replace(/^~lw~[A-Za-z0-9_-]+~/, "")).join("/");
@@ -115,13 +129,28 @@ export function useRecordFolderSharing(props: {
                         return next;
                       });
                     }} />
-                ) : <span className="shrink-0 text-xs text-muted-foreground">{t(on ? "filing.inherited" : "filing.private")}</span>}
+                ) : <span className="shrink-0 text-xs text-muted-foreground">{t(on ? "filing.inherited" : deviceOnly ? "filing.device_only" : entry.personalOnly ? "filing.personal_only" : "filing.private")}</span>}
               </li>
             );
           })}
+          {queries.flatMap(query => query.data?.legacy ?? []).map(folder => (
+            <li key={folder.kind + folder.path} className="flex items-center gap-3 px-4 py-2 text-sm">
+              <FolderKindIcon kind={folder.kind} className="size-5" />
+              <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+              <span className="text-xs text-muted-foreground">{t("filing.original")}</span>
+            </li>
+          ))}
         </ul>
+        {fields.map(({ field }, index) => {
+          const { data, isError } = queries[index];
+          if (!data || isError || (!drafts[field.id] && (data.entries.length || data.legacy?.length))) return null;
+          return <EmptyFolderConnections key={field.id} client={client} workspaceId={places.workspaceId}
+            field={fields.length > 1 ? folderFieldLabel(field) : undefined} draft={drafts[field.id]}
+            disabled={props.busy} canShare={data.canShare === true}
+            onChange={draft => setDrafts(current => ({ ...current, [field.id]: draft }))} />;
+        })}
       </div>
     </section>
   ) : null;
-  return { section, dirty: changes.length > 0, save };
+  return { section, dirty: changes.length > 0 || additions.length > 0, save };
 }

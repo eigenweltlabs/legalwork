@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { FolderLink, StorageEntry, StorageFolder, StoragePage } from "@legalwork/types/file-storage";
 import { folderLinkSchema } from "./schema.js";
+import { FOLDER_MARKER, writeRecordMarker } from "../shared-folders.js";
 import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import { ApiError } from "../errors.js";
 import { projectReferenceDirectory } from "../back-office/project-references.js";
@@ -25,7 +26,7 @@ import { conflict, ensureFileSize, pageEntries, receiveFile, type DownloadedFile
  */
 export const LEGALWORK_DRIVE_ID = "firm";
 const DISK_PREFIX = "disk:";
-const LINK_FILE = ".legalwork-folder.json";
+
 
 export type DiskLocation = { id: string; name: string; service: string; root: string };
 export type RecordDirectory = { directoryId: string; records: Pick<Map<string, BackOfficeRecord>, "get"> } | null;
@@ -148,13 +149,12 @@ export function linkedRecord(records: RecordDirectory, link: FolderLink | null):
 const markerSchema = z.object({ version: z.literal(1), record: folderLinkSchema.optional() });
 
 async function readFolderLink(folder: string): Promise<FolderLink | null> {
-  const parsed = markerSchema.safeParse(await readFile(join(folder, LINK_FILE), "utf8").then(JSON.parse, () => null));
+  const parsed = markerSchema.safeParse(await readFile(join(folder, FOLDER_MARKER), "utf8").then(JSON.parse, () => null));
   return parsed.success ? parsed.data.record ?? null : null;
 }
 
 export async function writeFolderLink(config: ServerConfig, folder: string, link: FolderLink | null): Promise<void> {
-  if (link) await writeFile(join(folder, LINK_FILE), `${JSON.stringify({ version: 1, record: link }, null, 2)}\n`);
-  else await rm(join(folder, LINK_FILE), { force: true });
+  await writeRecordMarker(folder, link);
   await noteFolderLink(config, folder, link);
 }
 

@@ -1,5 +1,6 @@
 import type { FolderFieldEntry, FolderLocation } from "@legalwork/types/file-storage";
 import { randomUUID } from "node:crypto";
+import { portableFolderConnection, SHARED_FOLDER_CONNECTION } from "../project-schema.js";
 import { ApiError } from "../errors.js";
 import { uuidV5 } from "./matter-projects.js";
 import {
@@ -29,9 +30,15 @@ export function folderKey(locator: FolderLocator) {
     case "device":
       return JSON.stringify(["device", locator.device, locator.key]);
     case "storage":
-      return JSON.stringify(["storage", locator.storageId, locator.fingerprint, locator.namespace, locator.id ?? locator.path]);
+      // A drive marker identifies a connection. The portable address identifies the folder.
+      return JSON.stringify(["storage", locator.storageId, locator.fingerprint, locator.namespace,
+        locator.storageId === SHARED_FOLDER_CONNECTION ? locator.path : locator.id ?? locator.path]);
   }
 }
+export function portableFolder(locator: FolderLocator) {
+  return locator.kind === "legal-storage" || (locator.kind === "storage" && portableFolderConnection(locator.storageId));
+}
+
 const missing = () => new ApiError(404, "folder_unavailable", "This record or folder is unavailable.");
 const conflict = (message: string) => new ApiError(409, "folder_conflict", message);
 const order = (x: BackOfficeRecord, y: BackOfficeRecord) =>
@@ -70,6 +77,10 @@ export class FolderDirectory {
   canShare(parent: BackOfficeRecord) {
     return backOfficeRoleAllows(this.store.role(this.scope, parent, this.actor, this.model), "edit");
   }
+  visibility(parent: BackOfficeRecord, locator: FolderLocator, requested?: LinkVisibility): LinkVisibility {
+    if (!portableFolder(locator)) return "private";
+    return requested ?? (this.canShare(parent) ? "inherited" : "private");
+  }
   check(parent: BackOfficeRecord, visibility: LinkVisibility) {
     if (visibility === "inherited" && !this.canShare(parent))
       throw new ApiError(403, "folder_read_only", "You can only add personal folders to a view-only record.");
@@ -104,10 +115,11 @@ export class FolderDirectory {
     SELECT r.record_id FROM candidates c JOIN bo_record_relations r ON r.scope=?1 AND r.field_id='folder' AND r.target_id=c.id
     WHERE CASE json_extract(c.ref,'$.kind')
       WHEN 'legal-storage' THEN ?2='firm' AND 'id:'||json_extract(c.ref,'$.folderId') IN page
-      WHEN 'storage' THEN json_extract(c.ref,'$.storageId')=?2 AND
-        coalesce('id:'||json_extract(c.ref,'$.id'),'path:'||json_extract(c.ref,'$.path')) IN page
+      WHEN 'storage' THEN (json_extract(c.ref,'$.storageId')=?2 AND
+        coalesce('id:'||json_extract(c.ref,'$.id'),'path:'||json_extract(c.ref,'$.path')) IN page)
+        OR (json_extract(c.ref,'$.storageId')=?5 AND EXISTS (SELECT 1 FROM page WHERE value LIKE 'device:%'))
       WHEN 'device' THEN ?2<>'firm' AND json_extract(c.ref,'$.device')=?4 END`,
-      [this.scope, storageId, JSON.stringify(keys), this.device],
+      [this.scope, storageId, JSON.stringify(keys), this.device, SHARED_FOLDER_CONNECTION],
     );
     return ids.flatMap((row) => {
       const link = this.read(String(row.record_id));
@@ -137,8 +149,11 @@ export class FolderDirectory {
     this.bindingsReady = true;
     return this.store.db;
   }
-  bind(path: string, location?: FolderLocation): FolderLocator {
-    const key = uuidV5(JSON.stringify([this.device, path]), folderNamespace);
+  driveBinding(locator: FolderLocator): Extract<FolderLocator, { kind: "device" }> {
+    return { kind: "device", device: this.device, key: uuidV5(JSON.stringify([this.device, "drive", folderKey(locator)]), folderNamespace) };
+  }
+  bind(path: string, location?: FolderLocation, drive?: FolderLocator): FolderLocator {
+    const key = drive ? this.driveBinding(drive).key : uuidV5(JSON.stringify([this.device, path]), folderNamespace);
     this.localBindings().run("INSERT OR REPLACE INTO folder_device_paths VALUES (?,?,?,?)", [this.scope, this.actor.userId, key, path]);
     if (location)
       this.localBindings().run("INSERT OR REPLACE INTO folder_device_locations VALUES (?,?,?,?,?)", [
@@ -194,13 +209,20 @@ export class FolderDirectory {
     options: { connectionId?: string; position?: number; primary?: boolean } = {},
   ) {
     this.check(parent, visibility);
-    if (locator.kind === "device" && visibility !== "private") throw conflict("Folders on this computer are private.");
+    if (!portableFolder(locator) && visibility !== "private") throw conflict("Folders only on this computer or in a personal connection stay private.");
     const id = this.folderId(locator);
     const linked = this.rows("record", parent.id).filter((row) => row.values.fieldId === field.id);
     // Re-selecting a folder must not duplicate it or change a decision made in Share.
     const existing = linked.find((item) => {
       const known = parseFolderLocator(this.read(String(item.values.folder))?.values.locator);
-      return known && folderKey(known) === folderKey(locator);
+      if (!known) return false;
+      if (folderKey(known) === folderKey(locator)) return true;
+      // A drive linked by an older app may already have a private, device-only reference.
+      if (known.kind === "device" && locator.kind === "storage" && locator.storageId === SHARED_FOLDER_CONNECTION) {
+        const path = this.path(known);
+        return path && path === this.path(this.driveBinding(locator));
+      }
+      return false;
     });
     if (existing) return existing;
     if (!field.multiple && linked.length) throw conflict("Remove the current folder before choosing another.");
@@ -255,8 +277,9 @@ export class FolderDirectory {
         if (row.values.visibility === action) return;
         const target = rows.filter((r) => r.values.fieldId === field.id && r.values.visibility === action);
         if (target.some((r) => !field.multiple || r.values.folder === row.values.folder)) throw conflict("This folder is already linked.");
-        if (action === "inherited" && parseFolderLocator(this.read(String(row.values.folder))?.values.locator)?.kind === "device")
-          throw conflict("Folders on this computer are private.");
+        const locator = parseFolderLocator(this.read(String(row.values.folder))?.values.locator);
+        if (action === "inherited" && (!locator || !portableFolder(locator)))
+          throw conflict("Folders only on this computer or in a personal connection stay private.");
         write(row, { visibility: action, primary: !target.length });
       }
       const next = peers.find((r) => r !== row);

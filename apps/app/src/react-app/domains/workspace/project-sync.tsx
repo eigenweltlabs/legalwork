@@ -51,6 +51,8 @@ import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 import { FolderShareDialog } from "../files/folder-share-dialog";
 import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, InfoNote, syncError, UncheckedAccessNote, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
+import { portableFolderConnection } from "@legalwork/types/workspace";
+import { EmptyFolderConnections, type FolderDraft } from "./empty-folder-connections";
 import { FolderKindIcon, LEGAL_STORAGE, folderDrive, folderProvider, onlyHere, useLegalStorage } from "./project-folder-picker";
 import type { BackOfficeAccessEntry, BackOfficeAccessRole, BackOfficeSharing } from "@legalwork/types/back-office";
 import { followLabel, plainEntry, removesViewer, sameSharing, saveRecordSharing, SharingPeople, sharingNames, useRecordSharing } from "../back-office/record-sharing";
@@ -546,6 +548,7 @@ function ProjectShareDialog(props: {
   const connections = useProjectFolderConnections(props.client, props.workspaceId);
   const folders = connections.data?.layout === 2 ? connections.data.folders : null;
   const legalStorage = useLegalStorage(props.client, props.workspaceId);
+  const [newFolder, setNewFolder] = useState<FolderDraft>();
   const [folderDraft, setFolderDraft] = useState<Record<string, boolean>>({});
   const changedFolders = (folders ?? []).filter((folder) => folderDraft[folder.id] !== undefined && folderDraft[folder.id] !== folder.shared);
 
@@ -568,11 +571,13 @@ function ProjectShareDialog(props: {
   const sharingNow = people ?? base;
   const peopleChanged = people !== null && base !== null && !sameSharing(people, base);
   const scopeChanged = draft !== null && JSON.stringify(draft.scope) !== JSON.stringify(data?.settings.scope);
-  const dirty = peopleChanged || scopeChanged || changedFolders.length > 0;
+  const folderChanges = changedFolders.length > 0 || Boolean(newFolder);
+  const dirty = peopleChanged || scopeChanged || folderChanges;
   const everyone = members.data ?? [];
   const ownerId = record?.owner.id ?? data?.ownerUserId ?? null;
   const canShare = record ? record.canShare : isOwner;
   const alone = Boolean(sharingNow && !sharingNow.follows && !sharingNow.entries.some((entry) => entry.kind === "firm" || (entry.kind === "user" && entry.id !== ownerId)));
+  const saveFoldersOnly = !shared && alone && folderChanges && !peopleChanged && !scopeChanged;
   // The firm's policy may allow no sharing, or keep no projects at all (sync off, or no subscription).
   const projectSync = useOrgPolicyStore((state) => state.view?.recordSync?.projects ?? "on");
   const sharingOff = useOrgPolicy("sharing.projects")?.value.allow === false || projectSync !== "on";
@@ -622,12 +627,13 @@ function ProjectShareDialog(props: {
     const stop = shared && isOwner && alone && peopleChanged;
     const next = record ? { ...data.settings, scope: scoped.scope } : withSharing(scoped, sharingNow);
     let left = false;
-    const changeFolder = async (folder: ProjectFolderStatus) => {
-      const { folders } = await props.client.shareProjectFolderConnection(props.workspaceId, folder.id, !folder.shared);
+    const updateFolders = ({ folders }: { folders: ProjectFolderStatus[] }) => {
       queryClient.setQueryData(connectionsKey(props.client, props.workspaceId), { layout: 2, folders });
       void queryClient.invalidateQueries({ queryKey: ["back-office", props.client.baseUrl, "folder-fields"] });
       void queryClient.invalidateQueries({ queryKey: ["storage-children"] });
     };
+    const changeFolder = async (folder: ProjectFolderStatus) =>
+      updateFolders(await props.client.shareProjectFolderConnection(props.workspaceId, folder.id, !folder.shared));
     return run(async () => {
       // Withdraw links before adding people. For an existing audience, wait for removals before publishing links.
       const publishLater = shared && peopleChanged;
@@ -638,12 +644,17 @@ function ProjectShareDialog(props: {
         await saveRecordSharing(props.client, record, sharingNow);
         void queryClient.invalidateQueries({ queryKey: ["back-office-sharing", props.client.baseUrl, record.recordId] });
       }
-      const saved = stop ? await props.client.stopProjectSync(props.workspaceId)
+      const saved = saveFoldersOnly ? data : stop ? await props.client.stopProjectSync(props.workspaceId)
         : !shared || scopeChanged || (!record && peopleChanged) ? await props.client.saveProjectSync(props.workspaceId,
           documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, notes: false, recordings: false } } : next)
         : data;
       if (publishLater) {
         for (const folder of changedFolders) if (!folder.shared) await changeFolder(folder);
+      }
+      if (newFolder) {
+        const { folder, shared } = newFolder;
+        updateFolders(await props.client.addProjectFolderConnection(props.workspaceId, shared ? folder.input : { ...folder.input, private: true }));
+        setNewFolder(undefined);
       }
       // Saved: who still can't open a shared folder keeps the dialog open, with Share folder… beside them.
       if (folders && !stop && peopleIds.length) {
@@ -658,10 +669,7 @@ function ProjectShareDialog(props: {
   const lastSync = formatTaskDateTime(data?.lastSyncAt);
   // A project with folder connections shares them, each with its own switch, instead of documents.
   const scopeRows = folders ? SCOPE_ROWS.filter((row) => row.key !== "documents") : SCOPE_ROWS;
-  // A folder only on this computer has no connection to share: it shows apart, always, with Copy into LegalStorage.
-  // Until this computer's drives are known, no folder is called only on this computer.
   const drives = legalStorage.loading ? undefined : legalStorage.drives;
-  const connected = (folders ?? []).filter((folder) => !onlyHere(drives, folder));
   // Without a folder of documents, reviews go alone; a project with folder connections names its calendar plainly.
   const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && (documentsDisabled || folders)
     ? t("project_sync.scope_reviews_without_documents") : row.key === "calendar" && folders ? t("calendar.title") : row.label();
@@ -732,12 +740,16 @@ function ProjectShareDialog(props: {
               ) : null}
               <div className="rounded-xl border border-border">
                 {/* Each folder connection with its switch, always in view: one not shared yet is not hidden in a summary. */}
-                {connected.length ? <FolderConnectionRows client={props.client} workspaceId={props.workspaceId} folders={connected} drives={legalStorage.drives} draft={folderDraft} isOwner={isOwner}
-                  disabled={busy || !data.connected} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} /> : null}
-                {connected.length ? <GroupLabel className="border-t border-border">{t("project_sync.scope_content")}</GroupLabel> : null}
+                {folders && <>
+                  <FolderConnectionRows client={props.client} workspaceId={props.workspaceId} folders={folders} drives={drives} draft={folderDraft} isOwner={isOwner}
+                    disabled={busy || !data.connected || sharingOff} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} />
+                  {(!folders.length || newFolder) && <EmptyFolderConnections client={props.client} workspaceId={props.workspaceId}
+                    draft={newFolder} onChange={setNewFolder} disabled={busy || !data.connected || sharingOff} canShare={isOwner} readOnly={!isOwner} />}
+                  <GroupLabel className="border-t border-border">{t("project_sync.scope_content")}</GroupLabel>
+                </>}
                 <Collapsible>
                   <CollapsibleTrigger className={cn("group flex min-h-12 w-full items-center gap-3 px-4 py-2.5 text-start text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring",
-                    connected.length ? "rounded-b-xl data-[panel-open]:rounded-b-none" : "rounded-xl")}>
+                    folders ? "rounded-b-xl data-[panel-open]:rounded-b-none" : "rounded-xl")}>
                     <span className="min-w-0 flex-1 truncate text-muted-foreground" title={scopeSummary}>{scopeSummary}</span>
                     <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
                   </CollapsibleTrigger>
@@ -798,8 +810,8 @@ function ProjectShareDialog(props: {
               <div className="flex gap-3">
                 {!shared || dirty ? <Button variant="ghost" disabled={busy} onClick={props.onClose}>{t("common.cancel")}</Button> : null}
                 {!shared || dirty ? (
-                  <Button disabled={busy || !data.connected || (!shared && alone)} onClick={() => void save(settings)}>
-                    {t(confirming ? "sharing.leave_save" : shared ? "common.save" : "project_sync.share")}
+                  <Button disabled={busy || !data.connected || (!shared && alone && !saveFoldersOnly)} onClick={() => void save(settings)}>
+                    {t(confirming ? "sharing.leave_save" : shared || saveFoldersOnly ? "common.save" : "project_sync.share")}
                   </Button>
                 ) : (
                   <Button onClick={props.onClose}>{t("project_sync.done")}</Button>
@@ -834,7 +846,7 @@ function FolderConnectionRows(props: {
   client: LegalworkServerClient;
   workspaceId: string;
   folders: ProjectFolderStatus[];
-  drives: StorageRoot[];
+  drives: StorageRoot[] | undefined;
   draft: Record<string, boolean>;
   isOwner: boolean;
   disabled: boolean;
@@ -846,7 +858,9 @@ function FolderConnectionRows(props: {
       <ul className="divide-y divide-border">
         {props.folders.map((folder) => {
           const on = props.draft[folder.id] ?? folder.shared;
-          const drive = folderDrive(props.drives, folder);
+          const drive = folderDrive(props.drives ?? [], folder);
+          const device = onlyHere(props.drives, folder);
+          const personal = !folder.shared && folder.kind === "cloud" && (!folder.remote || !portableFolderConnection(folder.remote.connectionId));
           return (
             <li key={folder.id} className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm">
               <RowIcon><FolderKindIcon kind={folder.kind} drive={drive} provider={folderProvider(folder)} className="size-5" /></RowIcon>
@@ -856,7 +870,9 @@ function FolderConnectionRows(props: {
                 <span className="truncate text-xs text-muted-foreground">{syncError(folder) ?? folderPlace(folder, drive)}</span>
                 <HeldDeletions client={props.client} workspaceId={props.workspaceId} folder={folder} className="mt-1" />
               </span>
-              {props.isOwner
+              {device || personal
+                ? <span className="shrink-0 text-xs text-muted-foreground">{t(device ? "filing.device_only" : "filing.personal_only")}</span>
+                : props.isOwner
                 ? <Switch checked={on} disabled={props.disabled} aria-label={t("project_folders.include_named", { name: folder.name })} onCheckedChange={(checked) => props.onChange(folder.id, checked)} />
                 : <span className="shrink-0 text-xs text-muted-foreground">{t(on ? "project_folders.included" : "project_folders.not_included")}</span>}
             </li>

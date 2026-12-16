@@ -8,6 +8,7 @@ type RecordRow = BackOfficeRecord;
 type Place = FolderLocation & { locator: FolderLocator };
 export type FilingStorage = {
   locate(locator: FolderLocator): Promise<FolderLocation | undefined>;
+  markShared?(locator: FolderLocator): Promise<void>;
   existingClient?(id: string): Promise<FolderLocation | undefined>;
   create(base: FolderLocation, name: string): Promise<Place>;
 };
@@ -46,6 +47,7 @@ export async function provision(
   field: FolderField,
   input: { clientId?: string; projectName?: string; visibility?: LinkVisibility },
 ) {
+  const requested = input.visibility ?? (dir.canShare(record) ? undefined : "private");
   const matter = record.objectId === "matters" ? record : undefined;
   const clients =
     matter && Array.isArray(matter.values.clients) ? matter.values.clients.filter((v): v is string => typeof v === "string") : [];
@@ -53,23 +55,26 @@ export async function provision(
   const client = matter && clientId ? dir.parent(clientId) : undefined;
   if (client && (client.objectId !== "clients" || !clients.includes(client.id))) throw refuse("Choose a client linked to this matter.");
   if (matter && !client && (field.requireClient || clients.length > 1)) throw refuse("Select a filing client for this matter.");
-  const visibility = input.visibility ?? "private";
-  // A private link can use an existing shared folder. Never expose a private parent when filing a shared link.
+  // Reuse a previous choice, including an explicitly private folder. An explicit request to publish
+  // must never reuse a private parent or reveal its path through a newly created child.
   const current = (row: RecordRow, spec: FolderField) => {
     const links = dir.list(row.id, spec.id);
-    return links.find((item) => item.link.values.visibility === visibility) ?? links.find((item) => item.link.values.visibility === "inherited");
+    const preferred = requested ?? "inherited";
+    return links.find(item => item.link.values.visibility === preferred) ?? (input.visibility !== "inherited" ? links[0] : undefined);
   };
-  const ensure = async (row: RecordRow, spec: FolderField, base: FolderLocation) => {
+  const ensure = async (row: RecordRow, spec: FolderField, base: FolderLocation & { private?: boolean }) => {
     const linked = current(row, spec);
     if (linked) {
       const place = await storage.locate(linked.locator);
       if (!place) throw refuse("The linked folder is unavailable on this computer.");
-      return place;
+      return { ...place, private: linked.link.values.visibility === "private" };
     }
-    dir.check(row, visibility);
+    if (input.visibility) dir.check(row, input.visibility);
     const made = await storage.create(base, folderName(spec.pattern, row, client, matter, input.projectName));
-    dir.attach(row, spec, made.locator, made.locator.kind === "device" ? "private" : visibility);
-    return made;
+    const visibility = dir.visibility(row, made.locator, base.private ? "private" : requested);
+    dir.attach(row, spec, made.locator, visibility);
+    if (visibility === "inherited") await storage.markShared?.(made.locator);
+    return { ...made, private: visibility === "private" };
   };
   if (!client || !matter) {
     await ensure(record, field, root(field));
@@ -77,10 +82,10 @@ export async function provision(
   }
   const clientField = dir.field(client);
   const linkedClient = current(client, clientField);
-  if (!current(matter, field)) dir.check(matter, visibility);
+  if (input.visibility && !current(matter, field)) dir.check(matter, input.visibility);
   const legacy = !linkedClient ? await storage.existingClient?.(client.id) : undefined;
-  if (!linkedClient && !legacy && clientField.automatic) dir.check(client, visibility);
-  const clientFolder = (base: FolderLocation) =>
+  if (input.visibility && !linkedClient && !legacy && clientField.automatic) dir.check(client, input.visibility);
+  const clientFolder = (base: FolderLocation & { private?: boolean }) =>
     legacy ?? (linkedClient || clientField.automatic ? ensure(client, clientField, base) : undefined);
   if (field.layout === "matter-client") {
     const place = await ensure(matter, field, root(field));

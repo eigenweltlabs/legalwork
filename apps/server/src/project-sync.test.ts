@@ -2290,13 +2290,16 @@ async function writeNote(path: string, text: string) {
 }
 
 describe("projects with folder connections (layout 2)", () => {
-  test("new connections start private even when older clients omit the flag", () => {
+  test("an omitted sharing preference uses the storage default and an explicit private choice survives parsing", () => {
     for (const input of [
       { kind: "local", path: "/test" },
       { kind: "legal-storage", folderId: crypto.randomUUID() },
       { kind: "legal-storage-new", parentId: null, name: "Contracts" },
       { kind: "cloud", connectionId: "test", path: "Cases" },
-    ]) expect(projectFolderInputSchema.parse(input)).toEqual({ ...input, private: true });
+    ]) {
+      expect(projectFolderInputSchema.parse(input).private).toBeUndefined();
+      expect(projectFolderInputSchema.parse({ ...input, private: true }).private).toBe(true);
+    }
   });
 
   test("a new project without a chosen folder gets its own folder on this computer, signed in to a firm or not; one in Legal storage is its main folder", async () => {
@@ -2692,7 +2695,7 @@ describe("projects with folder connections (layout 2)", () => {
     // The project works in its own folder; the cloud folder has no path here.
     expect(workspaceContentPath(registered(owner.config, akte.id))).toBe(await realpath(join(akte.path, "files")));
     const [online] = (await projectFolderStatuses(owner.config, registered(owner.config, akte.id))).folders;
-    expect(online).toMatchObject({ kind: "cloud", state: "online" });
+    expect(online).toMatchObject({ kind: "cloud", state: "online", shared: false });
     expect(online.localPath).toBeUndefined();
     expect(copied).toEqual([]);
     // A computer without that connection has no access to it.
@@ -2705,7 +2708,7 @@ describe("projects with folder connections (layout 2)", () => {
     await copyToLegalStorage(owner.config, registered(owner.config, akte.id), remote.id, { parentId: null, name: "Akten" });
     for (let tries = 0; tries < 100 && (await readProjectDetails(akte.path)).folders?.[0].remote; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
     const [moved] = (await readProjectDetails(akte.path)).folders ?? [];
-    expect(moved).toMatchObject({ id: remote.id, kind: "legal-storage", name: "Akten", shared: true });
+    expect(moved).toMatchObject({ id: remote.id, kind: "legal-storage", name: "Akten", shared: false });
     expect(moved.remote).toBeUndefined();
     expect(copied).toHaveLength(1);
     expect(copied[0]).toMatchObject({ connectionId: "sharepoint", path: "Akten" });

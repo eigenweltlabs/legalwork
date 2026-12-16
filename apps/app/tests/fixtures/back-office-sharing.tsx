@@ -31,7 +31,7 @@ const { CellEditor } = await import("../../src/react-app/domains/back-office/cel
 const { RecordCreationProvider } = await import("../../src/react-app/domains/back-office/record-creation-context");
 const { BackOfficeDirectorySchema } = await import("../../src/react-app/domains/back-office/api");
 const { BackOfficeRecordPageSchema } = await import("@legalwork/types/back-office-query");
-const { setLocale } = await import("../../src/i18n");
+const { setLocale, t } = await import("../../src/i18n");
 setLocale("en");
 
 // Anna's firm: a matter for the whole firm, a project following it, and Ben's client shared with Anna to view.
@@ -78,10 +78,21 @@ const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   listWorkspaces: async () => ({ items: [{ id: "desktop", name: "Desktop", path: "/test", preset: "starter", workspaceType: "local" as const }] }),
   storageRoots: async () => ({ roots: [{ id: "firm", name: "LegalStorage", kind: "firm" as const, writable: true }] }),
+  storageChildren: async (_id: string, _storage: string, path: string) => ({
+    entries: path ? [] : [{ path: "Case files", name: "Case files", kind: "folder" as const, size: null, modifiedAt: null, id: "cases" }],
+    folder: { permission: "manager" as const },
+  }),
   projectFolderSources: async () => ({ sources: [] }),
   folderFields: async (_id: string, request: FolderFieldRequest): Promise<FolderFieldResult> => {
     const dir = new FolderDirectory(store, "firm", actor);
     const parent = dir.parent(request.recordId);
+    if (request.action === "attach") {
+      assert.ok("storageId" in request.selection && request.selection.storageId === "firm");
+      const locator = { kind: "legal-storage" as const, folderId: crypto.randomUUID() };
+      const link = dir.attach(parent, dir.field(parent, request.fieldId), locator, dir.visibility(parent, locator, request.visibility));
+      names.set(link.id, request.selection.path);
+      writes.push("attach");
+    }
     if (request.action === "change") {
       dir.change(request.recordId, request.linkId, request.change, request.revision);
       writes.push(request.change);
@@ -179,6 +190,7 @@ try {
   assert.ok(dialog().includes("Anna (you)") && dialog().includes("Owner"), dialog());
   assert.ok(dialog().includes("Everyone in your firm") && dialog().includes("Can edit"));
   assert.ok(dialog().includes("Folder connections") && dialog().includes("Desktop"), dialog());
+  assert.ok(dialog().includes("Only on this computer"), dialog());
   assert.equal(switches().length, 2, "Device-only folders have no switch");
   assert.equal(folderSwitch("Exhibits").getAttribute("aria-checked"), "false");
   assert.equal(folderSwitch("Archive").getAttribute("aria-checked"), "true");
@@ -222,6 +234,26 @@ try {
   await click(button("Save"));
   assert.equal(store.raw("firm", contracts)?.values.visibility, "private");
   assert.equal(store.raw("firm", leases)?.values.visibility, "inherited");
+
+  // Share an empty matter, choose a folder, then cancel before the link is published.
+  await render(<BackOfficePage client={client} />, `/back-office/matters?record=${named.id}`);
+  const pick = async () => {
+    await click(share());
+    assert.ok(dialog().includes("What is shared") && dialog().includes(t("filing.no_links")), dialog());
+    await click(button(t("filing.link_or_create")));
+    await click(button(t("files.legalwork_storage") + t("project_folders.legal_storage_hint")));
+    await click(button("Case files"));
+    await click(button(t("folders.use_named", { name: "Case files" })));
+    assert.equal(folderSwitch("Case files").getAttribute("aria-checked"), "true");
+    assert.equal(directory.list(named.id).length, 0);
+  };
+  await pick();
+  await click(button("Cancel"));
+  await pick();
+  await click(folderSwitch("Case files"));
+  await click(button("Save"));
+  assert.equal(writes.at(-1), "attach");
+  assert.equal(directory.list(named.id)[0].link.values.visibility, "private");
 
   // The project follows its matter: who has the matter has it, and through which record.
   await render(<BackOfficePage client={client} />, `/back-office/projects?record=${project.id}`);

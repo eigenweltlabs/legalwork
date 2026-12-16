@@ -6,7 +6,7 @@ import { recordSharing } from "../../../server/src/back-office/sharing";
 import { memoryBackOfficeAuditStorage } from "../../../server/src/back-office/audit-storage";
 import { openSqlite } from "../../../server/src/runtime-db";
 import { defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing } from "@legalwork/types/back-office";
-import type { ProjectFolderStatus, ProjectSyncSettings, ProjectSyncStatus } from "@legalwork/types/workspace";
+import type { ProjectFolderInput, ProjectFolderStatus, ProjectSyncSettings, ProjectSyncStatus } from "@legalwork/types/workspace";
 
 const window = new Window({ url: "http://localhost" });
 window.document.write("<!doctype html><html><head></head><body></body></html>");
@@ -26,7 +26,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
 const { ProjectShareButton } = await import("../../src/react-app/domains/workspace/project-sync");
 const { useOrgPolicyStore } = await import("../../src/react-app/domains/connections/org-policy");
-const { setLocale } = await import("../../src/i18n");
+const { setLocale, t } = await import("../../src/i18n");
 setLocale("en");
 
 // Anna's project at the firm, its record following its matter (Cleo's), shared with Ben to view.
@@ -50,6 +50,8 @@ let status: ProjectSyncStatus = {
 };
 const saved: ProjectSyncSettings[] = [];
 const changes: string[] = [];
+const additions: ProjectFolderInput[] = [];
+const casesId = crypto.randomUUID();
 let folders: ProjectFolderStatus[] = ["Archive", "Exhibits"].map(name => ({
   id: crypto.randomUUID(), kind: "legal-storage", name, shared: name === "Archive", folderId: crypto.randomUUID(),
   state: "ready", location: [name],
@@ -67,7 +69,17 @@ const client = {
     folders = folders.map(folder => folder.id === id ? { ...folder, shared } : folder);
     return { folders };
   },
-  storageRoots: async () => ({ roots: [] }),
+  storageRoots: async () => ({ roots: [{ id: "firm", name: "LegalStorage", kind: "firm" as const, writable: true }] }),
+  projectFolderSources: async () => ({ sources: [] }),
+  storageChildren: async (_id: string, _storage: string, path: string) => ({
+    entries: path ? [] : [{ path: "Cases", name: "Cases", kind: "folder" as const, size: null, modifiedAt: null, id: casesId }],
+    folder: { permission: "manager" as const },
+  }),
+  addProjectFolderConnection: async (_id: string, input: ProjectFolderInput) => {
+    additions.push(input);
+    folders = [{ id: crypto.randomUUID(), kind: "legal-storage", name: "Cases", folderId: casesId, shared: !input.private, state: "ready", location: ["Cases"] }];
+    return { folders };
+  },
   backOffice: async (path: string, options?: { method?: string; body?: unknown }) => {
     if (path.startsWith("?")) return { scope: "firm", directoryId: "firm:fixture", model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: true, cursor: 0, pending: 0, error: null } };
     if (path === `/records/${project.id}/sharing`) {
@@ -176,6 +188,26 @@ try {
   await choose("Can view");
   await click(button("Share"));
   assert.deepEqual(saved.at(-1), { access: "members", memberIds: ["ben"], roles: { ben: "viewer" }, scope });
+
+  // Adding a link to a project without people must not enroll it in project sharing.
+  folders = [];
+  await open();
+  assert.ok(dialog().includes(t("filing.no_links")), dialog());
+  await click(button(t("filing.link_or_create")));
+  const pickerButton = (label: string) => {
+    const item = [...document.querySelectorAll<HTMLButtonElement>("button")].find(element => element.textContent?.trim() === label);
+    assert.ok(item, "Missing " + label);
+    return item;
+  };
+  await click(pickerButton(t("files.legalwork_storage") + t("project_folders.legal_storage_hint")));
+  await click(pickerButton("Cases"));
+  await click(pickerButton(t("folders.use_named", { name: "Cases" })));
+  const draft = [...document.querySelectorAll('[role="switch"]')].find(item => item.getAttribute("aria-label") === t("filing.share_named", { name: "Cases" }));
+  assert.equal(draft?.getAttribute("aria-checked"), "true");
+  assert.deepEqual(additions, []);
+  await click(button("Save"));
+  assert.deepEqual(additions, [{ kind: "legal-storage", folderId: casesId }]);
+  assert.equal(saved.length, 1);
 
   // The firm's sync is off: it says so, and nothing that would fail is offered.
   useOrgPolicyStore.setState({ view: { orgName: "Kanzlei", entries: {}, recordSync: { backOffice: "off", projects: "off" } } });

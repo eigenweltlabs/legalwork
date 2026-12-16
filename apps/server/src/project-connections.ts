@@ -4,6 +4,7 @@ import { copyFile, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promi
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DmsFile } from "@legalwork/types/legal-storage";
+import { portableFolderConnection } from "./project-schema.js";
 import type { ProjectDetails, ProjectFolder, ProjectFolderAccessGap, ProjectFolderInput, ProjectFolderStatus, ProjectRemoteFolder } from "@legalwork/types/workspace";
 
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
@@ -272,6 +273,10 @@ function localName(workspace: WorkspaceInfo, path: string): string {
   return resolve(path) === resolve(workspace.path, "files") ? workspace.displayName?.trim() || workspace.name : basename(path);
 }
 
+export async function projectDriveReference(folder: ProjectFolder) {
+  return folder.kind === "local" && folder.path ? driveReference(folder.path, folder.id, false).catch(() => undefined) : undefined;
+}
+
 /** A connection for what the user chose. */
 export async function resolveFolderInput(config: ServerConfig, workspace: WorkspaceInfo, input: ProjectFolderInput, cloud?: CloudReference): Promise<ProjectFolder> {
   switch (input.kind) {
@@ -279,7 +284,7 @@ export async function resolveFolderInput(config: ServerConfig, workspace: Worksp
       const path = await localFolder(workspace, input.path);
       // One on a network drive or in a sync app goes with the project, as where it is, like the other connections.
       const id = randomUUID();
-      return { id, kind: "local", name: localName(workspace, path), path, shared: !input.private && Boolean(await driveReference(path, id, false)) };
+      return { id, kind: "local", name: localName(workspace, path), path, shared: !input.private && Boolean(await driveReference(path, id, false).catch(() => undefined)) };
     }
     case "legal-storage": {
       const { folder } = await (await requireLegalStorage(config)).folder(input.folderId);
@@ -292,7 +297,7 @@ export async function resolveFolderInput(config: ServerConfig, workspace: Worksp
     case "cloud": {
       if (!cloud) throw new ApiError(400, "project_folder_unavailable", "Cloud folders can't be connected here.");
       const remote = await cloud(workspace, input.connectionId, input.path);
-      return { id: remote.id, kind: "cloud", name: remote.folder.name, remote, shared: !input.private };
+      return { id: remote.id, kind: "cloud", name: remote.folder.name, remote, shared: !input.private && portableFolderConnection(remote.connectionId) };
     }
   }
 }
@@ -382,6 +387,8 @@ export async function setConnectionShared(config: ServerConfig, workspace: Works
   if (folder.kind === "local" && shared && !(folder.path && await driveReference(folder.path, id, false)))
     throw new ApiError(400, "project_folder_local", "A folder only on this computer can't be shared. Copy it into LegalStorage first.");
   if (folder.shared === shared) return workspace;
+  if (shared && folder.kind === "cloud" && (!folder.remote || !portableFolderConnection(folder.remote.connectionId)))
+    throw new ApiError(400, "project_folder_personal", "Choose a team connection to share this folder.");
   // A colleague who stops sharing one keeps it as their own, on this computer only; the owner's own goes on all their computers.
   const member = await isMember(config, workspace);
   if (member && !shared) await removedHere(workspace, id);
@@ -660,7 +667,7 @@ async function placeOf(config: ServerConfig, folder: ProjectFolder): Promise<Pla
   // The project's own folder in the app's data: just "On this computer".
   if (config.projectsDirectory && within(resolve(config.projectsDirectory), path)) return { location: [] };
   // In a folder a sync app syncs on its own, not in a drive of its own here (a tresor synced to a folder of its choice): where it is in that app.
-  const synced = folder.shared ? cloudPlace(path, (await cloudRoots().catch(() => [])).filter((root) => root.partial && root.path)) : undefined;
+  const synced = cloudPlace(path, (await cloudRoots().catch(() => [])).filter((root) => root.partial && root.path));
   if (synced) return { location: synced.path.split("/").filter(Boolean), service: synced.service };
   // Below the user's own folder, as people know it (the dev app runs with another HOME); elsewhere from the top of the drive.
   const userHome = process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME?.trim() || homedir();
@@ -673,7 +680,10 @@ export async function projectFolderStatuses(config: ServerConfig, workspace: Wor
   const details = await readProjectDetails(workspace.path).catch((): ProjectDetails => ({ version: 1, revision: 0, fields: [] }));
   if (details.layout === 2) {
     const folders = await projectConnectionFolders(config, workspace);
-    return { layout: 2, folders: await Promise.all(folders.map(async (folder) => ({ ...folder, ...await placeOf(config, folder) }))) };
+    return { layout: 2, folders: await Promise.all(folders.map(async (folder) => ({
+      ...folder, ...await placeOf(config, folder),
+      ...(folder.kind === "local" && !folder.shared ? { deviceOnly: !await projectDriveReference(folder) } : {}),
+    }))) };
   }
   const main = workspaceContentPath(workspace);
   const local = async (id: string, path: string, name: string): Promise<ProjectFolderStatus> => {

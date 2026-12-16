@@ -71,12 +71,12 @@ test("Link to client lists only clients, Link to matter only matters, and a matt
   await matters.close();
 });
 
-test("a private link on the new model keeps the existing client and writes only the selected matter field",async()=>{
+test("a new link with automatic visibility keeps the existing client and writes only the selected matter field",async()=>{
   modern = true;
   const dialog = await open("matters",{directoryId:"local:fixture",objectId:"clients",recordId:abc.id});
   expect(dialog.text).not.toContain("this replaces");
   expect(document.querySelector('select[aria-label="Link visibility"]')).toBeNull();
-  expect(dialog.text).toContain("New folder links are private.");
+  expect(dialog.text).toContain("New links are shared with everyone who can see this record.");
   await act(async()=>dialog.options[0].click());
   await act(async()=>dialog.button("Link")?.click());
   expect(requests).toEqual([{action:"attach",expectedUserId:"owner",directoryId:"local:fixture",recordId:lease.id,fieldId:"folders",selection:{storageId:"firm",path:"Akten"}}]);

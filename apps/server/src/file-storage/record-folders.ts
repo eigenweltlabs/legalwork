@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ProjectFolder, ProjectFolderInput } from "@legalwork/types/workspace";
+import { SHARED_FOLDER_CONNECTION, portableFolderConnection } from "../project-schema.js";
 import { localProjectWorkspaces } from "../back-office/project-records.js";
 import { projectItemRecordId, type BackOfficeRecord } from "../back-office/schema.js";
 import { folderOf } from "../project-connection-records.js";
-import { addConnection, layoutTwo, makeMain, moveConnection, removeConnection, setConnectionShared } from "../project-connections.js";
+import { addConnection, layoutTwo, makeMain, moveConnection, removeConnection, setConnectionShared, projectDriveReference } from "../project-connections.js";
 import { realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, sep } from "node:path";
 import type {
@@ -16,7 +17,7 @@ import type {
 } from "@legalwork/types/file-storage";
 import { announceSyncChange } from "../app-sync-events.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "../back-office/access.js";
-import { FolderDirectory } from "../back-office/folder-directory.js";
+import { FolderDirectory, portableFolder } from "../back-office/folder-directory.js";
 import { folderName, provision } from "../back-office/folder-provision.js";
 import type { FolderLocator } from "../back-office/schema.js";
 import { backOfficeStore } from "../back-office/store.js";
@@ -27,6 +28,8 @@ import type { ServerConfig } from "../types.js";
 import { findEntry, storagePath, type StorageAdapter } from "./common.js";
 import { diskLocations, driveFolder, folderInside } from "./disk-drive.js";
 import { driveFolderHere, driveService } from "./drive-connections.js";
+import { sharedPlaces } from "../shared-folders.js";
+import { captureDrive, markRecordDrive, resolveDrive } from "./record-drives.js";
 import { nativeDisplayPath } from "./native-drive.js";
 import { captureFolder, connectionFingerprint, resolveFolder } from "./project-folders.js";
 import { withStorage } from "./service.js";
@@ -41,7 +44,7 @@ function projectLocator(folder: ProjectFolder): FolderLocator | undefined {
       storageId: remote.connectionId,
       fingerprint: remote.connectionFingerprint,
       path: remote.folder.path,
-      id: remote.folder.id,
+      id: remote.connectionId === SHARED_FOLDER_CONNECTION ? remote.id : remote.folder.id,
       namespace: remote.folder.namespace,
     };
 }
@@ -74,13 +77,13 @@ export class RecordFolders {
       return { kind: "legal-storage", folderId: id };
     }
     if (storageId.startsWith("project:")) throw invalid("Choose the original storage connection.");
-    if (storageId.startsWith("disk:")) return this.dir.bind(await driveFolder(storageId, path), { storageId, path });
+    if (storageId.startsWith("disk:")) return captureDrive(this.dir, await driveFolder(storageId, path), { storageId, path });
     const connection = await this.selected(storageId);
-    if (connection.config.kind === "drive" && connection.config.place.kind === "local")
-      return this.dir.bind(
-        await folderInside(await driveFolderHere(connection.config.place), path, driveService(connection.config.place)),
-        { storageId, path },
-      );
+    if (connection.config.kind === "drive" && (!connection.team || connection.config.place.kind === "local")) {
+      const place = connection.config.place;
+      const disk = await folderInside(await driveFolderHere(place), path, driveService(place));
+      return captureDrive(this.dir, disk, { storageId, path });
+    }
     const ref = await withStorage(connection, (adapter) => captureFolder(adapter, path, connection.name));
     return {
       kind: "storage",
@@ -98,10 +101,13 @@ export class RecordFolders {
     return folderInside(await driveFolderHere(connection.config.place), path, driveService(connection.config.place));
   }
   async resolve(locator: FolderLocator): Promise<Resolved> {
-    if (locator.kind === "device") {
-      const path = this.dir.path(locator);
+    if (locator.kind === "device" || (locator.kind === "storage" && locator.storageId === SHARED_FOLDER_CONNECTION)) {
+      const resolved = locator.kind === "device"
+        ? { path: this.dir.path(locator), location: this.dir.location(locator) }
+        : await resolveDrive(this.dir, locator);
+      const path = resolved?.path;
       if (!path || !(await stat(path)).isDirectory()) throw invalid("Reconnect the folder on this computer.");
-      const location = this.dir.location(locator);
+      const location = resolved?.location;
       if (location) {
         const current = await this.captureLocal(location);
         if (path !== current) throw invalid("Reconnect the original drive.");
@@ -147,6 +153,9 @@ export class RecordFolders {
       },
     };
   }
+  async markShared(locator: FolderLocator) {
+    await markRecordDrive(this.dir, locator);
+  }
   async existingClient(id: string) {
     if (this.dir.scope === "local") return;
     const source = await this.firm().catch(() => null);
@@ -184,6 +193,7 @@ export class RecordFolders {
           primary: link.values.primary === true,
           visibility,
           deviceOnly: locator.kind === "device",
+          personalOnly: locator.kind === "storage" && !portableFolder(locator),
           ...(result
             ? { location: result.location, folder: { ...result.folder, ...(visibility === "private" ? { private: true } : {}) } }
             : {}),
@@ -221,16 +231,18 @@ export class RecordFolders {
         else if (input.change === "up" || input.change === "down") await moveConnection(config, workspace, current.id, input.change);
         else await setConnectionShared(config, workspace, current.id, input.change === "inherited");
       } else {
-        const visibility = input.visibility ?? "private";
-        dir.check(parent, visibility);
+        if (input.visibility) dir.check(parent, input.visibility);
         if (!field.multiple && folders.length) throw invalid("Remove the current connection first.");
         const selection =
           input.action === "attach"
             ? input.selection
             : await this.create({ storageId: field.storageId, path: field.root }, folderName(field.pattern, parent));
-        const locator = "localPath" in selection ? dir.bind(await realpath(selection.localPath)) : await this.capture(selection);
+        const locator = "localPath" in selection
+          ? await captureDrive(dir, await realpath(selection.localPath))
+          : await this.capture(selection);
+        const visibility = dir.visibility(parent, locator, input.visibility);
         const { folder } = await this.resolve(locator);
-        const privacy = visibility === "private" || locator.kind === "device" ? { private: true as const } : {};
+        const privacy = visibility === "private" ? { private: true as const } : {};
         const value: ProjectFolderInput =
           folder.kind === "local"
             ? { kind: "local", path: folder.path, ...privacy }
@@ -265,7 +277,9 @@ export class RecordFolders {
           linkId: item.id,
           revision,
           fieldId: field.id,
-          owned: stored ? stored.ownerId === dir.actor.userId : Boolean(workspace),
+          owned: Boolean(workspace && details && (!stored || stored.ownerId === dir.actor.userId)),
+          deviceOnly: item.kind === "local" && !item.shared && !await projectDriveReference(item),
+          personalOnly: item.kind === "cloud" && (!item.remote || !portableFolderConnection(item.remote.connectionId)),
           primary: index === 0,
           visibility: item.shared ? "inherited" : "private",
           ...resolved,
@@ -280,22 +294,30 @@ export class RecordFolders {
     const parent = dir.parent(input.recordId);
     try {
       if (parent.objectId === "projects" && (input.fieldId ?? "folders") === "folders") return await this.project(parent, input);
-      if (input.action === "change") dir.change(parent.id, input.linkId, input.change, input.revision);
+      if (input.action === "change") {
+        dir.change(parent.id, input.linkId, input.change, input.revision);
+        if (input.change === "inherited") {
+          const linked = dir.list(parent.id, input.fieldId).find(item => item.link.id === input.linkId);
+          if (linked) await markRecordDrive(dir, linked.locator);
+        }
+      }
       if (input.action === "attach") {
         const selected = input.selection;
         const field = dir.field(parent, input.fieldId);
         let locator: FolderLocator;
         if ("localPath" in selected) {
           if (!isAbsolute(selected.localPath) || !(await stat(selected.localPath)).isDirectory()) throw invalid("Choose a local folder.");
-          locator = dir.bind(await realpath(selected.localPath));
+          locator = await captureDrive(dir, await realpath(selected.localPath));
         } else locator = await this.capture(selected);
-        dir.attach(parent, field, locator, locator.kind === "device" ? "private" : (input.visibility ?? "private"));
+        const link = dir.attach(parent, field, locator, dir.visibility(parent, locator, input.visibility));
+        if (link.ownerId === dir.actor.userId && link.values.visibility === "inherited") {
+          const stored = dir.list(parent.id, field.id).find(item => item.link.id === link.id);
+          if (stored) await markRecordDrive(dir, stored.locator);
+        }
       }
       if (input.action === "provision") {
         const field = dir.field(parent, input.fieldId);
-        const connection = field.storageId === "firm" ? undefined : await this.selected(field.storageId);
-        const device = connection?.config.kind === "drive" && connection.config.place.kind === "local";
-        await provision(dir, this, parent, field, device ? { ...input, visibility: "private" } : input);
+        await provision(dir, this, parent, field, input);
       }
     } finally {
       if (input.action !== "list") {
@@ -343,10 +365,17 @@ export async function tagPage(config: ServerConfig, connection: StoredStorage, p
       ? await adapter.folderReference(path).catch(() => null)
       : null;
   if (native?.id && page.folder && !page.folder.limited) targets.set("id:" + native.id, page.folder);
-  for (const { locator, link, parent } of [...dir.onPage(connection.id, [...targets.keys()]), ...projects]) {
-    if (locator.kind === "storage" && locator.namespace && native?.namespace !== locator.namespace) continue;
-    const target =
-      locator.kind === "legal-storage"
+  const keys = [...targets.keys()];
+  const paths = new Set(keys.filter(key => key.startsWith("device:")).map(key => key.slice("device:".length)));
+  let places: ReturnType<typeof sharedPlaces> | undefined;
+  const localPage = { paths, places: () => places ??= sharedPlaces() };
+  for (const { locator, link, parent } of [...dir.onPage(connection.id, keys), ...projects]) {
+    const drive = locator.kind === "storage" && locator.storageId === SHARED_FOLDER_CONNECTION;
+    if (drive && !paths.size) continue;
+    if (locator.kind === "storage" && !drive && locator.namespace && native?.namespace !== locator.namespace) continue;
+    const target = drive
+      ? targets.get("device:" + (await resolveDrive(dir, locator, localPage).catch(() => undefined))?.path)
+      : locator.kind === "legal-storage"
         ? firm && targets.get("id:" + locator.folderId)
         : locator.kind === "device"
           ? targets.get("device:" + dir.path(locator))

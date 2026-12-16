@@ -140,7 +140,7 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
               <span>{t("filing.unavailable")}</span>
             )}
             {item.primary && <span className="text-muted-foreground">{t("filing.main")}</span>}
-            <span className="text-muted-foreground">{t(item.visibility === "private" ? "filing.private" : "filing.inherited")}</span>
+            <span className="text-muted-foreground">{t(item.visibility === "inherited" ? "filing.inherited" : item.deviceOnly ? "filing.device_only" : item.personalOnly ? "filing.personal_only" : "filing.private")}</span>
             {modify && (
               <div className="flex items-center gap-2">
                 {!item.primary && (
