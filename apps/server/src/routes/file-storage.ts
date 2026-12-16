@@ -333,6 +333,7 @@ export function registerStorageRoutes({
       const data = await service.execute(input);
       const parent = service.dir.parent(input.recordId);
       const result = {...data, canShare:service.dir.canShare(parent)};
+      if (input.action === "preview") return result;
       const {objectId} = parent;
       if ((input.fieldId && input.fieldId!=="folders") || (objectId!=="matters" && objectId!=="clients")) return result;
       // Legacy pointers are live at the provider. Keep them there until someone explicitly unlinks them.
@@ -344,7 +345,7 @@ export function registerStorageRoutes({
       service.dir.parent(input.recordId);
       return legacy.length ? {...result,legacy} : result;
     };
-    if (input.action === "list") return jsonResponse(await run());
+    if (input.action === "list" || input.action === "preview") return jsonResponse(await run());
     requireClientScope(ctx,"collaborator");
     ensureWritable(config);
     return jsonResponse(await serializeWrite("record-folders:"+input.directoryId,run));

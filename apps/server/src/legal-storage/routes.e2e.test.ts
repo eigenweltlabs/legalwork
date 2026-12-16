@@ -224,7 +224,15 @@ test("Back Office files a matter, reuses both folders, and Files exposes only ac
     })});
     return {status:response.status,body:await response.json()};
   };
-  const filed=await fields({action:"provision"});
+  const unassigned=store.saveRecord(scope,actor,{objectId:"matters",revision:0,values:{name:"No client"}});
+  expect(await fields({action:"preview",recordId:unassigned.id})).toMatchObject({
+    status:409,body:{code:"folder_client_required",message:"Select a filing client for this matter."},
+  });
+  const {preview}= (await fields({action:"preview"})).body;
+  expect(preview.locations).toEqual([{storageId:"firm",path:"Filing demo"},{storageId:"firm",path:"Filing demo/Mediation"}]);
+  expect((await fields({action:"list"})).body.entries).toEqual([]);
+  expect((await fields({action:"provision",expectedPlan:"0".repeat(64)})).body.code).toBe("folder_plan_changed");
+  const filed=await fields({action:"provision",expectedPlan:preview.token});
   expect(filed.body).toMatchObject({entries:[{primary:true,visibility:"inherited",location:{storageId:"firm",path:"Filing demo/Mediation"}}]});
   const entry=filed.body.entries[0];
   expect((await fields({action:"provision"})).body.entries).toEqual([entry]);
@@ -264,10 +272,13 @@ test("a connected local drive uses its configured base, stays private and never 
     folderFields:folderFields(o).map(field=>({...field,storageId,root:"Work"}))})},model.revision);
   const client=store.saveRecord(scope,actor,{objectId:"clients",revision:0,values:{name:"North"}});
   const matter=store.saveRecord(scope,actor,{objectId:"matters",revision:0,values:{name:"Tax",clients:[client.id]}});
-  const call=async(expectedUserId:string)=>fetch(base+"/folder-fields",{method:"POST",headers,body:JSON.stringify({action:"provision",
+  const call=async(expectedUserId:string,action="provision",expectedPlan?:string)=>fetch(base+"/folder-fields",{method:"POST",headers,body:JSON.stringify({action,expectedPlan,
     directoryId,expectedUserId,recordId:matter.id,fieldId:"folders"})});
   expect((await call("different-user")).status).toBe(409);
-  const one=await (await call(actor.userId)).json();
+  const {preview}=await (await call(actor.userId,"preview")).json();
+  expect(preview.locations).toEqual([{storageId,path:"Work/North"},{storageId,path:"Work/North/Tax"}]);
+  await expect(access(join(drive,"Work","North"))).rejects.toThrow();
+  const one=await (await call(actor.userId,"provision",preview.token)).json();
   expect(one).toMatchObject({entries:[{visibility:"private",deviceOnly:true,location:{storageId,path:"Work/North/Tax"}}]});
   expect(await (await call(actor.userId)).json()).toEqual(one);
   const folder=join(drive,"Work","North","Tax");

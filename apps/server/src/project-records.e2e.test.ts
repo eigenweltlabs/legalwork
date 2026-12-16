@@ -35,6 +35,17 @@ test("a matter lists its projects, a project's record is only edited in Back Off
     const details = z.object({ revision: z.number(), projectId: z.string() }).parse(await json(await request(path)));
     await json(await request(`${path}/metadata`, { revision: details.revision, values: { matter: { directoryId, recordIds: [matter.id] } } }, "PATCH"));
 
+    // Project folder connections have their own write path. Preview also works before connecting storage.
+    const folders = (body: Record<string, unknown>) => request(`/workspace/${created.activeId}/storage/folder-fields`, {
+      directoryId, expectedUserId: "local", recordId: details.projectId, fieldId: "folders", ...body,
+    });
+    const originalFolders = await json(await folders({ action: "list" }));
+    expect(await json(await folders({ action: "preview" }))).toMatchObject({
+      preview: { locations: [{ storageId: "firm", path: "Kündigung" }] },
+    });
+    expect(await (await folders({ action: "provision", expectedPlan: "0".repeat(64) })).json()).toMatchObject({ code: "folder_plan_changed" });
+    expect(await json(await folders({ action: "list" }))).toEqual(originalFolders);
+
     // The matter's record page lists the project, with the project on this computer.
     expect(linkedSchema.parse(await json(await request(`/back-office/linked-projects/${matter.id}`))).projects)
       .toEqual([{ id: details.projectId, name: "Kündigung", workspaceId: created.activeId }]);

@@ -308,7 +308,9 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const fetchedDetail = useRecord(timesheet || draft?.id === detailId ? undefined : source, detailId, detailType);
   const sharedDetail = [fetchedDetail.data?.records.find(record => record.id === detailId), detailId ? known.rows.get(detailId) : undefined]
     .filter(record => record !== undefined).sort((a, b) => b.revision - a.revision)[0];
-  const pendingDetail = team && !sharedDetail && !fetchedDetail.isFetching ? localDirectory?.localRows?.find(record => record.id === detailId) : undefined;
+  // Wait for the first lookup of this id, but keep the open local panel and its dialogs during background refreshes.
+  const pendingDetail = team && !sharedDetail && !fetchedDetail.isLoading && !fetchedDetail.isPlaceholderData
+    ? localDirectory?.localRows?.find(record => record.id === detailId) : undefined;
   const detail = timesheet ? undefined : draft && draft.id === detailId ? draft : sharedDetail ?? pendingDetail,
     detailObject = data?.model.objects.find(
       (object) =>

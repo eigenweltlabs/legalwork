@@ -1645,6 +1645,35 @@
   justify-content: center;
   font-size: 12px;
 }
+.bo-folder-plan {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.bo-folder-plan > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--t-background-secondary);
+  border: 1px solid var(--t-border-color-light);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.bo-folder-plan svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--t-font-color-secondary);
+}
+
+.bo-folder-error {
+  padding-inline: 0;
+  overflow-wrap: anywhere;
+}
+
 .bo-linked-values,
 .bo-linked-value {
   display: flex;

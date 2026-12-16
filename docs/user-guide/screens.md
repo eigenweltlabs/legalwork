@@ -23,7 +23,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Back Office > Data model > object > Settings | Choose which fields appear immediately in short creation forms | [Short forms](back-office.md#choose-the-fields-in-short-forms) |
 | Back Office > Data model > object > New field > Folder | Add a folder field, or select an existing one in Fields to set its name, storage, path and naming pattern | [Folder fields](back-office.md#add-or-edit-a-folder-field) |
 | Back Office > Data model > object > Settings > Folder creation | Configure automatic folder creation, hierarchy and client or matter requirements | [Folder creation](back-office.md#configure-folder-creation) |
-| Back Office > record > Folders | Open, link, create, reorder or remove folders, including before team sync | [Folder fields](back-office.md#folder-fields) |
+| Back Office > record > Folders | Preview folder paths, confirm creation, open, link, reorder or remove folders, including before team sync | [Folder fields](back-office.md#folder-fields) |
 | Back Office > record > Projects | Open, link or unlink a project on a client or matter, including before team sync | [Projects in Back Office](back-office.md#projects-in-back-office) |
 | Back Office > record > Tasks | Open, link or unlink tasks on a client, person or organisation | [Back Office](back-office.md) |
 | Back Office > record > Deadlines | Open, link or unlink calendar entries on a client, person or organisation | [Back Office](back-office.md) |

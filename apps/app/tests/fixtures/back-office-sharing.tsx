@@ -80,6 +80,9 @@ connect(viewOnly, "Personal", "private");
 const contracts = connect(office, "Berlin", "private", false, "contracts");
 const leases = connect(office, "Berlin", "private", false, "leases");
 const writes: string[] = [];
+const creationRequests: string[] = [];
+let filing: "missing" | "denied" | "ready" = "missing";
+let refreshDelay = false;
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   listWorkspaces: async () => ({ items: [{ id: "desktop", name: "Desktop", path: "/test", preset: "starter", workspaceType: "local" as const }] }),
@@ -96,6 +99,22 @@ const client = {
     }
     const dir = request.localCopy ? localDir : new FolderDirectory(store, "firm", actor);
     const parent = dir.parent(request.recordId);
+    if (request.action === "preview") {
+      creationRequests.push(request.action);
+      if (filing === "missing") throw new LegalworkServerError(409, "folder_client_required", "Select a filing client for this matter.");
+      return { entries: [], preview: { token: "a".repeat(64), locations: [
+        { storageId: "firm", path: "Cases/Acme" },
+        { storageId: "firm", path: "Cases/Acme/Local matter" },
+      ] } };
+    }
+    if (request.action === "provision") {
+      creationRequests.push(request.action);
+      assert.equal(request.expectedPlan, "a".repeat(64));
+      if (filing === "denied") throw new LegalworkServerError(403, "storage_write", "You cannot create folders here.");
+      const locator = { kind: "legal-storage" as const, folderId: crypto.randomUUID() };
+      const link = dir.attach(parent, dir.field(parent, request.fieldId), locator, "inherited");
+      names.set(link.id, "Created folder");
+    }
     if (request.action === "attach") {
       assert.ok("storageId" in request.selection && request.selection.storageId === "firm");
       const locator = { kind: "legal-storage" as const, folderId: crypto.randomUUID() };
@@ -144,6 +163,7 @@ const client = {
     }
     if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
     if (path.startsWith("/native-linked/")) return { links: [] };
+    if (refreshDelay && path.startsWith("/record-page")) await new Promise(resolve => setTimeout(resolve, 50));
     const answer = answerRecordQuery(store, "firm", actor, path, options?.body);
     if (answer) return answer;
     const sharing = /^\/records\/([^/]+)\/sharing$/.exec(path);
@@ -280,6 +300,43 @@ try {
   assert.equal(store.raw("firm", localMatter.id), null);
   await render(<BackOfficePage client={client} />, `/back-office/matters?record=${localMatter.id}`);
   assert.ok(panel().includes("Team sync") && !panel().includes("Everyone in the firm"), panel());
+  const createFolder = async () => {
+    await click(button(t("filing.link_or_create"), document.querySelector("aside.bo-detail")!));
+    await choose(t("filing.create"));
+    await wait();
+  };
+  const refreshWhileOpen = async () => {
+    refreshDelay = true;
+    await act(async () => { void cache.invalidateQueries({ queryKey: ["back-office", client.baseUrl, "records"] }); });
+    for (let i = 0; i < 5; i++) await wait();
+    refreshDelay = false;
+  };
+  await createFolder();
+  await refreshWhileOpen();
+  assert.ok(dialog().includes(t("filing.client_required")), text().slice(-800));
+  assert.ok(document.querySelector('[role="dialog"] [role="alert"]'));
+  await click(button(t("common.close"), document.querySelector('[role="dialog"]')!));
+  filing = "denied";
+  await createFolder();
+  assert.ok(dialog().includes("LegalStorage / Cases/Acme/Local matter"), dialog());
+  assert.equal(document.querySelectorAll(".bo-folder-plan > div").length, 2);
+  await click(button(t("common.cancel")));
+  assert.deepEqual(creationRequests, ["preview", "preview"]);
+  await createFolder();
+  await click(button(t("filing.create_many")));
+  await refreshWhileOpen();
+  assert.ok(dialog().includes("You cannot create folders here.") && dialog().includes("Cases/Acme/Local matter"), text().slice(-800));
+  assert.equal(localDir.list(localMatter.id).length, 0);
+  filing = "ready";
+  await click(button(t("back_office.history.retry")));
+  assert.equal(creationRequests.at(-1), "preview");
+  await click(button(t("filing.create_many")));
+  await wait();
+  assert.equal(dialog(), "");
+  assert.ok(panel().includes("Created folder"), panel());
+  const created = localDir.list(localMatter.id)[0].link;
+  localDir.change(localMatter.id, created.id, "remove", created.revision);
+  await render(<BackOfficePage client={client} />, `/back-office/matters?record=${localMatter.id}`);
   await click(button(t("filing.link_or_create"), document.querySelector("aside.bo-detail")!));
   await choose(t("filing.link"));
   await click(button(t("files.legalwork_storage") + t("project_folders.legal_storage_hint")));

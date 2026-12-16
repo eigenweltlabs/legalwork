@@ -170,8 +170,17 @@ for (const [layout, expected] of [
       values: { name: "Lease", fileNumber: "2026/42", clients: [client.id] },
     });
     const { storage, calls } = provider();
-    for (let i = 0; i < 2; i++)
-      await provision(dir, storage, matter, { ...field, storageId: "cases", root: "Root", layout }, { projectName: "Team" });
+    const spec = { ...field, storageId: "cases", root: "Root", layout };
+    const plan = await provision(dir, storage, matter, spec, { action: "preview", projectName: "Team" });
+    expect(plan?.locations.map(place => place.storageId + "/" + place.path)).toEqual([...expected]);
+    expect(calls).toEqual([]);
+    expect(dir.list(client.id)).toHaveLength(0);
+    expect(dir.list(matter.id)).toHaveLength(0);
+    await expect(provision(dir, storage, matter, { ...spec, root: "Changed" },
+      { projectName: "Team", expectedPlan: plan?.token })).rejects.toThrow("location changed");
+    expect(calls).toEqual([]);
+    await provision(dir, storage, matter, spec, { projectName: "Team", expectedPlan: plan?.token });
+    await provision(dir, storage, matter, spec, { projectName: "Team" });
     expect(calls).toEqual([...expected]);
     expect(dir.list(matter.id)).toHaveLength(1);
     expect(dir.list(client.id)).toHaveLength(1);
@@ -185,6 +194,9 @@ test("a private matter reuses an existing shared client folder without changing 
   const matter = store.saveRecord("firm", owner, { objectId: "matters", revision: 0, values: { name: "Appeal", clients: [client.id] } });
   const { storage, calls } = provider();
   await provision(dir, storage, client, dir.field(client), { visibility: "inherited" });
+  const plan = await provision(dir, storage, matter, field, { action: "preview", visibility: "private" });
+  expect(plan?.locations).toEqual([{ storageId: "firm", path: "ABC/Appeal" }]);
+  expect(calls).toEqual(["firm/ABC"]);
   await provision(dir, storage, matter, field, { visibility: "private" });
   expect(calls).toEqual(["firm/ABC", "firm/ABC/Appeal"]);
   expect(dir.list(client.id).map(item => item.link.values.visibility)).toEqual(["inherited"]);

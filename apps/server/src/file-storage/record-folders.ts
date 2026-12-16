@@ -10,6 +10,7 @@ import { basename, isAbsolute, relative, sep } from "node:path";
 import type {
   FolderFieldEntry,
   FolderFieldRequest,
+  FolderFieldResult,
   FolderLocation,
   FolderTag,
   RecordFolder,
@@ -19,7 +20,7 @@ import { announceSyncChange } from "../app-sync-events.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "../back-office/access.js";
 import { pendingLocalRecord } from "../back-office/first-sync.js";
 import { FolderDirectory, portableFolder } from "../back-office/folder-directory.js";
-import { folderName, provision } from "../back-office/folder-provision.js";
+import { folderCreationPlan, folderDestination, folderName, provision } from "../back-office/folder-provision.js";
 import type { FolderLocator } from "../back-office/schema.js";
 import { backOfficeStore } from "../back-office/store.js";
 import { scheduleBackOfficeSync } from "../back-office/sync.js";
@@ -182,7 +183,7 @@ export class RecordFolders {
     const { storageId } = base;
     if (storageId.startsWith("project:")) throw invalid("Choose the original connection.");
     const connection = await this.selected(storageId, true);
-    const path = storagePath([base.path, name].filter(Boolean).join("/"), false);
+    const { path } = folderDestination(base, name);
     await withStorage(connection, async (adapter) => {
       if (await findEntry(adapter, path))
         throw invalid("A folder or file already has this name. Select the existing folder or choose a different name.");
@@ -214,7 +215,7 @@ export class RecordFolders {
     return entries;
   }
   /** Keep the existing project connection as the single write target. Its id also addresses review documents. */
-  private async project(parent: BackOfficeRecord, input: FolderFieldRequest) {
+  private async project(parent: BackOfficeRecord, input: FolderFieldRequest): Promise<FolderFieldResult> {
     const { dir, config } = this;
     const field = dir.field(parent, "folders");
     const workspaceId = (await localProjectWorkspaces(config)).get(parent.id);
@@ -243,10 +244,15 @@ export class RecordFolders {
       } else {
         if (input.visibility) dir.check(parent, input.visibility);
         if (!field.multiple && folders.length) throw invalid("Remove the current connection first.");
-        const selection =
-          input.action === "attach"
-            ? input.selection
-            : await this.create({ storageId: field.storageId, path: field.root }, folderName(field.pattern, parent));
+        let selection: FolderLocation | { localPath: string };
+        if (input.action === "attach") selection = input.selection;
+        else {
+          const base = { storageId: field.storageId, path: field.root };
+          const name = folderName(field.pattern, parent);
+          const preview = folderCreationPlan([folderDestination(base, name)], input.action === "provision" ? input.expectedPlan : undefined);
+          if (input.action === "preview") return { entries: [], preview };
+          selection = await this.create(base, name);
+        }
         const locator = "localPath" in selection
           ? await captureDrive(dir, await realpath(selection.localPath))
           : await this.capture(selection);
@@ -298,7 +304,7 @@ export class RecordFolders {
     );
     return { entries };
   }
-  async execute(input: FolderFieldRequest) {
+  async execute(input: FolderFieldRequest): Promise<FolderFieldResult> {
     const { dir } = this;
     if ((dir.pending ?? dir).actor.userId !== input.expectedUserId || Boolean(input.localCopy) !== Boolean(dir.pending)) throw invalid("Back Office changed. Reopen this record.");
     const parent = dir.parent(input.recordId);
@@ -329,12 +335,13 @@ export class RecordFolders {
           if (stored) await markRecordDrive(dir, stored.locator);
         }
       }
-      if (input.action === "provision") {
+      if (input.action === "provision" || input.action === "preview") {
         const field = dir.field(parent, input.fieldId);
-        await provision(dir, this, parent, field, input);
+        const preview = await provision(dir, this, parent, field, input);
+        if (preview) return { entries: [], preview };
       }
     } finally {
-      if (input.action !== "list") {
+      if (input.action !== "list" && input.action !== "preview") {
         announceSyncChange(this.config, "backOffice");
         if (dir.scope !== "local") scheduleBackOfficeSync(this.config);
       }
