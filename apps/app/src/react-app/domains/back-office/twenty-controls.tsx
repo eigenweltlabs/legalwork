@@ -77,7 +77,7 @@ export function DirectorySelect({
 }: {
   value: string;
   onChange: (value: string) => void;
-  options: { value: string; label: string }[];
+  options: { value: string; label: string; disabled?: boolean }[];
   label: string;
   disabled?: boolean;
   required?: boolean;
@@ -105,7 +105,7 @@ export function DirectorySelect({
           <Select.Popup>
             <Select.List>
               {options.map((option) => (
-                <Select.Item key={option.value} value={option.value}>
+                <Select.Item key={option.value} value={option.value} disabled={option.disabled}>
                   <Select.ItemText>{option.label}</Select.ItemText>
                   <Select.ItemIndicator />
                 </Select.Item>

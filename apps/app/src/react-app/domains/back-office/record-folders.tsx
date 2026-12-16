@@ -4,13 +4,14 @@ import type { BackOfficeDirectory } from "./api";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Folder, Lock, Plus, Star, Unlink } from "lucide-react";
-import { FolderFieldSchema, folderFields, type BackOfficeObject, type FolderField } from "@legalwork/types/back-office";
+import { ArrowDown, ArrowUp, Folder, Lock, Star, Unlink } from "lucide-react";
+import { folderFields, type BackOfficeObject, type FolderField } from "@legalwork/types/back-office";
 import type { FolderFieldRequest, FolderFieldEntry } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { openDesktopPath } from "@/app/lib/desktop";
 import { t } from "@/i18n";
-import { useFolderPicker, useLegalStorage, type PickedFolder } from "../workspace/project-folder-picker";
+import { folderFieldLabel } from "./labels";
+import { useFolderPicker, type PickedFolder } from "../workspace/project-folder-picker";
 
 export function selectionOf(folder: PickedFolder) {
   if (folder.selection) return folder.selection;
@@ -40,7 +41,6 @@ export function Visibility({
     </select>
   );
 }
-const labelOf = (field: FolderField) => (field.label === "Folders" ? t("filing.default_label") : field.label);
 type Props = {
   client: LegalworkServerClient;
   directoryId: string;
@@ -105,7 +105,7 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
   const existing = entries.some((item) => item.visibility === visibility);
   return (
     <section className="space-y-2 py-2 text-sm">
-      <h3 className="font-medium">{labelOf(field)}</h3>
+      <h3 className="font-medium">{folderFieldLabel(field)}</h3>
       {query.data?.legacy?.map((folder) => (
         <div key={folder.kind + folder.path} className="flex items-center gap-2 text-xs">
           <Folder size={14} />
@@ -229,133 +229,6 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
       )}
       {picker.dialog}
     </section>
-  );
-}
-
-export function FolderSettings({
-  client,
-  object,
-  disabled,
-  save,
-}: {
-  client: LegalworkServerClient;
-  object: BackOfficeObject;
-  disabled: boolean;
-  save: (o: BackOfficeObject) => Promise<void>;
-}) {
-  const [fields, setFields] = useState(() => folderFields(object));
-  const roots = useLegalStorage(client, null).roots.filter((r) => r.kind !== "disk" && r.kind !== "linked");
-  const update = (field: FolderField, patch: Partial<FolderField>) =>
-    setFields(fields.map((item) => (item === field ? { ...item, ...patch } : item)));
-  const add = () => {
-    let n = 1;
-    while ([...object.fields, ...fields].some((f) => f.id === "folders" + n)) n++;
-    setFields([...fields, FolderFieldSchema.parse({ id: "folders" + n, label: t("filing.default_label") })]);
-  };
-  return (
-    <div className="bo-form">
-      <h3>{t("filing.title")}</h3>
-      {fields.map((field, index) => (
-        <fieldset disabled={disabled} key={field.id} className="space-y-3 rounded-xl border border-border p-4 text-sm">
-          <label className="block">
-            {t("filing.label")}
-            <input
-              className="block w-full rounded border border-border p-2"
-              value={field.label}
-              onChange={(e) => update(field, { label: e.target.value })}
-            />
-          </label>
-          <label className="flex items-center justify-between">
-            {t("filing.privacy")}
-            <Visibility value={field.visibility} onChange={(visibility) => update(field, { visibility })} />
-          </label>
-          <label className="block">
-            {t("filing.storage")}
-            <select
-              className="block w-full rounded border border-border bg-background p-2"
-              value={field.storageId}
-              onChange={(e) => update(field, { storageId: e.target.value, root: "" })}
-            >
-              {!roots.some((r) => r.id === "firm") && <option value="firm">LegalStorage</option>}
-              {field.storageId !== "firm" && !roots.some((r) => r.id === field.storageId) && (
-                <option value={field.storageId}>{t("filing.unavailable")}</option>
-              )}
-              {roots.map((r) => (
-                <option key={r.id} value={r.id} disabled={!r.writable}>
-                  {r.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block">
-            {t("filing.root")}
-            <input
-              className="block w-full rounded border border-border p-2"
-              value={field.root}
-              onChange={(e) => update(field, { root: e.target.value })}
-            />
-          </label>
-          <label className="block">
-            {t("filing.pattern")}
-            <input
-              className="block w-full rounded border border-border p-2"
-              value={field.pattern}
-              onChange={(e) => update(field, { pattern: e.target.value })}
-            />
-          </label>
-          <p className="bo-muted">{t("filing.template")}</p>
-          {object.id === "matters" && index === 0 && (
-            <label className="block">
-              {t("filing.layout")}
-              <select
-                className="block w-full bg-background"
-                value={field.layout}
-                onChange={(e) => update(field, { layout: FolderFieldSchema.shape.layout.parse(e.target.value) })}
-              >
-                <option value="client-matter">{t("filing.cm")}</option>
-                <option value="matter-client">{t("filing.mc")}</option>
-                <option value="project-client-matter">{t("filing.pcm")}</option>
-                <option value="separate">{t("filing.separate")}</option>
-              </select>
-            </label>
-          )}
-          {(["multiple", "automatic", "requireClient", "requireMatter"] as const).map((key) => {
-            if (
-              (key === "requireClient" && (object.id !== "matters" || index)) ||
-              (key === "requireMatter" && (object.id !== "projects" || index))
-            )
-              return null;
-            return (
-              <label key={key} className="flex items-center gap-2">
-                <input type="checkbox" checked={field[key]} onChange={(e) => update(field, { [key]: e.target.checked })} />
-                {t(
-                  key === "multiple"
-                    ? "filing.multiple"
-                    : key === "automatic"
-                      ? "filing.auto"
-                      : key === "requireClient"
-                        ? "filing.require_client"
-                        : "filing.require_matter",
-                )}
-              </label>
-            );
-          })}
-        </fieldset>
-      ))}
-      <div className="flex items-center justify-between">
-        <button type="button" className="flex items-center gap-1" disabled={disabled || fields.length >= 30} onClick={add}>
-          <Plus size={14} />
-          {t("filing.add")}
-        </button>
-        <button
-          type="button"
-          disabled={disabled || fields.some((f) => !f.label.trim() || !f.pattern.trim())}
-          onClick={() => void save({ ...object, folderFields: fields })}
-        >
-          {t("scheduled.save")}
-        </button>
-      </div>
-    </div>
   );
 }
 

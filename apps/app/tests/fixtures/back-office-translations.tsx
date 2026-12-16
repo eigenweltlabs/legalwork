@@ -94,11 +94,15 @@ try {
   const objectButton = [...document.querySelectorAll<HTMLButtonElement>(".bo-model .bo-field-list button")].find(item => item.textContent?.includes("Matters"));
   assert.ok(objectButton, document.body.textContent?.slice(-1800));
   await act(async () => objectButton.click());
+  assert.ok(!document.querySelector(".bo-model")?.textContent?.includes("Folder fields"));
+  assert.ok(!document.querySelector(".bo-model")?.textContent?.includes("Folder hierarchy"));
   await click("New field");
+  button("Folder");
   button("Multi-select");
   button("Text list");
   button("Named web links");
   await language("de");
+  button("Ordner");
   button("Textliste");
   button("Benannte Weblinks");
   const back = document.querySelector<HTMLButtonElement>(".bo-field-step button");
@@ -108,7 +112,10 @@ try {
   await click("Einstellungen");
   const form = document.querySelector<HTMLFormElement>(".bo-model form.bo-form");
   assert.ok(form);
-  assert.deepEqual([...form.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])')].map(input => input.value), ["Akte", "Akten"]);
+  const names = [...form.querySelectorAll("input")].filter(input => !input.closest("fieldset"));
+  assert.deepEqual(names.map(input => input.value), ["Akte", "Akten"]);
+  assert.ok(form.textContent?.includes("Ordnerhierarchie"));
+  assert.ok(!form.textContent?.includes("Standardspeicher"));
   await act(async () => form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
   assert.equal(modelWrites, 1, "Saving unrelated settings preserves the stored model names and field labels");
   console.log("Bilingual matter flow passed");

@@ -147,13 +147,22 @@ Open a client, matter or project in [Back Office](legalwork://app/back-office) a
 - Choose **Link existing folder** to browse, or **Create folder** to use the configured location. Use **Make main** to choose the first folder, the arrows to order additional folders and **Unlink** to remove a reference without deleting files. A link marked **Linked in storage** comes from an earlier folder marker. Change it in Files using the original client or matter action.
 - A project's **Folders** are its working folders. Open the project on this computer before changing those connections. Changing the main folder changes where the project puts new files.
 
-#### Configure folder creation
+#### Add or edit a folder field
 
-Open **Back Office > Data model**, select the record type and open **Fields**. In **Folder fields**, change the existing field or choose **Add folder field**. Choose a default storage and enter a path relative to its top level, for example `Casework/Active`. The base folder must exist. Leave the path blank to start at the top. Choose whether to allow several folders and whether to create missing folders automatically. Choose **Save**. These settings apply to future creation and leave existing files in place.
+Open **Back Office > Data model** and select a record type. In **Fields**, select **Folders** to edit the built-in field on Matters, Clients or Projects. To add a folder field to any record type, choose **New field > Folder** and give it a name.
 
-Under **Matters**, choose the folder hierarchy. **Client / Matter** reuses a linked client folder or makes one first. **Matter / Client** creates the matter first. **Project / Client / Matter** adds a project folder when starting a new hierarchy. **Separate roots** uses each record type's own storage and base path. Existing links take precedence. Choose a filing client when a matter has several.
+Choose the default **Link visibility** and **Default storage**. Enter an existing path relative to the top of that storage, for example `Casework/Active`, or leave it blank to start at the top. Set the **Folder name pattern**, choose whether to **Allow multiple folders** and select **Save**. Existing files and links keep their locations and visibility.
 
 Use `{name}` for the record name, `{fileNumber}` for the matter number, and `{client.name}`, `{matter.name}` or `{project.name}` for a related name available during creation. For example, `{fileNumber} - {name}` gives **2026 42 - Lease** for matter number **2026/42**. If an unrelated file or folder already has that name, select the existing folder deliberately or use another name.
+
+#### Configure folder creation
+
+Open **Back Office > Data model**, select the record type and open **Settings > Folder creation**. Turn **Create missing folders automatically** on or off. If the record type has several folder fields, each has its own switch.
+
+- Under **Matters**, set **Require a client when filing a matter** and choose the **Folder hierarchy**. **Client / Matter** reuses a linked client folder or makes one first. **Matter / Client** creates the matter folder first. **Project / Client / Matter** adds a project folder when starting a new hierarchy. **Separate roots** uses each record type's own storage and base path. Existing links take precedence. Choose a filing client when a matter has several.
+- Under **Projects**, choose whether to **Require a matter for legal projects**.
+
+Choose **Save**. If LegalWork shows a preview, review the affected records and choose **Apply change**.
 
 ### File fields
 

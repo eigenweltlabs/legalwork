@@ -2,6 +2,7 @@ import {
   defaultBackOfficeModel,
   type BackOfficeObject,
   type BackOfficeField,
+  type FolderField,
 } from "@legalwork/types/back-office";
 import { LANGUAGES, t, type Language } from "@/i18n";
 const defaults = defaultBackOfficeModel().objects;
@@ -287,7 +288,9 @@ export function displayBackOfficeObject(object: BackOfficeObject): BackOfficeObj
   };
 }
 
-const fieldTypeTranslationKeys: Record<BackOfficeField["type"], string> = {
+export const folderFieldLabel = (field: FolderField) => field.label === "Folders" ? t("filing.default_label") : field.label;
+
+const fieldTypeTranslationKeys: Record<BackOfficeField["type"] | "folder", string> = {
   "text": "wiki.property_text",
   "number": "review.number",
   "boolean": "back_office.field_type.boolean",
@@ -300,6 +303,7 @@ const fieldTypeTranslationKeys: Record<BackOfficeField["type"], string> = {
   "currency": "back_office.filters.currency",
   "email": "calendar.email_reminder",
   "file": "assistant.file",
+  "folder": "back_office.field_type.folder",
   "relation": "back_office.field_type.relation"
 };
-export const backOfficeFieldTypeLabel = (type: BackOfficeField["type"]) => t(fieldTypeTranslationKeys[type]);
+export const backOfficeFieldTypeLabel = (type: keyof typeof fieldTypeTranslationKeys) => t(fieldTypeTranslationKeys[type]);

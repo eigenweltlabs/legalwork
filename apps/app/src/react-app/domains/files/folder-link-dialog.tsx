@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Building2, Check, Loader2, Search, UserRound } from "lucide-react";
 import type { FolderLink, StorageRoot } from "@legalwork/types/file-storage";
 import { Visibility } from "../back-office/record-folders";
+import { folderFieldLabel } from "../back-office/labels";
 import {folderFields,isInternalBackOfficeObject,type FolderField,type BackOfficeRecord } from "@legalwork/types/back-office";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
@@ -79,7 +80,7 @@ export function FolderLinkDialog(props: {
           {types.map(type=><option key={type.id} value={type.id}>{type.plural}</option>)}
         </select>
         {options.length>1 && <select className="bg-background" value={field?.id} aria-label={t("filing.field")} onChange={e=>{setFieldId(e.target.value);setVisibility(undefined);}}>
-          {options.map(f=><option key={f.id} value={f.id}>{f.label}</option>)}</select>}
+          {options.map(f=><option key={f.id} value={f.id}>{folderFieldLabel(f)}</option>)}</select>}
         {field && <Visibility value={props.root.kind==="disk"?"private":visibility ?? field.visibility} disabled={props.root.kind==="disk"} onChange={setVisibility}/>}
       </div>}
       <InputGroup className="h-10 rounded-lg">

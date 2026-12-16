@@ -8,6 +8,7 @@ import { memo } from "react";
 import { FileValue } from "./record-files";
 import {
   CalendarDays,
+  Folder,
   Paperclip,
   Check,
   Hash,
@@ -31,7 +32,8 @@ import { selectColor } from "./select-colors";
 import { ObjectIcon } from "./object-icon";
 import { useRecordCreation } from "./record-creation-context";
 
-export const FieldIcon = memo(function FieldIcon({ field }: { field: { type: BackOfficeField["type"]; visibility?: BackOfficeField["visibility"]; target?: string } }) {
+export const FieldIcon = memo(function FieldIcon({ field }: { field: { type: BackOfficeField["type"] | "folder"; visibility?: BackOfficeField["visibility"] | "inherited"; target?: string } }) {
+  if (field.type === "folder") return <Folder size={13} aria-hidden="true" />;
   if (field.type === "relation" && field.target) return <ObjectIcon id={field.target} size={13} />;
   if (field.type === "textList") return <ListOrdered size={13} aria-hidden="true" />;
   if (field.type === "linkList") return <Link2 size={13} aria-hidden="true" />;
