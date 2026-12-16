@@ -10,6 +10,8 @@ Use this map when you know what you want to do but not where to start. The assis
 | Wiki first visit, Save logins for the in-app browser | Save your own logins for legal research websites so you and your agent can use them | [Research databases](integrations.md#research-databases) |
 | Help above Settings | Open a blank chat in your last project or reach the support person on duty when signed in | [Get support in chat](troubleshooting.md#get-support-in-chat) |
 | Model dial in the message box | Choose a difficulty level or pick a model and its thinking level for this chat | [Model picker](models-fusion.md#choose-a-model-in-the-message-box) |
+| Home / Create your first project, Suggested next steps | Create a suggested project and prepare a prompt | [Getting started](getting-started.md#create-your-first-project-on-home) |
+| Customize chat sidebar | Show or hide the project and chat buttons, sort projects and reorder chat sections | [Apps](apps.md) |
 | Home / New Chat | Start an assistant conversation, attach inputs and choose a model | [Chats](workspaces-chats.md) |
 | Chat and document tabs, View > Select Tab | Continue work, switch tabs with Cmd/Ctrl+1–9, respond to approvals, inspect files and use the terminal | [Chats](workspaces-chats.md), [Files](files-documents.md) |
 | Find in chat and the lines along the left edge of the chat | Find a passage with Cmd/Ctrl+F, move between matches or preview a prompt and jump to it | [Find in chat](workspaces-chats.md#find-in-chat) |

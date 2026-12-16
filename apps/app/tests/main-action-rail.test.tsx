@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import type { AppSummary } from "@legalwork/types/apps";
+import { APP_NO_PERMISSIONS, AppSummarySchema, type AppSummary } from "@legalwork/types/apps";
 import { createLegalworkServerClient } from "../src/app/lib/legalwork-server";
 import { appsQueryKey } from "../src/react-app/domains/apps/app-queries";
 import { useOrgPolicyStore } from "../src/react-app/domains/connections/org-policy";
@@ -12,10 +12,10 @@ import { SidebarCustomization } from "../src/react-app/domains/session/sidebar/s
 import { DEFAULT_SHELL_CONFIG, ShellConfigProvider } from "../src/react-app/shell/shell-config";
 
 const client = createLegalworkServerClient({ baseUrl: "http://fixture.invalid", token: "fixture", hostToken: "fixture-host" });
-const app = (id: string, name: string, health: AppSummary["health"] = "ok"): AppSummary => ({
+const app = (id: string, name: string, health: AppSummary["health"] = "ok"): AppSummary => AppSummarySchema.parse({
   id, name, description: "", version: "1.0.0", digest: "a".repeat(64),
   icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>',
-  surfaces: ["page"], permissions: { backOffice: { read: [], write: [] }, tasks: "none", calendar: "none" }, data: { objects: [] },
+  surfaces: ["page"], permissions: APP_NO_PERMISSIONS, data: { objects: [] },
   origin: "local", registeredAt: "2026-12-01T09:00:00.000Z", health, issues: [], hub: null,
 });
 const APPS = [app("deadline-register", "Deadline register"), app("intake-form", "Intake form", "failing"), app("conflict-check", "Conflict check")];
@@ -91,19 +91,15 @@ test("the firm's policy still takes LegalWork's entries off the rail, beside pin
   } finally { initial.view = null; }
 });
 
-test("Customize lists LegalWork's entries and pinned apps as one list, and ends with Add apps…", () => {
-  const html = render({ ...DEFAULT_SHELL_CONFIG, navOrder: order, navCalendar: false }, "/home", <SidebarCustomization client={client} workspaceId="project" onDone={noop} />);
-  const main = html.slice(html.indexOf("Main actions"), html.indexOf("Chat sidebar"));
-  const rows = [...main.matchAll(/role="checkbox" aria-checked="(true|false)"[^>]*>.*?<span class="truncate">([^<]+)<\/span>/g)].map(([, checked, label]) => `${label}:${checked}`);
-  expect(rows.slice(0, 5)).toEqual(["Home:true", "Deadline register:true", "Your assistant:true", "Projects:false", "Files:true"]);
-  expect(rows).toContain("Intake form:true");
-  expect(rows.map((row) => row.split(":")[0])).not.toContain("Apps");
-  expect(main).not.toContain("Conflict check");
-  expect(main).not.toContain("away-app");
-  expect(main).toContain("Reorder Deadline register");
-  expect(button(main, "Reorder Deadline register").classes).toBe(button(main, "Reorder Home").classes);
-  // "Add apps…" is the last row, below the reorderable list.
-  expect(main.indexOf("Add apps…")).toBeGreaterThan(main.lastIndexOf("</ul>"));
+test("the chat cog only edits inner sidebar controls, even with custom pinned apps", () => {
+  const html = render({ ...DEFAULT_SHELL_CONFIG, navOrder: order, sectionProjects: false }, "/home", <SidebarCustomization onDone={noop} />);
+  expect(html).toContain("Customize chat sidebar");
+  const rows = [...html.matchAll(/role="checkbox" aria-checked="(true|false)"[^>]*>.*?<span class="truncate">([^<]+)<\/span>/g)].map(([, checked, label]) => `${label}:${checked}`);
+  expect(rows).toEqual(["Project and chat buttons:true", "Pinned Sessions:true", "Pinned Projects:true", "Shared Projects:true", "Projects:false", "Recent Sessions:true", "Sort projects by name:false"]);
+  expect(html).toContain("Reorder Projects");
+  for (const label of ["Main actions", "Add apps", "App Store", "Home", "Your assistant", "Files", "Deadline register", "Intake form"]) {
+    expect(html).not.toContain(label);
+  }
 });
 
 test("every default app has a context menu and can be unpinned, leaving More apps available", () => {
@@ -111,12 +107,6 @@ test("every default app has a context menu and can be unpinned, leaving More app
   expect(initial.match(/data-slot="context-menu-trigger"/g)).toHaveLength(5);
   const saved = { ...DEFAULT_SHELL_CONFIG, navHome: false, navWorkflows: false, navBackOffice: false, navFiles: false, navAssistant: false };
   expect(entries(rail(saved))).toEqual(["More apps:false", "Settings:false"]);
-  const html = render(saved, "/home", <SidebarCustomization client={client} workspaceId="project" onDone={noop} />);
-  for (const label of ["Home", "Workflows", "Back Office", "Files", "Your assistant"]) {
-    const row = html.split("<button").find(part => part.includes('role="checkbox"') && part.includes('>' + label + '</span>'));
-    expect(row).toContain('aria-checked="false"');
-    expect(row).not.toContain('aria-disabled="true"');
-  }
 });
 
 test("the store can be pinned independently of More apps", () => {

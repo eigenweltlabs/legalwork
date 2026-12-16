@@ -25,7 +25,7 @@ An app a colleague made reaches you through your firm: they publish it to the **
 
 ## The App library
 
-Select **More apps > App Store** to open the **App library**. **Add apps…** at the end of **Main actions** in **Customize navigation** opens the same page. The switch at the top, **Apps** and **Integrations**, changes the page in place: connections to Gmail, Outlook, research databases and your other systems are under **Integrations**. The library is laid out like an app store, with its sections down the left side:
+Select **More apps > App Store** to open the **App library**. The switch at the top, **Apps** and **Integrations**, changes the page in place: connections to Gmail, Outlook, research databases and your other systems are under **Integrations**. The library is laid out like an app store, with its sections down the left side:
 
 - **Firm App Store** holds the apps your firm publishes. **Categories** at the top lists every category, for example **Deadlines & tasks**, **Compliance** or **Time & billing**, with how many apps each has; choose one to see its apps. Below, the apps follow grouped by category, each group with **See all**. When your firm has not published an app yet, the page says so. When you are not signed in to a firm that publishes apps, the library opens on **Installed**.
 - **Installed** is what is on this computer: **Waiting to be saved** (previews the assistant built that are not in your library yet), **Made on this computer** and **From your firm** (firm apps you have). The number beside **Installed** counts apps that wait for you: a preview to save, changes to save, changes to publish, or an app that needs attention.
@@ -42,7 +42,7 @@ Select **More apps** and choose an app by name to open it. Find installed apps w
 
 Taking one of LegalWork's apps out of the sidebar only hides its page. Everything behind it keeps working: without **Calendar** in the sidebar, deadlines still go into your connected calendar and the assistant still reads and creates appointments there; without **Tasks**, the assistant still files tasks. Open the app from the **App library** whenever you need its page.
 
-To reorder apps, drag an icon up or down the rail. Your order is saved automatically. You can also open **Customize navigation** and move entries under **Main actions** with the arrow keys.
+To reorder apps, drag an icon up or down the rail. Your order is saved automatically. With an icon focused, you can also press **Alt + Up** or **Alt + Down** (**Option** on Mac). The gear beside the chat sidebar name opens **Customize chat sidebar**. Use it to show the project and chat buttons, hide or reorder sections, or sort projects by name. Select **Done** when finished.
 
 Open **More apps > Recorder** to set up recording. With an Eigenwelt account that includes cloud transcription, you can dictate into chat without opening Recorder. If transcription already works, LegalWork keeps your current choice.
 

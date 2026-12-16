@@ -17,6 +17,13 @@ export type { ProjectField, ProjectRecordReference } from "./project-templates.j
  */
 export type WorkspaceKind = "local";
 
+export type FirstProjectSuggestion = {
+  name: string;
+  client: string | null;
+  matter: string | null;
+  actions: string[];
+};
+
 /** Read-only discriminator for archived records from versions with remote agent workspaces. */
 export function isRetiredRemoteWorkspace(value: unknown): boolean {
   return typeof value === "object" && value !== null && "workspaceType" in value && value.workspaceType === "remote";

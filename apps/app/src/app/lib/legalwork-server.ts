@@ -1,3 +1,4 @@
+import type { FirstProjectSuggestion } from "@legalwork/types/workspace";
 export type RisIntegrationStatus = { enabled: boolean; allowed: boolean; readOnly: boolean; source: string; requiresAuthentication: false };
 import type { SupportContact } from "@legalwork/types/desktop-ipc";
 import type { BackOfficeDataQuery } from "@legalwork/types/views";
@@ -1980,6 +1981,10 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
         timeoutMs: timeouts.config,
       }),
     capabilities: () => requestJson<LegalworkServerCapabilities>(baseUrl, "/capabilities", { token, hostToken, timeoutMs: timeouts.capabilities }),
+    firstProjectSuggestions: (language: "de" | "en", signal: AbortSignal) =>
+      requestJson<{ projects: FirstProjectSuggestion[] }>(baseUrl, "/onboarding/project-suggestions", {
+        token, hostToken, method: "POST", body: { language }, signal, timeoutMs: 28000,
+      }),
     connectorSettings: (id: string) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, timeoutMs: timeouts.config }),
     connectorSavedStatus: (id?: string) => requestJson<ConnectorStatus>(baseUrl, id ? `/connectors/${encodeURIComponent(id)}/saved` : "/connectors/saved", { token, hostToken, timeoutMs: timeouts.status }),
     setConnectorSettings: (id: string, writeAccess: boolean) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, method: "PUT", body: { writeAccess }, timeoutMs: timeouts.config }),

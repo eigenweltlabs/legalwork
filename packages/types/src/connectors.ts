@@ -64,6 +64,12 @@ export function connectorIsConnected(connector: ConnectorStatus["connectors"][nu
   return active && connector.connections.length === 1 && !connector.connections[0].needsReconnect;
 }
 
+/** Only these active providers can supply recent work during first-project setup. */
+export function connectorIsProjectSource(connector: ConnectorStatus["connectors"][number], allowFiles: boolean) {
+  return connectorIsConnected(connector) && (connector.id === "gmail" || connector.id === "outlook" ||
+    (allowFiles && ["google-drive", "onedrive", "onedrive-personal", "sharepoint-files"].includes(connector.id)));
+}
+
 export const connectorConnectSchema = z.object({
   flowId: z.string(),
   connectUrl: z.url(),

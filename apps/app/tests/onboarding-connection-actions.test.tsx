@@ -60,7 +60,7 @@ async function click(label: string) {
   await settle();
 }
 
-async function setup(client: ReturnType<typeof fixture>["client"], stage: "mail" | "storage", run: () => Promise<void>) {
+async function setup(client: ReturnType<typeof fixture>["client"], stage: "mail" | "storage", run: () => Promise<void>, onDone: (suggest: boolean) => void = () => {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -68,7 +68,7 @@ async function setup(client: ReturnType<typeof fixture>["client"], stage: "mail"
   try {
     await act(async () => root.render(<QueryClientProvider client={cache}>
       <PlatformProvider value={{ platform: "web", openLink: () => {}, restart: async () => {}, notify: async () => {} }}>
-        <ConnectionsStep stage={stage} client={client} workspaceId="workspace" progress={{ step: 2, total: 4 }} onDone={() => {}} />
+        <ConnectionsStep stage={stage} client={client} workspaceId="workspace" progress={{ step: 2, total: 4 }} onDone={onDone} suggestions={{ enabled: true, setEnabled: () => {} }} />
       </PlatformProvider>
     </QueryClientProvider>));
     await settle();
@@ -126,9 +126,10 @@ test("a failed Calendar activation can be retried from the list without signing 
 
 test("Outlook sign-in respects a firm restriction on Calendar", async () => {
   const { client, activated } = fixture();
+  const restrictions: Record<string, boolean> = { "outlook-calendar": false };
   useOrgPolicyStore.setState({ view: {
     state: "active", orgId: "firm", orgName: "Firm", role: "member", revision: 1, platformURL: null, restored: null,
-    entries: { "extensions.builtIn": { mode: "enforced", locked: true, released: false, value: { "outlook-calendar": false } } },
+    entries: { "extensions.builtIn": { mode: "enforced", locked: true, released: false, value: restrictions } },
   } });
   try {
     await setup(client, "mail", async () => {
@@ -156,8 +157,28 @@ test("a detected network drive stays in its row after the server moves it to sav
   await setup(client, "storage", async () => {
     const order = () => document.body.textContent?.match(/Alpha|Beta/g);
     expect(order()).toEqual(["Alpha", "Beta"]);
+    expect(document.body.textContent).not.toContain("Suggest my first project");
     await click("Alpha");
     expect(order()).toEqual(["Alpha", "Beta"]);
     expect(document.body.textContent).toMatch(/Alpha.*Connected.*Beta/);
   });
+});
+
+test("only connected email or cloud storage makes the Home suggestion option available", async () => {
+  for (const id of ["", "outlook-calendar", "google-drive", "gmail"]) {
+    const { client } = fixture();
+    client.storageRoots = async () => ({ roots: [] });
+    client.storageOAuthProviders = async () => ({ providers: [] });
+    client.connectorSavedStatus = async () => ({
+      configured: true, requiresSignIn: false,
+      connectors: id ? [{ id, name: id, configured: true, active: true, connections: [account] }] : [],
+    });
+    const requested: boolean[] = [];
+    const eligible = id === "google-drive" || id === "gmail";
+    await setup(client, "storage", async () => {
+      expect(document.body.textContent?.includes("Suggest my first project")).toBe(eligible);
+      await click("Continue");
+    }, value => requested.push(value));
+    expect(requested).toEqual([eligible]);
+  }
 });

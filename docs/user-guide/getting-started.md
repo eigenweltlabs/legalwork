@@ -24,6 +24,16 @@ After browser sign-in, LegalWork saves the firm's deployment with the account an
 
 Existing Eigenwelt sign-ins switch to the firm's assigned regional connection automatically after a successful account refresh. You do not need to sign out or choose the region again. Local drafts and connector connections stay with the same account. If you are offline, LegalWork keeps the saved connection and retries when it can reach the service. **Settings > Account** then shows **Offline** with your last known plan and usage; you stay signed in. When your computer reports that the network is back, LegalWork reconnects within a few seconds. Opening **Settings > Account**, pressing **Try again** there, or sending a message also tries at once. Otherwise LegalWork tries again after 10 seconds, then waits longer between attempts, at most a minute.
 
+## Create your first project on Home
+
+If you have no projects and your Eigenwelt subscription includes Luna, **Connect your files** offers **Suggest my first project**. You can turn it off before choosing **Continue**.
+
+With suggestions on, LegalWork sends Luna up to 25 recent complete conversations from connected Gmail or Outlook accounts and the names of up to 25 recently modified files from connected Google Drive, OneDrive or SharePoint accounts. LegalWork skips incomplete or oversized conversations and excludes attachments and file contents. It does not scan local folders. With no supported accounts connected, Home opens without suggestions.
+
+On **Home**, choose one of up to three suggestions below the chat box to create the project immediately. LegalWork fills in the name and any supported client and matter names as text. It leaves files and Back Office records untouched. Choose **Create your own project** to enter details yourself. If there are no suggestions, you can still use the **Project** button in the chat sidebar.
+
+After you choose a suggested project, select a suggested next step to put it in the chat box. Review or edit it before sending. You can also dismiss the suggestions and start typing.
+
 ## Set up meeting recording
 
 On the **Record meetings.** welcome screen, open setup and complete the permission prompts. Available cloud regions appear first, with a cloud option selected by default. Cloud transcription runs in your selected region with zero data retention (ZDR). Local transcription requires a model download and uses your computer’s CPU power. Select your source and choose **Continue**; an installed local model is reused.

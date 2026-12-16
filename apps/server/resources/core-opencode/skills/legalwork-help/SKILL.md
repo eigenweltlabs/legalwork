@@ -36,14 +36,14 @@ For an ordinary how-to question, read the matching page with `legalwork_skill_re
 | GitHub connector, OAuth app setup, GitHub repositories, issues or pull requests in LegalWork | [integrations.md](references/integrations.md#github) |
 | Wiki, Legal Research / Rechtliche Recherche, research starter selection, jurisdiction/area browsing, proposed folders, consent to file findings or staged research contributions | [wiki.md](references/wiki.md) |
 | Save, copy, rename, export or reopen dashboards and reports | [dashboards.md](references/dashboards.md) |
-| Apps: what they are, More apps, App Store, pinning and reordering apps in the sidebar, opening one in a project, sharing with the firm, an app that does not start | [apps.md](references/apps.md) |
+| Apps: what they are, More apps, App Store, pinning and reordering apps in the mini sidebar, customizing the chat sidebar, opening one in a project, sharing with the firm, an app that does not start | [apps.md](references/apps.md) |
 | Evaluations | [evaluations.md](references/evaluations.md) |
 | Word, Excel or PowerPoint add-ins | [office-addins.md](references/office-addins.md) |
 | Browser passwords, inline sign-in card, automatic password filling, account, billing, invoices, PDF downloads, usage credits, top-ups, tax, language, appearance, permissions, secrets or privacy | [settings-privacy.md](references/settings-privacy.md) |
 | Chat shield icon, sandbox on/off, network settings or application-default inheritance | [settings-privacy.md](references/settings-privacy.md#sandboxing) |
 | Firm infrastructure region, EU/US hosting or account routing | [settings-privacy.md](references/settings-privacy.md#firm-infrastructure-region) |
 | Show costs, prompt or conversation cost, token breakdown, cached input or unavailable model pricing | [settings-privacy.md](references/settings-privacy.md#show-prompt-and-conversation-costs) |
-| First launch, connecting email, calendars and file storage, optional Office setup | [getting-started.md](references/getting-started.md) |
+| First launch, connecting email, calendars and file storage, optional Office setup, first project suggestions and next steps on Home | [getting-started.md](references/getting-started.md) |
 | Support in chat, sending a ticket or attaching support logs | [troubleshooting.md](references/troubleshooting.md#get-support-in-chat) |
 | Errors, updates or recovery | [troubleshooting.md](references/troubleshooting.md) |
 

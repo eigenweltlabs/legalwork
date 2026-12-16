@@ -1,4 +1,4 @@
-import { workspaceFileRoot } from "@legalwork/types/workspace";
+import { workspaceFileRoot, type FirstProjectSuggestion } from "@legalwork/types/workspace";
 import { timePage } from "../domains/back-office/time-routes";
 import { useRequestsAccess } from "../domains/requests/requests-access";
 import { FirmRequestsPage } from "../domains/requests/firm-requests";
@@ -191,6 +191,7 @@ import { useServedModelsReload } from "@/react-app/domains/connections/use-serve
 import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay";
 import { EngineProjectRecovery } from "@/react-app/domains/workspace/engine-project-approval";
 import { SyncProviderSetup } from "@/react-app/domains/connections/provider-auth/sync-provider-setup";
+import { suggestedProjectInput, useFirstProjects } from "@/react-app/domains/onboarding/first-projects";
 import { ConnectionsStep } from "@/react-app/domains/onboarding/connections-step";
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
 import { ResearchDatabasesStep } from "@/react-app/domains/onboarding/research-databases";
@@ -1025,6 +1026,7 @@ export function SessionRoute() {
   );
 
   const officeOff = useOrgPolicyForbids("officeAddins.allow");
+  const firstProjects = useFirstProjects(client, eigenweltEntitlementsQuery.data, local.prefs.promptSuggestions);
   const onboardingFlow = { desktop: isDesktopRuntime() && !officeOff };
   // Replay setup in development without updating the saved first-run state.
   const [previewStage, setPreviewStage] = useState<OnboardingStage | null>(null);
@@ -2388,7 +2390,7 @@ export function SessionRoute() {
   const finishProjectSetup = () => local.setPrefs(previous => ({ ...previous, projectSetupSeen: true }));
   const [firstProjectPhase, setFirstProjectPhase] = useState<ProjectCreatePhase | null>(null);
   const [firstProjectError, setFirstProjectError] = useState<string | null>(null);
-  const handleCreateFirstProject = async (input: CreateProjectInput) => {
+  const handleCreateFirstProject = async (input: CreateProjectInput, suggestion?: FirstProjectSuggestion) => {
     if (firstProjectPhase) return;
     setFirstProjectPhase("project");
     setFirstProjectError(null);
@@ -2408,6 +2410,10 @@ export function SessionRoute() {
       showCreatedWorkspace(created);
       captureAnalyticsEvent("workspace_created", { source: "onboarding", surface: analyticsSurface() });
       finishProjectSetup();
+      if (suggestion) {
+        firstProjects.created(id, suggestion.actions);
+        setHomeProjectId(id);
+      }
       navigate(homeRoute(id), { replace: true });
     } catch (error) {
       captureAppError("workspace_create", error);
@@ -2435,6 +2441,7 @@ export function SessionRoute() {
       local.setPrefs((prev) => ({ ...prev, hasCompletedOnboarding: true }));
       showCreatedWorkspace(created);
       setCreateWorkspaceOpen(false);
+      firstProjects.clear();
       if (selectCreatedProjectForHome && !input.initializeFromFolders) {
         setHomeProjectId(id);
         pendingHomeMessage.current = null;
@@ -2654,10 +2661,15 @@ export function SessionRoute() {
     ) : null}
     {onboardingStage === "mail" || onboardingStage === "storage" ? (
       <ConnectionsStep key={onboardingStage} stage={onboardingStage}
+        suggestions={!sidebarWorkspaces.length ? firstProjects.option : undefined}
         client={selectedWorkspaceEndpoint?.client ?? client}
         workspaceId={selectedWorkspaceEndpoint?.workspaceId || selectedWorkspaceId}
         progress={stepProgress(onboardingStage)} onBack={backInOnboarding(onboardingStage)}
-        onDone={() => continueOnboarding(onboardingStage)} />
+        onDone={suggestProjects => {
+          if (suggestProjects) void firstProjects.prepare();
+          else firstProjects.clear();
+          continueOnboarding(onboardingStage);
+        }} />
     ) : null}
     {onboardingStage === "office" ? (
       <OfficeStep progress={stepProgress("office")} onBack={backInOnboarding("office")}
@@ -2892,6 +2904,11 @@ export function SessionRoute() {
           <CalendarView client={client} projects={calendarSources} remoteSources={[]} />
         ) : homePage ? (
           <AppHome
+            firstProjects={onboardingStage === "done" && firstProjects.state && (firstProjects.state.kind === "actions" || !sidebarWorkspaces.length) ? {
+              state: firstProjects.state, busy: Boolean(firstProjectPhase), error: firstProjectError,
+              onDismiss: firstProjects.clear,
+              onChoose: project => void handleCreateFirstProject(suggestedProjectInput(project), project),
+            } : undefined}
             workspaces={sidebarWorkspaces}
             assistantProfile={assistant.data?.profile}
             projectId={homeProjectId}
