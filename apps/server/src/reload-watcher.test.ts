@@ -61,6 +61,17 @@ async function waitForEvent(store: ReloadEventStore, workspaceId: string) {
 }
 
 describe("reload watcher fingerprints", () => {
+  test("changing a document named AGENTS.md leaves the agent definitions unchanged", async () => {
+    await withWorkspace(async root => {
+      const before = await fingerprints.computeReloadFingerprint(root, "agents");
+      await writeFile(join(root, "AGENTS.md"), "Document");
+      expect(await fingerprints.computeReloadFingerprint(root, "agents")).toBe(before);
+      await mkdir(join(root, ".opencode", "agents"), { recursive: true });
+      await writeFile(join(root, ".opencode", "agents", "reviewer.md"), "Reviewer");
+      expect(await fingerprints.computeReloadFingerprint(root, "agents")).not.toBe(before);
+    });
+  });
+
   test("an explicit refresh waits for the initial baseline before accepting later changes", async () => {
     await withWorkspace(async (root) => {
       const { config, workspace } = buildConfig(root);

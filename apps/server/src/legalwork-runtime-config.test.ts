@@ -345,6 +345,17 @@ describe("legalwork runtime config files", () => {
     expect(pluginTargets(common.plugins).some(target => /firecrawl/i.test(target))).toBe(false);
   });
 
+  test("legacy document roots do not contribute implicit project instructions", async () => {
+    const { config, root } = await setup();
+    const content = join(root, "files");
+    await mkdir(content);
+    await writeFile(join(content, "AGENTS.md"), "Document, not instructions.");
+    config.workspaces[0]!.contentPath = content;
+    await writeRuntimeOpencodeConfig(config, "ws_1", () => ({ instructions: ["Rules.md"] }));
+    const { configuration } = await buildLegalworkRuntimeSettings(config, "ws_1");
+    expect(configuration.instructions).toEqual([join(content, "Rules.md")]);
+  });
+
   test("writes native project MCPs and defaults, with common and mandatory plugin layers", async () => {
     const { config } = await setup();
     await writeRuntimeOpencodeConfig(config, "ws_1", current => ({
@@ -370,6 +381,11 @@ describe("legalwork runtime config files", () => {
     ]) });
     // The base prompt routes to skills; their procedures load on demand and must ship with the app.
     const system = parsed.agents?.legalwork?.system ?? "";
+    expect(system).not.toContain("AGENTS.md");
+    expect(system).toContain("Never use system temp for agent work (/tmp, /private/tmp, /var/tmp, macOS /var/folders or system TMPDIR)");
+    expect(system).toContain(".legalwork/scratch/<task>/ under the engine directory");
+    expect(system).toContain("Set TMPDIR");
+    expect(system).toContain("main project folder");
     const coreSkill = (name: string) => CORE_OPENCODE_FILES.find(file => file.path === `.opencode/skills/${name}/SKILL.md`)?.content;
     expect(system).toContain("start-tabular-review");
     expect(system).toContain("Match installed skills and workflows by intent");

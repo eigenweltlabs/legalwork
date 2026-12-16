@@ -40,9 +40,9 @@ const within = (root: string, path: string) => {
  * assistant, time keeping) never move. A project at the firm stays: its
  * layout there is set when it is made and never changes, and its colleagues'
  * copies and its notes sync as files there (step 3 of the plan). One whose
- * folder is out of reach waits for the next start. An existing project with
- * `AGENTS.md` in its folder keeps it as instructions, which a layout 2
- * project's folders never are.
+ * folder is out of reach waits for the next start. Preserve the existing
+ * migration hold for older projects with an AGENTS.md. Changing prompt
+ * behavior must not also move their notes or register them at the firm.
  */
 async function staysLegacy(config: ServerConfig, workspace: WorkspaceInfo, created: boolean): Promise<boolean> {
   if (config.readOnly || config.projectStorageMigrating) return true;
@@ -141,7 +141,7 @@ async function bringNotes(workspace: WorkspaceInfo): Promise<void> {
 /**
  * Moves one legacy project to folder connections; the project as it is now,
  * or null when it stays legacy. `created`: a project just made from a folder,
- * whose `AGENTS.md` was never its instructions.
+ * which does not need the legacy storage hold.
  */
 export async function migrateLegacyProject(config: ServerConfig, workspace: WorkspaceInfo, options: { created?: boolean } = {}): Promise<WorkspaceInfo | null> {
   if (await staysLegacy(config, workspace, options.created === true)) return null;

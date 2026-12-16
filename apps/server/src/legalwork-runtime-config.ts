@@ -1,6 +1,6 @@
 import { firmMcpDefinition, firmMcpName } from "./firm-client-mcp.js";
 import { primaryContentFolderRules, projectFilePermissionRules, localProjectReferenceRoots } from "./project-storage.js";
-import { layoutTwo, projectConnectionFolders } from "./project-connections.js";
+import { projectConnectionFolders } from "./project-connections.js";
 import { wikiWorkspaceFolders } from "./wiki/folders.js";
 import { legalworkAssistantToolsPluginPath } from "./legalwork-extensions-plugin-path.js";
 import { ASSISTANT_BROWSER_AGENT, ASSISTANT_BROWSER_WORKER_INSTRUCTIONS } from "./assistant-browser.js";
@@ -96,7 +96,9 @@ export const LEGALWORK_AGENT_PROMPT = `You are LegalWork, assisting legal profes
 ## Execution
 - Finish and verify authorized work. Never bypass denial. Continue other work and report blockers. Lead with results. Challenge weak assumptions. Skip praise, disclaimers and tool narration.
 - In interactive project chats, briefly tell the user what you'll do before your first tool call. Every 8–10 tool calls, share key findings, decisions or changes in direction and what's next. Keep each update to one short sentence, two at most. Continue working after each update.
-- Root commands in the project. Use .legalwork/scratch/<task>/, never system temp. Preserve originals. Save standard files or localhost previews in-project. Use relative links like [Report](reports/review.md). Detailed research/review needs a Markdown report and linked synopsis.
+- Run commands in-project. Preserve originals. Never use system temp for agent work (/tmp, /private/tmp, /var/tmp, macOS /var/folders or system TMPDIR).
+- Stream or keep intermediates in a fresh .legalwork/scratch/<task>/ under the engine directory. Set TMPDIR to its absolute path if needed.
+- Save final files in the main project folder unless told otherwise. Link [Report](reports/review.md) or localhost previews. Detailed research/review needs a Markdown report and linked synopsis.
 - Hide IDs, hashes and storage paths unless asked. Never link hidden templates or invent Workspace/<id> paths. Link Back Office records by URL and tasks by link. Follow pagination. Unavailable does not mean empty.
 - Latest system-reminder per topic replaces prior state. Match tools to the target document. Control LegalWork only on request via legalwork_ui_*. Check legalwork_extension_list_actions before declaring gaps.
 - Other chats require explicit request via legalwork_project_list/read (kind=sessions) or legalwork_assistant_project_list/read across projects. Matters, people and organizations: legalwork_back_office_query, then wiki, then web.
@@ -280,8 +282,6 @@ export async function buildLegalworkRuntimeSettings(
     : [...runtimeConfig.permissions ?? []];
   const registered = config?.workspaces.find((item) => item.id === workspaceId);
   const workspace = registered ? await localProjectReferenceRoots(registered) : undefined;
-  // A layout 2 project's folders: open to the agent like connected folders; a folder the user may only read, read only.
-  const layout2 = registered ? await layoutTwo(registered) !== null : false;
   // A wiki's folders on this computer (its Agent access settings): open like a project's, read and write.
   const wikiFolders = config && registered?.preset === "wiki" ? await wikiWorkspaceFolders(config, registered.id) : [];
   const connected = config && registered ? [...(await projectConnectionFolders(config, registered)), ...wikiFolders.map((localPath) => ({ localPath, readOnly: false }))].flatMap((folder) =>
@@ -322,9 +322,7 @@ export async function buildLegalworkRuntimeSettings(
   })) : connectors;
   const result = {
     ...runtimeEngineConfiguration(runtimeConfig),
-    instructions: [...(runtimeConfig.instructions ?? []).map(path => workspace ? connectedConfigurationPath(workspace, path) : path),
-      // A layout 2 project's folders are documents, never instructions.
-      ...(workspace?.contentPath && !layout2 ? [join(workspace.contentPath, "AGENTS.md")] : [])],
+    instructions: (runtimeConfig.instructions ?? []).map(path => workspace ? connectedConfigurationPath(workspace, path) : path),
     permissions: permission,
     experimental: { ...runtimeConfig.experimental, todo: true },
     skills: library.skills.map(skill => dirname(skill.path)),

@@ -139,7 +139,7 @@ function startWorkspaceReloadWatcher(input: {
     if (recent && Date.now() - recent.at <= NAMED_TRIGGER_TTL_MS) return recent.trigger;
     // Last line of defense: macOS fs.watch can coalesce a config-file write
     // into a single directory-level event (e.g. ".opencode") and never
-    // deliver a file-named event at all. If a config/agents fingerprint
+    // deliver a file-named event at all. If a config fingerprint
     // change is about to be recorded with no trigger, infer it from the
     // files that can produce it — same inference the watch callbacks use.
     if (reason === "config") {
@@ -151,10 +151,6 @@ function startWorkspaceReloadWatcher(input: {
       ];
       const found = candidates.find((candidate) => existsSync(candidate));
       if (found) return { type: "config", name: basename(found), action: "updated", path: found };
-    }
-    if (reason === "agents") {
-      const agentsPath = join(root, "AGENTS.md");
-      if (existsSync(agentsPath)) return { type: "agent", action: "updated", path: agentsPath };
     }
     return undefined;
   };
@@ -274,10 +270,6 @@ function startWorkspaceReloadWatcher(input: {
             scheduleReasonCheck("config", inferredConfigPath
               ? { type: "config", name: basename(inferredConfigPath), action: "updated", path: inferredConfigPath }
               : undefined);
-            const agentsPath = join(root, "AGENTS.md");
-            scheduleReasonCheck("agents", existsSync(agentsPath)
-              ? { type: "agent", action: "updated", path: agentsPath }
-              : undefined);
             for (const tree of trees) tree.scheduleRescan();
             return;
           }
@@ -286,15 +278,6 @@ function startWorkspaceReloadWatcher(input: {
             scheduleReasonCheck("config", {
               type: "config",
               name,
-              action: "updated",
-              path: join(root, name),
-            });
-            return;
-          }
-
-          if (name === "AGENTS.md") {
-            scheduleReasonCheck("agents", {
-              type: "agent",
               action: "updated",
               path: join(root, name),
             });

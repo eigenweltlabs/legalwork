@@ -20,7 +20,11 @@ The agent has access to its local project home and the connected document folder
 
 The agent receives both folder locations. Its native file tools follow OpenCode's normal rules: relative paths start in the local project home, and the agent uses explicit paths for connected documents. Memory Drive continues to show the document folder. For commands that work on documents, the agent can select that folder as the command's working directory.
 
-Root project instructions and skills in the document folder remain available. Keep editable `AGENTS.md` and `Skills/` in that folder. For instructions in a subfolder of an external connected folder, ask the agent to read that `AGENTS.md` file explicitly. OpenCode configuration inside `.opencode` moves with the engine files. Root-level `opencode.json` and `opencode.jsonc` stay in the document folder and are not copied into the local home; the engine does not automatically load configuration left at an external document root. Existing file restrictions continue to apply to connected documents. Browser downloads appear in the document folder's `Downloads` folder, including downloads transferred from a browser attached to another LegalWork server.
+To set writing preferences for every chat in a project, open **Project Home > Personalization**. If your preferences are in an `AGENTS.md` file, copy the relevant text into **Personalization**. LegalWork leaves the file in place and treats it as an ordinary document. Project skills still live in `Skills/`.
+
+The assistant should keep temporary working files in a separate folder for each task under `.legalwork/scratch/` in the local project home. Look for finished documents in the main project folder unless you chose another destination.
+
+OpenCode configuration inside `.opencode` moves with the engine files. Root-level `opencode.json` and `opencode.jsonc` stay in the document folder and are not copied into the local home; the engine does not automatically load configuration left at an external document root. Existing file restrictions continue to apply to connected documents. Browser downloads appear in the document folder's `Downloads` folder, including downloads transferred from a browser attached to another LegalWork server.
 
 An unavailable synced document folder is not an empty project. LegalWork retains local work while it cannot check the connected folder. Reconnect it before removing the copy normally, or explicitly choose to discard local changes. Recovery of a retained project home uses its saved document-folder association.
 

@@ -79,7 +79,6 @@ async function collectFiles(workspaceRoot: string, reason: ReloadReason): Promis
   }
 
   if (reason === "agents") {
-    await addIfExists(files, join(root, "AGENTS.md"));
     const isAgentFile = (absPath: string) => /\.(md|json|jsonc)$/i.test(basename(absPath));
     await collectTreeFiles(files, join(root, ".opencode", "agents"), isAgentFile);
     await collectTreeFiles(files, join(root, ".opencode", "agent"), isAgentFile);

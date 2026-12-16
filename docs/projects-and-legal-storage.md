@@ -446,8 +446,10 @@ The user decided (2026-12-09) that only layout 2 remains. Four steps:
      `project_files` even with the documents scope off. Switching only the
      owner's computer would split them: the owner would sync `project_items`
      and connections the colleagues' legacy copies never read. Step 3.
-   - **`AGENTS.md` in the content folder** of an existing project: legacy
-     reads it as instructions, layout 2 never reads a folder as instructions.
+   - **Existing projects previously held back by `AGENTS.md`** keep their
+     storage layout. Changing chat instructions must not opt them into
+     moving notes or registering the project with the firm. Neither layout
+     uses that file as chat instructions.
    After the switch the project is recorded at the firm as a private record
    on the next sync round (`recordProject`), like every new layout 2 project.
 3. **Guided migration for projects at the firm** (later, to discuss): the
@@ -465,8 +467,6 @@ Open for steps 3 and 4:
 - What becomes of a project's `project_files` at the firm (documents, notes,
   reviews, recordings) after the switch: notes and reviews to
   `project_items`, documents into the chosen LegalStorage or drive folder.
-- `AGENTS.md` in a legacy project's folder: carry it into the project's
-  instructions, or keep reading it from the main folder.
 - Utility workspaces made through `POST /workspaces/local` (Templates →
   workflows) are ordinary projects to the server: as layout 2 they are
   recorded at the firm and appear on the owner's other computers. A marker

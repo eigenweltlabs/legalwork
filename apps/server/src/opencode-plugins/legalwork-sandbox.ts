@@ -49,7 +49,8 @@ export const LegalWorkSandbox = Plugin.define({
           return [
             `Sandboxing is ${state.enabled ? "on" : "off"}. Shell: ${state.shell} (${state.platform}). Engine directory on host: ${engine}.`,
             `Command default: ${state.cwd === engine ? "engine directory" : state.cwd}. Document workdir on host: ${documents === engine ? "engine directory" : documents}.`,
-            "Use document workdir for commands. Check its AGENTS.md before edits. Relative paths, scratch and attachments use engine directory. Connected files require absolute host paths.",
+            "Create .legalwork/scratch/<task>/ in the default command directory. Never create, read, search for or request access to scratch files in system temp. Never request parent folder access for scratch work.",
+            "File tools resolve relative paths and attachments in the engine directory. Use absolute host paths for connected files. Save final documents in the configured main project folder unless directed otherwise. Use the document workdir only if no main folder is configured.",
             state.enabled
               ? `Protected Linux, shared folders only. Python 3, Node.js, /authorized/N, /skills/N. Network: ${state.networkMode}. Browser ${state.networkMode === "allow" ? "available" : "disabled, use managed web tools"}.`
               : "Project commands run on the host without sandbox network controls. Wiki chats cannot run commands while sandboxing is off.",

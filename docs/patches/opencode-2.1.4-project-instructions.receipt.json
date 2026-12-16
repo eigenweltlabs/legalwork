@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "upstreamCommit": "68bc26b7da1990ce10ffecfbc1e09eb13aa5d824",
+  "patchSha256": "746adcb76b88026084447fcd8760c9aba9f91f18f1e53aa889486d13fad0324f",
+  "priorPatch": {
+    "path": "docs/patches/opencode-2.1.4-project-tool-output.patch",
+    "sha256": "1329400f9522720df0364d03bd0ac2ea996b6599764c7fac69affdda2e7e49ad",
+    "unchangedPrefix": true
+  },
+  "priorReceipt": {
+    "path": "docs/patches/opencode-2.1.4-project-tool-output.receipt.json",
+    "sha256": "fe1e43a7f6ad1b4c108c4c520e0d4c04e42d70ce49a1a14df48b0d15c9bdc689"
+  },
+  "runtime": {
+    "bun": "1.4.4"
+  },
+  "tests": [
+    {
+      "cwd": "packages/core",
+      "command": "bun run script/test.ts test/instruction-discovery.test.ts test/session-instructions.test.ts test/plugin/command.test.ts test/session-compaction.test.ts test/session-system-prompt.test.ts test/session-step.test.ts test/tool-output.test.ts test/config/tool-output.test.ts test/tool-read.test.ts test/session-prompt.test.ts",
+      "passed": 132,
+      "failed": 0,
+      "skipped": 1,
+      "assertions": 481
+    },
+    {
+      "cwd": "packages/core",
+      "command": "bun run typecheck",
+      "exitCode": 0,
+      "files": 1637
+    },
+    {
+      "cwd": "packages/server",
+      "command": "bun run typecheck",
+      "exitCode": 0,
+      "files": 1273
+    }
+  ],
+  "contract": "OPENCODE_DISABLE_AGENTS_MD=1 skips global, ancestor, project, configured and nested AGENTS.md instruction files and the built-in init command. Explicit rules under other names and ordinary document reads remain available. The LegalWork build also omits coding-specific AGENTS.md references from model and compaction templates."
+}
