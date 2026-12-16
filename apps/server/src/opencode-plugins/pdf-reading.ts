@@ -26,10 +26,6 @@ const readArgs = pdfReadOptions.extend({
   limit: z.number().int().min(0).optional(),
 });
 const pdfFields = z.toJSONSchema(pdfReadOptions).properties;
-const pdfPagination = {
-  offset: "For PDF text, use a zero-based character offset. Follow next_offset with the same pages and modes.",
-  limit: "For PDF text, limit returned characters (default 16000, maximum 80000). Use pages to limit processing.",
-};
 const nativeMediaLimit = z.object({
   _tag: z.literal("Tool.Error"),
   error: z.object({ _tag: z.literal("ReadTool.MediaIngestLimitError"), resource: z.string(), maximumBytes: z.literal(20 * 1024 * 1024) }),
@@ -183,16 +179,9 @@ export function pdfReading() {
           const native = Schema.isSchema(tool.input) ? Schema.toJsonSchemaDocument(tool.input).schema : tool.input;
           const fields = "properties" in native ? native.properties : undefined;
           if (!fields || typeof fields !== "object" || Object.keys(pdfReadOptions.shape).some(key => Object.hasOwn(fields, key))) return;
-          tool.description = tool.description.replace("Images and PDFs are presented directly to the model.", "Images are presented directly to the model.")
-            + " PDFs return embedded text by default. Use ocr=true for scans or handwriting and attach=true for visual inspection. If content is missing or unclear, try another applicable PDF mode before using shell. Missing text does not mean the page is blank.";
-          const properties: Record<string, unknown> = { ...fields, ...pdfFields };
-          for (const [key, help] of Object.entries(pdfPagination)) {
-            const field = properties[key];
-            if (!field || typeof field !== "object") continue;
-            const nativeHelp = "description" in field && typeof field.description === "string" ? field.description.trim().replace(/\.$/, "") : "";
-            properties[key] = { ...field, description: [nativeHelp, help].filter(Boolean).join(". ") };
-          }
-          tool.input = { ...native, properties };
+          tool.description = tool.description.replace("Images and PDFs are presented directly to the model.", "Images are presented directly to the model.");
+          tool.description += " OCR is available for PDFs with `ocr: true`.";
+          tool.input = { ...native, properties: { ...fields, ...pdfFields } };
           // Native text/directory results and PDF extraction envelopes are both retained truthfully.
           tool.output = z.toJSONSchema(z.json());
           tool.execute = async (input, call) => {

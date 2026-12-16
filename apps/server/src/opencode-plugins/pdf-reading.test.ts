@@ -28,7 +28,6 @@ async function setup(supportsPdf = true, extraFields = {}) {
     properties: {
       path: { type: "string", description: "Original path guidance" },
       offset: { type: "integer", minimum: 0, description: "Original line offset" },
-      limit: { type: "integer", minimum: 0, description: "Original line limit" },
       ...extraFields,
     },
     required: ["path"], additionalProperties: false,
@@ -59,16 +58,10 @@ test("native reader advertises PDF options while retaining its path and ordinary
   expect(JSON.stringify(env.tool.input)).toContain('"text"');
   expect(JSON.stringify(env.tool.input)).toContain('"path"');
   expect(JSON.stringify(env.tool.input)).not.toContain('"filePath"');
-  expect(env.tool.description).toContain("Native read. Images are presented directly to the model. Text lines are numbered.");
-  expect(env.tool.description).not.toContain("PDFs are presented directly");
-  expect(env.tool.description).toContain("PDFs return embedded text by default");
-  expect(env.tool.description).toContain("ocr=true");
-  expect(env.tool.description).toContain("attach=true");
-  expect(env.tool.description).toContain("before using shell");
+  expect(env.tool.description).toBe("Native read. Images are presented directly to the model. Text lines are numbered. OCR is available for PDFs with `ocr: true`.");
   expect(env.tool.input).toMatchObject({
     properties: { path: { type: "string", description: "Original path guidance" },
-      offset: { type: "integer", minimum: 0, description: expect.stringMatching(/Original line offset.*zero-based character offset/) },
-      limit: { type: "integer", minimum: 0, description: expect.stringMatching(/Original line limit.*16000.*80000/) } },
+      offset: { type: "integer", minimum: 0, description: "Original line offset" } },
     required: ["path"], additionalProperties: false,
   });
   expect(JSON.stringify(env.tool.input)).toContain("does not select PDF pages");
