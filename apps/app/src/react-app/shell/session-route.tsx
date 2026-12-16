@@ -2289,13 +2289,13 @@ export function SessionRoute() {
     return endpoint.client.getProjectDetails(endpoint.workspaceId);
   }, [workspaces, endpointForWorkspace]);
 
-  const openSearchResult = useCallback((result: ContentSearchResult) => {
+  const openSearchResult = useCallback((result: ContentSearchResult, query: string) => {
     if (result.kind === "tasks") {
       setOpenTask({ id: result.id, at: Date.now() });
       navigate("/tasks");
       return;
     }
-    useSearchNavigation.getState().setTarget(result.messageId || result.kind === "files" ? result : null);
+    useSearchNavigation.getState().setTarget(result.messageId ? { ...result, query } : result.kind === "files" ? result : null);
     if (result.kind === "sessions") navigateToWorkspaceSession(result.workspaceId, result.id);
     else navigate(workspaceProjectRoute(result.workspaceId));
   }, [navigate, navigateToWorkspaceSession]);

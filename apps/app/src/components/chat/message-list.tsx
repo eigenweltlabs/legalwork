@@ -970,7 +970,7 @@ const MessageGroup = React.memo(function MessageGroup({
     const isLastMessage = item.index === lastMessageIndex
 
     return (
-      <div key={item.message.id}>
+      <div key={item.message.id} data-source-message-id={items.find(entry => entry.index === item.index)?.message.id}>
         <MessageComponent
           message={item.message}
           isLastMessage={isLastMessage}

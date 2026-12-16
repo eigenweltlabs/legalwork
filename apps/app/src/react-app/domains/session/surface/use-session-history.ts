@@ -255,32 +255,25 @@ export function useSessionHistory(input: {
     void load("older");
   }, [preload, batches, scope, load, input.containerRef]);
 
-  const find = useCallback(async (messageId: string) => {
-    const { input, scope } = current.current;
-    if (!input.snapshot) return false;
+  // A search scan reads pages independently of the visible window. Only a
+  // deliberate jump replaces that window, using the cursor saved with the hit.
+  const readPage = useCallback(async (cursor: string, signal: AbortSignal) => {
+    const { input } = current.current;
+    const { item } = await input.client.getSessionSnapshot(input.workspaceId, input.sessionId, {
+      page: true, cursor, limit: HISTORY_BATCH_SIZE, fileReferences: true, signal,
+    });
+    signal.throwIfAborted();
+    return batchOf(item, input.assistantDate);
+  }, []);
+
+  const showPage = useCallback((page: HistoryBatch | undefined) => {
     pending.current?.abort();
-    const controller = new AbortController(); pending.current = controller;
-    setLoading(true); setError(null);
-    let pages = [batchOf(input.snapshot, input.assistantDate)];
-    const seen = new Set<string>();
-    try {
-      while (!pages.some(page => page.messages.some(message => message.id === messageId))) {
-        const cursor = pages[0]?.olderCursor;
-        if (!cursor || seen.has(cursor)) return false;
-        seen.add(cursor);
-        const snapshot = (await input.client.getSessionSnapshot(input.workspaceId, input.sessionId, {
-          page: true, cursor, limit: HISTORY_BATCH_SIZE, fileReferences: true, signal: controller.signal,
-        })).item;
-        if (controller.signal.aborted || scope !== current.current.scope) return false;
-        const page = batchOf(snapshot, input.assistantDate);
-        if (page.count === 0) return false;
-        pages = nearbyHistoryBatches(pages, page, "older", windowPages(input));
-      }
-      replace(pages);
-      return true;
-    } finally {
-      if (pending.current === controller) { pending.current = null; setLoading(false); }
-    }
+    pending.current = null;
+    latestReady.current = null;
+    setLoading(false);
+    setError(null);
+    if (page) replace([page]);
+    else setState(null);
   }, [replace]);
 
   const forkBoundary = useCallback(async (messageId: string) => {
@@ -322,5 +315,5 @@ export function useSessionHistory(input: {
   }, [batches, input.live, input.sessionId]);
   // The loaded window already ends in today's live messages: jumping to the latest is only a scroll.
   const endsLive = Boolean(input.assistantDate) && (!batches || reachesAssistantToday(batches, input.live, input.sessionId));
-  return { messages, sections, loading, error, retry: () => error && void load(error), onScroll, load, latest, find, forkBoundary, browsing: Boolean(batches), endsLive };
+  return { messages, sections, loading, error, retry: () => error && void load(error), onScroll, load, latest, readPage, showPage, forkBoundary, browsing: Boolean(batches), endsLive };
 }

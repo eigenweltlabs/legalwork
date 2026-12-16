@@ -41,7 +41,7 @@ export function CommandPalette(props: {
   sessions: SessionOption[];
   project: (workspaceId: string) => Promise<ProjectDetails>;
   search: (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean }) => Promise<ContentSearchResponse>;
-  onOpenResult: (result: ContentSearchResult) => void;
+  onOpenResult: (result: ContentSearchResult, query: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState("__all__");
@@ -177,7 +177,7 @@ export function CommandPalette(props: {
           <CommandList>{(item: ContentSearchResult) => {
             const Icon = icons[item.kind];
             const project = props.workspaces.find(workspace => workspace.id === item.workspaceId)?.title;
-            return <CommandItem key={`${item.kind}:${item.workspaceId}:${item.id}`} value={`${item.kind}:${item.workspaceId}:${item.id}`} className="search-result" onClick={() => { props.onClose(); props.onOpenResult(item); }}>
+            return <CommandItem key={`${item.kind}:${item.workspaceId}:${item.id}`} value={`${item.kind}:${item.workspaceId}:${item.id}`} className="search-result" onClick={() => { props.onClose(); props.onOpenResult(item, trimmed); }}>
               <span className="search-result-icon" aria-hidden="true"><Icon /></span>
               <div className="min-w-0 flex-1">
                 <div className="search-result-title"><Highlight text={item.title} query={trimmed} /></div>

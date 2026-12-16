@@ -1,3 +1,4 @@
+import { isCompactionMessage } from "./compaction-message";
 import { isCalendarEventDraftTool } from "./calendar-event-draft-card";
 import { isEmailDraftTool } from "./email-draft-card";
 import { suggestionOutcome, suggestionTools } from "@/react-app/domains/wiki/wiki-suggestion-model";
@@ -101,12 +102,7 @@ export function isMessageGroup(item: MessageListItem): item is MessageGroup {
   return "messages" in item
 }
 
-export function isCompactionMessage(message: UIMessage) {
-  const metadata: unknown = message.metadata;
-  if (!metadata || typeof metadata !== "object" || !("opencode" in metadata)) return false;
-  const opencode: unknown = metadata.opencode;
-  return Boolean(opencode && typeof opencode === "object" && "summary" in opencode && opencode.summary === true);
-}
+export { isCompactionMessage };
 
 export function groupMessages(messages: UIMessage[], status: ThreadStatus): MessageListItem[] {
   const items: MessageListItem[] = []
