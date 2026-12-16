@@ -34,7 +34,7 @@ test("Assistant is placed below Home in new and existing navigation orders", () 
   const savedOrder = ["navProjects", "navCalendar", "navHome", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations"];
   const config = readConfig({ navOrder: savedOrder });
   expect(config?.navAssistant).toBe(true);
-  expect(config?.navOrder.filter(key => key !== "navAssistant" && key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
+  expect(config?.navOrder.filter(key => key !== "navAssistant" && key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests", "navStore"]);
   expect(config?.navOrder.indexOf("navAssistant")).toBe((config?.navOrder.indexOf("navHome") ?? -1) + 1);
 });
 
@@ -67,8 +67,8 @@ test("the saved visibility and position of pinned projects survive a reload", ()
 test("older sidebar preferences gain Wiki without changing existing choices", () => {
   const savedOrder = ["navHome", "navAssistant", "navRecorder", "navEvaluations", "navProjects", "navCalendar", "navTasks", "navScheduled", "navWorkflows"];
   const config = readConfig({ navOrder: savedOrder, navRecorder: false, navTasks: false });
-  expect(config?.navWikis).toBe(true);
-  expect(config?.navOrder.filter(key => key !== "navWikis" && key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
+  expect(config?.navWikis).toBe(false);
+  expect(config?.navOrder.filter(key => key !== "navWikis" && key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests", "navStore"]);
   expect(config?.navOrder.indexOf("navWikis")).toBe((config?.navOrder.indexOf("navRecorder") ?? -1) + 1);
   expect(config?.navRecorder).toBe(false);
   expect(config?.navTasks).toBe(false);
@@ -76,7 +76,7 @@ test("older sidebar preferences gain Wiki without changing existing choices", ()
 
 test("the saved Wiki visibility and position survive a reload", () => {
   const defaults = readConfig(null);
-  expect(defaults?.navWikis).toBe(true);
+  expect(defaults?.navWikis).toBe(false);
   expect(defaults?.navOrder).toContain("navWikis");
   const savedOrder = ["navWikis", ...(defaults?.navOrder.filter(key => key !== "navWikis") ?? [])];
   const config = readConfig({ navOrder: savedOrder, navWikis: false });
@@ -86,9 +86,9 @@ test("the saved Wiki visibility and position survive a reload", () => {
 
 test("Requests keeps its saved position and visibility when the sidebar reopens", () => {
   const config = readConfig(null);
-  expect(config?.navRequests).toBe(true);
+  expect(config?.navRequests).toBe(false);
   const savedOrder = ["navRequests", ...(config?.navOrder.filter(key => key !== "navRequests") ?? [])];
-  const restored = readConfig({ navOrder: savedOrder, navRequests: false });
+  const restored = readConfig({ navOrder: savedOrder, navStore: false, navRequests: false });
   expect(restored?.navOrder).toEqual(savedOrder);
   expect(restored?.navRequests).toBe(false);
 });
@@ -97,7 +97,7 @@ test("older sidebar preferences gain Files right after Projects", () => {
   expect(readConfig(null)?.navOrder.slice(2, 4)).toEqual(["navProjects", "navFiles"]);
   const savedOrder = ["navHome", "navAssistant", "navCalendar", "navProjects", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations"];
   const config = readConfig({ navOrder: savedOrder });
-  expect(config?.navOrder.filter(key => key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests"]);
+  expect(config?.navOrder.filter(key => key !== "navFiles")).toEqual([...savedOrder, "navTimeTracking", "navBackOffice", "navRequests", "navStore"]);
   expect(config?.navOrder.indexOf("navFiles")).toBe((config?.navOrder.indexOf("navProjects") ?? -1) + 1);
   expect(config?.navFiles).toBe(true);
 });
@@ -109,7 +109,6 @@ test("a saved rail with the withdrawn Apps entry loads without it, everything el
   const config = readConfig({ navOrder: savedOrder, navApps: false, navWikis: false, sidebarChosen: true });
   expect(config?.navOrder).toEqual(savedOrder.filter(key => key !== "navApps"));
   expect(config?.navWikis).toBe(false);
-  expect(config?.sidebarChosen).toBe(true);
 });
 
 test("pinned apps keep their saved places; anything that is no app key is dropped", () => {
@@ -124,7 +123,7 @@ test("pinned apps keep their saved places; anything that is no app key is droppe
   // An entry LegalWork gains later goes to its place among the built-in ones, and pinned apps stay where they were.
   const before = ["navHome", "app:deadline-register", "navAssistant", "navProjects", "navCalendar", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "app:intake-form", "navEvaluations", "navTimeTracking", "navBackOffice", "navRequests"];
   // Files goes right after Projects, Wiki after Recorder.
-  expect(readConfig({ navOrder: before })?.navOrder).toEqual([...before.slice(0, 4), "navFiles", ...before.slice(4, 9), "navWikis", ...before.slice(9)]);
+  expect(readConfig({ navOrder: before })?.navOrder).toEqual([...before.slice(0, 4), "navFiles", ...before.slice(4, 9), "navWikis", ...before.slice(9), "navStore"]);
 });
 
 test("pinning puts an app at the end of the rail once, and unpinning takes only that app off", () => {
@@ -152,27 +151,21 @@ test("reordering the listed entries leaves a pinned app that is not listed in it
   expect(reorderRail(order, order)).toEqual(order);
 });
 
-test("Evaluations starts off for a new profile only; the question after the update is answered once", () => {
-  expect(readConfig(null)?.navEvaluations).toBe(false);
-  expect(readConfig({})?.navEvaluations).toBe(true);
-  expect(readConfig({ navEvaluations: false })?.navEvaluations).toBe(false);
-  expect(readConfig(null)?.sidebarAppsAsked).toBe(false);
-  expect(readConfig({ sidebarAppsAsked: true })?.sidebarAppsAsked).toBe(true);
-  expect(readConfig({ sidebarAppsAsked: "yes" })?.sidebarAppsAsked).toBe(false);
+test("the old full rail is compacted while custom pins survive", () => {
+  const migrated = readConfig({ navOrder: ["navHome", "app:my-app"], navCalendar: true, navTasks: true, navScheduled: true,
+    navProjects: true, navRecorder: true, navWikis: true, navTimeTracking: true, navRequests: true });
+  expect(migrated?.navOrder).toContain("app:my-app");
+  expect(migrated?.navProjects).toBe(false);
+  expect(migrated?.navCalendar).toBe(false);
+  expect(migrated?.navScheduled).toBe(false);
+  expect(readConfig({ ...migrated, navStore: true, navScheduled: true, navProjects: true })).toMatchObject({
+    navStore: true, navScheduled: true, navProjects: true,
+  });
 });
 
-test("only a profile without a saved sidebar is asked to choose one", () => {
-  expect(readConfig(null)?.sidebarChosen).toBe(false);
-  expect(readConfig({})?.sidebarChosen).toBe(true);
-  expect(readConfig({ navRecorder: false, navOrder: ["navHome"] })?.sidebarChosen).toBe(true);
-  // Saved by this version before the member chose, and after.
-  expect(readConfig({ ...DEFAULT_SHELL_CONFIG })?.sidebarChosen).toBe(false);
-  expect(readConfig({ ...DEFAULT_SHELL_CONFIG, sidebarChosen: true })?.sidebarChosen).toBe(true);
-});
-
-test("Home, Projects, Workflows, Scheduled and Back Office are always on the rail, whatever a profile saved", () => {
-  const fixed = ["navHome", "navProjects", "navWorkflows", "navScheduled", "navBackOffice"] as const;
-  expect(DEFAULT_SHELL_CONFIG.navOrder.filter(isFixedNavKey)).toEqual(["navHome", "navProjects", "navScheduled", "navWorkflows", "navBackOffice"]);
+test("Home, Workflows and Back Office are always on the rail, whatever a profile saved", () => {
+  const fixed = ["navHome", "navWorkflows", "navBackOffice"] as const;
+  expect(DEFAULT_SHELL_CONFIG.navOrder.filter(isFixedNavKey)).toEqual(["navHome", "navWorkflows", "navBackOffice"]);
   // Switched off before they became fixed: back on, in their saved places; what is the member's choice stays theirs.
   const savedOrder = ["navBackOffice", ...DEFAULT_SHELL_CONFIG.navOrder.filter(key => key !== "navBackOffice")];
   const config = readConfig({ navOrder: savedOrder, navHome: false, navProjects: false, navWorkflows: false, navScheduled: false, navBackOffice: false, navCalendar: false });

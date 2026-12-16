@@ -7,11 +7,13 @@ import { useOrgPolicyForbids } from "../connections/org-policy";
 import { useRequestsAvailable } from "../requests/requests-access";
 import { SIDEBAR_ITEMS } from "../session/sidebar/sidebar-customization";
 
-/** A rail entry of LegalWork's own that the member chooses: everything but the fixed ones. */
-export type BuiltinAppKey = Exclude<ShellNavKey, FixedNavKey>;
+/** A rail entry of LegalWork's own that the member chooses: excludes fixed entries and the store link. */
+export type BuiltinAppKey = Exclude<ShellNavKey, FixedNavKey | "navStore">;
 
 const DESCRIPTIONS = {
   navAssistant: "apps.builtin.assistant",
+  navProjects: "apps.builtin.projects",
+  navScheduled: "apps.builtin.scheduled",
   navFiles: "apps.builtin.files",
   navCalendar: "apps.builtin.calendar",
   navTasks: "apps.builtin.tasks",
@@ -26,12 +28,11 @@ export type BuiltinApp = { key: BuiltinAppKey; labelKey: string; descriptionKey:
 
 /**
  * LegalWork's own apps in their default order, as the App library and
- * onboarding offer them. `config[key]` says whether one is on the rail; its
+ * More apps offer them. `config[key]` says whether one is on the rail; its
  * icon is `SIDEBAR_ITEMS[key].icon` (the Assistant shows its avatar instead).
- * Home, Projects, Workflows, Scheduled and Back Office are no apps: they are
- * always on the rail.
+ * Home, Workflows and Back Office stay on the rail.
  */
-export const BUILTIN_APPS: BuiltinApp[] = DEFAULT_NAV_ORDER.flatMap((key) => (isFixedNavKey(key) ? [] : [{
+export const BUILTIN_APPS: BuiltinApp[] = DEFAULT_NAV_ORDER.flatMap((key) => (isFixedNavKey(key) || key === "navStore" ? [] : [{
   key,
   labelKey: SIDEBAR_ITEMS[key].label,
   descriptionKey: DESCRIPTIONS[key],

@@ -1,25 +1,25 @@
 /** @jsxImportSource react */
 import { createContext, useCallback, use, useEffect, useMemo, useState, type ReactNode } from "react";
 
-import { appRailKey, type AppRailKey } from "../domains/apps/app-rail";
+import { appRailKey, isAppRailKey, type AppRailKey } from "../domains/apps/app-rail";
 import { useOrgPolicy } from "../domains/connections/org-policy";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
 /* ------------------------------------------------------------------ */
 
-export type ShellNavKey = "navHome" | "navAssistant" | "navScheduled" | "navCalendar" | "navProjects" | "navFiles" | "navTasks" | "navWorkflows" | "navRecorder" | "navWikis" | "navEvaluations" | "navBackOffice" | "navTimeTracking" | "navRequests";
-export type ShellWindowNavKey = Exclude<ShellNavKey, "navAssistant" | "navBackOffice" | "navTimeTracking" | "navRequests" | "navFiles">;
+export type ShellNavKey = "navHome" | "navAssistant" | "navScheduled" | "navCalendar" | "navProjects" | "navFiles" | "navTasks" | "navWorkflows" | "navRecorder" | "navWikis" | "navEvaluations" | "navBackOffice" | "navTimeTracking" | "navRequests" | "navStore";
+export type ShellWindowNavKey = Exclude<ShellNavKey, "navAssistant" | "navBackOffice" | "navTimeTracking" | "navRequests" | "navFiles" | "navStore">;
 /** An entry of the navigation rail: one of LegalWork's own, or an app pinned at that position. */
 export type RailKey = ShellNavKey | AppRailKey;
 
-export const DEFAULT_NAV_ORDER: ShellNavKey[] = ["navHome", "navAssistant", "navProjects", "navFiles", "navCalendar", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations", "navTimeTracking", "navBackOffice", "navRequests"];
+export const DEFAULT_NAV_ORDER: ShellNavKey[] = ["navHome", "navAssistant", "navProjects", "navFiles", "navCalendar", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations", "navTimeTracking", "navBackOffice", "navRequests", "navStore"];
 
 /**
  * The entries that are always on the rail: the member moves them, and cannot
  * take them off. Everything else of LegalWork's own is an app they choose.
  */
-const FIXED_NAV = { navHome: true, navProjects: true, navWorkflows: true, navScheduled: true, navBackOffice: true } as const satisfies Partial<Record<ShellNavKey, true>>;
+const FIXED_NAV = { navHome: true, navWorkflows: true, navBackOffice: true } as const satisfies Partial<Record<ShellNavKey, true>>;
 export type FixedNavKey = keyof typeof FIXED_NAV;
 export function isFixedNavKey(key: string): key is FixedNavKey {
   return Object.hasOwn(FIXED_NAV, key);
@@ -57,10 +57,7 @@ export type ShellConfig = {
   sortProjectsByName: boolean;
   /** The rail from top to bottom. An `app:<id>` key is an app pinned at that position. */
   navOrder: RailKey[];
-  /** The member chose their rail entries in onboarding. Profiles from before that step count as having chosen. */
-  sidebarChosen: boolean;
-  /** The member was asked once which apps to keep in the sidebar, in onboarding or right after the update that made the five fixed entries. */
-  sidebarAppsAsked: boolean;
+  navStore: boolean;
   navNewChat: boolean;
   navAssistant: boolean;
   navTasks: boolean;
@@ -104,12 +101,11 @@ export type ShellConfig = {
 export const DEFAULT_SHELL_CONFIG: ShellConfig = {
   newWindowBehavior: "ask",
   navOrder: DEFAULT_NAV_ORDER,
-  sidebarChosen: false,
-  sidebarAppsAsked: false,
+  navStore: false,
   navHome: true,
-  navCalendar: true,
-  navScheduled: true,
-  navProjects: true,
+  navCalendar: false,
+  navScheduled: false,
+  navProjects: false,
   navFiles: true,
   chatSectionOrder: DEFAULT_CHAT_ORDER,
   sectionPinned: true,
@@ -128,13 +124,13 @@ export const DEFAULT_SHELL_CONFIG: ShellConfig = {
   sortProjectsByName: false,
   navNewChat: true,
   navAssistant: true,
-  navTasks: true,
+  navTasks: false,
   navWorkflows: true,
-  navRecorder: true,
-  navWikis: true,
+  navRecorder: false,
+  navWikis: false,
   navBackOffice: true,
-  navTimeTracking: true,
-  navRequests: true,
+  navTimeTracking: false,
+  navRequests: false,
   // Few members compare models; it is one switch away in the App library.
   navEvaluations: false,
   appName: "LegalWork",
@@ -213,6 +209,13 @@ export function readShellConfig(): ShellConfig {
     if (!raw) return DEFAULT_SHELL_CONFIG;
     const parsed = JSON.parse(raw);
     const next = { ...DEFAULT_SHELL_CONFIG, ...parsed };
+    // Before More apps the rail stored all the old defaults as visible.
+    // Start those profiles with the five new defaults. Retain installed app
+    // pins in their relative order and leave all other preferences alone.
+    const legacyRail = parsed.navStore === undefined && (parsed.navRequests !== undefined || parsed.sidebarAppsAsked !== undefined || parsed.navScheduled === true);
+    if (legacyRail) {
+      for (const key of DEFAULT_NAV_ORDER) next[key] = DEFAULT_SHELL_CONFIG[key];
+    }
     const savedNavOrder = Array.isArray(next.navOrder) ? next.navOrder.flatMap((key: unknown) => key === "navNewChat" ? ["navHome", "navProjects"] : [key]) : next.navOrder;
     const navOrder = readOrder<RailKey>(savedNavOrder, DEFAULT_NAV_ORDER, PINNED_APP_KEY);
     // Place newly available items beside their default neighbors, preserving saved ordering.
@@ -246,12 +249,7 @@ export function readShellConfig(): ShellConfig {
       // A profile that switched one of them off before they became fixed gets it back.
       ...FIXED_NAV,
       newWindowBehavior: next.newWindowBehavior === "empty" || next.newWindowBehavior === "copy" ? next.newWindowBehavior : "ask",
-      navOrder,
-      // A config saved before onboarding asked belongs to someone who already uses LegalWork.
-      sidebarChosen: parsed?.sidebarChosen !== false,
-      sidebarAppsAsked: parsed?.sidebarAppsAsked === true,
-      // Evaluations starts off for new members only: a saved config from before keeps it as it was.
-      navEvaluations: parsed?.navEvaluations !== false,
+      navOrder: legacyRail ? [...DEFAULT_NAV_ORDER, ...navOrder.filter(isAppRailKey)] : navOrder,
       chatSectionOrder,
       projectNavOrder: readOrder(next.projectNavOrder, DEFAULT_PROJECT_ORDER),
       projectSessions: true,

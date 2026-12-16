@@ -2,23 +2,16 @@
 // Dev-only fixture, deliberately absent from production Vite inputs.
 // Uses the real onboarding steps without creating projects or changing device settings.
 import { StrictMode, useRef, useState } from "react";
-import { defaultProjectTemplates } from "@legalwork/types/workspace";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster, toast } from "@/components/ui/sonner";
-import { createLegalworkServerClient, type LegalworkServerClient, type LegalworkBrowserPassword } from "@/app/lib/legalwork-server";
-import { legalResearchProviders } from "@legalwork/types/legal-research";
-import { ResearchDatabasesStep } from "@/react-app/domains/onboarding/research-databases";
 import { setLocale, t } from "@/i18n";
 import { EigenweltSignInTimeoutError } from "@/app/lib/eigenwelt-sign-in";
-import { ProjectStep, WelcomePage, type ProjectCreatePhase } from "@/react-app/domains/onboarding/welcome-page";
+import { ConnectionsStep } from "@/react-app/domains/onboarding/connections-step";
+import { WelcomePage, type ProjectCreatePhase } from "@/react-app/domains/onboarding/welcome-page";
 import { isOnboardingStage, nextOnboardingStage, onboardingProgress, previousOnboardingStage, type OnboardingStage } from "@/react-app/domains/onboarding/onboarding-steps";
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
-import { AudioStep } from "@/react-app/domains/onboarding/audio-step";
-import { PermissionsStep } from "@/react-app/domains/onboarding/permissions-step";
-import { SidebarSetupModal, SidebarStep } from "@/react-app/domains/onboarding/sidebar-step";
-import { ShellConfigProvider } from "@/react-app/shell/shell-config";
 import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay";
 import { SyncProviderSetup } from "@/react-app/domains/connections/provider-auth/sync-provider-setup";
 import ProviderAuthModal from "@/react-app/domains/connections/provider-auth/provider-auth-modal";
@@ -30,53 +23,9 @@ if (!import.meta.env.DEV) throw new Error("The onboarding preview is available o
 const params = new URLSearchParams(window.location.search);
 setLocale(params.get("lang") === "de" ? "de" : "en");
 document.documentElement.lang = params.get("lang") === "de" ? "de" : "en";
-document.documentElement.dataset.theme = params.get("theme") === "dark" ? "dark" : "light";
+document.documentElement.dataset.theme = "light";
 const delay = () => new Promise<void>((resolve) => window.setTimeout(resolve, 700));
 const queryClient = new QueryClient();
-const previewPasswords: LegalworkBrowserPassword[] = [];
-let researchAttempts = 0;
-let previewConfig: Record<string, unknown> = {};
-let previewSandbox: Awaited<ReturnType<LegalworkServerClient["sandboxStatus"]>> = {
-  enabled: params.has("sandbox-on") || params.has("managed"), supported: true, backend: "vm", available: true,
-  networkMode: "approve", sync: "local",
-  policy: params.has("managed") ? { mode: "enforced", locked: true, orgName: "Your firm" } : null,
-};
-const permissionsClient: LegalworkServerClient = {
-  ...createLegalworkServerClient({ baseUrl: "http://127.0.0.1:0" }),
-  canApprove: true,
-  listBrowserPasswords: async origin => ({ items: previewPasswords.filter(item => origin === undefined || item.origin === origin) }),
-  saveBrowserPassword: async input => {
-    await delay();
-    const item = { id: crypto.randomUUID(), label: input.label, origin: input.origin, username: input.username, updatedAt: new Date().toISOString(), websites: [{ name: input.label, url: input.websiteUrl ?? input.origin }] };
-    previewPasswords.push(item);
-    return { item };
-  },
-  configureResearchDatabase: async (_workspaceId, input) => {
-    await delay();
-    if (params.has("research-error") && researchAttempts++ === 0) throw new Error("Simulated connection failure");
-    const provider = "providerId" in input ? legalResearchProviders.find(item => item.id === input.providerId) : null;
-    const name = provider?.name ?? ("name" in input ? input.name : "Research");
-    const item = previewPasswords.find(entry => entry.id === input.passwordId);
-    if (!item) throw new Error("Choose a saved login");
-    const url = provider?.researchUrl ?? ("researchUrl" in input ? input.researchUrl : item.origin);
-    item.websites = [...item.websites.filter(site => site.url !== url), { name, url, providerId: provider?.id }];
-    return { item };
-  },
-  sandboxStatus: async () => previewSandbox,
-  setSandboxSettings: async settings => {
-    if (previewSandbox.policy?.locked) throw new Error("Managed by your firm");
-    previewSandbox = { ...previewSandbox, ...settings };
-    return {};
-  },
-  orgPolicy: async () => ({ state: "none", orgId: null, orgName: null, role: null, revision: 0, platformURL: null, entries: {}, restored: null }),
-  getProjectTemplates: async () => ({ revision: 1, defaultTemplateId: "legal_matter", templates: defaultProjectTemplates() }),
-  getConfig: async () => ({ opencode: previewConfig, legalwork: {} }),
-  patchConfig: async (_workspaceId, payload) => {
-    previewConfig = { ...previewConfig, ...payload.opencode };
-    return {};
-  },
-};
-
 function OnboardingPreview() {
   const signInAttempt = useRef(0);
   const [analytics, setAnalytics] = useState(true);
@@ -85,13 +34,11 @@ function OnboardingPreview() {
     const requested = params.get("step");
     return requested === "welcome" || isOnboardingStage(requested) ? requested : "welcome";
   });
-  const [recorder, setRecorder] = useState(!params.has("no-recorder"));
-  const [researchCountry, setResearchCountry] = useState(params.get("country") ?? "");
-  const flow = { desktop: !params.has("web"), recorder };
+  const flow = { desktop: !params.has("web") };
   const progress = (stage: "welcome" | OnboardingStage) => onboardingProgress(stage, flow);
   const next = (from: OnboardingStage, options = flow) => {
     const stage = nextOnboardingStage(from, options);
-    if (stage === "done") toast.success("Preview: setup done", { description: "LegalWork would open in the new project." });
+    if (stage === "done") toast.success("Preview: setup done", { description: "LegalWork would open Home." });
     else setStep(stage);
   };
   const back = (from: OnboardingStage) => {
@@ -102,35 +49,9 @@ function OnboardingPreview() {
   return (
     <>
       <div className="fixed right-6 top-5 z-50 rounded-full border border-border bg-background/90 px-3 py-1 text-[10px] text-muted-foreground">Preview · Simulated setup</div>
-      {params.has("existing") ? <ExistingMemberPreview />
-      : step === "ai" && params.has("sync-flow") ? <SyncFlowPreview />
-      : step === "research" ? <ResearchDatabasesStep client={permissionsClient} workspaceId="preview" progress={progress("research")} initialCountry={researchCountry} onCountryChange={setResearchCountry} onBack={back("research")} onDone={() => next("research")} />
-      : step === "sidebar" ? <SidebarStep client={permissionsClient} progress={progress("sidebar")} onBack={back("sidebar")} onDone={choice => {
-        const options = { ...flow, recorder: choice.navRecorder !== false };
-        setRecorder(options.recorder);
-        if (!options.recorder) toast.info("Preview: cloud dictation", { description: "Chat dictation would use your firm's cloud transcription." });
-        next("sidebar", options);
-      }} />
+      {step === "ai" && params.has("sync-flow") ? <SyncFlowPreview />
+      : step === "mail" || step === "storage" ? <ConnectionsStep key={step} stage={step} client={null} workspaceId="" preview={previewAction} progress={progress(step)} onBack={back(step)} onDone={() => next(step)} />
       : step === "office" ? <OfficeStep progress={progress("office")} onBack={back("office")} onDone={() => next("office")} />
-      : step === "audio" || step === "dictation" ? <AudioStep feature={step === "audio" ? "meetings" : "dictation"} legalworkClient={null} workspaceId={null} progress={progress(step)} onBack={back(step) ?? (() => undefined)} onDone={() => next(step)} />
-      : step === "permissions" ? <PermissionsStep progress={progress("permissions")} legalworkClient={permissionsClient} runtimeWorkspaceId="preview" onConfigUpdated={() => {}} onDone={() => next("permissions")} />
-      : step === "project" ? <ProjectStep
-        client={permissionsClient}
-        progress={progress("project")}
-        busy={phase !== null}
-        busyPhase={phase}
-        error={params.has("error") ? t("projects.create_folder_failed") : null}
-        onBack={back("project")}
-        onCreateProject={async (input) => {
-          setPhase("project");
-          await delay();
-          setPhase("engine");
-          await delay();
-          setPhase(null);
-          toast.success(`Preview: ${input.name}`, { description: "No project was created." });
-          next("project");
-        }}
-      />
       : step === "ai" ? <AiPlansOverlay
         progress={progress("ai")}
         mode="onboarding"
@@ -169,21 +90,6 @@ function OnboardingPreview() {
       <Toaster />
     </>
   );
-}
-
-// The question a member who set LegalWork up before gets once after the update.
-function ExistingMemberPreview() {
-  const [open, setOpen] = useState(true);
-  return <>
-    <div className="p-12 text-sm text-muted-foreground">LegalWork, as an existing member sees it after the update.</div>
-    {!open && <button className="fixed bottom-6 right-6 rounded-full border bg-background px-4 py-2 text-sm" onClick={() => setOpen(true)}>Ask again</button>}
-    <SidebarSetupModal open={open} client={permissionsClient} onClose={choice => {
-      setOpen(false);
-      if (!choice) toast.info("Preview: kept as it was");
-      else if (choice.navRecorder === false) toast.info("Preview: cloud dictation", { description: "Chat dictation would use your firm's cloud transcription." });
-      else toast.success("Preview: apps saved");
-    }} />
-  </>;
 }
 
 // Explicit, local-only checkout/sign-in simulation. No account or payment API is called.
@@ -273,4 +179,4 @@ function SyncFlowPreview() {
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Preview root element not found");
-createRoot(root).render(<StrictMode><QueryClientProvider client={queryClient}><ShellConfigProvider><TooltipProvider><OnboardingPreview /></TooltipProvider></ShellConfigProvider></QueryClientProvider></StrictMode>);
+createRoot(root).render(<StrictMode><QueryClientProvider client={queryClient}><TooltipProvider><OnboardingPreview /></TooltipProvider></QueryClientProvider></StrictMode>);

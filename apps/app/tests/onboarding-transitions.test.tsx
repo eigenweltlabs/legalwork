@@ -25,7 +25,7 @@ describe("onboarding transitions", () => {
     renderToStaticMarkup(
       React.createElement(AiPlansOverlay, {
         mode,
-        progress: mode === "onboarding" ? onboardingProgress("ai", { desktop, recorder: true }) : undefined,
+        progress: mode === "onboarding" ? onboardingProgress("ai", { desktop }) : undefined,
         variant: "new",
         account: null,
         serverReady: true,
@@ -77,13 +77,13 @@ describe("onboarding transitions", () => {
     expect(html).toContain('data-testid="ai-plans-overlay"');
     expect(html).not.toContain("fade-in");
     // Welcome, sign-in, permissions, apps, the Recorder's two steps, Word, research, project.
-    expect(html).toContain('aria-valuemax="9"');
+    expect(html).toContain('aria-valuemax="5"');
     expect(html).toContain('aria-valuenow="2"');
   });
 
   test("web onboarding has no Recorder or Word steps", () => {
     const html = plans("onboarding", false);
-    expect(html).toContain('aria-valuemax="6"');
+    expect(html).toContain('aria-valuemax="4"');
     expect(html).toContain('aria-valuenow="2"');
   });
 

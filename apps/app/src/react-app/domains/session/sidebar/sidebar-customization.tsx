@@ -3,7 +3,7 @@ import type { AssistantIcon } from "@legalwork/types/main-assistant";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { useRequestsAvailable } from "../../requests/requests-access";
 import { AssistantAvatar } from "./assistant-appearance";
-import { ArrowDownAZ, BriefcaseBusiness, Timer, BookOpen, CalendarDays, Check, Clock, Files, FlaskConical, Folder, FolderOpen, GripVertical, House, Inbox, LayoutGrid, ListTodo, Loader2, MailOpen, MessageSquare, Mic, PenLine, Pin, Plus, SquarePen, Table2, TableProperties, Upload, Users, Workflow, X } from "lucide-react";
+import { ArrowDownAZ, BriefcaseBusiness, Timer, BookOpen, CalendarDays, Check, Clock, Files, FlaskConical, Folder, FolderOpen, GripVertical, Grid2x2Plus, House, Inbox, LayoutGrid, ListTodo, Loader2, MailOpen, MessageSquare, Mic, PenLine, Pin, Plus, SquarePen, Table2, TableProperties, Upload, Users, Workflow, X } from "lucide-react";
 import { LazyMotion, Reorder, domMax, useDragControls } from "motion/react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "@/components/ui/sonner";
@@ -20,6 +20,7 @@ import { readSidebarBrandLogo } from "../../../shell/sidebar-branding";
 import { changeOrgPolicySetting, useOrgPolicy } from "../../connections/org-policy";
 
 export const SIDEBAR_ITEMS = {
+  navStore: { label: "sidebar.app_store", icon: Grid2x2Plus },
   navRequests: { label: "requests.title", icon: MailOpen },
   navBackOffice: { label: "sidebar.backOffice", icon: BriefcaseBusiness },
   navTimeTracking: { label: "timesheets.workspace_title", icon: Timer },
@@ -62,7 +63,7 @@ export function SidebarCustomization({ client, workspaceId, assistantIcon, onDon
   // does not have, Requests without access) is not listed, and keeps its place.
   const rail = config.navOrder.filter(key => isAppRailKey(key) ? apps.some(app => app.id === railAppId(key)) : key !== "navRequests" || requestsAvailable);
   const option = (key: RailKey | ChatSectionKey | ProjectNavKey, onMove: (direction: number) => void) => {
-    // Home, Projects, Workflows, Scheduled and Back Office are always on the rail: they move, and cannot be switched off.
+    // Home, Workflows and Back Office are always on the rail: they move, and cannot be switched off.
     if (!isAppRailKey(key)) return <NavigationOption key={key} navKey={key} assistantIcon={assistantIcon} locked={isFixedNavKey(key)} checked={key === "projectSessions" ? config.collapseProjectSessions : config[key]} onCheckedChange={checked => update(key === "projectSessions" ? { collapseProjectSessions: checked } : { [key]: checked })} onMove={onMove} />;
     const app = apps.find(item => item.id === railAppId(key));
     // Switching a pinned app off takes it off the rail; "Add apps…" leads to the App library, which pins it again.

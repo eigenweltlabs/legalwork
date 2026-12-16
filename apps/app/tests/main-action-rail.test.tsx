@@ -53,13 +53,13 @@ const button = (html: string, label: string) => {
 };
 
 test("pinned apps sit on the rail at their saved place, as entries like LegalWork's own", () => {
-  const html = rail({ navOrder: order });
+  const html = rail({ navOrder: order, navStore: false, navProjects: true, navCalendar: true, navWikis: true, navEvaluations: true });
   const shown = entries(html).map((entry) => entry.split(":")[0]);
   expect(shown.slice(0, 4)).toEqual(["Home", "Deadline register", "Projects", "Files"]);
   expect(shown.slice(shown.indexOf("Wiki"), shown.indexOf("Wiki") + 3)).toEqual(["Wiki", "Intake form", "Evaluations"]);
-  // The App library link ends the list, after every entry; an app this computer does not have shows nothing and keeps its place.
-  expect(shown.slice(-3)).toEqual(["Back Office", "App library", "Settings"]);
-  expect(shown.filter((label) => label === "App library")).toHaveLength(1);
+  // More apps ends the list after every entry; an app this computer does not have shows nothing and keeps its place.
+  expect(shown.slice(-3)).toEqual(["Back Office", "More apps", "Settings"]);
+  expect(shown.filter((label) => label === "More apps")).toHaveLength(1);
   expect(shown).not.toContain("Conflict check");
   expect(html).not.toContain("away-app");
   expect(html.match(/-webkit-mask-image:url\(&quot;data:image\/svg\+xml/g)).toHaveLength(2);
@@ -68,13 +68,13 @@ test("pinned apps sit on the rail at their saved place, as entries like LegalWor
   expect(button(html, "Calendar").iconSize).toBe(true);
 });
 
-test("an open app lights its own entry, the App library its link, and an app that is not pinned nothing", () => {
+test("opening an unpinned app lights More apps, pinned apps have their own active entry", () => {
   const pressed = (path: string) => entries(rail({ navOrder: order }, path)).filter((entry) => entry.endsWith(":true"));
   expect(pressed("/apps/deadline-register")).toEqual(["Deadline register:true"]);
   // A failing app still opens from the rail.
   expect(pressed("/apps/intake-form")).toEqual(["Intake form:true"]);
-  expect(pressed("/apps/conflict-check")).toEqual([]);
-  expect(pressed("/apps")).toEqual(["App library:true"]);
+  expect(pressed("/apps/conflict-check")).toEqual(["More apps:true"]);
+  expect(pressed("/apps")).toEqual(["More apps:true"]);
   expect(pressed("/home")).toEqual([]);
 });
 
@@ -85,17 +85,17 @@ test("the firm's policy still takes LegalWork's entries off the rail, beside pin
     entries: { "evaluations.allow": { mode: "enforced", value: false, locked: true, released: false } },
   };
   try {
-    const shown = entries(rail({ navOrder: order })).map((entry) => entry.split(":")[0]);
+    const shown = entries(rail({ navOrder: order, navEvaluations: true })).map((entry) => entry.split(":")[0]);
     expect(shown).not.toContain("Evaluations");
     expect(shown).toContain("Intake form");
   } finally { initial.view = null; }
 });
 
 test("Customize lists LegalWork's entries and pinned apps as one list, and ends with Add apps…", () => {
-  const html = render({ ...DEFAULT_SHELL_CONFIG, navOrder: order, navCalendar: false }, "/home", <SidebarCustomization client={client} onDone={noop} />);
+  const html = render({ ...DEFAULT_SHELL_CONFIG, navOrder: order, navCalendar: false }, "/home", <SidebarCustomization client={client} workspaceId="project" onDone={noop} />);
   const main = html.slice(html.indexOf("Main actions"), html.indexOf("Chat sidebar"));
   const rows = [...main.matchAll(/role="checkbox" aria-checked="(true|false)"[^>]*>.*?<span class="truncate">([^<]+)<\/span>/g)].map(([, checked, label]) => `${label}:${checked}`);
-  expect(rows.slice(0, 5)).toEqual(["Home:true", "Deadline register:true", "Your assistant:true", "Projects:true", "Files:true"]);
+  expect(rows.slice(0, 5)).toEqual(["Home:true", "Deadline register:true", "Your assistant:true", "Projects:false", "Files:true"]);
   expect(rows).toContain("Intake form:true");
   expect(rows.map((row) => row.split(":")[0])).not.toContain("Apps");
   expect(main).not.toContain("Conflict check");
@@ -106,15 +106,15 @@ test("Customize lists LegalWork's entries and pinned apps as one list, and ends 
   expect(main.indexOf("Add apps…")).toBeGreaterThan(main.lastIndexOf("</ul>"));
 });
 
-test("Home, Projects, Workflows, Scheduled and Back Office stay on the rail and cannot be switched off in Customize", () => {
+test("Home, Workflows and Back Office stay on the rail and cannot be switched off in Customize", () => {
   const saved = { ...DEFAULT_SHELL_CONFIG, navOrder: order, navHome: false, navBackOffice: false, navWikis: false };
   const shown = entries(rail(saved)).map((entry) => entry.split(":")[0]);
-  for (const label of ["Home", "Projects", "Scheduled", "Workflows", "Back Office"]) expect(shown).toContain(label);
+  for (const label of ["Home", "Workflows", "Back Office"]) expect(shown).toContain(label);
   expect(shown).not.toContain("Wiki");
   const html = render(saved, "/home", <SidebarCustomization client={client} workspaceId="project" onDone={noop} />);
   const main = html.slice(html.indexOf("Main actions"), html.indexOf("Chat sidebar"));
   const row = (label: string) => main.split("<button").find((part) => part.includes('role="checkbox"') && part.includes(`<span class="truncate">${label}</span>`)) ?? "";
-  for (const label of ["Home", "Projects", "Scheduled", "Workflows", "Back Office"]) {
+  for (const label of ["Home", "Workflows", "Back Office"]) {
     expect(row(label)).toContain('aria-checked="true"');
     expect(row(label)).toContain('aria-disabled="true"');
     expect(row(label)).toContain('title="Always in the sidebar"');
@@ -123,4 +123,10 @@ test("Home, Projects, Workflows, Scheduled and Back Office stay on the rail and 
   }
   expect(row("Wiki")).toContain('aria-checked="false"');
   expect(row("Wiki")).not.toContain("aria-disabled");
+});
+
+test("the store can be pinned independently of More apps", () => {
+  const html = rail({ navStore: true }, "/apps");
+  expect(entries(html)).toContain("App Store:true");
+  expect(entries(html)).toContain("More apps:false");
 });

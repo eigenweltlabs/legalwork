@@ -88,10 +88,12 @@ export type LocalPreferences = {
   /**
    * Persisted so a reload or crash resumes the current step. The order is in
    * domains/onboarding/onboarding-steps.ts; the welcome route starts at "ai".
-   * "setup" is a legacy value treated as "office".
+   * Older stages are migrated by resumeOnboardingStage.
    */
   onboardingStage: OnboardingStage | "setup" | "done";
   researchCountry: string;
+  researchSetupSeen: boolean;
+  projectSetupSeen: boolean;
   /**
    * User preference committed from the welcome-screen toggle (nothing is
    * applied before then); switchable anytime in Settings -> Privacy.
@@ -136,6 +138,8 @@ const INITIAL_PREFS: LocalPreferences = {
   hasCompletedOnboarding: false,
   onboardingStage: "done",
   researchCountry: "",
+  researchSetupSeen: false,
+  projectSetupSeen: false,
   // null until the user chooses on the welcome screen — persisting a concrete
   // value here would make getStoredAnalyticsConsent() report a choice that was
   // never made, defeating the welcome toggle's default.
