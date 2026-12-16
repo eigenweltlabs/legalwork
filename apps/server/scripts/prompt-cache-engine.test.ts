@@ -32,7 +32,7 @@ if (desktop && process.env.LEGALWORK_TEST_OPENCODE_BIN) {
 }
 
 const discoveryTools = [
-  "legalwork_skill_load", "legalwork_browser_request_password", "legalwork_task_get", "legalwork_back_office_query",
+  "legalwork_skill_describe", "legalwork_skill_load", "legalwork_browser_request_password", "legalwork_task_get", "legalwork_back_office_query",
   "legalwork_jev_corpus_question", "legalwork_schedule_create", "legalwork_deadline_calculate", "legalwork_email_draft",
   "legalwork_calendar_event_draft", "legalwork_review_files", "inapp_docx_read_document", "storage_list_connections", "wiki_search", "view_catalog",
 ];
@@ -117,7 +117,9 @@ async function runFixture(injectTimestamp: boolean) {
       if (!child && step === 8) call = { name: "execute", arguments: JSON.stringify({ code: 'try { return await tools.cache_recovery_nested({query:""}); } catch { return {caught:true}; }' }) };
       if (!child && step === 9) call = { name: "execute", arguments: JSON.stringify({ code: 'return await tools.cache_recovery_nested({query:"corrected"});' }) };
       if (desktop && !child && step === 10) call = { name: "execute", arguments: JSON.stringify({
-        code: `return ${JSON.stringify(discoveryTools)}.map(query => search({query, limit:5}).items.find(item => item.path === "tools." + query)?.path);`,
+        code: `const paths = ${JSON.stringify(discoveryTools)}.map(query => search({query, limit:5}).items.find(item => item.path === "tools." + query)?.path);
+          const descriptions = await tools.legalwork_skill_describe({names:["cache-fixture","legalwork-documents"]});
+          return {paths, descriptions};`,
       }) };
       if (desktop && !child && step === 11) call = { name: "execute", arguments: JSON.stringify({
         code: 'const result = await tools.legalwork_skill_load({name:"legalwork-documents"}); return result.ok ? result.payload.chain.map(entry => entry.name) : result;',
@@ -253,7 +255,8 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
     expect(initialSystem).toContain("legalwork_skill_load");
     expect(initialSystem).toContain("cache-fixture");
     expect(initialSystem).not.toContain("Synthetic cache regression skill");
-    expect(initialSystem).toContain("legalwork_skill_list");
+    expect(initialSystem).toContain("legalwork_skill_describe");
+    expect(initialSystem).not.toContain("legalwork_skill_list");
     // Verify that the native catalog, discovery instructions and tool help reach the provider.
     expect(initialSystem).not.toContain("legalwork_task_get (1 tool, none shown)");
     expect(initialSystem).toContain("legalwork_task_*");
@@ -274,7 +277,11 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
         const part = recovered[step + 1].request.messages.find(item => item.role === "tool" && item.tool_call_id === `call_parent_${step}`);
         return JSON.parse(z.string().parse(part?.content));
       };
-      expect(result(10)).toEqual(discoveryTools.map(name => "tools." + name));
+      expect(result(10).paths).toEqual(discoveryTools.map(name => "tools." + name));
+      expect(result(10).descriptions).toMatchObject({ ok: true, unavailable: [], skills: [
+        { name: "cache-fixture", description: "Synthetic cache regression skill" },
+        { name: "legalwork-documents", loader: "legalwork_skill_load" },
+      ] });
       expect(result(11)).toContain("legalwork-documents");
       expect(result(12)).toContain("program");
       expect(result(13)).toMatchObject({ status: "preview", title: "Initial" });

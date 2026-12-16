@@ -374,8 +374,9 @@ describe("legalwork runtime config files", () => {
     expect(system).toContain("start-tabular-review");
     expect(system).toContain("Match installed skills and workflows by intent");
     expect(system).toContain("Load a match before giving advice, planning or acting, including for brief questions and dry runs");
-    expect(system).toContain("Load a known match directly");
-    expect(system).toContain("search by task, then load the matching result");
+    expect(system).toContain("Load a clear match directly");
+    expect(system).toContain("tools.legalwork_skill_describe({names:");
+    expect(system).not.toContain("legalwork_skill_list");
     expect(system).not.toContain("For routine tasks");
     expect(system).toContain("Never compute legal deadlines yourself");
     expect(system).not.toContain("at most one short sentence");

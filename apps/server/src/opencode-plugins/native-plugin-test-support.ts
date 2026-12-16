@@ -10,6 +10,7 @@ export function nativePluginTestRuntime(directory = "/Users/lawyer/Matter", opti
   const setupDirectory = directory;
   const hooks = new Map<string, Hook[]>();
   const tools = new Map<string, Info>();
+  const skills: { id: string; name: string; description: string; path?: string; autoinvoke?: boolean }[] = [];
   const histories = new Map<string, unknown[]>();
   const sessions = new Map<string, { agent?: string; parentID?: string; permissions?: NativePermissionRule[]; model?: { providerID: string; id: string }; metadata?: Record<string, unknown> }>();
   const permissions: unknown[] = [];
@@ -45,7 +46,7 @@ export function nativePluginTestRuntime(directory = "/Users/lawyer/Matter", opti
       if (property === "options") return options;
       if (property === "location") return { directory: setupDirectory };
       if (property === "skill") return {
-        list: async () => ({ data: [] }),
+        list: async () => ({ data: skills }),
         transform: async (reload: () => void) => { reload(); return { dispose: async () => {} }; },
       };
       if (property === "session") return {
@@ -94,7 +95,7 @@ export function nativePluginTestRuntime(directory = "/Users/lawyer/Matter", opti
   });
 
   return {
-    ctx, tools, histories, sessions, permissions, interrupts, synthetics, prompts, mcpRequests,
+    ctx, tools, skills, histories, sessions, permissions, interrupts, synthetics, prompts, mcpRequests,
     models: (next: typeof models) => { models = next; },
     failSynthetic: (error: unknown) => { syntheticFailure = error; },
     mcp: (statuses: Record<string, { status: string }>) => { mcpStatuses = statuses; },

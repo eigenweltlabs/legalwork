@@ -80,9 +80,10 @@ bun test --preload ./apps/server/test-preload.ts apps/server/src/prompt-cache.te
 Run the standard capture above, then repeat with the managed desktop plugin
 set. The second fixture uses a synthetic account identity source for Outlook
 Mail, Outlook Calendar, OneDrive and SharePoint. It exercises the real grant
-and reminder, searches for 14 tools, loads the bundled document skill, reads
-the dashboard schema, and creates and revises an unsaved preview. Both tests
-run in separate processes to keep fixture state out of other suites.
+and reminder, searches for 15 tools, compares skill descriptions, loads the
+bundled document skill, reads the dashboard schema, and creates and revises
+an unsaved preview. Both tests run in separate processes to keep fixture state
+out of other suites.
 
 ```sh
 LEGALWORK_TEST_OPENCODE_BIN=/absolute/path/to/shipped/opencode \
@@ -113,11 +114,12 @@ bundled hints first, then single-line previews of up to 140 characters for
 Native built-ins, MCP entries and unfamiliar formats keep their original text.
 
 Match by intent and load a clear match directly before advice, planning or
-execution, including brief questions and dry runs. When the match is unclear,
-`legalwork_skill_list({query: "task keywords"})`
-searches the full advertised descriptions and returns up to five matches.
-Use the native skill tool by ID for results marked `loader=skill`. A call
-without a query still returns the full LegalWork library.
+execution, including brief questions and dry runs. For uncertain candidates,
+`legalwork_skill_describe({names: ["legal-research", "libra-research"]})`
+returns full descriptions and loader names from the chat's advertised catalog.
+It reads no skill bodies or resources. Use the native skill tool by ID for
+results marked `loader=skill`. Use `legalwork_skill_list({})` for library
+inventory and duplicate checks.
 The base prompt has a separate limit in `legalwork-runtime-config.test.ts`.
 
 ## Model API verification

@@ -64,8 +64,8 @@ test("recognizes installed paths without applying bundled hints to project overr
   expect(catalogSkill({ ...skill, path: "/app/skills/group/docx-edit/SKILL.md" })?.nativeName).toBeUndefined();
   expect(catalogSkill({ ...skill, path: "/app/skills/synced/group/docx-edit/SKILL.md" })?.nativeName).toBe("docx-edit");
   expect(catalogSkill({ ...skill, id: "_helper", name: "_helper" })?.nativeName).toBe("_helper");
-  expect(catalogSkill({ ...skill, path: "mcp://remote/skills/docx-edit/SKILL.md" })).toBeUndefined();
-  expect(catalogSkill({ ...skill, id: "opencode", name: "opencode" })).toBeUndefined();
+  expect(catalogSkill({ ...skill, path: "mcp://remote/skills/docx-edit/SKILL.md" })).toMatchObject({ verbatim: true, nativeName: "docx-edit" });
+  expect(catalogSkill({ ...skill, id: "opencode", name: "opencode" })).toMatchObject({ verbatim: true, nativeName: "opencode" });
   expect(catalogSkill({ ...skill, autoinvoke: false })).toBeUndefined();
 });
 
