@@ -378,6 +378,18 @@ html.legalwork-electron.legalwork-platform-mac .lw-window-navigation {
   letter-spacing: normal;
   color: light-dark(#8c8d8e, var(--muted-foreground));
 }
+/* Animate the space occupied by the list so headings and rows move together. */
+.lw-sidebar-fold {
+  height: var(--collapsible-panel-height);
+  overflow: clip;
+  transition: height var(--lw-duration-base) ease-in-out;
+}
+.lw-sidebar-fold:is([data-starting-style], [data-ending-style]) {
+  height: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lw-sidebar-fold { transition: none; }
+}
 /* Keep the actions reachable by keyboard without taking space from idle titles. */
 .lw-session-actions {
   opacity: 0;

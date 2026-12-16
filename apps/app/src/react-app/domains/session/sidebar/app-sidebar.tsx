@@ -827,19 +827,21 @@ function AppSidebarContent(props: AppSidebarProps) {
     const visible = sessions.slice(0, limit);
     const more = sessions.length > visible.length;
     const expanded = key === "sectionRecent" ? recentLimit > SECTION_PREVIEW_LIMIT : sectionsShownInFull.has(key);
-    return <section key={key} className="px-2 pb-3">
-      <button className="group/section-head flex h-8 w-full items-center gap-1.5 px-2 lw-sidebar-section-label" onClick={() => toggleSection(key)} aria-expanded={!closedSections.has(key)}>
+    return <Collapsible key={key} render={<section />} open={!closedSections.has(key)} onOpenChange={() => toggleSection(key)} className="px-2 pb-3">
+      <CollapsibleTrigger className="group/section-head flex h-8 w-full items-center gap-1.5 px-2 lw-sidebar-section-label">
         {t(SIDEBAR_ITEMS[key].label)}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && sessions.some(({ session }) => unreadSession(inbox, session.id))} />
-      </button>
-      {!closedSections.has(key) && <SidebarMenu className="gap-0">
-        {visible.map(({ session, workspace }) => <GlobalSessionRow key={session.id} session={session} workspace={workspace} />)}
-        {!visible.length && <li className="px-2 py-1.5 text-[13px] leading-[18px] text-muted-foreground">{t("workspace.no_tasks")}</li>}
-        {(more || expanded) && <SidebarShowMore expanded={!more} onClick={() => {
-          if (key === "sectionRecent") setRecentLimit(more ? recentLimit + RECENT_STEP : SECTION_PREVIEW_LIMIT);
-          else toggleSectionInFull(key);
-        }} />}
-      </SidebarMenu>}
-    </section>;
+      </CollapsibleTrigger>
+      <CollapsibleContent className="lw-sidebar-fold">
+        <SidebarMenu className="gap-0">
+          {visible.map(({ session, workspace }) => <GlobalSessionRow key={session.id} session={session} workspace={workspace} />)}
+          {!visible.length && <li className="px-2 py-1.5 text-[13px] leading-[18px] text-muted-foreground">{t("workspace.no_tasks")}</li>}
+          {(more || expanded) && <SidebarShowMore expanded={!more} onClick={() => {
+            if (key === "sectionRecent") setRecentLimit(more ? recentLimit + RECENT_STEP : SECTION_PREVIEW_LIMIT);
+            else toggleSectionInFull(key);
+          }} />}
+        </SidebarMenu>
+      </CollapsibleContent>
+    </Collapsible>;
   };
 
   const contextValue: SidebarContextValue = {
@@ -893,16 +895,16 @@ function AppSidebarContent(props: AppSidebarProps) {
     <SidebarContext.Provider value={contextValue}>
       <SidebarClientContext.Provider value={props.accountClient}>
       <Sidebar
-        collapsible="icon"
+        collapsible="rail"
         role="navigation"
         aria-label={t("sidebar.main_navigation")}
         className="group/project-sidebar mac:**:data-[sidebar=sidebar]:bg-transparent"
       >
-        <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 flex-1 overflow-clip">
         {(!customizingNavigation || collapsed) && <MainActionRail client={props.accountClient} workspaceId={props.selectedWorkspaceId} actions={actions} onOpenSettings={props.onOpenSettings} unreadTasks={unreadTasks}>
           <EigenweltAccountMenu client={props.accountClient} workspaceId={props.selectedWorkspaceId} />
         </MainActionRail>}
-        <div className={cn("lw-chat-sidebar flex min-h-0 min-w-0 flex-1 flex-col group-data-[collapsible=icon]:hidden", props.assistantActive && "hidden")}>
+        <div inert={collapsed} className={cn("lw-chat-sidebar flex min-h-0 min-w-0 flex-1 flex-col md:min-w-[calc(var(--sidebar-width)-var(--sidebar-width-icon))]", props.assistantActive && "hidden")}>
         {customizingNavigation ? <SidebarCustomization client={props.accountClient} workspaceId={props.selectedWorkspaceId} assistantIcon={props.assistantProfile?.icon} onDone={finishCustomizingNavigation} /> : <>
         <div className="flex shrink-0 flex-col mac:titlebar-no-drag">
         <div className="shrink-0 px-2 pb-1 mac:titlebar-no-drag">
@@ -939,15 +941,17 @@ function AppSidebarContent(props: AppSidebarProps) {
         </div>
         <LazyMotion features={domMax}><m.div ref={setProjectScroller} layoutScroll data-slot="sidebar-content" data-sidebar="content" className="no-scrollbar min-h-0 flex-1 overflow-y-auto pt-1 mac:titlebar-no-drag">
           {shellConfig.chatSectionOrder.filter(key => key !== "navNewChat").filter(key => shellConfig[key]).map(key => {
-            if (key === "sectionPinnedProjects") return pinnedProjects.length ? <section key={key} className="px-2 pb-3">
-              <button className="group/section-head flex h-8 w-full items-center gap-1.5 px-2 lw-sidebar-section-label" onClick={() => toggleSection(key)} aria-expanded={!closedSections.has(key)}>
+            if (key === "sectionPinnedProjects") return pinnedProjects.length ? <Collapsible key={key} render={<section />} open={!closedSections.has(key)} onOpenChange={() => toggleSection(key)} className="px-2 pb-3">
+              <CollapsibleTrigger className="group/section-head flex h-8 w-full items-center gap-1.5 px-2 lw-sidebar-section-label">
                 {t("sidebar.pinned_projects")}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && pinnedProjects.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} />
-              </button>
-              {!closedSections.has(key) && <SidebarMenu className="gap-0">
-                {(sectionsShownInFull.has(key) ? pinnedProjects : pinnedProjects.slice(0, SECTION_PREVIEW_LIMIT)).map(({ workspace }) => <PinnedProjectRow key={workspace.id} workspace={workspace} />)}
-                {pinnedProjects.length > SECTION_PREVIEW_LIMIT && <SidebarShowMore expanded={sectionsShownInFull.has(key)} onClick={() => toggleSectionInFull(key)} />}
-              </SidebarMenu>}
-            </section> : null;
+              </CollapsibleTrigger>
+              <CollapsibleContent className="lw-sidebar-fold">
+                <SidebarMenu className="gap-0">
+                  {(sectionsShownInFull.has(key) ? pinnedProjects : pinnedProjects.slice(0, SECTION_PREVIEW_LIMIT)).map(({ workspace }) => <PinnedProjectRow key={workspace.id} workspace={workspace} />)}
+                  {pinnedProjects.length > SECTION_PREVIEW_LIMIT && <SidebarShowMore expanded={sectionsShownInFull.has(key)} onClick={() => toggleSectionInFull(key)} />}
+                </SidebarMenu>
+              </CollapsibleContent>
+            </Collapsible> : null;
             if (key !== "sectionProjects" && key !== "sectionSharedProjects") return sessionSection(key);
             const shared = key === "sectionSharedProjects";
             const sectionGroups = projectSectionGroups(props.workspaceSessionGroups, projectRoles, shared);
@@ -958,22 +962,24 @@ function AppSidebarContent(props: AppSidebarProps) {
             const showAllProjects = sectionsShownInFull.has(key) || groups.length <= SECTION_PREVIEW_LIMIT;
             const visibleGroups = showAllProjects ? groups : groups.filter((group, index) => index < SECTION_PREVIEW_LIMIT || group.workspace.id === props.selectedWorkspaceId);
             const hiddenProjects = groups.length - visibleGroups.length;
-            return <section key={key} className="pb-3">
+            return <Collapsible key={key} render={<section />} open={!closedSections.has(key)} onOpenChange={() => toggleSection(key)} className="pb-3">
               <div className="group/section-head flex h-8 items-center gap-0.5 ps-4 pe-3.5">
-                <button className="flex min-w-0 flex-1 items-center gap-1.5 lw-sidebar-section-label" aria-expanded={!closedSections.has(key)} onClick={() => toggleSection(key)}>
+                <CollapsibleTrigger className="flex min-w-0 flex-1 items-center gap-1.5 lw-sidebar-section-label">
                   <span className="truncate">{t(SIDEBAR_ITEMS[key].label)}</span>
                   <ChevronRight className={cn("size-3 shrink-0 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && groups.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} />
-                </button>
+                </CollapsibleTrigger>
                 <Button variant="ghost" size="icon-xs" className="opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100" aria-label={t("sidebar.all_projects")} title={t("sidebar.all_projects")} onClick={() => props.onShowProjects?.()}><LayoutGrid className="size-3.5" /></Button>
                 {!shared && <Button variant="ghost" size="icon-xs" className="opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100" aria-label={t("projects.create")} onClick={props.onOpenCreateWorkspace}><Plus className="size-3.5" /></Button>}
               </div>
-              {!closedSections.has(key) && <Reorder.Group as="div" axis="y" values={visibleGroups.map(group => group.workspace.id)} onReorder={ids => props.onReorderWorkspaces?.(reorderProjectSection(props.workspaceSessionGroups.map(group => group.workspace.id), ids))} className={cn("flex flex-col", visibleGroups.length <= VIRTUAL_PROJECT_THRESHOLD && "gap-px")}>
-                {visibleGroups.length > VIRTUAL_PROJECT_THRESHOLD
-                  ? <VirtualProjectList items={visibleGroups} itemKey={group => group.workspace.id} keepMounted={group => expandedWorkspaceIds.has(group.workspace.id)} scrollElement={projectScroller} renderItem={renderProject} />
-                  : visibleGroups.map(renderProject)}
-              </Reorder.Group>}
-              {!closedSections.has(key) && groups.length > SECTION_PREVIEW_LIMIT && (hiddenProjects > 0 || sectionsShownInFull.has(key)) && <ul className="px-2"><SidebarShowMore expanded={sectionsShownInFull.has(key)} onClick={() => toggleSectionInFull(key)} /></ul>}
-            </section>;
+              <CollapsibleContent className="lw-sidebar-fold">
+                <Reorder.Group as="div" axis="y" values={visibleGroups.map(group => group.workspace.id)} onReorder={ids => props.onReorderWorkspaces?.(reorderProjectSection(props.workspaceSessionGroups.map(group => group.workspace.id), ids))} className={cn("flex flex-col", visibleGroups.length <= VIRTUAL_PROJECT_THRESHOLD && "gap-px")}>
+                  {visibleGroups.length > VIRTUAL_PROJECT_THRESHOLD
+                    ? <VirtualProjectList items={visibleGroups} itemKey={group => group.workspace.id} keepMounted={group => expandedWorkspaceIds.has(group.workspace.id)} scrollElement={projectScroller} renderItem={renderProject} />
+                    : visibleGroups.map(renderProject)}
+                </Reorder.Group>
+                {groups.length > SECTION_PREVIEW_LIMIT && (hiddenProjects > 0 || sectionsShownInFull.has(key)) && <ul className="px-2"><SidebarShowMore expanded={sectionsShownInFull.has(key)} onClick={() => toggleSectionInFull(key)} /></ul>}
+              </CollapsibleContent>
+            </Collapsible>;
           })}
         </m.div></LazyMotion>
         <div className="shrink-0">
@@ -1161,8 +1167,10 @@ function WorkspaceSidebarGroup({
               /></ProjectFileDropTarget>
             </ProjectRow>
 
-            <CollapsibleContent className="pt-0.5 pb-1">
-              <WorkspaceSessions group={group} loading={showInitialLoading} />
+            <CollapsibleContent className="lw-sidebar-fold">
+              <div className="pt-0.5 pb-1">
+                <WorkspaceSessions group={group} loading={showInitialLoading} />
+              </div>
             </CollapsibleContent>
           </Collapsible>
         </SidebarMenu>
@@ -1383,7 +1391,7 @@ function GroupedSessionList({ sessionRows, groups, assignments, pinnedIds, tree,
               expanded={ungroupedExpanded}
               onToggle={() => store.getState().toggleGroupExpanded(workspaceId, UNGROUPED_GROUP_ID)}
             />
-            <CollapsibleContent className="ps-5">
+            <CollapsibleContent className="lw-sidebar-fold ps-5">
               <Reorder.Group
                 as="div"
                 axis="y"
@@ -1466,7 +1474,7 @@ function SessionGroupSection({ group, rows, expanded, unread, workspaceId, store
             onRemove={() => store.getState().removeGroup(workspaceId, group.id)}
             onTitlePointerDown={(event) => dragControls.start(event, { distanceThreshold: 10 })}
           />
-          <CollapsibleContent className="ps-5">
+          <CollapsibleContent className="lw-sidebar-fold ps-5">
             {visibleRows.length > 0
               ? (
                 <>
@@ -1680,7 +1688,7 @@ function ArchivedSessionsSection({
           </button>
         }
       />
-      <CollapsibleContent>
+      <CollapsibleContent className="lw-sidebar-fold">
         {sessions.map((session) => (
           <SessionMenuItem
             key={session.id}
