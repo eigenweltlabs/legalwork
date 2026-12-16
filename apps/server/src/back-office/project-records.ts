@@ -341,13 +341,17 @@ export function linkedProjects(store: BackOfficeStore, scope: string, actor: Bac
 }
 
 /** The projects on this computer, by their record id (`projectId`). */
-export async function localProjectWorkspaces(config: ServerConfig): Promise<Map<string, string>> {
-  const local = new Map<string, string>();
+export async function localProjectLayouts(config: ServerConfig) {
+  const layouts = new Map<string, { workspaceId: string; details: Awaited<ReturnType<typeof readProjectDetails>> }>();
   await Promise.all(config.workspaces.filter(isProject).map(async workspace => {
-    const id = (await readProjectDetails(workspace.path).catch(() => null))?.projectId;
-    if (id) local.set(id, workspace.id);
+    const details = await readProjectDetails(workspace.path).catch(() => null);
+    if (details?.projectId) layouts.set(details.projectId, { workspaceId: workspace.id, details });
   }));
-  return local;
+  return layouts;
+}
+
+export async function localProjectWorkspaces(config: ServerConfig): Promise<Map<string, string>> {
+  return new Map([...await localProjectLayouts(config)].map(([id, {workspaceId}]) => [id, workspaceId]));
 }
 
 const SYNC_ROLE: Record<BackOfficeAccessRole, ProjectSyncRole> = { view: "viewer", edit: "editor", manage: "manager" };

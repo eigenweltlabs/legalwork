@@ -80,7 +80,7 @@ export function ProjectCreationRecordPicker({ client, source, field, disabled, s
         })}
         <Popover open={open && !disabled} onOpenChange={value => { setOpen(value); if (value) setRecent({ scope, ids: recentMatterIds(scope) }); else { setQuery(""); setCreating(false); } }}>
           <PopoverTrigger render={<Button type="button" size="sm" variant="outline" disabled={disabled || !object || !data?.directoryId || !currentDirectory} />}>
-            <ObjectIcon id={field.objectId} className="size-3.5" />{projectQuickActionLabel(field)}
+            <ObjectIcon id={field.objectId} className="size-3.5" />{field.id === "filingClient" ? t("filing.select_client") : projectQuickActionLabel(field)}
           </PopoverTrigger>
           <PopoverContent align="start" className="w-[min(400px,calc(100vw-32px))] max-h-[min(540px,70vh)] overflow-y-auto p-2" onKeyDown={event => event.stopPropagation()}>
             {creating && creatable ? <BackOfficeTheme>

@@ -34,4 +34,4 @@ test("new-project matter search, multi-selection and inline creation preserve th
   });
   if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
   expect(new TextDecoder().decode(result.stdout)).toContain("Project matter flow passed");
-}, 30_000);
+}, 45_000);

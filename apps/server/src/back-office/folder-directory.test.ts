@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as locations from "../folder-location.js";
@@ -9,7 +9,7 @@ import { FOLDER_MARKER, folderMarker, writeRecordMarker } from "../shared-folder
 import { openSqlite } from "../runtime-db.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { BackOfficeStore } from "./store.js";
-import { FolderDirectory } from "./folder-directory.js";
+import { FolderDirectory, moveDeviceFolders } from "./folder-directory.js";
 import { defaultBackOfficeModel } from "./schema.js";
 const owner = { userId: "anna", model: true, edit: true, finance: true };
 const stores: BackOfficeStore[] = [];
@@ -64,6 +64,29 @@ test("a local path stays on its device and can never be shared", async () => {
   dir.attach(parent, field, device, "private");
   expect(JSON.stringify(store.pending("firm", 100))).not.toContain("/private/example");
   expect(device.kind === "device" && dir.path(device)).toBe("/private/example");
+});
+
+test("renaming a local parent keeps its child links and replacing a path cannot hijack them", async () => {
+  const { dir, parent, field, store } = await setup();
+  const root = await mkdtemp(join(tmpdir(), "record-identity-"));
+  const old = join(root, "Before"), next = join(root, "After");
+  try {
+    await mkdir(join(old, "Case"), { recursive: true });
+    const target = await captureDrive(dir, join(old, "Case"), { storageId: "cabinet", path: "Before/Case" });
+    if (target.kind !== "device") throw Error("Expected a private local folder");
+    const link = dir.attach(parent, field, target, "private");
+    await rename(old, next);
+    await moveDeviceFolders(store, old, next);
+    await mkdir(join(old, "Case"), { recursive: true });
+    expect(await dir.verifiedPath(target)).toBe(join(next, "Case"));
+    expect(dir.location(target)).toEqual({ storageId: "cabinet", path: "After/Case" });
+    expect(dir.attach(parent, field, await captureDrive(dir, join(next, "Case")), "private").id).toBe(link.id);
+    expect(await captureDrive(dir, join(old, "Case"))).not.toEqual(target);
+    await rename(join(next, "Case"), join(next, "Moved outside Files"));
+    await mkdir(join(next, "Case"));
+    expect(await dir.verifiedPath(target)).toBeUndefined();
+    expect(JSON.stringify(store.pending("firm", 100))).not.toContain(root);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("a network folder follows a record across different mount points without publishing a device path", async () => {

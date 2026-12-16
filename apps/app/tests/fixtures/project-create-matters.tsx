@@ -57,11 +57,19 @@ const folderLinks: { workspaceId: string; storageId: string; path: string; recor
 let modern = false;
 const filing: import("@legalwork/types/file-storage").FolderFieldRequest[] = [];
 const madeFolderId=crypto.randomUUID();
+let exists = false;
+let rejectProject = false;
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   folderFields: async (_id:string, request:import("@legalwork/types/file-storage").FolderFieldRequest) => {
     if (request.action==="list") return {entries:[]};
+    if (request.action==="preview") {
+      const location = request.destination ?? {storageId:"firm",path:"ABC/Alpha"};
+      return { entries:[], preview:{ status:exists ? "folder" as const : "new" as const, locations:[location],targetIndex:0,
+        pendingParents:[],token:"b".repeat(64) } };
+    }
     filing.push(request);
+    if (rejectProject) recordFolders.set(request.recordId, [{ kind:"legal-storage", name:"Alpha", path:"ABC/Alpha", folderId:madeFolderId }]);
     return {entries:[{fieldId:"folders",linkId:crypto.randomUUID(),owned:true,revision:1,primary:true,visibility:"inherited" as const,folder:{kind:"legal-storage" as const,name:"Alpha",path:"ABC/Alpha",folderId:madeFolderId}}]};
   },
   setStorageFolderLink: async (workspaceId: string, storageId: string, path: string, record: FolderLink | null) => { folderLinks.push({ workspaceId, storageId, path, record }); return { ok: true }; },
@@ -98,7 +106,7 @@ let closeRequests = 0;
 async function render(open = true, error: string | null = null, workspaceId?: string) {
   await act(async () => {
     root.render(<QueryClientProvider client={cache}><MemoryRouter><CreateProjectModal open={open} client={client} workspaceId={workspaceId} submitting={false} error={error}
-      onClose={() => { closeRequests++; }} onConfirm={async input => { submissions.push(input); }} /></MemoryRouter></QueryClientProvider>);
+      onClose={() => { closeRequests++; }} onConfirm={async input => { if (rejectProject) throw new Error("Workspace unavailable"); submissions.push(input); }} /></MemoryRouter></QueryClientProvider>);
   });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
 }
@@ -362,26 +370,24 @@ try {
   assert.ok(document.body.textContent?.includes(t("project_folders.none_chosen")));
   await act(async () => button(t("projects.create")).click());
   assert.equal(submissions.at(-1)?.folders, undefined);
-  // New folder makes the folder and selects it; opened, it takes the next one, which is then used.
+  // Check before creating. Create and open lets users deliberately create nested folders.
   await render(false);
   await render(true, null, "workspace-1");
   await type(t("projects.name"), "Gamma");
   await openLegalStorage(t("project_folders.add_first"));
-  const makeFolder = async (name: string) => {
-    await act(async () => button(t("files.new_folder")).click());
-    await type(t("folders.new_folder_name"), name);
-    await act(async () => button(t("files.create")).click());
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  };
-  await makeFolder("Acme");
-  assert.ok(button(t("folders.use_named", { name: "Acme" })), "The new folder is selected, to use it straight away");
-  const openAcme = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("folders.open_named", { name: "Acme" })}"]`);
-  assert.ok(openAcme);
-  await act(async () => openAcme.click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  await act(async () => button(t("files.new_folder")).click());
+  await type(t("folders.new_folder_name"), "Clients");
+  assert.ok(button(t("folders.choose_folder")));
+  assert.ok(document.body.textContent?.includes(t("filing.folder_exists")));
+  assert.equal(madeFolders.size, 0);
+  await type(t("folders.new_folder_name"), "Acme");
+  await act(async () => button(t("filing.create_open")).click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   assert.ok(document.querySelector(`[role="group"][aria-label="${t("files.legalwork_storage")} › Acme"]`), "The new folder opens");
-  await makeFolder("Klage");
-  await act(async () => button(t("folders.use_named", { name: "Klage" })).click());
+  await act(async () => button(t("files.new_folder")).click());
+  await type(t("folders.new_folder_name"), "Klage");
+  await act(async () => button(t("filing.create")).click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   assert.ok(document.body.textContent?.includes(`${t("files.legalwork_storage")} › Acme`), "The folder shows where it is");
   await act(async () => button(t("projects.create")).click());
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Acme/Klage" }]);
@@ -477,9 +483,8 @@ try {
   await act(async () => legalStorageRow.click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   assert.equal(input(t("folders.new_folder_name")).value, "Beta", "The new folder starts with the matter's name");
-  await act(async () => button(t("files.create")).click());
+  await act(async () => button(t("filing.create")).click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  await act(async () => button(t("folders.use_named", { name: "Beta" })).click());
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   assert.deepEqual(folderNames(), ["Beta"]);
   assert.deepEqual(folderLinks.at(-1), { workspaceId: "workspace-1", storageId: "firm", path: "Beta", record: { directoryId: "local:fixture", objectId: "matters", recordId: beta.id } }, "The new folder is linked to its matter");
@@ -525,6 +530,71 @@ try {
   assert.equal(filing.at(-1)?.recordId,alpha.id);
   assert.equal(filing.at(-1)?.action,"provision");
   assert.deepEqual(submissions.at(-1)?.folders,[{kind:"legal-storage",folderId:madeFolderId}]);
+  // An inherited folder remains with the matter that brought it, regardless of order.
+  const secondClient = store.saveRecord("local",actor,{objectId:"clients",revision:0,values:{name:"Other client"}});
+  const other = store.saveRecord("local",actor,{objectId:"matters",revision:0,values:{name:"Omega",clients:[secondClient.id],requiredDetail:"Legal"}});
+  recordFolders.set(other.id, [{kind:"legal-storage",folderId:clientsFolderId,path:"Other/Omega",name:"Omega"}]);
+  const reopen = async () => {
+    await render(false);
+    await render(true,null,"workspace-1");
+    await type(t("projects.name"),"Two clients");
+  };
+  const settle = async () => act(async () => { await new Promise(resolve => setTimeout(resolve, 280)); });
+  filing.length=0;
+  await reopen();
+  await linkMatter("Alpha");
+  await linkMatter("Omega");
+  await settle();
+  const consent = [...document.querySelectorAll("label")].find(el => el.textContent?.includes(t("filing.use_for",{folder:"Omega",matter:"Alpha"})));
+  assert.equal(consent?.querySelector("input")?.checked,false);
+  await act(async()=>button(t("projects.create")).click());
+  assert.equal(filing.length,0);
+  assert.deepEqual(submissions.at(-1)?.folders,[{kind:"legal-storage",folderId:clientsFolderId}]);
+  await reopen();
+  await linkMatter("Omega");
+  await linkMatter("Alpha");
+  await settle();
+  await act(async()=>button(t("folders.choose_folder")).click());
+  await settle();
+  assert.ok(document.body.textContent?.includes(t("filing.choose_for",{name:"Alpha"})));
+  await act(async()=>button(t("filing.create")).click());
+  await settle();
+  assert.equal(filing.length,0, "A reviewed change stays in the draft until project creation");
+  await act(async()=>button(t("projects.create")).click());
+  assert.equal(filing.at(-1)?.recordId,alpha.id);
+  assert.equal(filing.at(-1)?.action,"provision");
+  assert.deepEqual(submissions.at(-1)?.folders,[{kind:"legal-storage",folderId:clientsFolderId},{kind:"legal-storage",folderId:madeFolderId}]);
+  exists=true;
+  await reopen();
+  await linkMatter("Alpha");
+  await settle();
+  assert.equal(button(t("projects.create")).disabled,true);
+  assert.ok(document.body.textContent?.includes(t("filing.folder_exists")));
+  await act(async()=>button(t("folders.choose_folder")).click());
+  await settle();
+  const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].filter(el=>el.textContent?.trim()===t("folders.choose_folder")).at(-1);
+  assert.ok(confirm);
+  await act(async()=>confirm.click());
+  await settle();
+  await act(async()=>button(t("projects.create")).click());
+  assert.equal(filing.at(-1)?.recordId,alpha.id);
+  assert.equal(filing.at(-1)?.action,"attach");
+  exists = false;
+  await reopen();
+  filing.length = 0;
+  rejectProject = true;
+  await linkMatter("Alpha");
+  await settle();
+  await act(async () => button(t("projects.create")).click());
+  await settle();
+  assert.ok(document.body.textContent?.includes("Workspace unavailable"));
+  assert.deepEqual(folderNames(), ["Alpha"]);
+  rejectProject = false;
+  const previous = submissions.length;
+  await act(async () => button(t("projects.create")).click());
+  assert.equal(submissions.length, previous + 1);
+  assert.equal(filing.length, 1, "Retrying a failed project does not create its matter folder twice");
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind:"legal-storage", folderId:madeFolderId }]);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

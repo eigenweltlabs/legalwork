@@ -4,14 +4,14 @@ import type { ProjectSharedFolder } from "@legalwork/types/workspace";
 import { SHARED_FOLDER_CONNECTION } from "../project-schema.js";
 import type { FolderLocation } from "@legalwork/types/file-storage";
 import type { FolderLocator } from "../back-office/schema.js";
-import type { FolderDirectory } from "../back-office/folder-directory.js";
+import { folderIdentity, type FolderDirectory } from "../back-office/folder-directory.js";
 import { certainPlace, driveReference, locateSharedFolder, markSharedFolder, sharedFolderOf, toRemoteFolder, type Places } from "../shared-folders.js";
 import { storagePath } from "./common.js";
 
 /** Use the same portable address as a project. A drive letter, mount point or sync account's home stays here. */
 export async function captureDrive(dir: FolderDirectory, path: string, location?: FolderLocation): Promise<FolderLocator> {
   const reference = await driveReference(path, randomUUID(), false);
-  if (!reference) return dir.bind(path, location);
+  if (!reference) return dir.bind(path, location, undefined, (await folderIdentity(path)).stamp);
   const remote = toRemoteFolder(reference);
   const locator: FolderLocator = {
     kind: "storage", storageId: remote.connectionId, fingerprint: remote.connectionFingerprint,

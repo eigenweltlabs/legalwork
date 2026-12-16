@@ -44,6 +44,7 @@ const root = (field: FolderField) => ({ storageId: field.storageId, path: storag
 type FilingInput = {
   action?: "preview" | "provision"; expectedPlan?: string;
   destination?: FolderLocation;
+  clientDestination?: FolderLocation;
   clientId?: string; projectName?: string; visibility?: LinkVisibility;
 };
 type Destination = FolderLocation & { private?: boolean };
@@ -83,7 +84,7 @@ export async function folderCreationPlan(storage: FilingStorage, initial: Folder
   const existing = new Map<FolderStep, StorageEntry>();
   const locations = steps.map(({ destination }) => destination);
   if (input.destination && input.action !== "preview" && !input.expectedPlan) throw refuse("Review the folder location first.");
-  if (storage.lookup && (input.action === "preview" || input.expectedPlan)) {
+  if (storage.lookup) {
     for (const step of steps) {
       let found: StorageEntry | null;
       try {
@@ -94,7 +95,16 @@ export async function folderCreationPlan(storage: FilingStorage, initial: Folder
         const preview: FolderCreationPlan = { locations, targetIndex, token: "", status: "unavailable", error: error.message, pendingParents: [] };
         return { preview, steps: [] };
       }
-      if (found) existing.set(step, found);
+      if (found) {
+        existing.set(step, found);
+        // Keep the provider's canonical path (including casing and escaped segments)
+        // when continuing under an existing, unlinked parent.
+        if (found.kind === "folder" && found.path !== step.destination.path) {
+          step.destination.path = found.path;
+          for (const child of steps.slice(steps.indexOf(step) + 1))
+            child.destination.path = folderDestination(child.base, child.name).path;
+        }
+      }
       else missing.add(step.destination);
       if (found?.kind === "file" || found?.limited || (step === target && found)) break;
     }
@@ -113,6 +123,11 @@ export async function folderCreationPlan(storage: FilingStorage, initial: Folder
     target.destination.path.startsWith(place.path + "/")).map(place => place.path);
   if (match) locations[targetIndex] = { storageId: target.destination.storageId, path: match.path };
   const preview: FolderCreationPlan = { locations, targetIndex, token, status, pendingParents, privateParent: target?.base.private };
+  const parent = steps.find(step => step.destination === target?.base && step.link?.row.objectId === "clients");
+  if (parent?.link && existing.get(parent)?.kind === "folder" && (status === "new" || status === "folder")) {
+    const { row, spec } = parent.link;
+    preview.existingClient = { recordId: row.id, fieldId: spec.id, name: text(row.values.name), location: parent.destination };
+  }
   if (input.action !== "preview" && status !== "new") throw refuse("Choose the existing folder or change the folder name.");
   // Reuse an existing parent as a container without silently linking it to another record.
   return { preview, steps: steps.filter(step => !existing.has(step)) };
@@ -138,7 +153,8 @@ async function planFolders(
     matter && Array.isArray(matter.values.clients) ? matter.values.clients.filter((v): v is string => typeof v === "string") : [];
   const clientId = input.clientId ?? (clients.length === 1 ? clients[0] : undefined);
   const client = matter && clientId ? dir.parent(clientId) : undefined;
-  if (client && (client.objectId !== "clients" || !clients.includes(client.id))) throw refuse("Choose a client linked to this matter.");
+  // The project form can preview a client choice before the relation is saved.
+  if (client && (client.objectId !== "clients" || (!clients.includes(client.id) && !(input.action === "preview" && clients.length === 0)))) throw refuse("Choose a client linked to this matter.");
   if (matter && !client && field.requireClient && !clients.length)
     throw new ApiError(409, "folder_client_required", "Select a filing client for this matter.");
   if (matter && !client && clients.length > 1) throw refuse("Select a filing client for this matter.");
@@ -166,7 +182,8 @@ async function planFolders(
   const clientField = dir.field(client);
   const linkedClient = current(client, clientField);
   if (input.visibility && !current(matter, field)) dir.check(matter, input.visibility);
-  const legacy = !linkedClient ? await storage.existingClient?.(client.id) : undefined;
+  const previewClient = input.action === "preview" && input.clientDestination;
+  const legacy = !linkedClient ? (previewClient || await storage.existingClient?.(client.id)) : undefined;
   if (input.visibility && !linkedClient && !legacy && clientField.automatic) dir.check(client, input.visibility);
   const clientFolder = (base: Destination) =>
     legacy ?? (linkedClient || clientField.automatic ? ensure(client, clientField, base) : undefined);

@@ -8,6 +8,7 @@ import { folderLinkSchema } from "./schema.js";
 import { FOLDER_MARKER, writeRecordMarker } from "../shared-folders.js";
 import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import { ApiError } from "../errors.js";
+import { moveDeviceFolders } from "../back-office/folder-directory.js";
 import { projectReferenceDirectory } from "../back-office/project-references.js";
 import { cloudRoots } from "../cloud-folder.js";
 import { networkMounts } from "../folder-location.js";
@@ -360,7 +361,8 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
     },
     async rename(path, destination) {
       const from = await onDisk(path), to = await onDisk(destination);
-      if ((await stat(from).catch(() => null))?.isDirectory()) await keepProjects(from);
+      const folder = (await stat(from).catch(() => null))?.isDirectory();
+      if (folder) await keepProjects(from);
       if (await stat(to).then(() => true, () => false)) conflict();
       await mkdir(dirname(to), { recursive: true });
       await rename(from, to).catch(async (error: NodeJS.ErrnoException) => {
@@ -369,6 +371,10 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
         await cp(from, to, { recursive: true, errorOnExist: true, force: false });
         await rm(from, { recursive: true });
       });
+      if (folder) {
+        const directory = await projectReferenceDirectory(config).catch(() => null);
+        if (directory) await moveDeviceFolders(directory.store, from, to);
+      }
     },
     async deleteFile(path, condition) {
       const { local, info } = await fileOnDisk(path);

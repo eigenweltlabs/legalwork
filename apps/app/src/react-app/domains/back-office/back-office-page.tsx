@@ -341,14 +341,20 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
     });
   };
   const newForFiling = useRef(new Set<string>());
-  useEffect(()=>{newForFiling.current.clear();},[data?.directoryId,data?.permissions.userId]);
+  const [filingReview, setFilingReview] = useState<{ recordId: string; fieldId: string }>();
+  useEffect(() => {
+    newForFiling.current.clear();
+    setFilingReview(undefined);
+  }, [data?.directoryId, data?.permissions.userId]);
   const fileCreated = async (record: BackOfficeRecord) => {
-    if (!data || !newForFiling.current.has(record.id)) return;
-    if (await provisionAfterCreate(client,data,record)) {
-      newForFiling.current.delete(record.id);
-      void cache.invalidateQueries({queryKey:["back-office",client.baseUrl,"folder-fields"]});
-      void cache.invalidateQueries({queryKey:["storage-children"]});
+    if (!data || !newForFiling.current.delete(record.id)) return;
+    const complete = await provisionAfterCreate(client, data, record, fieldId => setFilingReview({ recordId: record.id, fieldId }), cache);
+    if (!complete) {
+      newForFiling.current.add(record.id);
+      return;
     }
+    void cache.invalidateQueries({ queryKey: ["back-office", client.baseUrl, "folder-fields"] });
+    void cache.invalidateQueries({ queryKey: ["storage-children"] });
   };
   const createRow = (record: BackOfficeRecord) => {
     const existing = creations.current.get(record.id);
@@ -402,7 +408,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
         await applySavedRecord(cache, client.baseUrl, data, result.record, result.localCopy);
         // The folder picker still needs confirmation, even for a matter just created here.
         if (filing === "manual") newForFiling.current.delete(record.id);
-        else if (!result.localCopy && values.clients) void fileCreated(result.record);
+        else if (!result.localCopy && ("clients" in values || "name" in values)) void fileCreated(result.record);
         return;
       } catch (error) {
         if (!(error instanceof LegalworkServerError) || error.code !== "back_office_field_conflict") throw error;
@@ -828,6 +834,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 {hasFolderFields && data.directoryId && <RecordFolders key={localCopy ? "pending" : "active"} localCopy={localCopy} client={client} object={detailObject} record={detail}
                   directoryId={data.directoryId} userId={data.permissions.userId} editable={canEditDirectoryRecord(detail,team,data.permissions.userId)}
                   records={detailRecords}
+                  reviewField={filingReview?.recordId === detail.id ? filingReview.fieldId : undefined}
+                  onReviewed={() => setFilingReview(undefined)}
                   linkClient={detail.objectId === "matters" && data.permissions.edit &&
                     !(detailObject.external && externalOf(detailObject, detail) && backOfficeExternalFields(data.model, detailObject).includes("clients"))
                     ? clients => save(detail, { clients }, undefined, "manual") : undefined} />}

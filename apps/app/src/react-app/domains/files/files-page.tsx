@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link as RouterLink, useSearchParams } from "react-router-dom";
-import { Activity, AppWindow, Building2, ChevronRight, FolderPlus, History, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
+import { Activity, AppWindow, Building2, ChevronRight, FolderKanban, FolderPlus, History, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
 import type { FolderLink, StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { storageDisplayPath } from "@/app/lib/storage-display-path";
 import { readStorageDrop, storageUploadFiles, uploadStorageBatch, type StorageUploadBatch } from "@/app/lib/storage-upload";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { FolderBrowser } from "./folder-browser";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/sonner";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -54,9 +55,8 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
-  const [folderName, setFolderName] = useState("");
+  const [folderName, setFolderName] = useState<string | null>("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [uploading, setUploading] = useState("");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [linking, setLinking] = useState<{ path: string; name: string; kind: FolderLink["objectId"] | "any" } | null>(null);
@@ -128,6 +128,8 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const refresh = () => {
     void queries.invalidateQueries({ queryKey: ["storage-children", workspaceId, root?.id] });
     void queries.invalidateQueries({ queryKey: ["storage-filename-search", workspaceId, root?.id] });
+    void queries.invalidateQueries({ queryKey: ["back-office", client?.baseUrl, "folder-fields"] });
+    void queries.invalidateQueries({ queryKey: ["record-folders"] });
   };
   const open = (entry: StorageEntry) => {
     if (!root || !client || !workspaceId) return;
@@ -156,21 +158,6 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       toast.error(cause instanceof Error ? cause.message : t("storage.failed"));
     } finally {
       refresh();
-    }
-  };
-  const createFolder = async () => {
-    const name = folderName.trim();
-    if (!root || !client || !workspaceId) return;
-    if (!name || /[/\\\x00-\x1f\x7f]/.test(name) || name === "." || name === "..") { setError(t("storage.invalid_name")); return; }
-    setBusy(true); setError("");
-    try {
-      await client.createStorageFolder(workspaceId, root.id, path ? `${path}/${name}` : name);
-      setCreating(false);
-      refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("storage.failed"));
-    } finally {
-      setBusy(false);
     }
   };
   const dropFiles = async (event: DragEvent, destination?: string) => {
@@ -208,7 +195,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       </label>
       {root.kind === "firm" && <Button variant="ghost" className="shrink-0" onClick={() => go(root, "", "trash")}><Trash2 />{t("files.trash.title")}</Button>}
       <Tooltip><TooltipTrigger render={<Button variant="outline" size="icon" aria-label={t("files.upload")} disabled={!filesHere || Boolean(uploading)} onClick={() => uploadInput.current?.click()} />}><Upload /></TooltipTrigger><TooltipContent>{t("files.upload")}</TooltipContent></Tooltip>
-      <Tooltip><TooltipTrigger render={<Button size="icon" aria-label={t("files.new_folder")} disabled={!filesHere} onClick={() => { setFolderName(""); setError(""); setCreating(true); }} />}><FolderPlus /></TooltipTrigger><TooltipContent>{t("files.new_folder")}</TooltipContent></Tooltip>
+      <Tooltip><TooltipTrigger render={<Button size="icon" aria-label={t("files.new_folder")} disabled={!filesHere} onClick={() => { setFolderName(""); setCreating(true); }} />}><FolderPlus /></TooltipTrigger><TooltipContent>{t("files.new_folder")}</TooltipContent></Tooltip>
       </div>}
       <input ref={uploadInput} type="file" multiple hidden onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void upload(storageUploadFiles(files)); }} />
     </header>
@@ -283,22 +270,19 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
         {uploading && <p role="status" className="flex items-center gap-2 border-t border-border/70 px-4 py-2 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" />{uploading}</p>}
       </>}
     </div>
-    <Dialog open={creating} onOpenChange={(next) => { if (!busy) setCreating(next); }}>
-      <DialogContent className="gap-6 rounded-3xl p-7 sm:max-w-lg sm:p-8">
+    {creating && root && client && workspaceId && <Dialog open onOpenChange={next => { if (!busy) setCreating(next); }}>
+      <DialogContent className="max-h-[calc(100dvh-3rem)] gap-5 overflow-y-auto rounded-3xl p-7 sm:max-w-lg sm:p-8" showCloseButton={!busy}>
         <DialogHeader>
           <DialogTitle className="text-2xl font-semibold tracking-tight">{t("files.new_folder")}</DialogTitle>
+          <DialogDescription>{t("filing.files_destination")}</DialogDescription>
         </DialogHeader>
-        <form id="files-new-folder" onSubmit={(event) => { event.preventDefault(); void createFolder(); }}>
-          <Input autoFocus value={folderName} maxLength={120} aria-label={t("files.column_name")} disabled={busy} onChange={(event) => setFolderName(event.target.value)} />
-          {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
-        </form>
-        <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
-          <Button variant="ghost" disabled={busy} onClick={() => setCreating(false)}>{t("common.cancel")}</Button>
-          <Button type="submit" form="files-new-folder" disabled={busy || !folderName.trim()}>{busy && <Loader2 className="animate-spin" />}{t("files.create")}</Button>
-        </DialogFooter>
+        <FolderBrowser client={client} workspaceId={workspaceId} storageId={root.id} rootName={root.name} writable={root.writable}
+          startPath={path} name={folderName} onName={setFolderName} onBusy={setBusy} onClose={() => setCreating(false)}
+          onPick={({ folder }) => { setCreating(false); refresh(); go(root, folder.path); }} />
       </DialogContent>
-    </Dialog>
+    </Dialog>}
     {linking && root && client && workspaceId && <FolderLinkDialog client={client} workspaceId={workspaceId} root={root} path={linking.path} name={linking.name} kind={linking.kind}
+      tags={entries.find(entry => entry.path === linking.path)?.tags}
       current={entries.find((entry) => entry.path === linking.path)?.link}
       onClose={() => setLinking(null)} onSaved={() => { setLinking(null); refresh(); }} />}
     {sharing && root && client && workspaceId && <FolderShareDialog client={client} workspaceId={workspaceId} storageId={root.id} path={sharing.path} name={sharing.name} onClose={() => setSharing(null)} />}
@@ -347,8 +331,9 @@ function FolderTags({item}:{item:Pick<StorageEntry,"tags"|"link">}) {
   if (item.link && !tags.some(tag=>tag.recordId===item.link?.recordId)) tags.push({...item.link,private:false});
   return <>{tags.map(tag=><RouterLink key={tag.recordId} to={"/back-office/"+encodeURIComponent(tag.objectId)+"?record="+encodeURIComponent(tag.recordId)}
     onClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()} className="min-w-0 max-w-56 shrink">
-    <Badge variant="secondary" className="max-w-full gap-1 font-normal hover:underline" title={tag.name}>
-      {tag.private ? <Lock size={12}/> : tag.objectId==="clients" ? <UserRound size={12}/> : <Building2 size={12}/>}
+    <Badge variant="secondary" className="max-w-full gap-1 font-normal hover:underline" title={tag.objectId === "projects" ? t("back_office.projects.singular") + " · " + tag.name : tag.name}>
+      {tag.private && <Lock size={12}/>}
+      {tag.objectId === "projects" ? <FolderKanban size={12}/> : tag.objectId === "clients" ? <UserRound size={12}/> : <Building2 size={12}/>}
       <span className="truncate">{tag.name}</span>
     </Badge>
   </RouterLink>)}</>;

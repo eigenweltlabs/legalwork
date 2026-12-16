@@ -40,12 +40,12 @@ const client = {
 };
 const root = { id: "firm", name: "LegalStorage", kind: "firm", writable: true };
 
-async function open(kind: FolderLink["objectId"], current?: FolderLink) {
+async function open(kind: FolderLink["objectId"], current?: FolderLink, tags?: import("@legalwork/types/file-storage").FolderTag[]) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const view = createRoot(container);
   await act(async () => view.render(<QueryClientProvider client={new QueryClient()}>
-    <FolderLinkDialog client={client} workspaceId="workspace" root={root} path="Akten" name="Akten" kind={kind} current={current} onClose={() => {}} onSaved={() => {}} />
+    <FolderLinkDialog client={client} workspaceId="workspace" root={root} path="Akten" name="Akten" kind={kind} current={current} tags={tags} onClose={() => {}} onSaved={() => {}} />
   </QueryClientProvider>));
   // The directory, then its records by query.
   for (let step = 0; step < 3; step++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
@@ -80,5 +80,36 @@ test("a new link with automatic visibility keeps the existing client and writes 
   await act(async()=>dialog.options[0].click());
   await act(async()=>dialog.button("Link")?.click());
   expect(requests).toEqual([{action:"attach",expectedUserId:"owner",directoryId:"local:fixture",recordId:lease.id,fieldId:"folders",selection:{storageId:"firm",path:"Akten"}}]);
+  await dialog.close();
+});
+
+test("changing search clears a previous Files link selection, including during debounce", async () => {
+  modern = true;
+  const before = requests.length;
+  const dialog = await open("matters");
+  await act(async () => dialog.options[0].click());
+  expect(dialog.button("Link")?.disabled).toBe(false);
+  const search = document.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Search records"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(search, "zzzzzz");
+    search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  expect(dialog.button("Link")?.disabled).toBe(true);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)); });
+  await act(async () => dialog.button("Link")?.click());
+  expect(dialog.button("Link")?.disabled).toBe(true);
+  expect(requests.length).toBe(before);
+  await dialog.close();
+});
+
+test("Files shows an existing link and will not submit it twice", async () => {
+  modern = true;
+  const before = requests.length;
+  const dialog = await open("matters", undefined, [{ objectId: "matters", recordId: lease.id, name: "Lease renewal", private: false }]);
+  await act(async () => dialog.options[0].click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Already linked");
+  expect(dialog.button("Link")?.disabled).toBe(true);
+  await act(async () => dialog.button("Link")?.click());
+  expect(requests.length).toBe(before);
   await dialog.close();
 });

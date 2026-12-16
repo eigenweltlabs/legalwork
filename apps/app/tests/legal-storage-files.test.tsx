@@ -50,7 +50,7 @@ test("Legal storage versions: newest first, current marked, Restore asks and mak
   expect(new TextDecoder().decode(result.stdout)).toContain("Legal storage versions flow passed");
 }, 30_000);
 
-test("Files page: a file chosen with Upload is uploaded, in the dev app's StrictMode too", () => {
+test("Files uploads, checks folder names and opens the created folder in StrictMode", () => {
   const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL("./fixtures/files-page-upload.tsx", import.meta.url))], {
     cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe",
   });

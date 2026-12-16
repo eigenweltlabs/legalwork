@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ProjectFolder, ProjectFolderInput } from "@legalwork/types/workspace";
 import { SHARED_FOLDER_CONNECTION, portableFolderConnection } from "../project-schema.js";
-import { localProjectWorkspaces } from "../back-office/project-records.js";
+import { localProjectLayouts } from "../back-office/project-records.js";
 import { projectItemRecordId, type BackOfficeRecord } from "../back-office/schema.js";
 import { folderOf } from "../project-connection-records.js";
 import { addConnection, layoutTwo, makeMain, moveConnection, removeConnection, setConnectionShared, projectDriveReference } from "../project-connections.js";
@@ -114,7 +114,7 @@ export class RecordFolders {
   async resolve(locator: FolderLocator): Promise<Resolved> {
     if (locator.kind === "device" || (locator.kind === "storage" && locator.storageId === SHARED_FOLDER_CONNECTION)) {
       const resolved = locator.kind === "device"
-        ? { path: this.dir.path(locator), location: this.dir.location(locator) }
+        ? { path: await this.dir.verifiedPath(locator), location: this.dir.location(locator) }
         : await resolveDrive(this.dir, locator);
       const path = resolved?.path;
       if (!path || !(await stat(path)).isDirectory()) throw invalid("Reconnect the folder on this computer.");
@@ -220,12 +220,13 @@ export class RecordFolders {
     return entries;
   }
   /** Keep the existing project connection as the single write target. Its id also addresses review documents. */
-  private async project(parent: BackOfficeRecord, input: FolderFieldRequest): Promise<FolderFieldResult> {
+  private async project(parent: BackOfficeRecord, input: Exclude<FolderFieldRequest, { action: "reconnect" }>): Promise<FolderFieldResult> {
     const { dir, config } = this;
     const field = dir.field(parent, "folders");
-    const workspaceId = (await localProjectWorkspaces(config)).get(parent.id);
+    const layout = (await localProjectLayouts(config)).get(parent.id);
+    const workspaceId = layout?.workspaceId;
     const workspace = config.workspaces.find((w) => w.id === workspaceId);
-    const details = workspace && (await layoutTwo(workspace));
+    const details = layout?.details.layout === 2 ? layout.details : undefined;
     const syncedRows = dir.store
       .accessLookup(dir.scope)
       .linking("folderConnections", "project", parent.id)
@@ -316,6 +317,7 @@ export class RecordFolders {
     const parent = dir.parent(input.recordId);
     try {
       if (parent.objectId === "projects" && (input.fieldId ?? "folders") === "folders") {
+        if (input.action === "reconnect") throw invalid("Reconnect a project folder in the project.");
         const result = await this.project(parent, input);
         if (dir.pending) dir.parent(parent.id);
         return result;
@@ -325,6 +327,19 @@ export class RecordFolders {
         if (input.change === "inherited") {
           const linked = dir.list(parent.id, input.fieldId).find(item => item.link.id === input.linkId);
           if (linked) await markRecordDrive(dir, linked.locator);
+        }
+      }
+      if (input.action === "reconnect") {
+        const { selection } = input;
+        const field = dir.field(parent, input.fieldId);
+        const item = dir.list(parent.id, field.id).find(({ link }) => link.id === input.linkId);
+        if (!item || item.link.revision !== input.revision || item.link.ownerId !== dir.actor.userId || item.locator.kind !== "device")
+          throw invalid("Reopen the record and choose a folder on this computer.");
+        if ("localPath" in selection) {
+          if (!isAbsolute(selection.localPath)) throw invalid("Choose a local folder.");
+          await dir.reconnect(item.locator, await realpath(selection.localPath));
+        } else {
+          await dir.reconnect(item.locator, await this.captureLocal(selection), selection);
         }
       }
       if (input.action === "attach") {
@@ -376,17 +391,42 @@ export async function tagPage(config: ServerConfig, connection: StoredStorage, p
     if (here.localPath) targets.set("device:" + here.localPath, here);
   }
   const fingerprint = connectionFingerprint(connection);
+  // A local workspace can have connections before its first sync. Its current layout
+  // is authoritative, just as on the project's Back Office record.
+  const layouts = await localProjectLayouts(config);
   const projects = dir.store.records(dir.scope, dir.actor, "folderConnections").flatMap((link) => {
     const folder = folderOf(link);
     const locator = folder && projectLocator(folder);
     const parent = dir.store.raw(dir.scope, String(link.values.project));
-    return locator && parent && !parent.archivedAt && dir.store.canRead(dir.scope, parent, dir.actor, dir.model)
+    return locator && parent && layouts.get(parent.id)?.details.layout !== 2 && !parent.archivedAt && dir.store.canRead(dir.scope, parent, dir.actor, dir.model)
       ? [{ locator, link, parent }]
       : [];
   });
+  const pending = dir.scope !== "local" && dir.actor.edit && dir.actor.principalKey ? pendingFolderDirectory(dir) : undefined;
+  const localProjects = [];
+  for (const [id, { details }] of layouts) {
+    if (details.layout !== 2) continue;
+    const source = dir.store.raw(dir.scope, id) ? dir : pending;
+    if (!source) continue;
+    let parent: BackOfficeRecord;
+    try { parent = source.parent(id); } catch { continue; }
+    if (parent.objectId !== "projects") continue;
+    for (const item of details.folders ?? []) {
+      const locator = projectLocator(item);
+      if (locator) {
+        localProjects.push({ locator, parent, source, link: { values: { shared: item.shared, visibility: undefined, fieldId: "folders" } } });
+      } else if (item.kind === "local" && item.path) {
+        const target = targets.get("device:" + item.path);
+        if (!target) continue;
+        const tags = (target.tags ??= []);
+        if (!tags.some(tag => tag.recordId === id))
+          tags.push({ objectId: "projects", recordId: id, name: String(parent.values.name || id), private: source === pending || !item.shared });
+      }
+    }
+  }
   const native =
     adapter.folderReference &&
-    (projects.some(({ locator }) => locator.kind === "storage" && locator.storageId === connection.id) ||
+    ([...projects, ...localProjects].some(({ locator }) => locator.kind === "storage" && locator.storageId === connection.id) ||
       dir.store.db.get("SELECT 1 FROM bo_records WHERE scope=? AND object_id='folders' AND data LIKE ? LIMIT 1", [
         dir.scope,
         "%" + connection.id + "%",
@@ -395,8 +435,8 @@ export async function tagPage(config: ServerConfig, connection: StoredStorage, p
       : null;
   if (native?.id && page.folder && !page.folder.limited) targets.set("id:" + native.id, page.folder);
   const keys = [...targets.keys()];
-  const pending = dir.scope !== "local" && dir.actor.edit && dir.actor.principalKey ? pendingFolderDirectory(dir) : undefined;
   const linked = [
+    ...localProjects,
     ...dir.onPage(connection.id, keys).map(match => ({ ...match, source: dir })),
     ...projects.map(match => ({ ...match, source: dir })),
     ...(pending ? pending.onPage(connection.id, keys).map(match => ({ ...match, source: pending })) : []),
@@ -413,15 +453,20 @@ export async function tagPage(config: ServerConfig, connection: StoredStorage, p
       : locator.kind === "legal-storage"
         ? firm && targets.get("id:" + locator.folderId)
         : locator.kind === "device"
-          ? targets.get("device:" + source.path(locator))
+          ? targets.get("device:" + await source.verifiedPath(locator, paths))
           : locator.storageId === connection.id &&
             locator.fingerprint === fingerprint &&
             (locator.id ? targets.get("id:" + locator.id) : targets.get("path:" + locator.path));
     if (!target) continue;
     const name = String(parent.values.name || parent.id);
     const tags = (target.tags ??= []);
-    if (!tags.some((tag) => tag.recordId === parent.id))
+    const fieldId = String(link.values.fieldId ?? "folders");
+    const existing = tags.find(tag => tag.recordId === parent.id);
+    if (existing) {
+      if (!(existing.fieldIds ?? ["folders"]).includes(fieldId)) (existing.fieldIds ??= ["folders"]).push(fieldId);
+    } else
       tags.push({
+        ...(fieldId !== "folders" && { fieldIds: [fieldId] }),
         objectId: parent.objectId,
         recordId: parent.id,
         name,

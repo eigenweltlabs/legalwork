@@ -29,6 +29,7 @@ const { BackOfficePage } = await import("../../src/react-app/domains/back-office
 const { AccessRuleSettings } = await import("../../src/react-app/domains/back-office/access-rule-settings");
 const { CellEditor } = await import("../../src/react-app/domains/back-office/cell-editor");
 const { RecordCreationProvider } = await import("../../src/react-app/domains/back-office/record-creation-context");
+const { provisionAfterCreate } = await import("../../src/react-app/domains/back-office/record-folders");
 const { BackOfficeDirectorySchema } = await import("../../src/react-app/domains/back-office/api");
 const { BackOfficeRecordPageSchema } = await import("@legalwork/types/back-office-query");
 const { setLocale, t } = await import("../../src/i18n");
@@ -88,7 +89,9 @@ const client = {
   listWorkspaces: async () => ({ items: [{ id: "desktop", name: "Desktop", path: "/test", preset: "starter", workspaceType: "local" as const }] }),
   storageRoots: async () => ({ roots: [{ id: "firm", name: "LegalStorage", kind: "firm" as const, writable: true }] }),
   storageChildren: async (_id: string, _storage: string, path: string) => ({
-    entries: path ? [] : [{ path: "Case files", name: "Case files", kind: "folder" as const, size: null, modifiedAt: null, id: "cases" }],
+    entries: path === "Cases/Acme" && filing === "existing"
+      ? [{ path: "Cases/Acme/Local matter", name: "Local matter", kind: "folder" as const, size: null, modifiedAt: null, id: "local" }]
+      : path ? [] : [{ path: "Case files", name: "Case files", kind: "folder" as const, size: null, modifiedAt: null, id: "cases" }],
     folder: { permission: "manager" as const },
   }),
   projectFolderSources: async () => ({ sources: [{ sourceWorkspaceId: "other", connectionId: "archive", name: "Team archive" }] }),
@@ -422,6 +425,15 @@ try {
   filing = "existing";
   await createFolder();
   assert.ok(dialog().includes(t("filing.folder_exists")), dialog());
+  await click(button(t("folders.open_named", { name: "Local matter" })));
+  await wait();
+  assert.equal(nameInput(), null, "Browsing into the match cannot propose a second folder of the same name");
+  assert.ok(!button(t("folders.use_folder")).disabled);
+  assert.ok(!dialog().includes("Local matter / Local matter"), dialog());
+  await click(button(t("filing.reset")));
+  await wait();
+  assert.ok(dialog().includes(t("filing.folder_exists")), dialog());
+  assert.equal(nameInput()?.value, "Local matter");
   const setName = async (value: string) => {
     await fill(nameInput(), value);
     assert.ok(button(t("filing.checking")).disabled);
@@ -495,6 +507,32 @@ try {
   assert.deepEqual(creationRequests.slice(beforeTeam), ["preview"]);
   await click(button(t("common.cancel")));
   assert.ok(panel().includes("Team client"), panel());
+
+  // A fresh grid row must not file until both its name and required client are saved, in either order.
+  const filingState = BackOfficeDirectorySchema.parse(await client.backOffice("?"));
+  const actions: string[] = [];
+  let collision = false;
+  const automaticClient = { ...client, folderFields: async (_id: string, input: FolderFieldRequest): Promise<FolderFieldResult> => {
+    actions.push(input.action);
+    if (input.action === "preview") return { entries: [], preview: { status: collision ? "folder" : "new",
+      locations: [{storageId:"firm",path:"Team client/New case"}], targetIndex: 0, token: "f".repeat(64), pendingParents: [] } };
+    assert.ok(input.action === "provision" && input.expectedPlan === "f".repeat(64));
+    return { entries: [] };
+  } };
+  const draftClient = record("clients", { name: t("back_office.untitled") }, firmWide);
+  const draftMatter = record("matters", { name: t("back_office.untitled"), clients: [draftClient.id] }, firmWide);
+  assert.equal(await provisionAfterCreate(automaticClient, filingState, draftClient), false);
+  assert.equal(await provisionAfterCreate(automaticClient, filingState, draftMatter), false);
+  assert.equal(await provisionAfterCreate(automaticClient, filingState, { ...draftMatter, values: { name: "New case" } }), false);
+  assert.deepEqual(actions, []);
+  const namedMatter = { ...draftMatter, values: { ...draftMatter.values, name: "New case" } };
+  assert.equal(await provisionAfterCreate(automaticClient, filingState, namedMatter), true);
+  assert.deepEqual(actions, ["preview", "provision"]);
+  collision = true;
+  const reviews: string[] = [];
+  await provisionAfterCreate(automaticClient, filingState, namedMatter, id => reviews.push(id));
+  assert.deepEqual(reviews, ["folders"]);
+  assert.deepEqual(actions, ["preview", "provision", "preview"]);
 
   // A custom type can have two fields pointing to identically named folders.
   await render(<BackOfficePage client={client} />, `/back-office/offices?record=${office.id}`);

@@ -371,13 +371,15 @@ export type StorageOAuthStatus = { connected: boolean; pending: boolean; error?:
 const folderLocation = z.object({ storageId: z.string().min(1).max(500), path: z.string().max(4096) }).strict();
 export type FolderLocation = z.infer<typeof folderLocation>;
 const recordTarget = z.object({ localCopy: z.boolean().optional(), expectedUserId:z.string().min(1).max(500), directoryId: z.string().min(1).max(200), recordId: z.uuid(), fieldId: z.string().max(120).optional() });
+const folderSelection = z.union([folderLocation, z.object({ localPath: z.string().min(1).max(4096) }).strict()]);
 const folderCreation = recordTarget.extend({ projectName: z.string().max(120).optional(), clientId: z.uuid().optional(), destination: folderLocation.optional(),
   visibility: z.enum(["private","inherited"]).optional() });
 export const folderFieldRequest = z.discriminatedUnion("action", [
   recordTarget.extend({ action: z.literal("list") }),
-  recordTarget.extend({ action: z.literal("attach"), selection: z.union([folderLocation, z.object({localPath:z.string().min(1).max(4096)}).strict()]),
+  recordTarget.extend({ action: z.literal("reconnect"), linkId: z.uuid(), revision: z.number().int().nonnegative(), selection: folderSelection }),
+  recordTarget.extend({ action: z.literal("attach"), selection: folderSelection,
     visibility: z.enum(["private","inherited"]).optional() }),
-  folderCreation.extend({ action: z.literal("preview") }),
+  folderCreation.extend({ action: z.literal("preview"), clientDestination: folderLocation.optional() }),
   folderCreation.extend({ action: z.literal("provision"), expectedPlan: z.string().length(64).optional() }),
   recordTarget.extend({ action: z.literal("change"), linkId: z.uuid(), revision: z.number().int().nonnegative(),
     change: z.enum(["primary","remove","up","down","private","inherited"]) }),
@@ -394,6 +396,8 @@ export type FolderCreationPlan = {
   /** Parents to be created on confirmation. They cannot be listed by the picker yet. */
   pendingParents: string[];
   privateParent?: boolean;
+  /** A matching parent is safe to browse. Claiming it for a client needs a separate choice. */
+  existingClient?: { recordId: string; fieldId: string; name: string; location: FolderLocation };
 };
 export type FolderFieldResult = { canShare?:boolean; entries: FolderFieldEntry[]; legacy?: RecordFolder[]; preview?: FolderCreationPlan };
-export type FolderTag = { objectId: string; recordId: string; name: string; private: boolean };
+export type FolderTag = { fieldIds?: string[]; objectId: string; recordId: string; name: string; private: boolean };

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { access, constants, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { access, constants, mkdir, mkdtemp, readFile, realpath, rename as renameOnDisk, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -271,14 +271,45 @@ test("Back Office files a matter, reuses both folders, and Files exposes only ac
   expect((await send("POST","/folders",{path:"Other client"})).status).toBe(201);
   expect((await fields({action:"provision",recordId,expectedPlan:before.token})).body.code).toBe("folder_plan_changed");
   expect((await send("POST","/folders",{path:"Other client/Existing"})).status).toBe(201);
+  const sibling=store.saveRecord(scope,actor,{objectId:"matters",revision:0,values:{name:"Automatic",clients:[otherClient.id]}});
+  const auto=await fields({action:"provision",recordId:sibling.id});
+  expect(auto.body.entries[0].location).toEqual({storageId:"firm",path:"Other client/Automatic"});
+  expect((await fields({action:"list",recordId:otherClient.id})).body.entries).toEqual([]);
   const matched=(await fields({action:"preview",recordId})).body.preview;
-  expect(matched).toMatchObject({status:"folder",targetIndex:1,pendingParents:[]});
+  expect(matched).toMatchObject({status:"folder",targetIndex:1,pendingParents:[],
+    existingClient:{recordId:otherClient.id,fieldId:"folders",name:"Other client",location:{storageId:"firm",path:"Other client"}},
+  });
   const renamed={storageId:"firm",path:"Other client/Changed name"};
   const changedName=(await fields({action:"preview",recordId,destination:renamed})).body.preview;
   expect(changedName.status).toBe("new");
   const made=await fields({action:"provision",recordId,destination:renamed,expectedPlan:changedName.token});
   expect(made.body.entries[0].location).toEqual(renamed);
   expect((await fields({action:"list",recordId:otherClient.id})).body.entries).toEqual([]);
+},30000);
+
+test("Files shows an unsynced project on the folder row and in its header and removes the tag on unlink", async () => {
+  const folderId = dms.addFolder({parentId:null, name:"Project root"});
+  dms.addFolder({parentId:null,name:"Additional"});
+  const create = await fetch(server+"/workspaces/local",{method:"POST",headers,body:JSON.stringify({
+    name:"Local project",preset:"starter",folders:[{kind:"legal-storage",folderId}],
+  })});
+  expect(create.ok).toBe(true);
+  const {store,scope,actor,directoryId}=await projectReferenceDirectory(config);
+  const project = store.records(scope,actor,"projects").find(record => record.values.name==="Local project");
+  expect(project).toBeDefined();
+  const badge = { objectId:"projects",recordId:project!.id,name:"Local project" };
+  const page = async (path:string) => (await send("GET","/children?"+new URLSearchParams({path}))).body;
+  expect((await page("Project root")).folder.tags).toMatchObject([badge]);
+  const change = async (input:object) => (await fetch(server+"/workspace/ws_home/storage/folder-fields",{method:"POST",headers,
+    body:JSON.stringify({directoryId,expectedUserId:actor.userId,recordId:project!.id,fieldId:"folders",...input})})).json();
+  const result = await change({action:"attach",selection:{storageId:"firm",path:"Additional"}});
+  const extra = result.entries.find((item:{location?:{path:string}})=>item.location?.path==="Additional");
+  expect(extra).toBeDefined();
+  const row = async () => (await page("")).entries.find((entry:Entry)=>entry.name==="Additional");
+  expect((await row()).tags).toMatchObject([badge]);
+  expect((await page("Additional")).folder.tags).toMatchObject([badge]);
+  await change({action:"change",change:"remove",linkId:extra.linkId,revision:extra.revision});
+  expect((await row()).tags).toBeUndefined();
 },30000);
 
 test("a connected local drive uses its configured base, stays private and never writes record markers",async()=>{
@@ -331,4 +362,26 @@ test("a connected local drive uses its configured base, stays private and never 
   expect(JSON.stringify(store.records(scope,actor,"folders"))).not.toContain(drive);
   const children=await (await fetch(base+"/"+encodeURIComponent(storageId)+"/children?path=Work%2FNorth",{headers})).json();
   expect(children.entries[0].tags).toEqual([{name:"Tax",objectId:"matters",recordId:matter.id,private:true}]);
+  const storage = base+"/"+encodeURIComponent(storageId);
+  const rename = await fetch(storage+"/rename",{method:"POST",headers,body:JSON.stringify({kind:"folder",path:"Work/North",name:"Moved"})});
+  expect(rename.status).toBe(200);
+  await mkdir(join(drive,"Work","North","Tax"), {recursive:true});
+  const after = await (await call(actor.userId,"list")).json();
+  expect(after.entries[0]).toMatchObject({linkId:one.entries[0].linkId,location:{storageId,path:"Work/Moved/Tax"}});
+  const tags = async (parent:string) => (await (await fetch(storage+"/children?path="+encodeURIComponent(parent),{headers})).json()).entries[0].tags;
+  expect(await tags("Work/North")).toBeUndefined();
+  expect(await tags("Work/Moved")).toEqual(children.entries[0].tags);
+
+  // A move outside Files needs an explicit choice of the same physical folder.
+  await renameOnDisk(join(drive,"Work","Moved","Tax"),join(drive,"Work","Moved","Original"));
+  await mkdir(join(drive,"Work","Moved","Tax"));
+  expect((await (await call(actor.userId,"list")).json()).entries[0].folder).toBeUndefined();
+  const reconnect = (path: string) => fetch(base+"/folder-fields",{method:"POST",headers,body:JSON.stringify({
+    action:"reconnect",directoryId,expectedUserId:actor.userId,recordId:matter.id,fieldId:"folders",
+    linkId:one.entries[0].linkId,revision:one.entries[0].revision,selection:{storageId,path},
+  })});
+  expect((await reconnect("Work/Moved/Tax")).status).toBe(409);
+  expect((await (await reconnect("Work/Moved/Original")).json()).entries[0]).toMatchObject({
+    linkId:one.entries[0].linkId,visibility:"private",location:{storageId,path:"Work/Moved/Original"},
+  });
 },30000);

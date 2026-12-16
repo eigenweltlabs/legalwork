@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Building2, Check, Loader2, Search, UserRound } from "lucide-react";
-import type { FolderLink, StorageRoot } from "@legalwork/types/file-storage";
+import type { FolderLink, FolderTag, StorageRoot } from "@legalwork/types/file-storage";
 import { folderFieldLabel } from "../back-office/labels";
 import {folderFields,isInternalBackOfficeObject,type BackOfficeRecord } from "@legalwork/types/back-office";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -15,10 +15,10 @@ import { matterPickerOptions } from "../workspace/matter-picker-options";
 import { useProjectBackOffice } from "../workspace/project-record-field";
 import { useDebounced, useRecordsById, useSearchedRecords } from "../back-office/record-pages";
 
-/** Names the Back Office client, or the matter, a folder belongs to: one of them, so choosing one replaces the other. */
+/** Link a visible record to a folder field. Only legacy storage links replace an earlier choice. */
 export function FolderLinkDialog(props: {
   client: LegalworkServerClient; workspaceId: string; root: StorageRoot; path: string; name: string;
-  kind: FolderLink["objectId"] | "any"; current?: FolderLink; onClose: () => void; onSaved: () => void;
+  kind: FolderLink["objectId"] | "any"; current?: FolderLink; tags?: FolderTag[]; onClose: () => void; onSaved: () => void;
 }) {
   const cache = useQueryClient();
   const directory = useProjectBackOffice(props.client);
@@ -35,8 +35,8 @@ export function FolderLinkDialog(props: {
   const current = props.current?.objectId === props.kind ? props.current : undefined;
   const replaced = useRecordsById(directory.source, props.current?.objectId, props.current && !current ? [props.current.recordId] : []).data?.records[0];
   const clientsOnly = objectId !== "matters";
-  const [selected, setSelected] = useState(current?.recordId ?? null), [picked, setPicked] = useState<BackOfficeRecord>();
-  const pick = (item: BackOfficeRecord) => { setSelected(item.id); setPicked(item); };
+  const [selected, setSelected] = useState(current?.recordId ?? null);
+  const pick = (item: BackOfficeRecord) => { setSelected(item.id); setError(""); };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // The first page of clients or matters, searched as you type (a matter's clients come with it, by title).
@@ -44,10 +44,14 @@ export function FolderLinkDialog(props: {
   const found = useSearchedRecords(directory.source, { objectId, query: searched }, !clientsOnly);
   const clients = clientsOnly ? found.rows : [];
   const matters = clientsOnly ? [] : matterPickerOptions(found.rows, searched, [], found.linked);
-  const record = picked;
+  const searching = found.pending || searched !== query.trim();
+  const record = searching ? undefined : clientsOnly
+    ? clients.find(item => item.id === selected)
+    : matters.find(item => item.record.id === selected)?.record;
+  const duplicate = modern && field && props.tags?.some(tag => tag.recordId === record?.id && (tag.fieldIds ?? ["folders"]).includes(field.id));
   const save = async (next: BackOfficeRecord | null) => {
     const directoryId = directory.data?.directoryId;
-    if (next && !directoryId) return;
+    if (next && (!directoryId || duplicate || next.id !== record?.id)) return;
     setBusy(true); setError("");
     try {
       if (next && directoryId && modern && field) {
@@ -78,7 +82,7 @@ export function FolderLinkDialog(props: {
       </DialogHeader>
       {modern && <div className="flex flex-wrap gap-2 text-sm">
         <select className="rounded border border-border bg-background p-1" aria-label={t("filing.record")} value={objectId}
-          onChange={event=>{setObjectId(event.target.value); setFieldId(""); setPicked(undefined); setSelected(null); setQuery("");}}>
+          onChange={event=>{setObjectId(event.target.value); setFieldId(""); setError(""); setSelected(null); setQuery("");}}>
           {types.map(type=><option key={type.id} value={type.id}>{type.plural}</option>)}
         </select>
         {options.length>1 && <select className="bg-background" value={field?.id} aria-label={t("filing.field")} onChange={e=>setFieldId(e.target.value)}>
@@ -86,10 +90,10 @@ export function FolderLinkDialog(props: {
       </div>}
       <InputGroup className="h-10 rounded-lg">
         <InputGroupAddon><Search /></InputGroupAddon>
-        <InputGroupInput autoFocus aria-label={t(modern ? "filing.search" : clientsOnly ? "files.link_client_search" : "files.link_matter_search")} placeholder={t(modern ? "filing.search" : clientsOnly ? "files.link_client_search" : "files.link_matter_search")} value={query} onChange={(event) => setQuery(event.target.value)} />
+        <InputGroupInput autoFocus aria-label={t(modern ? "filing.search" : clientsOnly ? "files.link_client_search" : "files.link_matter_search")} placeholder={t(modern ? "filing.search" : clientsOnly ? "files.link_client_search" : "files.link_matter_search")} value={query} onChange={(event) => { setSelected(null); setQuery(event.target.value); setError(""); }} />
       </InputGroup>
       <div role="listbox" aria-label={t(modern ? "filing.search" : clientsOnly ? "files.link_client_search" : "files.link_matter_search")} className="max-h-72 min-h-40 overflow-y-auto rounded-xl border border-border p-1">
-        {directory.isPending || found.pending ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
+        {directory.isPending || searching ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
           : !directory.data?.directoryId ? <p className="p-3 text-sm text-muted-foreground">{t("folders.place_no_back_office")}</p> : <>
             {clients.map((item) => <Row key={item.id} icon={<UserRound className="size-4" />} name={String(item.values.name ?? "")} selected={selected === item.id} onSelect={() => pick(item)} />)}
             {matters.map(({ record: item, clientNames, reference }) => <Row key={item.id} icon={<Building2 className="size-4" />} name={String(item.values.name ?? "")}
@@ -97,11 +101,12 @@ export function FolderLinkDialog(props: {
             {!clients.length && !matters.length && <p className="p-3 text-sm text-muted-foreground">{t("folders.place_no_matches")}</p>}
           </>}
       </div>
+      {duplicate && <p role="status" className="text-sm text-muted-foreground">{t("filing.duplicate")}</p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
         {current && <Button variant="ghost" className="mr-auto text-muted-foreground" disabled={busy} onClick={() => void save(null)}>{t("files.link_remove")}</Button>}
         <Button variant="ghost" disabled={busy} onClick={props.onClose}>{t("common.cancel")}</Button>
-        <Button disabled={busy || !record || (modern ? !field : record.id === current?.recordId)} onClick={() => void save(record ?? null)}>{busy && <Loader2 className="animate-spin" />}{t("files.link_save")}</Button>
+        <Button disabled={busy || duplicate || !record || (modern ? !field : record.id === current?.recordId)} onClick={() => void save(record ?? null)}>{busy && <Loader2 className="animate-spin" />}{t("files.link_save")}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

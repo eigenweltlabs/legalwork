@@ -1,4 +1,6 @@
 import type { FolderFieldEntry, FolderLocation } from "@legalwork/types/file-storage";
+import { stat } from "node:fs/promises";
+import { relative, sep, join, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { portableFolderConnection, SHARED_FOLDER_CONNECTION } from "../project-schema.js";
 import { ApiError } from "../errors.js";
@@ -14,6 +16,41 @@ import {
   type FolderLocator,
 } from "./schema.js";
 import type { BackOfficeStore } from "./store.js";
+
+/** Filesystem identity stays in the device database, including for private folders. */
+export async function folderIdentity(path: string) {
+  const info = await stat(path, { bigint: true });
+  if (!info.isDirectory() || !info.ino) throw new ApiError(409, "folder_unavailable", "Reconnect this folder on this computer.");
+  return { stamp: [info.dev, info.ino, info.birthtimeNs].join("/"), born: Number(info.birthtimeMs) };
+}
+
+/** A same-drive move preserves the directory and all its descendants. Never retarget by name alone. */
+export async function moveDeviceFolders(store: BackOfficeStore, from: string, to: string) {
+  const { db } = store;
+  if (!db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='folder_device_identity'")) return;
+  const rows = db.all(`SELECT p.*, i.stamp, l.relative_path FROM folder_device_paths p
+    JOIN folder_device_identity i USING(scope,owner,key)
+    LEFT JOIN folder_device_locations l USING(scope,owner,key)
+    WHERE p.path=? OR instr(p.path,?)=1`, [from, from + sep]);
+  for (const row of rows) {
+    const suffix = relative(from, String(row.path));
+    if (isAbsolute(suffix) || suffix === ".." || suffix.startsWith(".." + sep)) continue;
+    const path = join(to, suffix);
+    if ((await folderIdentity(path).catch(() => null))?.stamp !== row.stamp) continue;
+    const keys = [String(row.scope), String(row.owner), String(row.key)];
+    db.run("UPDATE folder_device_paths SET path=? WHERE scope=? AND owner=? AND key=? AND path=?", [path, ...keys, String(row.path)]);
+    if (typeof row.relative_path === "string") {
+      const levels = row.relative_path.split("/").filter(Boolean).map(() => "..");
+      const root = join(String(row.path), ...levels);
+      const next = relative(root, path);
+      if (isAbsolute(next) || next === ".." || next.startsWith(".." + sep)) {
+        db.run("DELETE FROM folder_device_locations WHERE scope=? AND owner=? AND key=?", keys);
+      } else {
+        db.run("UPDATE folder_device_locations SET relative_path=? WHERE scope=? AND owner=? AND key=?", [next.split(sep).join("/"), ...keys]);
+      }
+    }
+  }
+}
 
 export type LinkVisibility = FolderFieldEntry["visibility"];
 export type DirectoryLink = {
@@ -167,15 +204,22 @@ export class FolderDirectory {
     this.store.db.exec(
       "CREATE TABLE IF NOT EXISTS folder_device_locations (scope TEXT, owner TEXT, key TEXT, storage_id TEXT, relative_path TEXT, PRIMARY KEY(scope,owner,key))",
     );
+    this.store.db.exec(
+      "CREATE TABLE IF NOT EXISTS folder_device_identity (scope TEXT, owner TEXT, key TEXT, stamp TEXT NOT NULL, PRIMARY KEY(scope,owner,key))",
+    );
     this.bindingsReady = true;
     return this.store.db;
   }
   driveBinding(locator: FolderLocator): Extract<FolderLocator, { kind: "device" }> {
     return { kind: "device", device: this.device, key: uuidV5(JSON.stringify([this.device, "drive", folderKey(locator)]), folderNamespace) };
   }
-  bind(path: string, location?: FolderLocation, drive?: FolderLocator): FolderLocator {
+  bind(path: string, location?: FolderLocation, drive?: FolderLocator, stamp?: string): FolderLocator {
     this.requireAccount();
-    const key = drive ? this.driveBinding(drive).key : uuidV5(JSON.stringify([this.device, path]), folderNamespace);
+    const db = this.localBindings();
+    const previous = stamp && !drive && db.get("SELECT key FROM folder_device_identity WHERE scope=? AND owner=? AND stamp=?", [this.scope, this.actor.userId, stamp]);
+    const key = drive ? this.driveBinding(drive).key : previous && typeof previous.key === "string" ? previous.key
+      : uuidV5(JSON.stringify([this.device, stamp ? ["identity", stamp] : path]), folderNamespace);
+    if (stamp) db.run("INSERT OR REPLACE INTO folder_device_identity VALUES (?,?,?,?)", [this.scope, this.actor.userId, key, stamp]);
     this.localBindings().run("INSERT OR REPLACE INTO folder_device_paths VALUES (?,?,?,?)", [this.scope, this.actor.userId, key, path]);
     if (location)
       this.localBindings().run("INSERT OR REPLACE INTO folder_device_locations VALUES (?,?,?,?,?)", [
@@ -205,6 +249,34 @@ export class FolderDirectory {
         locator.key,
       ])?.path;
     return typeof path === "string" ? path : undefined;
+  }
+  async reconnect(locator: Extract<FolderLocator, { kind: "device" }>, path: string, location?: FolderLocation) {
+    const { stamp } = await folderIdentity(path);
+    this.requireAccount();
+    const db = this.localBindings();
+    const keys = [this.scope, this.actor.userId, locator.key];
+    const saved = db.get("SELECT stamp FROM folder_device_identity WHERE scope=? AND owner=? AND key=?", keys);
+    if (locator.device !== this.device || saved?.stamp !== stamp)
+      throw conflict("Choose the original folder. To link a different one, unlink this folder first.");
+    db.run("UPDATE folder_device_paths SET path=? WHERE scope=? AND owner=? AND key=?", [path, ...keys]);
+    if (location) db.run("INSERT OR REPLACE INTO folder_device_locations VALUES (?,?,?,?,?)", [...keys, location.storageId, location.path]);
+    else db.run("DELETE FROM folder_device_locations WHERE scope=? AND owner=? AND key=?", keys);
+  }
+  async verifiedPath(locator: Extract<FolderLocator, { kind: "device" }>, candidates?: Set<string>) {
+    const path = this.path(locator);
+    if (!path || (candidates && !candidates.has(path))) return;
+    const info = await folderIdentity(path).catch(() => null);
+    if (!info) return;
+    this.requireAccount();
+    const db = this.localBindings();
+    const keys = [this.scope, this.actor.userId, locator.key];
+    const saved = db.get("SELECT stamp FROM folder_device_identity WHERE scope=? AND owner=? AND key=?", keys);
+    if (saved) return saved.stamp === info.stamp ? path : undefined;
+    // Enrol old path-only links only if the folder predates the original attachment.
+    const original = this.read(this.folderId(locator));
+    if (!original || !info.born || info.born > Date.parse(original.createdAt)) return;
+    db.run("INSERT OR IGNORE INTO folder_device_identity VALUES (?,?,?,?)", [...keys, info.stamp]);
+    return path;
   }
   private save(objectId: string, id: string, values: BackOfficeRecord["values"], existing?: BackOfficeRecord, archived = false) {
     return this.store.saveRecord(
