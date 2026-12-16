@@ -78,7 +78,10 @@ try {
   // A matter lists its projects: the one here opens it, the other says where it is.
   await render(`/back-office/matters?record=${matter.id}`);
   const panel = () => document.querySelector("aside.bo-detail")?.textContent ?? "";
-  assert.ok(panel().includes("Projects"), panel());
+  const properties = [...document.querySelectorAll("aside.bo-detail .bo-property")];
+  const field = (name: string) => properties.find(row => row.querySelector("label")?.textContent === name);
+  assert.ok(field("Projects")?.textContent?.includes("Kündigung"), panel());
+  assert.ok(field("Tasks and deadlines")?.textContent?.includes("Berufungsfrist"), panel());
   assert.ok(panel().includes("Kündigung") && panel().includes("Vergleich"), panel());
   assert.ok(panel().includes("Not on this computer"));
   // Under Tasks and deadlines: the work of its project here, each naming it; the one not here in one line.

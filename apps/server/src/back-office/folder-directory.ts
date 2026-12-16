@@ -51,6 +51,7 @@ export class FolderDirectory {
     readonly store: BackOfficeStore,
     readonly scope: string,
     readonly actor: BackOfficeActor,
+    readonly pending?: { scope: string; actor: BackOfficeActor; visible: (id: string) => boolean },
   ) {
     store.requireAccount(scope, actor);
     this.model = store.model(scope);
@@ -59,18 +60,36 @@ export class FolderDirectory {
   get device() {
     return this.store.journal.storage.identity.deviceId;
   }
+  /** A local record seen from a firm is still local. Recheck its account and assignment after async storage calls. */
+  requireAccount() {
+    const { scope, actor } = this.pending ?? this;
+    this.store.requireAccount(scope, actor);
+  }
+  private allowed(row: BackOfficeRecord) {
+    if (this.scope !== "local") return true;
+    if (row.objectId !== "folders" && row.objectId !== "folderLinks") return !this.pending || this.pending.visible(row.id);
+    const origin = this.store.db.get("SELECT principal FROM bo_first_sync WHERE id=?", [row.id]);
+    return !origin || origin.principal === (this.pending?.actor.principalKey ?? this.store.connectedPrincipalKey());
+  }
   private read(id: string) {
     const row = this.store.raw(this.scope, id);
-    return row && !row.archivedAt && this.store.canRead(this.scope, row, this.actor, this.model) ? row : null;
+    return row && !row.archivedAt && this.allowed(row) && this.store.canRead(this.scope, row, this.actor, this.model) ? row : null;
   }
   parent(id: string) {
+    this.requireAccount();
     const row = this.read(id);
     if (!row || isInternalBackOfficeObject(row.objectId, this.model)) throw missing();
     return row;
   }
   field(record: BackOfficeRecord, fieldId?: string) {
-    const object = this.model.objects.find((o) => o.id === record.objectId && !o.archived);
+    const model = this.pending ? this.store.model(this.pending.scope) : this.model;
+    const object = model.objects.find((o) => o.id === record.objectId && !o.archived);
     const field = object && folderFields(object).find((item) => !fieldId || item.id === fieldId);
+    if (this.pending && field) {
+      const source = this.model.objects.find(o => o.id === record.objectId && !o.archived);
+      if (!source || !folderFields(source).some(f => f.id === field.id))
+        throw conflict("This folder field is unavailable on the local copy. Sync the record first.");
+    }
     if (!field) throw new ApiError(400, "folder_field", "Add a folder field to this record type first.");
     return field;
   }
@@ -89,10 +108,11 @@ export class FolderDirectory {
     return this.store
       .accessLookup(this.scope)
       .linking("folderLinks", key, value)
-      .filter((row) => !row.archivedAt && this.store.canRead(this.scope, row, this.actor, this.model))
+      .filter((row) => !row.archivedAt && this.allowed(row) && this.store.canRead(this.scope, row, this.actor, this.model))
       .sort(order);
   }
   private join(link: BackOfficeRecord): DirectoryLink[] {
+    if (!this.allowed(link)) return [];
     const folder = this.read(String(link.values.folder)),
       parent = this.read(String(link.values.record));
     const locator = parseFolderLocator(folder?.values.locator);
@@ -134,7 +154,8 @@ export class FolderDirectory {
   }
   folderId(locator: FolderLocator) {
     // A personal attachment must not collide with another member’s invisible copy.
-    return uuidV5(JSON.stringify([this.actor.userId, folderKey(locator)]), folderNamespace);
+    const owner = this.scope === "local" ? this.store.connectedPrincipalKey() ?? this.actor.userId : this.actor.userId;
+    return uuidV5(JSON.stringify([owner, folderKey(locator)]), folderNamespace);
   }
   // An absolute path is never written to a synced record or to its history.
   private bindingsReady = false;
@@ -153,6 +174,7 @@ export class FolderDirectory {
     return { kind: "device", device: this.device, key: uuidV5(JSON.stringify([this.device, "drive", folderKey(locator)]), folderNamespace) };
   }
   bind(path: string, location?: FolderLocation, drive?: FolderLocator): FolderLocator {
+    this.requireAccount();
     const key = drive ? this.driveBinding(drive).key : uuidV5(JSON.stringify([this.device, path]), folderNamespace);
     this.localBindings().run("INSERT OR REPLACE INTO folder_device_paths VALUES (?,?,?,?)", [this.scope, this.actor.userId, key, path]);
     if (location)
@@ -208,6 +230,7 @@ export class FolderDirectory {
     visibility: LinkVisibility,
     options: { connectionId?: string; position?: number; primary?: boolean } = {},
   ) {
+    if (this.pending) this.parent(parent.id);
     this.check(parent, visibility);
     if (!portableFolder(locator) && visibility !== "private") throw conflict("Folders only on this computer or in a personal connection stay private.");
     const id = this.folderId(locator);

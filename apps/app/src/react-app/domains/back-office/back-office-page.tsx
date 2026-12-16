@@ -315,6 +315,10 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
         object.id === detail?.objectId &&
         !isInternalBackOfficeObject(object.id, data?.model),
     );
+  const localCopy = Boolean(pendingDetail);
+  const hasFolderFields = Boolean(data && detail && detailObject && detail.revision > 0 && !detail.archivedAt &&
+    data.model.templateVersion >= 14 && data.directoryId && folderFields(detailObject).length > 0);
+  const detailRecords = localCopy ? localDirectory?.localChoices ?? [] : records;
   const billingTarget = detail?.objectId === "matters" ? "matter" : detail?.objectId === "clients" ? "client" : undefined;
   const timeTracking = useQuery(timeTrackingProfile(billingTarget || billingSettings ? client : null));
   const request = (path: string, body: unknown, method = "POST") =>
@@ -800,7 +804,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               width={detailWidth}
               onWidthChange={setDetailWidth}
               object={withoutEmptyScreenFields(offeredObject(displayBackOfficeObject(detailObject)), detail)}
-              records={pendingDetail ? localDirectory?.localChoices ?? [] : records}
+              records={detailRecords}
               editable={(data.permissions.edit || memberWritten(detail.objectId)) && canEditDirectoryRecord(detail, team, data.permissions.userId)}
               readOnlyFields={screenFields(detail.objectId)}
               source={detailObject.external && externalOf(detailObject, detail) ? { system: detailObject.external.system, fields: backOfficeExternalFields(data.model, detailObject) } : undefined}
@@ -811,17 +815,23 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               onSave={save}
               onOpen={openRecord}
               // Tasks and other project-managed records can share links without editing their audience.
-              share={!pendingDetail && detail.revision > 0 && (!memberWritten(detail.objectId) ||
-                (data.model.templateVersion >= 14 && data.directoryId && !detail.archivedAt && folderFields(detailObject).length > 0)) ?
-                <RecordShareButton key={JSON.stringify([data.directoryId, data.permissions.userId])} client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
-                  model={data.model} userId={data.permissions.userId} directoryId={data.directoryId ?? undefined} foldersOnly={memberWritten(detail.objectId)} /> : undefined}
+              share={hasFolderFields || (!pendingDetail && detail.revision > 0 && !memberWritten(detail.objectId)) ?
+                <RecordShareButton key={JSON.stringify([data.directoryId, data.permissions.userId, localCopy])} client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
+                  model={data.model} userId={data.permissions.userId} directoryId={data.directoryId ?? undefined} localCopy={localCopy} foldersOnly={localCopy || memberWritten(detail.objectId) || (!team && hasFolderFields)} /> : undefined}
             >
+              {detail.revision > 0 && !detail.archivedAt && <>
+                {hasFolderFields && data.directoryId && <RecordFolders key={localCopy ? "pending" : "active"} localCopy={localCopy} client={client} object={detailObject} recordId={detail.id}
+                  directoryId={data.directoryId} userId={data.permissions.userId} editable={canEditDirectoryRecord(detail,team,data.permissions.userId)}
+                  clientChoices={detail.objectId==="matters" && Array.isArray(detail.values.clients) ? detail.values.clients.flatMap(id=>typeof id==="string" ? [{id,name:String(detailRecords.find(r=>r.id===id)?.values.name??id)}]:[]) : []} />}
+                {["matters", "clients"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} localCopy={localCopy} />}
+                {detail.objectId !== "tasks" && detail.objectId !== "calendarEntries" && !projectItem(detail.objectId) &&
+                  <NativeBacklinks client={client} state={data} id={detail.id} objectId={detail.objectId} localCopy={localCopy}>
+                    {detail.objectId === "matters" && <MatterProjectWork client={client} state={data} record={detail} localCopy={localCopy} />}
+                  </NativeBacklinks>}
+              </>}
               {detailObject.external && externalOf(detailObject, detail) && !pendingDetail && <ExternalRecordDetails client={client} team={team} record={detail} source={detailObject.external} />}
               {detail.objectId === "invoices" && !pendingDetail && source && <InvoicedEntries source={source} invoice={detail} onOpen={openRecord} />}
               {!pendingDetail && detail.revision > 0 && !detail.archivedAt && <>
-                {data.model.templateVersion >= 14 && data.directoryId && <RecordFolders client={client} object={detailObject} recordId={detail.id}
-                  directoryId={data.directoryId} userId={data.permissions.userId} editable={canEditDirectoryRecord(detail,team,data.permissions.userId)}
-                  clientChoices={detail.objectId==="matters" && Array.isArray(detail.values.clients) ? detail.values.clients.flatMap(id=>typeof id==="string" ? [{id,name:String(records.find(r=>r.id===id)?.values.name??id)}]:[]) : []} />}
                 {timeTracking.data?.enabled !== false && billingTarget && data.directoryId && (
                   // Two inline links: keep them apart ("Reviewer and billing rules" / "Billing guidelines").
                   <div className="flex flex-wrap gap-x-4 gap-y-1"><Link className="bo-time-secondary" to={"/settings/billing?" + new URLSearchParams({
@@ -834,13 +844,12 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                     directory: data.directoryId,
                   })}>{t("timeWorkspace.guidelines")}</Link>}</div>
                 )}
-                {["matters", "clients", "projects"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} />}
+                {detail.objectId === "projects" && <RecordProjects client={client} state={data} record={detail} />}
                 {detail.objectId === "tasks" ? <div className="bo-native-links">
                   <Button size="sm" variant="ghost" startIcon={<ArrowUpRight size={14} />} onClick={() => showTask(detail.id)}>{t("back_office.open_task")}</Button>
                 </div> : detail.objectId === "calendarEntries" ? <div className="bo-native-links">
                   <Button size="sm" variant="ghost" startIcon={<ArrowUpRight size={14} />} onClick={() => void openInCalendar(detail.id)}>{t("back_office.open_in_calendar")}</Button>
-                </div> : projectItem(detail.objectId) ? <ProjectItemLinks client={client} team={team} record={detail} /> : <NativeBacklinks client={client} state={data} id={detail.id} objectId={detail.objectId}/>}
-                {detail.objectId === "matters" && <MatterProjectWork client={client} state={data} record={detail} />}
+                </div> : projectItem(detail.objectId) ? <ProjectItemLinks client={client} team={team} record={detail} /> : null}
               </>}
             </RecordDetail>
           )}

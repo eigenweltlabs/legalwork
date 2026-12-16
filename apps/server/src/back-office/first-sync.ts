@@ -4,8 +4,9 @@ import { readProjectDetails, updateProjectDetails } from "../project-store.js";
 import { noteProjectDetailsSaved } from "../project-sync.js";
 import { projectSyncStore } from "../project-sync-store.js";
 import type { ServerConfig } from "../types.js";
+import { FolderDirectory } from "./folder-directory.js";
 import { mergePublishModel } from "./publish-model.js";
-import { BackOfficeRecordSchema, isInternalBackOfficeObject, visibleBackOfficeRecord, readableBackOfficeRecord, canonicalBackOfficeAudit, validateBackOfficeValues, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord } from "./schema.js";
+import { folderEntity, folderFields, parseFolderLocator, BackOfficeRecordSchema, isInternalBackOfficeObject, visibleBackOfficeRecord, readableBackOfficeRecord, canonicalBackOfficeAudit, validateBackOfficeValues, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord } from "./schema.js";
 import { PROJECT_CONTENT_TYPES, type BackOfficeStore } from "./store.js";
 import { readableRecordsById, readableRecordsOf } from "./record-query.js";
 
@@ -18,7 +19,10 @@ const ordinary = " NOT EXISTS (SELECT 1 FROM bo_timesheets time WHERE time.scope
   " AND COALESCE(substr(json_extract(r.data,'$.sourceId'),1,9),'')<>'external:'" +
   " AND NOT EXISTS (SELECT 1 FROM bo_models m, json_each(m.data,'$.objects') o WHERE m.scope=?" +
   " AND json_extract(o.value,'$.id')=r.object_id AND json_extract(o.value,'$.external') IS NOT NULL)";
-const unknownSource = " FROM bo_records r LEFT JOIN bo_first_sync s ON s.id=r.id WHERE r.scope='local' AND s.id IS NULL AND" + ordinary;
+// An older model may have user-defined types with these names. Only the built-in records follow a parent.
+const visibleSource = " AND (r.object_id NOT IN ('folders','folderLinks') OR " +
+  "(SELECT json_extract(data,'$.templateVersion') FROM bo_models WHERE scope='local') < 14)";
+const unknownSource = " FROM bo_records r LEFT JOIN bo_first_sync s ON s.id=r.id WHERE r.scope='local' AND s.id IS NULL AND" + ordinary + visibleSource;
 const ownedSource = " FROM bo_first_sync s JOIN bo_records r ON r.scope='local' AND r.id=s.id WHERE s.principal=? AND (s.staged IS NULL OR s.staged<>json_extract(r.data,'$.revision')) AND" + ordinary;
 
 export function unknownRecords(store: BackOfficeStore, scope: string) {
@@ -26,7 +30,7 @@ export function unknownRecords(store: BackOfficeStore, scope: string) {
 }
 
 // A presentation-only overlay on this device. These rows are not firm records or picker options.
-export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, includeRelations = false, archived = false) {
+export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, includeRelations = false, archived = false, recordId?: string) {
   store.requireAccount(scope, actor);
   if (scope === "local" || !actor.principalKey || !actor.edit || isInternalBackOfficeObject(objectId, store.model(scope))) return [];
   const local = store.model("local").objects.find(o => o.id === objectId && !o.archived);
@@ -34,8 +38,9 @@ export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: B
   if (!local || !shared) return [];
   const candidates = store.db.all(`SELECT r.data, s.principal FROM bo_records r LEFT JOIN bo_first_sync s ON s.id=r.id
     WHERE ${ordinary} AND r.scope='local' AND r.object_id=? AND (json_extract(r.data,'$.archivedAt') IS NOT NULL)=?
+      AND (? IS NULL OR r.id=?)
       AND (s.id IS NULL OR (s.principal=? AND s.staged IS NULL))
-      AND NOT EXISTS (SELECT 1 FROM bo_records t WHERE t.scope=? AND t.id=r.id)`, [scope, objectId, Number(archived), actor.principalKey, scope]);
+      AND NOT EXISTS (SELECT 1 FROM bo_records t WHERE t.scope=? AND t.id=r.id)`, [scope, objectId, Number(archived), recordId ?? null, recordId ?? null, actor.principalKey, scope]);
   const readable = (record: BackOfficeRecord, principal: unknown) =>
     visibleBackOfficeRecord(record.ownerId === "local" && principal === actor.principalKey ? { ...record, ownerId: actor.userId } : record, actor);
   return candidates.flatMap(row => {
@@ -60,6 +65,12 @@ export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: B
     }));
     return [{ ...visible, values, members: [], sourceId: undefined }];
   });
+}
+
+/** Resolve an unstaged row under the current account, including after a picker or provider request. */
+export function pendingLocalRecord(store: BackOfficeStore, scope: string, actor: BackOfficeActor, id: string) {
+  const local = store.raw("local", id);
+  return local && pendingLocalRows(store, scope, actor, local.objectId, true, false, id)[0];
 }
 
 /** The firm's records a type's links may name that have a copy here but are not held (billing read online), by target. */
@@ -177,7 +188,7 @@ export function firstSyncStatus(store: BackOfficeStore, scope: string, actor: Ba
   return {
     unassigned: unknown.length,
     selection: unknown.length ? createHash("sha256").update(JSON.stringify(unknown)).digest("hex") : null,
-    waiting: Number(store.db.get("SELECT count(*) AS n" + ownedSource, [actor.principalKey!, scope])?.n ?? 0),
+    waiting: Number(store.db.get("SELECT count(*) AS n" + ownedSource + visibleSource, [actor.principalKey!, scope])?.n ?? 0),
   };
 }
 
@@ -188,6 +199,16 @@ export function assignLocalRecords(store: BackOfficeStore, scope: string, actor:
     if (firstSyncStatus(store, scope, actor).selection !== selection)
       throw new ApiError(409, "back_office_records_changed", "The records on this computer changed. Review them again.");
     store.db.run("INSERT INTO bo_first_sync(id,principal) SELECT r.id,?" + unknownSource, [actor.principalKey, scope]);
+    if (store.model("local").templateVersion < 14) return;
+    // These are dependents, never independently assignable records. Preserve an existing account binding.
+    store.db.run(`INSERT OR IGNORE INTO bo_first_sync(id,principal)
+      SELECT r.id, s.principal FROM bo_records r JOIN bo_first_sync s ON s.id=json_extract(r.data,'$.values.record')
+      WHERE r.scope='local' AND r.object_id='folderLinks' AND s.principal=? AND json_extract(r.data,'$.archivedAt') IS NULL`,
+      [actor.principalKey]);
+    store.db.run(`INSERT OR IGNORE INTO bo_first_sync(id,principal)
+      SELECT json_extract(r.data,'$.values.folder'), s.principal FROM bo_records r JOIN bo_first_sync s ON s.id=r.id
+      WHERE r.scope='local' AND r.object_id='folderLinks' AND s.principal=? AND json_extract(r.data,'$.archivedAt') IS NULL`,
+      [actor.principalKey]);
   }, { actor, action: "directory.assign" });
 }
 
@@ -226,6 +247,16 @@ function fingerprints(record: BackOfficeRecord): Record<string,string> {
   };
 }
 
+// A local path is never part of a sync operation. Copy its local binding to the new account on this device.
+function carryFolderBinding(store: BackOfficeStore, destination: FolderDirectory, record: BackOfficeRecord) {
+  const locator = parseFolderLocator(record.values.locator);
+  if (!locator || locator.kind === "legal-storage") return;
+  const source = new FolderDirectory(store, "local", { ...destination.actor, userId: record.ownerId });
+  const key = locator.kind === "device" ? locator : source.driveBinding(locator);
+  const path = source.path(key);
+  if (path) destination.bind(path, source.location(key), locator.kind === "storage" ? locator : undefined);
+}
+
 // Pull the firm snapshot before choosing new rows. Store the queue and its receipts in
 // one SQLite transaction so a restart can only resend the original operation IDs.
 export function stageFirstSync(store: BackOfficeStore, scope: string, actor: BackOfficeActor, sharedProjects: Set<string>) {
@@ -245,6 +276,17 @@ export function stageFirstSync(store: BackOfficeStore, scope: string, actor: Bac
       if (row.operation) continue;
       const remote = known.has(record.id) ? store.raw(scope, record.id) : null;
       if ((row.staged != null && !remote) || (remote && remote.objectId !== record.objectId)) continue;
+      if (local.templateVersion >= 14 && folderEntity(record.objectId)) {
+        if (team.templateVersion < 14 || (record.archivedAt && !remote)) continue;
+        if (record.objectId === "folderLinks") {
+          const parentId = String(record.values.record);
+          const origin = store.db.get("SELECT principal FROM bo_first_sync WHERE id=?", [parentId]);
+          const parent = store.raw("local", parentId);
+          if (!parent || parent.archivedAt || origin?.principal !== principal) continue;
+          const target = team.objects.find(o => o.id === parent.objectId && !o.archived);
+          if (!target || !folderFields(target).some(field => field.id === record.values.fieldId)) continue;
+        }
+      }
       if (record.objectId === "projectLinks" && !sharedProjects.has(String(record.values.projectId))) continue;
       const object = local.objects.find(o => o.id === record.objectId);
       if (!object || object.archived || !actor.finance && (["invoices", "feeAgreements", "billingItems"].includes(object.id)
@@ -308,7 +350,7 @@ export function stageFirstSync(store: BackOfficeStore, scope: string, actor: Bac
       const size = remaining.size;
       for (const [id, record] of remaining) {
         const object = model.objects.find(o => o.id === record.objectId)!;
-        const ready = object.fields.filter(f => f.type === "relation" && (f.required || f.id === "matter")).every(f =>
+        const ready = object.fields.filter(f => f.type === "relation" && (f.required || f.id === "matter" || model.templateVersion >= 14 && record.objectId === "folderLinks")).every(f =>
           [record.values[f.id]].flat().every(value => value == null || typeof value === "string" && available.has(value)));
         if (ready) { available.add(id); remaining.delete(id); }
       }
@@ -329,9 +371,28 @@ export function stageFirstSync(store: BackOfficeStore, scope: string, actor: Bac
         if (missing) { candidates.delete(record.id); removed = true; }
       }
     } while (removed);
+    // A reference without its link must never travel ahead of a held, unassigned or incompatible parent.
+    if (model.templateVersion >= 14) {
+      const linked = new Set<string>();
+      const accepted = new Set(adopted.map(record => record.id));
+      for (const link of candidates.values()) {
+        if (link.objectId !== "folderLinks") continue;
+        // A coincident id or a held conflict is not proof that this is the same matter or folder.
+        const ready = [link.values.record, link.values.folder].every(id => typeof id === "string" &&
+          (candidates.has(id) || accepted.has(id) || store.db.get(
+            "SELECT 1 FROM bo_first_sync WHERE id=? AND principal=? AND confirmed=1", [id, principal])));
+        if (ready) linked.add(String(link.values.folder));
+        else candidates.delete(link.id);
+      }
+      for (const row of candidates.values()) if (row.objectId === "folders" && !linked.has(row.id)) candidates.delete(row.id);
+    }
     if (!candidates.size && !updates.length && !adopted.length) return false;
     const staged = [...candidates.values()];
     if (staged.length) store.stagePublish(scope, actor, staged);
+    if (model.templateVersion >= 14) {
+      const dir = new FolderDirectory(store, scope, actor);
+      for (const row of [...staged, ...adopted]) if (row.objectId === "folders") carryFolderBinding(store, dir, row);
+    }
     for (const { record, remote, values, conflict, baseline } of updates) {
       const desired = fingerprints(record);
       try {
@@ -349,7 +410,9 @@ export function stageFirstSync(store: BackOfficeStore, scope: string, actor: Bac
           ...(baseline.sharing !== desired.sharing ? { access: record.access, members: record.members } : {}),
           ...(baseline.archive !== desired.archive ? { archived: !!record.archivedAt } : {}),
           ...(baseline.source !== desired.source ? { sourceId: record.sourceId ?? null } : {}),
-        });
+        }, undefined, undefined, model.templateVersion >= 14 && folderEntity(record.objectId)
+          ? { sharing: { entries: [], follows: true } }
+          : undefined);
         staged.push(record);
       } catch (error) {
         if (!(error instanceof ApiError && [400,403,404,409].includes(error.status))) throw error;

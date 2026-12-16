@@ -10,7 +10,7 @@ import { calendarStore } from "../calendar/store.js";
 import { scheduleTaskSync } from "../task-records.js";
 import { taskActorOf } from "../tasks-api.js";
 import { beginTaskObservation } from "../time-capture/activity-workday.js";
-import { firstSyncStatus, assignLocalRecords, localDirectoryRows, editLocalCopy, createLocalRelated, firmChoiceIds } from "./first-sync.js";
+import { firstSyncStatus, pendingLocalRecord, assignLocalRecords, localDirectoryRows, editLocalCopy, createLocalRelated, firmChoiceIds } from "./first-sync.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { BackOfficeQueryPageSchema } from "../views/schema.js";
 import { queryDirectoryRecords } from "./dashboard-query.js";
@@ -1056,10 +1056,16 @@ export function registerBackOfficeRoutes(options: {
     return store.syncState(scope, actor);
   });
   // The tasks and calendar entries that link to a record, by their link fields (record index).
-  route("GET", "/native-linked/:id", async (ctx,store,access) => ({
-    links: ([["task", "tasks"], ["deadline", "calendarEntries"]] as const).flatMap(([kind, objectId]) => taskBacklinks(store, access.scope, access.actor, ctx.params.id, objectId)
-      .map(record => ({ kind, sourceId: record.id, projectKey: "", recordId: ctx.params.id, title: String(record.values.name ?? "") }))),
-  }));
+  route("GET", "/native-linked/:id", async (ctx, store, { scope, actor }) => {
+    const local = ctx.url.searchParams.get("localCopy") === "1";
+    if (local && !pendingLocalRecord(store, scope, actor, ctx.params.id))
+      throw new ApiError(404, "back_office_record_missing", "This record is unavailable.");
+    return {
+      links: ([["task", "tasks"], ["deadline", "calendarEntries"]] as const).flatMap(([kind, objectId]) =>
+        taskBacklinks(store, local ? "local" : scope, actor, ctx.params.id, objectId)
+          .map(record => ({ kind, sourceId: record.id, projectKey: "", recordId: ctx.params.id, title: String(record.values.name ?? "") }))),
+    };
+  });
   // A calendar entry's project on this computer (Open in calendar).
   route("GET", "/calendar-entries/:id/project", async (ctx, _store, { scope }) => ({ workspaceId: (await calendarIn(options.config, scope)).workspaceOfEntry(ctx.params.id) }));
   // A note's or Tabular Review's project on this computer (Open note, Open review), to a reader of its record:
@@ -1102,15 +1108,18 @@ export function registerBackOfficeRoutes(options: {
   // A matter's or client's projects (its record: the project itself), each with its project on this computer, if any,
   // and whether this user may open one that is not (edit on its record). A matter's also the work of those here.
   route("GET", "/linked-projects/:id", async (ctx, store, { scope, actor }) => {
-    const record = store.raw(scope, ctx.params.id);
-    if (!record || !store.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record_missing", "This record is unavailable.");
+    const pending = ctx.url.searchParams.get("localCopy") === "1";
+    const record = pending ? pendingLocalRecord(store, scope, actor, ctx.params.id) : store.raw(scope, ctx.params.id);
+    if (!record || (!pending && !store.canRead(scope, record, actor))) throw new ApiError(404, "back_office_record_missing", "This record is unavailable.");
     const field = record.objectId === "matters" ? "matters" : record.objectId === "clients" ? "clients" : null;
-    const projects = (field ? linkedProjects(store, scope, actor, record.id, field) : record.objectId === "projects" ? [record] : []).map(project => ({ id: project.id, name: String(project.values.name ?? "") }));
+    const related = field ? linkedProjects(store, pending ? "local" : scope, actor, record.id, field) : record.objectId === "projects" ? [record] : [];
+    const projects = related.filter(project => !pending || pendingLocalRecord(store, scope, actor, project.id))
+      .map(project => ({ id: project.id, name: String(project.values.name ?? "") }));
     const local = await localProjectWorkspaces(options.config);
     const editable = (id: string) => { const raw = store.raw(scope, id); return Boolean(raw && backOfficeRoleAllows(store.role(scope, raw, actor), "edit")); };
     const here = projects.flatMap(project => { const workspaceId = local.get(project.id); return workspaceId ? [{ workspaceId, name: project.name }] : []; });
     return {
-      projects: projects.map(project => ({ ...project, workspaceId: local.get(project.id) ?? null, canOpen: !local.has(project.id) && editable(project.id) })),
+      projects: projects.map(project => ({ ...project, workspaceId: local.get(project.id) ?? null, canOpen: !pending && !local.has(project.id) && editable(project.id) })),
       ...(field === "matters" ? { work: await projectWork(options.config, here) } : {}),
     };
   });

@@ -4,7 +4,11 @@ import type { BackOfficeDirectory } from "./api";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Folder, Lock, Star, Unlink } from "lucide-react";
+import { ArrowDown, ArrowUp, Folder, FolderPlus, Link2, Lock, MoreHorizontal, Plus, Star, Unlink } from "lucide-react";
+import { Dropdown } from "twenty-ui/components/navigation";
+import { Button } from "twenty-ui/primitives/input";
+import { DirectoryMenu } from "./twenty-controls";
+import { LinkedProperty } from "./linked-property";
 import { folderFields, type BackOfficeObject, type FolderField } from "@legalwork/types/back-office";
 import type { FolderFieldRequest, FolderFieldEntry } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -27,15 +31,16 @@ type Props = {
   object: BackOfficeObject;
   clientChoices: { id: string; name: string }[];
   editable: boolean;
+  localCopy?: boolean;
 };
 export function folderFieldQuery(
   client: LegalworkServerClient,
   workspaceId: string | null,
-  target: { directoryId: string; expectedUserId: string; recordId: string; fieldId: string },
+  target: { directoryId: string; expectedUserId: string; recordId: string; fieldId: string; localCopy?: boolean },
 ) {
   const { directoryId, expectedUserId, recordId, fieldId } = target;
   return queryOptions({
-    queryKey: ["back-office", client.baseUrl, "folder-fields", directoryId, expectedUserId, recordId, fieldId],
+    queryKey: ["back-office", client.baseUrl, "folder-fields", directoryId, expectedUserId, recordId, fieldId, Boolean(target.localCopy)],
     queryFn: () => client.folderFields(workspaceId!, { ...target, action: "list" }),
     enabled: Boolean(workspaceId),
     retry: false,
@@ -50,12 +55,11 @@ export function RecordFolders(props: Props) {
     </>
   );
 }
-function Field({ client, field, directoryId, userId, recordId, editable: recordEditable, clientChoices }: Props & { field: FolderField }) {
+function Field({ client, field, directoryId, userId, recordId, editable: recordEditable, clientChoices, localCopy }: Props & { field: FolderField }) {
   const cache = useQueryClient();
-  const [clientId, setClientId] = useState("");
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
-  const target = { directoryId, expectedUserId: userId, recordId, fieldId: field.id };
+  const target = { directoryId, expectedUserId: userId, recordId, fieldId: field.id, ...(localCopy && { localCopy }) };
   const picker = useFolderPicker({
     client,
     workspaceId: null,
@@ -85,128 +89,91 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
   const change = (item: FolderFieldEntry, change: "remove" | "primary" | "up" | "down") =>
     void save({ ...target, action: "change", change, linkId: item.linkId, revision: item.revision });
   const entries = query.data?.entries ?? [];
-  const existing = entries.length > 0;
-  return (
-    <section className="space-y-2 py-2 text-sm">
-      <h3 className="font-medium">{folderFieldLabel(field)}</h3>
-      {query.data?.legacy?.map((folder) => (
-        <div key={folder.kind + folder.path} className="flex items-center gap-2 text-xs">
-          <Folder size={14} />
-          {folder.kind === "local" ? (
-            <button type="button" className="truncate hover:underline" onClick={() => void openDesktopPath(folder.path)}>
-              {folder.path}
-            </button>
-          ) : (
-            <Link
-              className="truncate hover:underline"
-              to={
-                "/files?" + new URLSearchParams({ root: folder.kind === "legal-storage" ? "firm" : folder.connectionId, path: folder.path })
-              }
-            >
-              {folder.path}
-            </Link>
-          )}
-          <span className="text-muted-foreground">{t("filing.original")}</span>
-        </div>
+  const legacy = query.data?.legacy ?? [];
+  const existing = entries.length > 0 || legacy.length > 0;
+  const label = folderFieldLabel(field);
+  const allowLink = field.multiple || !existing;
+  const addFolder = allowLink && (
+    <DirectoryMenu align="start" trigger={
+      <Button size="sm" variant="ghost" disabled={busy || !workspaceId || query.isLoading}
+        aria-label={existing ? t("filing.link") : t("filing.link_or_create")} startIcon={<Plus size={14} />}>
+        {!existing && <span className="bo-muted">{t("filing.link_or_create")}</span>}
+      </Button>
+    }>
+      <Dropdown.ActionItem disabled={!picker.available} startIcon={<Link2 size={14} />} onClick={() => void picker.choose()}>
+        {t("filing.link")}
+      </Dropdown.ActionItem>
+      {!existing && (clientChoices.length > 1 ? clientChoices.map(client => (
+        <Dropdown.ActionItem key={client.id} startIcon={<FolderPlus size={14} />}
+          onClick={() => void save({ ...target, action: "provision", clientId: client.id })}>
+          {t("filing.create_for", { name: client.name })}
+        </Dropdown.ActionItem>
+      )) : (
+        <Dropdown.ActionItem startIcon={<FolderPlus size={14} />} onClick={() => void save({ ...target, action: "provision" })}>
+          {t("filing.create")}
+        </Dropdown.ActionItem>
       ))}
-      {entries.map((item) => {
-        const { folder, location } = item;
-        const path = location
-          ? [
-              picker.places.roots.find((r) => r.id === location.storageId)?.name ?? location.storageId,
-              location.path.replace(/(^|\/)~lw~[A-Za-z0-9_-]+~/g, "$1"),
-            ]
-              .filter(Boolean)
-              .join(" / ")
-          : folder?.path;
-        const local = folder?.kind === "local" && !location;
-        const modify = item.visibility === "private" ? item.owned : editable;
-        return (
-          <div key={item.linkId} className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-2 text-xs">
-            {item.visibility === "private" ? <Lock size={14} /> : <Folder size={14} />}
-            {location ? (
-              <Link
-                className="min-w-0 flex-1 truncate hover:underline"
-                title={path}
-                to={"/files?" + new URLSearchParams({ root: location.storageId, path: location.path })}
-              >
-                {path}
-              </Link>
-            ) : local ? (
-              <button className="min-w-0 flex-1 truncate text-left hover:underline" onClick={() => void openDesktopPath(folder.path)}>
-                {path}
+    </DirectoryMenu>
+  );
+  return (
+    <LinkedProperty label={label} icon={<Folder size={13} aria-hidden />}>
+      <div className="bo-linked-values">
+        {legacy.map(folder => (
+          <div key={folder.kind + folder.path} className="bo-linked-value" title={t("filing.original")}>
+            {folder.kind === "local" ? (
+              <button type="button" className="bo-linked-chip" title={folder.path} onClick={() => void openDesktopPath(folder.path)}>
+                <Folder size={13} /><span>{folder.name}</span>
               </button>
             ) : (
-              <span>{t("filing.unavailable")}</span>
-            )}
-            {item.primary && <span className="text-muted-foreground">{t("filing.main")}</span>}
-            <span className="text-muted-foreground">{t(item.visibility === "inherited" ? "filing.inherited" : item.deviceOnly ? "filing.device_only" : item.personalOnly ? "filing.personal_only" : "filing.private")}</span>
-            {modify && (
-              <div className="flex items-center gap-2">
-                {!item.primary && (
-                  <>
-                    <button type="button" disabled={busy} title={t("filing.make_main")} onClick={() => change(item, "primary")}>
-                      <Star size={14} />
-                    </button>
-                    <button type="button" disabled={busy} title={t("filing.up")} onClick={() => change(item, "up")}>
-                      <ArrowUp size={14} />
-                    </button>
-                    <button type="button" disabled={busy} title={t("filing.down")} onClick={() => change(item, "down")}>
-                      <ArrowDown size={14} />
-                    </button>
-                  </>
-                )}
-                <button type="button" disabled={busy} title={t("filing.remove")} onClick={() => change(item, "remove")}>
-                  <Unlink size={14} />
-                </button>
-              </div>
+              <Link className="bo-linked-chip" title={folder.path}
+                to={"/files?" + new URLSearchParams({ root: folder.kind === "legal-storage" ? "firm" : folder.connectionId, path: folder.path })}>
+                <Folder size={13} /><span>{folder.name}</span>
+              </Link>
             )}
           </div>
-        );
-      })}
-      <div className="flex flex-wrap items-center gap-3 text-xs">
-        <button
-          type="button"
-          className="hover:underline"
-          disabled={busy || !workspaceId || !picker.available || (!field.multiple && existing)}
-          onClick={() => void picker.choose()}
-        >
-          {t("filing.link")}
-        </button>
-        {!existing && clientChoices.length > 1 && (
-          <select
-            className="rounded border border-border bg-background p-1"
-            aria-label={t("filing.choose_client")}
-            value={clientId}
-            onChange={(event) => setClientId(event.target.value)}
-          >
-            <option value="">{t("filing.choose_client")}</option>
-            {clientChoices.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-        )}
-        {!existing && !query.data?.legacy?.length && (
-          <button
-            type="button"
-            className="hover:underline"
-            disabled={busy || !workspaceId || (clientChoices.length > 1 && !clientId)}
-            onClick={() => void save({ ...target, action: "provision", clientId: clientId || undefined })}
-          >
-            {t("filing.create")}
-          </button>
-        )}
+        ))}
+        {entries.map(item => {
+          const { folder, location } = item;
+          const root = picker.places.roots.find(r => r.id === location?.storageId);
+          const path = location
+            ? [root?.name ?? location.storageId, location.path.replace(/(^|\/)~lw~[A-Za-z0-9_-]+~/g, "$1")].filter(Boolean).join(" / ")
+            : folder?.path;
+          const modify = item.visibility === "private" ? item.owned : editable;
+          const status = t(item.visibility === "inherited" ? "filing.inherited" : item.deviceOnly ? "filing.device_only" : item.personalOnly ? "filing.personal_only" : "filing.private");
+          const title = [path, status, item.primary && entries.length > 1 && t("filing.main")].filter(Boolean).join(" · ");
+          const value = <>
+            {item.visibility === "private" ? <Lock size={12} aria-label={status} /> : <Folder size={13} aria-label={status} />}
+            <span>{folder?.name ?? t("filing.unavailable")}</span>
+            {item.primary && entries.length > 1 && <Star size={11} aria-label={t("filing.main")} />}
+          </>;
+          return <div key={item.linkId} className="bo-linked-value">
+            {location ? (
+              <Link className="bo-linked-chip" title={title} to={"/files?" + new URLSearchParams({ root: location.storageId, path: location.path })}>{value}</Link>
+            ) : folder?.kind === "local" ? (
+              <button type="button" className="bo-linked-chip" title={title} onClick={() => void openDesktopPath(folder.path)}>{value}</button>
+            ) : <span className="bo-muted" title={title}>{t("filing.unavailable")}</span>}
+            {modify && <DirectoryMenu trigger={
+              <Button size="sm" variant="ghost" disabled={busy} startIcon={<MoreHorizontal size={13} />}
+                aria-label={t("filing.options", { name: folder?.name ?? label })} />
+            }>
+              {!item.primary && <>
+                <Dropdown.ActionItem startIcon={<Star size={14} />} onClick={() => change(item, "primary")}>{t("filing.make_main")}</Dropdown.ActionItem>
+                <Dropdown.ActionItem startIcon={<ArrowUp size={14} />} onClick={() => change(item, "up")}>{t("filing.up")}</Dropdown.ActionItem>
+                <Dropdown.ActionItem startIcon={<ArrowDown size={14} />} onClick={() => change(item, "down")}>{t("filing.down")}</Dropdown.ActionItem>
+              </>}
+              <Dropdown.ActionItem startIcon={<Unlink size={14} />} onClick={() => change(item, "remove")}>{t("filing.remove")}</Dropdown.ActionItem>
+            </DirectoryMenu>}
+          </div>;
+        })}
+        {addFolder}
       </div>
-      <p className="text-xs text-muted-foreground">{t("filing.hint")}</p>
       {(error || query.error) && (
         <p className="bo-error" role="alert">
           {error || query.error?.message}
         </p>
       )}
       {picker.dialog}
-    </section>
+    </LinkedProperty>
   );
 }
 

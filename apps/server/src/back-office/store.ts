@@ -2275,6 +2275,9 @@ export class BackOfficeStore {
     const model = this.model(scope);
     // A type the firm takes from another system gets nothing from here: its source writes it.
     source = source.filter(record => !model.objects.find(object => object.id === record.objectId)?.external);
+    // A folder link has two mandatory endpoints even though the generic relation fields are optional.
+    // Send it once, after both records. A partial create would be invalid and strand a private connection.
+    const requiredLink = (record: BackOfficeRecord) => model.templateVersion >= 14 && record.objectId === "folderLinks";
     const waiting = source.filter(
       (record) => record.objectId !== "projectLinks",
     );
@@ -2292,7 +2295,7 @@ export class BackOfficeStore {
         return (
           object &&
           object.fields
-            .filter((field) => field.type === "relation" && (field.required || field.id === "matter" && record.values.matter != null))
+            .filter((field) => field.type === "relation" && (field.required || requiredLink(record) || field.id === "matter" && record.values.matter != null))
             .every((field) => {
               const value = record.values[field.id];
               return (Array.isArray(value) ? value : [value]).every(
@@ -2322,7 +2325,7 @@ export class BackOfficeStore {
           const field = object.fields.find((field) => field.id === id);
           return (
             field &&
-            (field.type !== "relation" || field.required || field.id === "matter") &&
+            (field.type !== "relation" || field.required || requiredLink(record) || field.id === "matter") &&
             (field.visibility !== "finance" || actor.finance)
           );
         }),
@@ -2347,6 +2350,7 @@ export class BackOfficeStore {
         (object) => object.id === record.objectId,
       );
       if (!object) continue;
+      if (requiredLink(record)) continue;
       const relations = Object.fromEntries(
         Object.entries(record.values).filter(
           ([id]) =>

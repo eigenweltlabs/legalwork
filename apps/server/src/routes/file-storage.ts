@@ -1,5 +1,5 @@
 import { folderFieldRequest } from "@legalwork/types/file-storage";
-import { folderDirectory, RecordFolders, tagPage } from "../file-storage/record-folders.js";
+import { folderDirectory, pendingFolderDirectory, RecordFolders, tagPage } from "../file-storage/record-folders.js";
 import { beginFileAction } from "../time-capture/routes.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { eigenweltConnectionPlatformUrl } from "../eigenwelt-endpoints.js";
@@ -318,10 +318,10 @@ export function registerStorageRoutes({
       return { kind: "legal-storage", folderId: folder.id, name: folder.name, path, ...(folder.permission === "viewer" ? { readOnly: true } : {}), ...(records ? { records } : {}) };
     }));
   };
-  const filing = async (ctx: RequestContext, directoryId: string) => {
+  const filing = async (ctx: RequestContext, directoryId: string, localCopy = false) => {
     if (ctx.agentAccess || !personalOwner(ctx)) throw new ApiError(403, "folder_owner", "Open folder fields in LegalWork.");
     const {dir} = await folderDirectory(config,directoryId);
-    return new RecordFolders(config,dir,(id,write) => selected(ctx,write,id),legalStorageHere);
+    return new RecordFolders(config,localCopy ? pendingFolderDirectory(dir) : dir,(id,write) => selected(ctx,write,id),legalStorageHere);
   };
   addRoute(routes, "POST", `${base}/folder-fields`, "client", async ctx => {
     await workspace(ctx);
@@ -329,19 +329,19 @@ export function registerStorageRoutes({
     if (!parsed.success) throw new ApiError(400,"folder_field","Choose a record and a folder.");
     const input = parsed.data;
     const run = async () => {
-      const service = await filing(ctx,input.directoryId);
+      const service = await filing(ctx,input.directoryId,input.localCopy);
       const data = await service.execute(input);
       const parent = service.dir.parent(input.recordId);
       const result = {...data, canShare:service.dir.canShare(parent)};
       const {objectId} = parent;
       if ((input.fieldId && input.fieldId!=="folders") || (objectId!=="matters" && objectId!=="clients")) return result;
       // Legacy pointers are live at the provider. Keep them there until someone explicitly unlinks them.
-      const source:FolderLink = {directoryId:input.directoryId,recordId:input.recordId,objectId};
+      const source:FolderLink = {directoryId:input.localCopy ? "local:" + service.dir.device : input.directoryId,recordId:input.recordId,objectId};
       const paths = await recordDriveFolders(config,source).catch(()=>[]);
       const legacy = [...await legalStorageFoldersOf(source),...paths.map((path):RecordFolder=>({kind:"local",path,name:basename(path)}))]
         .filter(folder=>!result.entries.some(({folder:current})=>folder.kind==="legal-storage" && current?.kind==="legal-storage"
           ? folder.folderId===current.folderId : folder.kind==="local" && current?.kind==="local" && folder.path===current.path));
-      service.dir.store.requireAccount(service.dir.scope,service.dir.actor);
+      service.dir.parent(input.recordId);
       return legacy.length ? {...result,legacy} : result;
     };
     if (input.action === "list") return jsonResponse(await run());

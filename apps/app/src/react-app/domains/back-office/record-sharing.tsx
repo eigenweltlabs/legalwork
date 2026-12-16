@@ -308,7 +308,7 @@ export function sharingNames(sharing: RecordSharing | undefined) {
 
 type RecordShareProps = {
   client: LegalworkServerClient; team: boolean; record: BackOfficeRecord; object: BackOfficeObject; model: BackOfficeModel; userId: string;
-  directoryId?: string; foldersOnly?: boolean;
+  directoryId?: string; foldersOnly?: boolean; localCopy?: boolean;
 };
 
 /** The Share action in a record's panel, with who sees the record beside it. */
@@ -327,7 +327,8 @@ export function RecordShareButton(props: RecordShareProps) {
 
 function RecordShareDialog(props: RecordShareProps & { onClose: () => void }) {
   const cache = useQueryClient();
-  const unavailable = useSharingUnavailable(props.team);
+  const sharingUnavailable = useSharingUnavailable(props.team);
+  const unavailable = props.foldersOnly ? null : sharingUnavailable;
   const sharing = useRecordSharing(props.client, unavailable || props.foldersOnly ? null : props.record.id, props.record.revision);
   const members = useFirmMembers(props.client, !unavailable && !props.foldersOnly);
   const [draft, setDraft] = useState<BackOfficeSharing | null>(null);
@@ -338,7 +339,7 @@ function RecordShareDialog(props: RecordShareProps & { onClose: () => void }) {
   const base: BackOfficeSharing | null = data ? { entries: data.entries.map(plainEntry), follows: data.follows } : null;
   const current = draft ?? base;
   const folders = useRecordFolderSharing({
-    client: props.client, userId: props.userId, object: props.object, recordId: props.record.id, busy,
+    client: props.client, userId: props.userId, object: props.object, recordId: props.record.id, busy, localCopy: props.localCopy,
     directoryId: !unavailable && props.model.templateVersion >= 14 && !props.record.archivedAt ? props.directoryId : undefined,
   });
   const peopleChanged = Boolean(draft && base && !sameSharing(draft, base));
@@ -371,8 +372,9 @@ function RecordShareDialog(props: RecordShareProps & { onClose: () => void }) {
       <DialogContent className="max-h-[90vh] gap-6 overflow-y-auto rounded-3xl p-7 sm:max-w-lg sm:p-8 [&>*]:min-w-0" showCloseButton={!busy}>
         <DialogHeader>
           <DialogTitle className="text-2xl font-semibold tracking-tight">{t("project_sync.share_title", { name })}</DialogTitle>
-          <DialogDescription>{props.foldersOnly ? t("filing.share_hint") : t("sharing.description", { object: inSentence(props.object.label) })}</DialogDescription>
+          <DialogDescription>{props.foldersOnly ? t(props.localCopy || !props.team ? "filing.local_share_hint" : "filing.share_hint") : t("sharing.description", { object: inSentence(props.object.label) })}</DialogDescription>
         </DialogHeader>
+        {props.foldersOnly && sharingUnavailable && <p className="bo-muted">{sharingUnavailable}</p>}
         {unavailable ? (
           <p className="rounded-xl bg-muted px-4 py-3 text-sm">{unavailable}</p>
         ) : props.foldersOnly ? folders.section : !data || !current ? (

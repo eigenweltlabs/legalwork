@@ -370,7 +370,7 @@ export type StorageOAuthStatus = { connected: boolean; pending: boolean; error?:
 
 const folderLocation = z.object({ storageId: z.string().min(1).max(500), path: z.string().max(4096) }).strict();
 export type FolderLocation = z.infer<typeof folderLocation>;
-const recordTarget = z.object({ expectedUserId:z.string().min(1).max(500), directoryId: z.string().min(1).max(200), recordId: z.uuid(), fieldId: z.string().max(120).optional() });
+const recordTarget = z.object({ localCopy: z.boolean().optional(), expectedUserId:z.string().min(1).max(500), directoryId: z.string().min(1).max(200), recordId: z.uuid(), fieldId: z.string().max(120).optional() });
 export const folderFieldRequest = z.discriminatedUnion("action", [
   recordTarget.extend({ action: z.literal("list") }),
   recordTarget.extend({ action: z.literal("attach"), selection: z.union([folderLocation, z.object({localPath:z.string().min(1).max(4096)}).strict()]),

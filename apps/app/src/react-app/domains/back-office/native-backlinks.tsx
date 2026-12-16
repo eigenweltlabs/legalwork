@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useBackOfficeNavigate } from "./back-office-navigation";
 import { backOfficeTaskLinkFields, builtInBackOfficeObject, z } from "@legalwork/types/back-office";
 import { Button, Input } from "twenty-ui/primitives/input";
 import { ListItem } from "twenty-ui/primitives/navigation";
-import { Plus, X } from "lucide-react";
+import { LinkedProperty } from "./linked-property";
+import { ObjectIcon } from "./object-icon";
+import { ListChecks, Plus, X } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 import { toast } from "@/components/ui/sonner";
@@ -25,11 +27,15 @@ export function NativeBacklinks({
   state,
   id,
   objectId,
+  localCopy,
+  children,
 }: {
   client: LegalworkServerClient;
   state: BackOfficeDirectory;
   id: string;
   objectId: string;
+  localCopy?: boolean;
+  children?: ReactNode;
 }) {
   // A task or deadline links to a record of this type only through a link field for it.
   const linkable = (type: string) => backOfficeTaskLinkFields(builtInBackOfficeObject(state.model, type)).some((f) => f.target === objectId);
@@ -48,11 +54,11 @@ export function NativeBacklinks({
       state.permissions.userId,
       state.permissions.replicaId,
       "linked",
-      id,
+      id, Boolean(localCopy),
     ],
     meta: { liveBackOffice: true },
     queryFn: async () =>
-      z.object({ links: z.array(edge) }).parse(await client.backOffice("/native-linked/" + id)).links,
+      z.object({ links: z.array(edge) }).parse(await client.backOffice("/native-linked/" + id + (localCopy ? "?localCopy=1" : ""))).links,
     refetchInterval: 30000,
   });
   const source = useRecordSource(), searched = useDebounced(search.trim());
@@ -77,11 +83,25 @@ export function NativeBacklinks({
       setBusy(false);
     }
   };
+  if (!taskLinkable && !deadlineLinkable && !links.length && !children) return null;
   return (
-    <div className="bo-native-links">
-      <div className="bo-schema-heading">
-        <strong>{t("native.linked_work")}</strong>
-        {(taskLinkable || deadlineLinkable) && (
+    <LinkedProperty label={t("native.linked_work")} icon={<ListChecks size={13} aria-hidden />}>
+      <div className="bo-linked-values">
+        {links.map(l => (
+          <div className="bo-linked-value" key={JSON.stringify([l.kind, l.projectKey, l.sourceId])}>
+            {localCopy ? <span>{l.title}</span> : <>
+              <button type="button" className="bo-linked-chip" title={l.title}
+                onClick={() => navigate("/back-office/" + (l.kind === "task" ? "tasks" : "calendarEntries") + "?record=" + encodeURIComponent(l.sourceId))}>
+                <ObjectIcon id={l.kind === "task" ? "tasks" : "calendarEntries"} size={13} /><span>{l.title}</span>
+              </button>
+              <Button size="sm" variant="ghost" disabled={busy} aria-label={t("common.remove") + ": " + l.title}
+                startIcon={<X size={12} />} onClick={() => void toggle(l.kind, l.sourceId, l.projectKey, false)} />
+            </>}
+          </div>
+        ))}
+        {query.isError && <Button size="sm" variant="ghost" onClick={() => void query.refetch()}>{t("back_office.history.retry")}</Button>}
+        {localCopy && query.isSuccess && !links.length && <span className="bo-muted bo-no-linked-work">—</span>}
+        {!localCopy && (taskLinkable || deadlineLinkable) && (
           <DirectoryMenu
             type="picker"
             open={open}
@@ -95,7 +115,7 @@ export function NativeBacklinks({
                 variant="ghost"
                 aria-label={t("native.linked_work")}
                 startIcon={<Plus size={14} />}
-              />
+              >{!links.length && <span className="bo-muted">{t("common.add")}</span>}</Button>
             }
           >
             <DirectorySelect
@@ -137,25 +157,7 @@ export function NativeBacklinks({
           </DirectoryMenu>
         )}
       </div>
-      {links.map((l) => (
-        <div className="bo-native-link" key={JSON.stringify([l.kind, l.projectKey, l.sourceId])}>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => navigate("/back-office/" + (l.kind === "task" ? "tasks" : "calendarEntries") + "?record=" + encodeURIComponent(l.sourceId))}
-          >
-            {l.title}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy}
-            aria-label={t("common.remove") + ": " + l.title}
-            startIcon={<X size={12} />}
-            onClick={() => void toggle(l.kind, l.sourceId, l.projectKey, false)}
-          />
-        </div>
-      ))}
-    </div>
+      {children}
+    </LinkedProperty>
   );
 }

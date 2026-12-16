@@ -17,6 +17,7 @@ import type {
 } from "@legalwork/types/file-storage";
 import { announceSyncChange } from "../app-sync-events.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "../back-office/access.js";
+import { pendingLocalRecord } from "../back-office/first-sync.js";
 import { FolderDirectory, portableFolder } from "../back-office/folder-directory.js";
 import { folderName, provision } from "../back-office/folder-provision.js";
 import type { FolderLocator } from "../back-office/schema.js";
@@ -60,6 +61,15 @@ export async function folderDirectory(config: ServerConfig, expected?: string) {
   const directoryId = await backOfficeDirectoryIdentity(config, scope, store);
   if (expected && expected !== directoryId) throw invalid("Back Office changed. Reopen this record.");
   return { dir: new FolderDirectory(store, scope, actor), directoryId };
+}
+
+/** Never let a client select an arbitrary local directory while looking at a firm's records. */
+export function pendingFolderDirectory(team: FolderDirectory) {
+  const { store, scope, actor } = team;
+  if (scope === "local" || !actor.principalKey || !actor.edit) throw invalid("Reopen the local record.");
+  return new FolderDirectory(store, "local", { ...actor, userId: "local" }, {
+    scope, actor, visible: id => Boolean(pendingLocalRecord(store, scope, actor, id)),
+  });
 }
 
 export class RecordFolders {
@@ -200,7 +210,7 @@ export class RecordFolders {
         };
       }),
     );
-    this.dir.store.requireAccount(this.dir.scope, this.dir.actor);
+    this.dir.requireAccount();
     return entries;
   }
   /** Keep the existing project connection as the single write target. Its id also addresses review documents. */
@@ -290,10 +300,14 @@ export class RecordFolders {
   }
   async execute(input: FolderFieldRequest) {
     const { dir } = this;
-    if (dir.actor.userId !== input.expectedUserId) throw invalid("Back Office changed. Reopen this record.");
+    if ((dir.pending ?? dir).actor.userId !== input.expectedUserId || Boolean(input.localCopy) !== Boolean(dir.pending)) throw invalid("Back Office changed. Reopen this record.");
     const parent = dir.parent(input.recordId);
     try {
-      if (parent.objectId === "projects" && (input.fieldId ?? "folders") === "folders") return await this.project(parent, input);
+      if (parent.objectId === "projects" && (input.fieldId ?? "folders") === "folders") {
+        const result = await this.project(parent, input);
+        if (dir.pending) dir.parent(parent.id);
+        return result;
+      }
       if (input.action === "change") {
         dir.change(parent.id, input.linkId, input.change, input.revision);
         if (input.change === "inherited") {
@@ -325,7 +339,9 @@ export class RecordFolders {
         if (dir.scope !== "local") scheduleBackOfficeSync(this.config);
       }
     }
-    return { entries: await this.list(parent.id, input.fieldId) };
+    const entries = await this.list(parent.id, input.fieldId);
+    if (dir.pending) dir.parent(parent.id);
+    return { entries };
   }
 }
 
@@ -366,19 +382,25 @@ export async function tagPage(config: ServerConfig, connection: StoredStorage, p
       : null;
   if (native?.id && page.folder && !page.folder.limited) targets.set("id:" + native.id, page.folder);
   const keys = [...targets.keys()];
+  const pending = dir.scope !== "local" && dir.actor.edit && dir.actor.principalKey ? pendingFolderDirectory(dir) : undefined;
+  const linked = [
+    ...dir.onPage(connection.id, keys).map(match => ({ ...match, source: dir })),
+    ...projects.map(match => ({ ...match, source: dir })),
+    ...(pending ? pending.onPage(connection.id, keys).map(match => ({ ...match, source: pending })) : []),
+  ];
   const paths = new Set(keys.filter(key => key.startsWith("device:")).map(key => key.slice("device:".length)));
   let places: ReturnType<typeof sharedPlaces> | undefined;
   const localPage = { paths, places: () => places ??= sharedPlaces() };
-  for (const { locator, link, parent } of [...dir.onPage(connection.id, keys), ...projects]) {
+  for (const { locator, link, parent, source } of linked) {
     const drive = locator.kind === "storage" && locator.storageId === SHARED_FOLDER_CONNECTION;
     if (drive && !paths.size) continue;
     if (locator.kind === "storage" && !drive && locator.namespace && native?.namespace !== locator.namespace) continue;
     const target = drive
-      ? targets.get("device:" + (await resolveDrive(dir, locator, localPage).catch(() => undefined))?.path)
+      ? targets.get("device:" + (await resolveDrive(source, locator, localPage).catch(() => undefined))?.path)
       : locator.kind === "legal-storage"
         ? firm && targets.get("id:" + locator.folderId)
         : locator.kind === "device"
-          ? targets.get("device:" + dir.path(locator))
+          ? targets.get("device:" + source.path(locator))
           : locator.storageId === connection.id &&
             locator.fingerprint === fingerprint &&
             (locator.id ? targets.get("id:" + locator.id) : targets.get("path:" + locator.path));
@@ -390,10 +412,10 @@ export async function tagPage(config: ServerConfig, connection: StoredStorage, p
         objectId: parent.objectId,
         recordId: parent.id,
         name,
-        private: link.values.visibility === "private" || link.values.shared === false,
+        private: source === pending || link.values.visibility === "private" || link.values.shared === false,
       });
     if (
-      link.values.visibility !== "private" &&
+      source !== pending && link.values.visibility !== "private" &&
       target === page.folder &&
       (parent.objectId === "matters" || parent.objectId === "clients")
     ) {
@@ -406,4 +428,5 @@ export async function tagPage(config: ServerConfig, connection: StoredStorage, p
       };
     }
   }
+  dir.requireAccount();
 }

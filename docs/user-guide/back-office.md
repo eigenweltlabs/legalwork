@@ -38,7 +38,9 @@ Every project is a record of the **Projects** type. Open **More > Projects** to 
 
 Open a project's record to see its fields. **Open project** takes you to its Project Home. If the project is not on this computer and you may edit it, **Open project** sets it up on this computer first, in your projects folder, and opens it. Otherwise the panel says **This project is not on this computer.**
 
-A project links one or more matters and clients, and a matter can belong to several projects. Open a matter or a client: its panel lists its **Projects**. Click one to open it. A project marked **Not on this computer** opens its Back Office record instead, or choose **Open project** beside it. Under **Tasks and deadlines**, a matter also shows the open tasks and coming deadlines of its projects on this computer, each with its project's name; click one to open it in that project. The projects that are not on this computer are named in one line.
+A project can link to several matters and clients. A matter can belong to several projects. On a matter or client, select a name in the **Projects** field to open that project. A project marked **Not on this computer** opens its Back Office record. If you have permission, choose **Open project** to set it up here.
+
+The **Tasks and deadlines** field shows work linked directly to the record. Choose **+** to add a link. On a matter, the same field also shows open tasks and upcoming deadlines from its projects on this computer. Select an item to open it. Projects that are unavailable here are listed by name. While a local record is waiting for team sync, you can view its existing links. You can add or remove task and deadline links after it syncs.
 
 #### A project with every new matter
 
@@ -140,13 +142,15 @@ New people start with **Active** enabled and Type set to External contact when t
 
 ### Folder fields
 
-Open a client, matter, project or other record with a folder field in [Back Office](legalwork://app/back-office). Look for **Folders** or the name your firm gave the field. Select a path to open it in **Files**. A folder that exists only on this computer opens in the desktop file manager. **Folder unavailable** means the storage connection, account, permission or device needs attention. Reconnect the original storage before creating another folder.
+Open a client, matter, project or other record with a folder field in [Back Office](legalwork://app/back-office). Look for **Folders** or the name your firm gave the field. Hover over a folder name to see its path. Select the name to open the folder in **Files**. A folder that exists only on this computer opens in the desktop file manager. **Folder unavailable** means the storage connection, account, permission or device needs attention. Reconnect the original storage before creating another folder.
 
 - New links to LegalStorage, team storage, network drives and recognized sync folders are visible to everyone who can see the record. This also applies to automatically created folders. Existing links keep their settings. A folder created inside a private link starts private.
 - Open **Share > What is shared > Folder connections**. If you see **No folders linked**, choose **Link or create folder…**. Select a folder or create one in a writable location. Review the switch and choose **Save**. **Cancel** discards the link and switch changes. Any folder you created remains in storage.
 - If you can edit the record, turn off a link you own to keep it private. Turn it on again to show it to everyone with record access. A link you add with view-only access stays private. **Only on this computer** and **Personal connection** have no switch because colleagues cannot use these connections.
 - The storage provider controls who can open the folder. People who already have storage access may see the folder there even when the link is private. Sharing a link never grants file access.
-- Choose **Link existing folder** to browse, or **Create folder** to use the configured location. Use **Make main** to choose the first folder, the arrows to order additional folders and **Unlink** to remove a reference without deleting files. A link marked **Linked in storage** comes from an earlier folder marker. Change it in Files using the original client or matter action.
+- In an empty **Folders** field, choose **Link or create folder…** and then **Link existing folder** to browse, or **Create folder** to use the configured location. If your firm requires a client for filing, select a client on the matter before creating its folder. Existing matters do not get a folder automatically.
+- If the field allows more folders, choose **+** to link another. Open **…** beside a folder to make it the main folder, move it up or down, or **Unlink** it without deleting files. Change a folder marked **Linked in storage** in Files using the original client or matter action.
+- You can link folders while a record is still **On this computer**. Open **Share** to choose which links will be visible when the record joins the firm. Saving a link does not start team sync. When the record syncs, its folders keep their order and privacy settings. Device-only folders stay private on this computer. Files stay where they are.
 - A project's **Folders** are its working folders. Open the project on this computer before changing those connections. Changing the main folder changes where the project puts new files.
 
 #### Add or edit a folder field
@@ -196,7 +200,7 @@ Open a role to change it or choose **Remove**, then **Save**. If you remove your
 
 **Following.** Some records can take their people from a linked record: a project from its matters, for example. With **Also the people of its matters** checked, everyone who sees one of its matters sees the project too. The dialog lists them below, with **Through** and the record they come from. Change who sees the matter to change them. A record that takes its people from the records linking to it, such as a client from the matters that name it, can only be added to such a record by someone who can edit it: otherwise you see **You need edit access to the linked record to link it here.**
 
-If you may not change who sees a record, the same dialog is read only and says who can. Sharing needs your firm account and your firm's sync: without an account the dialog says **Sign in with Eigenwelt to share records with your firm.**, and with sync off or without a subscription it says so. Records then stay on this computer.
+If you may not change who sees a record, the same dialog is read only and says who can. Sharing needs your firm account and your firm's sync: without an account the dialog says **Sign in with Eigenwelt to share records with your firm.**, and with sync off or without a subscription it says so. Records then stay on this computer. For records with a folder field, you can still set [folder link visibility](#folder-fields) before sync.
 
 **Who sees new records.** Each record type has a rule for records created from now on. Open **Back Office > Data model**, choose the type, then **Settings**. Under **Who sees new …** choose **Everyone in the firm**, **Only the person who creates it** or **The people of a linked record**. For the last, choose which linked record under **Choose a linked record**, such as **its matters** or **the matters that name this client**; the rule is saved once you have chosen it. A change is saved at once and applies to new records only: existing records keep who sees them.
 

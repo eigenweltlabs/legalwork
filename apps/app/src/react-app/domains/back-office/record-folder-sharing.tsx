@@ -19,13 +19,14 @@ export function useRecordFolderSharing(props: {
   directoryId?: string;
   userId: string;
   recordId: string;
+  localCopy?: boolean;
   object: BackOfficeObject;
   busy: boolean;
 }) {
   const { client, directoryId, userId, recordId, object } = props;
   const cache = useQueryClient();
   const fields = directoryId ? folderFields(object).map(field => ({
-    field, target: { directoryId, expectedUserId: userId, recordId, fieldId: field.id },
+    field, target: { directoryId, expectedUserId: userId, recordId, fieldId: field.id, ...(props.localCopy && { localCopy: true }) },
   })) : [];
   const places = useLegalStorage(client, null, fields.length > 0);
   const options = fields.map(({ target }) => folderFieldQuery(client, places.workspaceId, target));
@@ -95,7 +96,7 @@ export function useRecordFolderSharing(props: {
       <div className="rounded-xl border border-border">
         <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">
           {t("project_folders.connections_title")}
-          <InfoNote label={t("project_folders.connections_about")}>{t("filing.share_hint")}</InfoNote>
+          <InfoNote label={t("project_folders.connections_about")}>{t(props.localCopy ? "filing.local_share_hint" : "filing.share_hint")}</InfoNote>
         </div>
         {failed && <p role="alert" className="px-4 py-2 text-sm text-destructive">{t("filing.load_failed")}</p>}
         {pending && !rows.length && <p className="px-4 py-2 text-sm text-muted-foreground">{t("projects.loading")}</p>}

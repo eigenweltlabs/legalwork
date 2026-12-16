@@ -47,6 +47,7 @@ const project = record("projects", { name: "Kündigung", matters: [matter.id] },
 const viewOnly = record("clients", { name: "Bens Mandantin" }, { entries: [{ kind: "user", id: anna.userId, role: "view" }, { kind: "group", id: "partners", role: "edit" }], follows: false }, ben.userId);
 const managed = record("companies", { name: "Beta GmbH" }, { entries: [{ kind: "user", id: ben.userId, role: "manage" }], follows: false });
 const closed = record("clients", { name: "Geheime Mandantin" }, { entries: [], follows: false }, ben.userId);
+const localMatter = record("matters", { name: "Local matter" }, firmWide, "local");
 const named = record("matters", { name: "Akte mit Geheimnis", clients: [closed.id] }, firmWide);
 const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
 const model = defaultBackOfficeModel();
@@ -60,6 +61,9 @@ store.receive("firm", { protocol: 1, model, records: [matter, project, viewOnly,
 let actor = anna, scope = "firm", applyAnswer: "count" | "old" = "count";
 const applied: boolean[] = [];
 const directory = new FolderDirectory(store, "firm", anna);
+const localUser = { ...anna, userId: "local" };
+const localDir = new FolderDirectory(store, "local", localUser);
+store.saveRecord("local", localUser, { id: localMatter.id, create: true, objectId: "matters", revision: 0, values: localMatter.values });
 const names = new Map<string, string>();
 function connect(row: BackOfficeRecord, name: string, visibility: "private" | "inherited", device = false, fieldId?: string) {
   const locator = device ? directory.bind("/test/" + name) : { kind: "legal-storage" as const, folderId: crypto.randomUUID() };
@@ -84,7 +88,11 @@ const client = {
   }),
   projectFolderSources: async () => ({ sources: [] }),
   folderFields: async (_id: string, request: FolderFieldRequest): Promise<FolderFieldResult> => {
-    const dir = new FolderDirectory(store, "firm", actor);
+    if (request.recordId === localMatter.id) {
+      assert.equal(request.directoryId, "firm:fixture");
+      assert.equal(request.localCopy, true);
+    }
+    const dir = request.localCopy ? localDir : new FolderDirectory(store, "firm", actor);
     const parent = dir.parent(request.recordId);
     if (request.action === "attach") {
       assert.ok("storageId" in request.selection && request.selection.storageId === "firm");
@@ -102,7 +110,7 @@ const client = {
       entries: dir.list(request.recordId, request.fieldId).map(({ link, locator }) => {
         const name = names.get(link.id)!;
         return {
-          fieldId: String(link.values.fieldId), linkId: link.id, revision: link.revision, owned: link.ownerId === actor.userId,
+          fieldId: String(link.values.fieldId), linkId: link.id, revision: link.revision, owned: link.ownerId === dir.actor.userId,
           primary: link.values.primary === true, visibility: link.values.visibility === "private" ? "private" : "inherited",
           deviceOnly: locator.kind === "device",
           folder: locator.kind === "legal-storage" ? { kind: "legal-storage", folderId: locator.folderId, path: name, name }
@@ -114,7 +122,8 @@ const client = {
   },
   backOffice: async (path: string, options?: { method?: string; body?: unknown }) => {
     const body = options?.body === undefined ? {} : Object(options.body);
-    if (path.startsWith("?")) return { scope, directoryId: `${scope}:fixture`, model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
+    if (path.startsWith("?")) return { scope, ...(scope === "firm" && path.includes("pendingLocalObject=matters") ?
+      { localRows: [localMatter], firstSync: { unassigned: 1, selection: "one", waiting: 0, firm: "Fixture" } } : {}), directoryId: `${scope}:fixture`, model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
     if (path === "/members") return { members: [{ userId: "anna", name: "Anna", email: "anna@kanzlei.test", role: "org:admin" }, { userId: "ben", name: "Ben", email: null, role: "org:member" }, { userId: "cleo", name: "Cleo", email: null, role: "org:member" }] };
     if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
     if (path.startsWith("/native-linked/")) return { links: [] };
@@ -225,6 +234,25 @@ try {
   for (let step = 0; step < 3; step++) await wait();
   assert.ok(panel().includes("2 people"), panel());
 
+  // The local overlay offers ordinary property rows and edits the local link without assigning the matter.
+  await render(<BackOfficePage client={client} />, `/back-office/matters?record=${localMatter.id}`);
+  const propertyLabels = [...document.querySelectorAll("aside.bo-detail .bo-property > label")].map(label => label.textContent);
+  for (const label of ["Folders", "Projects", "Tasks and deadlines"]) assert.ok(propertyLabels.includes(label), propertyLabels.join(", "));
+  assert.ok(panel().includes("Team sync") && !panel().includes("Everyone in the firm"), panel());
+  await click(button(t("filing.link_or_create"), document.querySelector("aside.bo-detail")!));
+  await choose(t("filing.link"));
+  await click(button(t("files.legalwork_storage") + t("project_folders.legal_storage_hint")));
+  await click(button("Case files"));
+  await click(button(t("folders.use_named", { name: "Case files" })));
+  assert.equal(localDir.list(localMatter.id)[0]?.link.values.visibility, "inherited");
+  assert.ok(panel().includes("Case files"), panel());
+  await click(share());
+  assert.ok(dialog().includes(t("filing.local_share_hint")) && !dialog().includes("Add people"), dialog());
+  await click(folderSwitch("Case files"));
+  await click(button("Save"));
+  assert.equal(localDir.list(localMatter.id)[0].link.values.visibility, "private");
+  assert.equal(store.raw("firm", localMatter.id), null);
+
   // A custom type can have two fields pointing to identically named folders.
   await render(<BackOfficePage client={client} />, `/back-office/offices?record=${office.id}`);
   await click(share());
@@ -240,7 +268,7 @@ try {
   const pick = async () => {
     await click(share());
     assert.ok(dialog().includes("What is shared") && dialog().includes(t("filing.no_links")), dialog());
-    await click(button(t("filing.link_or_create")));
+    await click(button(t("filing.link_or_create"), document.querySelector('[role="dialog"]')!));
     await click(button(t("files.legalwork_storage") + t("project_folders.legal_storage_hint")));
     await click(button("Case files"));
     await click(button(t("folders.use_named", { name: "Case files" })));
@@ -322,12 +350,13 @@ try {
   assert.equal(offlineOptions.filter(option => option.includes("Not available offline")).length, 1, offlineOptions.join(" | "));
   assert.ok(!offlineOptions.some(option => option.includes("Restricted")), offlineOptions.join(" | "));
 
-  // Without an account nothing can be shared: one line, nothing that would fail.
+  // Without an account folder preferences can be prepared, but people cannot be added.
   actor = anna; scope = "local";
   await render(<BackOfficePage client={client} />, `/back-office/matters?record=${matter.id}`);
   await click(share());
   assert.ok(dialog().includes("Sign in with Eigenwelt to share records with your firm."), dialog());
   assert.ok(!dialog().includes("Add people"));
+  assert.ok(dialog().includes(t("filing.local_share_hint")) && dialog().includes("Folder connections"), dialog());
   scope = "firm";
 
   // The rule per type, in Settings: who sees new clients. A firm admin changes it; it names relations for people.

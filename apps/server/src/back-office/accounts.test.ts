@@ -1,4 +1,7 @@
 import { assignLocalRecords, firstSyncStatus, firstSyncBatch, editLocalCopy, createLocalRelated, pendingLocalRows, stageFirstSync } from "./first-sync.js";
+import { FolderDirectory } from "./folder-directory.js";
+import { provision } from "./folder-provision.js";
+import { pendingFolderDirectory, RecordFolders } from "../file-storage/record-folders.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -68,7 +71,7 @@ async function fixture(platformURL = "http://127.0.0.1:55499") {
   const original = store.saveRecord("firm", access.actor, { objectId: "companies", revision: 0, values: { name: "Copied confidential client", vatId: "Private financial value" } });
   store.receive("firm", snapshot([original], [store.pending("firm", 100, access.actor)[0].change.id]), access.actor);
   const oldHead = store.journal.storage.heads().at(-1)!;
-  return { config, store, alice: access.actor, original, snapshot, signIn, backend, requests, oldHead, platformURL };
+  return { config, root, store, alice: access.actor, original, snapshot, signIn, backend, requests, oldHead, platformURL };
 }
 
 test("a shared-to-regional route upgrade preserves the replica, queued drafts and their author", async () => {
@@ -428,6 +431,92 @@ test("first sync keeps account ownership across sign-ins and queues independent 
   expect(alice.principalKey).not.toBe(bob.principalKey);
 });
 
+test("a local matter keeps its links, ownership, order and device bindings across consent and first sync", async () => {
+  const { config, root, store, signIn } = await fixture();
+  await writeEigenweltConnection(config, { account: null, platformToken: null });
+  const local = new FolderDirectory(store, "local", { userId: "local", model: true, edit: true, finance: true });
+  const matter = store.saveRecord("local", local.actor, { objectId: "matters", revision: 0, values: { name: "Local case" } });
+  const first = local.attach(matter, local.field(matter), { kind: "legal-storage", folderId: crypto.randomUUID() }, "private");
+  const second = local.attach(matter, local.field(matter), local.bind(root), "private");
+  const gone = local.attach(matter, local.field(matter), { kind: "legal-storage", folderId: crypto.randomUUID() }, "inherited");
+  local.change(matter.id, gone.id, "remove", gone.revision);
+  await signIn("bob");
+  await scheduleOrgPolicySync(config, { force: true });
+  const bob = (await backOfficeAccess(config, true)).actor;
+  const team = new FolderDirectory(store, "firm", bob);
+  const draft = pendingFolderDirectory(team);
+  const parent = draft.parent(matter.id);
+  const shared = draft.attach(parent, draft.field(parent), { kind: "legal-storage", folderId: crypto.randomUUID() }, "inherited");
+  const service = new RecordFolders(config, draft, async () => { throw new Error("offline"); }, async () => { throw new Error("offline"); });
+  const input = { action: "list" as const, localCopy: true, directoryId: "firm", recordId: matter.id, expectedUserId: bob.userId };
+  expect((await service.execute(input)).entries).toHaveLength(3);
+  await expect(service.execute({ ...input, expectedUserId: "local" })).rejects.toThrow("changed");
+  await expect(service.execute({ ...input, localCopy: false })).rejects.toThrow("changed");
+  expect(firstSyncStatus(store, "firm", bob)).toMatchObject({ unassigned: 1, waiting: 0 });
+  stageFirstSync(store, "firm", bob, new Set());
+  expect(store.raw("firm", shared.id)).toBeNull();
+  expect(store.raw("firm", String(shared.values.folder))).toBeNull();
+  assignLocalRecords(store, "firm", bob, firstSyncStatus(store, "firm", bob).selection!);
+  expect(stageFirstSync(store, "firm", bob, new Set())).toBe(true);
+  await expect(service.execute(input)).rejects.toThrow("unavailable");
+  const rows = team.list(matter.id);
+  expect(rows).toHaveLength(3);
+  for (const original of [first, second, shared]) {
+    const row = rows.find(item => item.link.id === original.id)!;
+    expect(row.link.ownerId).toBe(bob.userId);
+    expect(row.link.values).toEqual(original.values);
+    if (row.locator.kind === "device") expect(team.path(row.locator)).toBe(root);
+  }
+  expect(store.raw("firm", gone.id)).toBeNull();
+  expect(store.raw("firm", String(gone.values.folder))).toBeNull();
+  const changes = firstSyncBatch(store, "firm", bob);
+  expect(JSON.stringify(changes)).not.toContain(root);
+  const records = changes.filter(change => change.kind === "record").map(change => BackOfficeRecordSchema.parse(change.data));
+  expect(records.filter(row => row.objectId === "folderLinks")).toHaveLength(3);
+  for (const [index, row] of records.entries()) if (row.objectId === "folderLinks") {
+    expect(records.slice(0, index).some(r => r.id === row.values.record)).toBe(true);
+    expect(records.slice(0, index).some(r => r.id === row.values.folder)).toBe(true);
+  }
+  const other = { userId: "colleague", model: true, edit: true, finance: true };
+  expect(new FolderDirectory(store, "firm", other).list(matter.id).map(item => item.link.id)).toEqual([shared.id]);
+  expect(stageFirstSync(store, "firm", bob, new Set())).toBe(false);
+  expect(firstSyncBatch(store, "firm", bob)).toEqual(changes);
+
+  // The source can still change while its first batch is in flight. Its next edit must follow the receipt.
+  local.change(matter.id, shared.id, "private", shared.revision);
+  for (const row of records) reachFirm(store, bob, row.id);
+  expect(stageFirstSync(store, "firm", bob, new Set())).toBe(true);
+  expect(team.list(matter.id).find(item => item.link.id === shared.id)?.link.values.visibility).toBe("private");
+  expect(new FolderDirectory(store, "firm", other).list(matter.id)).toHaveLength(0);
+});
+
+test("a folder linked before consent cannot travel to another account that assigns the local matter", async () => {
+  const { config, root, store, signIn } = await fixture();
+  await writeEigenweltConnection(config, { account: null, platformToken: null });
+  const matter = store.saveRecord("local", { userId: "local", model: true, edit: true, finance: true }, {
+    objectId: "matters", revision: 0, values: { name: "Unassigned matter" },
+  });
+  const open = async (id: string) => {
+    await signIn(id);
+    await scheduleOrgPolicySync(config, { force: true });
+    const { actor } = await backOfficeAccess(config, true);
+    return new FolderDirectory(store, "firm", actor);
+  };
+  const alice = await open("alice");
+  const pending = pendingFolderDirectory(alice);
+  const service = new RecordFolders(config, pending, async () => { throw new Error("offline"); }, async () => { throw new Error("offline"); });
+  const target = { localCopy: true, expectedUserId: "alice", directoryId: "firm", recordId: matter.id };
+  const { entries } = await service.execute({ ...target, action: "attach", selection: { localPath: root } });
+  expect(entries[0]).toMatchObject({ visibility: "private", deviceOnly: true, owned: true });
+  const bob = await open("bob");
+  await expect(service.execute({ ...target, action: "list" })).rejects.toThrow("account changed");
+  expect(pendingFolderDirectory(bob).list(matter.id)).toHaveLength(0);
+  assignLocalRecords(store, "firm", bob.actor, firstSyncStatus(store, "firm", bob.actor).selection!);
+  stageFirstSync(store, "firm", bob.actor, new Set());
+  expect(bob.list(matter.id)).toHaveLength(0);
+  expect(store.raw("firm", entries[0].linkId)).toBeNull();
+});
+
 test("unassigned rows can be edited and linked on their source device without publishing them", async () => {
   const { config, store, signIn } = await fixture();
   await writeEigenweltConnection(config, { account: null, platformToken: null });
@@ -444,6 +533,21 @@ test("unassigned rows can be edited and linked on their source device without pu
     values: { fileNumber: "DEV-1", clients: [client.id] }, expectedValues: { fileNumber: null, clients: null } });
   expect(change.record.values.clients).toEqual([client.id]);
   expect(store.raw("local", matter.id)?.values.fileNumber).toBe("DEV-1");
+  const pending = pendingFolderDirectory(new FolderDirectory(store, "firm", bob));
+  const parent = pending.parent(matter.id);
+  const created: string[] = [];
+  await provision(pending, {
+    locate: async () => undefined,
+    async create(base, name) {
+      const path = [base.path, name].filter(Boolean).join("/");
+      created.push(path);
+      return { ...base, path, locator: { kind: "legal-storage", folderId: crypto.randomUUID() } };
+    },
+  }, parent, pending.field(parent), {});
+  expect(created).toEqual(["Device client", "Device client/DEV-1 - Device matter"]);
+  expect(pending.list(client.id)).toHaveLength(1);
+  expect(pending.list(matter.id)).toHaveLength(1);
+  expect(stageFirstSync(store, "firm", bob, new Set())).toBe(false);
   expect(store.raw("firm", matter.id)).toBeNull();
   expect(store.raw("firm", client.id)).toBeNull();
   expect(firstSyncStatus(store, "firm", bob).unassigned).toBe(2);

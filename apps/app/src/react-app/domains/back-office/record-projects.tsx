@@ -11,6 +11,7 @@ import { workspaceCalendarRoute, workspaceProjectRoute, workspaceTasksRoute } fr
 import { useProjectSyncStore } from "../workspace/project-sync-store";
 import { useBackOfficeNavigate } from "./back-office-navigation";
 import type { BackOfficeDirectory } from "./api";
+import { LinkedProperty } from "./linked-property";
 import { ObjectIcon } from "./object-icon";
 
 const linkedProjects = z.object({
@@ -19,11 +20,11 @@ const linkedProjects = z.object({
   work: z.array(z.object({ kind: z.enum(["task", "deadline"]), id: z.string(), title: z.string(), date: z.string().nullable(), workspaceId: z.string(), project: z.string() })).default([]),
 });
 
-function useLinkedProjects(client: LegalworkServerClient, state: BackOfficeDirectory, record: BackOfficeRecord) {
+function useLinkedProjects(client: LegalworkServerClient, state: BackOfficeDirectory, record: BackOfficeRecord, localCopy?: boolean) {
   return useQuery({
-    queryKey: ["native-directory", client.baseUrl, state.directoryId, state.permissions.userId, state.permissions.replicaId, "projects", record.id],
+    queryKey: ["native-directory", client.baseUrl, state.directoryId, state.permissions.userId, state.permissions.replicaId, "projects", record.id, Boolean(localCopy)],
     meta: { liveBackOffice: true },
-    queryFn: async () => linkedProjects.parse(await client.backOffice("/linked-projects/" + record.id)),
+    queryFn: async () => linkedProjects.parse(await client.backOffice("/linked-projects/" + record.id + (localCopy ? "?localCopy=1" : ""))),
     refetchInterval: 30000,
   });
 }
@@ -53,9 +54,9 @@ function OpenProject({ client, projectId }: { client: LegalworkServerClient; pro
  * computer, else its record (with Open project for who may edit it). On a
  * project's own record: the way to the project.
  */
-export function RecordProjects({ client, state, record }: { client: LegalworkServerClient; state: BackOfficeDirectory; record: BackOfficeRecord }) {
+export function RecordProjects({ client, state, record, localCopy }: { client: LegalworkServerClient; state: BackOfficeDirectory; record: BackOfficeRecord; localCopy?: boolean }) {
   const navigate = useBackOfficeNavigate();
-  const query = useLinkedProjects(client, state, record);
+  const query = useLinkedProjects(client, state, record, localCopy);
   const projects = query.data?.projects ?? [];
   if (record.objectId === "projects") {
     const [project] = projects;
@@ -67,19 +68,20 @@ export function RecordProjects({ client, state, record }: { client: LegalworkSer
         : <span className="bo-muted">{t("back_office.record_projects.not_here")}</span>}
     </div>;
   }
-  return <div className="bo-native-links">
-    <div className="bo-schema-heading"><strong>{t("back_office.projects.plural")}</strong></div>
-    {query.isError && <Button size="sm" variant="ghost" onClick={() => void query.refetch()}>{t("back_office.history.retry")}</Button>}
-    {query.isSuccess && !projects.length && <span className="bo-muted">{t("back_office.record_projects.none")}</span>}
-    {projects.map(project => <div className="bo-native-link" key={project.id}>
-      <Button size="sm" variant="ghost" startIcon={<ObjectIcon id="projects" size={14} />}
-        onClick={() => navigate(project.workspaceId ? workspaceProjectRoute(project.workspaceId) : "/back-office/projects?record=" + encodeURIComponent(project.id))}>
-        {project.name}
-      </Button>
-      {!project.workspaceId && <span className="bo-muted">{t("back_office.record_projects.elsewhere")}</span>}
-      {!project.workspaceId && project.canOpen && <OpenProject client={client} projectId={project.id} />}
-    </div>)}
-  </div>;
+  return <LinkedProperty label={t("back_office.projects.plural")} icon={<ObjectIcon id="projects" size={13} />}>
+    <div className="bo-linked-values">
+      {query.isError && <Button size="sm" variant="ghost" onClick={() => void query.refetch()}>{t("back_office.history.retry")}</Button>}
+      {query.isSuccess && !projects.length && <span className="bo-muted">{t("back_office.record_projects.none")}</span>}
+      {projects.map(project => <div className="bo-linked-value" key={project.id}>
+        <button type="button" className="bo-linked-chip" title={project.name}
+          onClick={() => navigate(project.workspaceId ? workspaceProjectRoute(project.workspaceId) : "/back-office/projects?record=" + encodeURIComponent(project.id))}>
+          <ObjectIcon id="projects" size={13} /><span>{project.name}</span>
+        </button>
+        {!project.workspaceId && <span className="bo-muted">{t("back_office.record_projects.elsewhere")}</span>}
+        {!project.workspaceId && project.canOpen && <OpenProject client={client} projectId={project.id} />}
+      </div>)}
+    </div>
+  </LinkedProperty>;
 }
 
 /**
@@ -87,18 +89,18 @@ export function RecordProjects({ client, state, record }: { client: LegalworkSer
  * of its projects on this computer, each naming its project and opening it
  * there; the projects not on this computer in one line. Only what is here.
  */
-export function MatterProjectWork({ client, state, record }: { client: LegalworkServerClient; state: BackOfficeDirectory; record: BackOfficeRecord }) {
+export function MatterProjectWork({ client, state, record, localCopy }: { client: LegalworkServerClient; state: BackOfficeDirectory; record: BackOfficeRecord; localCopy?: boolean }) {
   const navigate = useBackOfficeNavigate();
-  const query = useLinkedProjects(client, state, record);
+  const query = useLinkedProjects(client, state, record, localCopy);
   if (!query.isSuccess) return null;
   const { work, projects } = query.data;
   const away = projects.filter(project => !project.workspaceId).map(project => project.name);
   if (!work.length && !away.length) return null;
-  return <div className="bo-native-links" aria-label={t("back_office.record_projects.work")}>
-    {work.map(row => <div className="bo-native-link" key={row.kind + row.id}>
-      <Button size="sm" variant="ghost" onClick={() => navigate(row.kind === "task" ? workspaceTasksRoute(row.workspaceId) : workspaceCalendarRoute(row.workspaceId))}>
-        {row.title}
-      </Button>
+  return <div className="bo-related-work" aria-label={t("back_office.record_projects.work")}>
+    {work.map(row => <div className="bo-linked-value" key={row.kind + row.id}>
+      <button type="button" className="bo-linked-chip" title={row.title} onClick={() => navigate(row.kind === "task" ? workspaceTasksRoute(row.workspaceId) : workspaceCalendarRoute(row.workspaceId))}>
+        <ObjectIcon id={row.kind === "task" ? "tasks" : "calendarEntries"} size={13} /><span>{row.title}</span>
+      </button>
       <span className="bo-muted">{[row.project, row.date].filter(Boolean).join(" · ")}</span>
     </div>)}
     {away.length ? <p className="bo-muted">{t("back_office.record_projects.work_elsewhere", { names: away.join(", ") })}</p> : null}

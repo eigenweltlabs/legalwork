@@ -1628,5 +1628,60 @@
 .bo-file-preview-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 10px; }
 
 .bo-native-links { padding: 12px 0; border-top: 1px solid var(--bo-border); }
-.bo-native-links .bo-schema-heading, .bo-native-link { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .bo-native { min-height: 0; }
+
+/* Folder fields and reverse relationships share the detail panel's normal label and value columns. */
+.bo-linked-property {
+  align-items: start;
+}
+.bo-linked-property > label {
+  min-height: 32px;
+  padding: 5px 0;
+}
+.bo-linked-property .bo-property-value {
+  min-height: 32px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  font-size: 12px;
+}
+.bo-linked-values,
+.bo-linked-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.bo-linked-values {
+  padding: 3px 0;
+  gap: 4px 6px;
+}
+.bo-linked-value:has(> button[aria-label]) {
+  flex-wrap: nowrap;
+}
+.bo-linked-property .bo-linked-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 21px;
+  border: none;
+  border-radius: 4px;
+  padding: 2px 6px;
+  background: var(--bo-surface);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: none;
+}
+.bo-linked-chip > svg { flex: none; color: var(--bo-muted); }
+.bo-linked-chip > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bo-linked-property .bo-linked-chip:hover { background: var(--bo-border); }
+.bo-linked-property .bo-muted { overflow-wrap: anywhere; white-space: normal; }
+.bo-linked-property:has(.bo-related-work) .bo-linked-values:has(> .bo-no-linked-work) { display: none; }
+.bo-related-work { display: grid; gap: 4px; padding: 2px 0 5px; }
+.bo-related-work .bo-linked-value { gap: 2px 6px; }
+.bo-related-work .bo-muted { font-size: 11px; }
