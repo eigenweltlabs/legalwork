@@ -17,6 +17,14 @@ test("matches descriptions even when the intent never occurs in a title", () => 
   expect(searchSkills(entries, "Widerspruchsfrist")[0]).toBe(entries[4]);
 });
 
+test("finds native aliases by display name, exact ID and words outside the prompt hint", () => {
+  const alias = { name: "firm-check", displayName: "annual-accounts", kind: "skill", loader: "skill",
+    description: "Review tables. ".repeat(20) + "Check depreciation." };
+  for (const query of ["annual accounts", "firm-check", "depreciation"]) {
+    expect(searchSkills([alias, ...entries], query)[0]).toBe(alias);
+  }
+});
+
 test("handles display titles, exact names and German transliterations", () => {
   const umlaut = { name: "workflow-assistant-verguetungsfestsetzung", description: "Fees", kind: "workflow" };
   expect(searchSkills([...entries, umlaut], "Vergütungsfestsetzung")).toEqual([umlaut]);

@@ -286,7 +286,7 @@ async execute(rawArgs: unknown, context: OpenCodeContext) {
         }
       }}));
 editor.add(nativeTool(ctx,{name:"legalwork_skill_list", outputSchema: nativeObjectOutput(z.object({ok:z.literal(true),skills:z.array(z.object({name:z.string(),description:z.string(),kind:z.string(),scope:z.string().optional()}).passthrough()),workflows:z.array(z.object({name:z.string(),description:z.string(),kind:z.string(),scope:z.string().optional()}).passthrough())}).passthrough()),description:
-        "Search installed skill and workflow descriptions by task keywords. Use query to identify the best match before loading it. Omit query to list everything or check for duplicates before creating one.",
+        "Search installed skill and workflow descriptions when the match is unclear. Load known matches directly. Omit query to list everything or check for duplicates before creating one.",
 schema: listArgs,
 async execute(raw: unknown, context: OpenCodeContext) {
         const { query } = listArgs.parse(raw);
@@ -310,10 +310,11 @@ async execute(raw: unknown, context: OpenCodeContext) {
           if (query) {
             const visible = advertised(context.sessionID ?? "");
             const indexed = new Map(entries.map(entry => [entry.name, entry]));
-            const candidates = Array.from(visible ?? [], ([name, description]) => {
-              const installed = indexed.get(name);
+            const candidates = Array.from(visible ?? [], ([name, skill]) => {
+              const installed = skill.nativeName ? undefined : indexed.get(name);
               // Native-only file packages can still be selected by exact ID.
-              return installed ?? { name, description, kind: name.startsWith("workflow-") ? "workflow" : "skill", loader: "skill" };
+              return installed ? { ...installed, description: skill.description }
+                : { name, displayName: skill.nativeName, description: skill.description, kind: name.startsWith("workflow-") ? "workflow" : "skill", loader: "skill" };
             });
             const matches = searchSkills(candidates, query);
             return JSON.stringify({ ok: true, skills: matches.filter(item => item.kind === "skill"),

@@ -372,6 +372,10 @@ describe("legalwork runtime config files", () => {
     const system = parsed.agents?.legalwork?.system ?? "";
     const coreSkill = (name: string) => CORE_OPENCODE_FILES.find(file => file.path === `.opencode/skills/${name}/SKILL.md`)?.content;
     expect(system).toContain("start-tabular-review");
+    expect(system).toContain("Load a clearly matching skill or workflow directly");
+    expect(system).toContain("For routine tasks like checking email, use the relevant tool directly");
+    expect(system).toContain("Never compute legal deadlines yourself");
+    expect(system).not.toContain("search descriptions first");
     expect(system).not.toContain("at most one short sentence");
     expect(coreSkill("start-tabular-review")).toContain("at most one short sentence");
     expect(system).toContain("Redline only the necessary words");

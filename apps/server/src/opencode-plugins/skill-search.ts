@@ -1,6 +1,6 @@
 // Search only metadata already advertised to this agent. No instruction body,
 // dependency, template or unselected resource is loaded by a search.
-export type SkillListing = { name: string; description: string; kind: string; scope?: string };
+export type SkillListing = { name: string; displayName?: string; description: string; kind: string; scope?: string };
 
 function words(text: string) {
   return text.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue")
@@ -22,10 +22,11 @@ export function searchSkills(entries: readonly SkillListing[], query: string) {
   const terms = [...new Set(words(query).filter(term => !noise.has(term)))];
   return entries.map(item => {
     const title = words(item.name);
+    const alias = words(item.displayName ?? "");
     const description = words(item.description);
-    const exact = title.join(" ") === phrase || title.join(" ").replace(/^workflow (?:assistant |tabular )?/, "") === phrase;
+    const exact = title.join(" ") === phrase || alias.join(" ") === phrase || title.join(" ").replace(/^workflow (?:assistant |tabular )?/, "") === phrase;
     const score = terms.reduce((total, term) =>
-      total + 2 * relevance(term, title) + relevance(term, description), 0);
+      total + 2 * Math.max(relevance(term, title), relevance(term, alias)) + relevance(term, description), 0);
     return { item, exact, score };
   }).filter(hit => hit.exact || hit.score > 0)
     .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score ||

@@ -105,11 +105,18 @@ exceed it. Report the full result including cache reads and writes for live
 requests. The engine test checks that OpenCode's instructions, built-in skills
 and tool help reach the model. LegalWork groups its own tool listings by
 searchable prefix and shortens the descriptions of its bundled skills.
-Installed local skills and workflows keep their exact names in the prompt.
-Use `legalwork_skill_list({query: "task keywords"})` to retrieve up to five
-matching descriptions, then load the selected skill. A call without a query
-still returns the full library. Native built-ins, MCP entries, explicit skill
-selection and unfamiliar catalog formats retain their original behavior.
+The skill directory has a soft budget of 6,000 UTF-8 bytes (roughly 1,500–2,000
+tokens, depending on language and model). All advertised names and IDs stay
+visible even when they alone exceed the budget. The remaining space goes to
+bundled hints first, then single-line previews of up to 140 characters for
+`workflow-` entries. Local aliases keep both the native ID and display name.
+Native built-ins, MCP entries and unfamiliar formats keep their original text.
+
+Load a clear match directly. Routine tool use needs no preliminary skill search.
+When a specialist match is unclear, `legalwork_skill_list({query: "task keywords"})`
+searches the full advertised descriptions and returns up to five matches.
+Use the native skill tool by ID for results marked `loader=skill`. A call
+without a query still returns the full LegalWork library.
 The base prompt has a separate limit in `legalwork-runtime-config.test.ts`.
 
 ## Model API verification
