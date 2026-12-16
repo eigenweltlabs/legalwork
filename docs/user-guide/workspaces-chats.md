@@ -94,9 +94,9 @@ Use a conversation's action menu to rename, pin, archive or delete it. Archiving
 
 While the assistant works, you can follow its updates and expand each group of actions. Once it answers, the final reply stays visible. Select **Worked for…** above the reply to see the earlier updates and action groups. Each group starts closed. Select a group to see its actions and intermediate results. Closing and reopening **Worked for…** keeps the groups you opened expanded. If timing is unavailable, the row says **Work details**. Copying the reply copies only the final answer.
 
-Stopped runs and errors stay visible. Failed actions and declined permissions remain marked in the activity. Scrolling up lets you read earlier messages without status updates pulling you back to the bottom.
+Stopped runs and chat errors stay visible. **Worked for…** shows how many actions failed and flags declined permissions. Expand it and select an action group to check which step failed. Scrolling up lets you read earlier messages without status updates pulling you back to the bottom.
 
-When the assistant starts a subagent, select its progress row to open the child chat. Expand **Worked for…** to revisit intermediate results such as review cards, draft emails, calculations and dashboard previews, even after reopening the chat. Filed tasks and LegalMemory sources stay with the final answer.
+Email and calendar drafts, review cards, calculations, dashboard previews and files stay visible with the final reply, even after you reopen the chat. You can edit a draft without expanding **Worked for…**. When the assistant starts a subagent, select its progress row to open the child chat. Filed tasks and LegalMemory sources stay with the final answer.
 
 Chat tabs and the **Sessions** overview show the same indicators as the sidebar: a spinner while the assistant works, a pulsing amber dot when it needs your approval or answer, a red dot after an error, and a blue dot for an unread reply. Select a project's **Sessions** to see these indicators beside its conversations. Browsing the overview keeps unread replies marked; open the chat to read the reply and clear its blue dot. Leaving its tab open in the background does not mark it read.
 

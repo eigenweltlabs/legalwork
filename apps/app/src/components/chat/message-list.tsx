@@ -132,7 +132,7 @@ import {
   isWriteToolPart,
 } from "@/lib/build-in-tools"
 import type { ThreadStatus } from "@/lib/messages"
-import { isToolPartInFlight } from "@/lib/tool-activity"
+import { isToolPartInFlight, isToolPermissionDenied, toolFailureCount } from "@/lib/tool-activity"
 import { cn } from "@/lib/utils"
 import { useOpenTargets } from "@/lib/target-provider"
 import { resolveFilePartOpenTarget, resolvePathOpenTarget } from "@/react-app/domains/session/artifacts/open-target"
@@ -141,7 +141,7 @@ import { TASK_REFERENCE_SOURCE, parseTaskReference } from "@/react-app/domains/t
 import { useTaskRunStore } from "@/react-app/domains/tasks/task-run-store"
 import { LEGALMEMORY_OPEN_EVENT, parseLegalMemoryRef } from "@/components/markdown/legalmemory-ref"
 import { STORAGE_LINK_SOURCE, STORAGE_OPEN_EVENT, parseStorageRefLink, type StorageRef } from "@/components/markdown/storage-ref"
-import { groupMessages, isMessageGroup, getAssistantRenderGroups, groupAssistantToolRuns, hasToolRunTail, getFileTitle, getMediaBadge, getMessageCreated, getMessageTime, turnWorkLabel, formatMessageTimestamp, type UIMessageWithIndex, getMessagesText } from "./utils"
+import { groupMessages, isMessageGroup, getAssistantRenderGroups, groupAssistantToolRuns, splitCompletedGroups, inlineGraphRoot, hasToolRunTail, getFileTitle, getMediaBadge, getMessageCreated, getMessageTime, turnWorkLabel, formatMessageTimestamp, type AssistantRenderGroup, type UIMessageWithIndex, getMessagesText } from "./utils"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { selectSessionIsStickyBottom, useSessionScrollStore } from "@/react-app/domains/session/surface/scroll-store"
 import { t } from "@/i18n";
@@ -416,6 +416,7 @@ function CopyMessageButton({ messages }: CopyMessageButtonProps) {
 type AssistantMessageProps = {
   message: UIMessage
   isStreaming: boolean
+  groups?: AssistantRenderGroup[]
 }
 
 function ChatMessageRow({ id, role, children }: { id: string; role: UIMessage["role"]; children: React.ReactNode }) {
@@ -442,11 +443,11 @@ function AssistantMessageBubble({ text, markdown = false }: { text: string; mark
 }
 
 const AssistantMessage = React.memo(
-  ({ message, isStreaming }: AssistantMessageProps) => {
+  ({ message, isStreaming, groups }: AssistantMessageProps) => {
     const { showThinking } = useMessageList()
     const assistantRenderGroups = React.useMemo(
-      () => getAssistantRenderGroups(message.parts, showThinking),
-      [message.parts, showThinking]
+      () => groups ?? getAssistantRenderGroups(message.parts, showThinking),
+      [groups, message.parts, showThinking]
     )
 
     return (
@@ -473,6 +474,7 @@ const AssistantMessage = React.memo(
               )
             }
 
+            if (group.kind === "legalmemory-card") return <ToolMessage key={group.part.toolCallId} part={group.part} />;
             if (group.kind === "jev-search") return <JevSearchCard key={group.part.toolCallId} part={group.part} />;
             if (group.kind === "review") return <ReviewToolCard key={group.part.toolCallId} part={group.part} />;
             if (group.kind === "reviews") return <ReviewToolGroup key={group.parts[0].toolCallId} parts={group.parts} />;
@@ -775,7 +777,7 @@ type MessageComponentProps = AssistantMessageProps & {
 }
 
 const MessageComponent = React.memo(
-  ({ message, isStreaming, reaction }: MessageComponentProps) => {
+  ({ message, isStreaming, reaction, groups }: MessageComponentProps) => {
     if (isSessionErrorMessage(message)) {
       const metadata = message.metadata;
       if (metadata && typeof metadata === "object" && "opencode" in metadata &&
@@ -789,7 +791,7 @@ const MessageComponent = React.memo(
     if (isEmptyMessage(message) && !isStreaming) return null
 
     if (message.role === "assistant") {
-      return <AssistantMessage message={message} isStreaming={isStreaming} />
+      return <AssistantMessage message={message} isStreaming={isStreaming} groups={groups} />
     }
 
     return (
@@ -902,30 +904,63 @@ function MessageArtifacts(props: { message: UIMessage }) {
 const EMPTY_MESSAGES: UIMessage[] = []
 
 type TranscriptScrollRef = React.RefObject<HTMLDivElement | null>
+type TurnRow = UIMessageWithIndex & { groups?: AssistantRenderGroup[] }
 
 // Split after grouping so prose and tools in one engine message behave the
 // same as a turn spread over several messages. Never bury an unfinished step.
-function completedTurnAnswer(items: UIMessageWithIndex[], displayItems: UIMessageWithIndex[]) {
+function completedTurn(items: UIMessageWithIndex[], displayItems: UIMessageWithIndex[], showThinking: boolean) {
   const answer = displayItems.at(-1)
   if (!answer || displayItems.length < 2) return
   if (!answer.message.parts.some(part => part.type === "text" && part.text.trim())) return
   if (!displayItems.some(({ message }) => message.parts.some(part => isToolUIPart(part) || part.type === "reasoning"))) return
   for (const { message } of items) {
     if (isSessionErrorMessage(message)) return
-    if (message.parts.some(part => isToolUIPart(part) ? isToolPartInFlight(part) : part.type === "text" && part.state === "streaming")) return
+    if (message.parts.some(part => isToolUIPart(part)
+      ? isToolPartInFlight(part) || part.state === "approval-requested" || part.state === "approval-responded"
+      : part.type === "text" && part.state === "streaming")) return
   }
-  return answer
+  // A single execute call can produce both activity and several interactive
+  // results. Keep each result in its original keyed row so edits survive settling.
+  const work: TurnRow[] = []
+  const visible: TurnRow[] = []
+  let failures = 0
+  let denied = false
+  for (const item of displayItems.slice(0, -1)) {
+    const { details, results } = splitCompletedGroups(item.message.parts, showThinking)
+    for (const group of details) {
+      if (group.kind !== "tools") continue
+      for (const part of group.parts) {
+        if (!isToolUIPart(part)) continue
+        denied ||= isToolPermissionDenied(part)
+        failures += toolFailureCount(part)
+      }
+    }
+    if (details.length) {
+      const message = results.length ? { ...item.message, id: `${item.message.id}:work` } : item.message
+      work.push({ ...item, message, groups: details })
+    }
+    if (results.length) visible.push({ ...item, groups: results })
+  }
+  if (!work.length) return
+  visible.push(answer)
+  return { answer, work, visible, failures, denied }
 }
 
-function CompletedWork({ first, last, scrollRef, children }: {
+function CompletedWork({ first, last, failures, denied, scrollRef, children }: {
   first: UIMessage
   last: UIMessage
+  failures: number
+  denied: boolean
   scrollRef?: TranscriptScrollRef
   children: React.ReactNode
 }) {
   const { sessionId } = useMessageList()
   const completed = getMessageTime(last, "completedAt")
-  const label = turnWorkLabel(getMessageCreated(first), completed)
+  const label = [
+    turnWorkLabel(getMessageCreated(first), completed),
+    failures > 0 && t(failures === 1 ? "tool_run.failed_action_one" : "tool_run.failed_action", { count: failures }),
+    denied && t("tool_run.permission_denied"),
+  ].filter(Boolean).join(" · ")
   const pinnedAt = React.useRef<number | null>(null)
   // Mount on first use, then preserve each nested disclosure's own state.
   const [hasOpened, setHasOpened] = React.useState(false)
@@ -990,6 +1025,8 @@ const MessageGroup = React.memo(function MessageGroup({
   const { onRevertToUserMessage, onForkAtMessage, legalworkClient, workspaceId, showThinking, readOnly, assistantChat } = useMessageList()
   const showCosts = useSessionCosts() !== null;
   const displayItems = React.useMemo(() => groupAssistantToolRuns(items, showThinking), [items, showThinking])
+  const completed = React.useMemo(() => settled && !assistantChat ? completedTurn(items, displayItems, showThinking) : undefined,
+    [settled, assistantChat, items, displayItems, showThinking])
   const searchLimit = webSearchUsageLimitError(items.flatMap(item => item.message.parts));
   const lastItem = items[items.length - 1]
   const isLiveGroup = isStreaming && lastItem?.index === lastMessageIndex
@@ -1016,16 +1053,17 @@ const MessageGroup = React.memo(function MessageGroup({
   const lastRealItem = items.findLast((item) => !isSessionErrorMessage(item.message))
   if (!lastItem || isMessageEmptyGroup(items)) return null
 
-  const answer = settled && !assistantChat ? completedTurnAnswer(items, displayItems) : undefined
-  const visibleItems = answer ? [answer] : displayItems
-  const renderableItems = getRenderableMessages(answer ? visibleItems : items)
+  const answer = completed?.answer
+  const visibleItems = completed?.visible ?? displayItems
+  const renderableItems = getRenderableMessages(answer ? [answer] : items)
   const hasText = renderableItems.some((item) => item.message.parts.some((part) => part.type === "text" && part.text.trim()))
 
-  const renderItem = (item: UIMessageWithIndex) => {
+  const renderItem = (item: TurnRow) => {
     return (
       <div key={item.message.id}>
         <MessageComponent
           message={item.message}
+          groups={item.groups}
           isStreaming={isLiveGroup && item === displayItems.at(-1)}
         />
       </div>
@@ -1034,25 +1072,25 @@ const MessageGroup = React.memo(function MessageGroup({
 
   return (
       <div className={cn("relative flex flex-col gap-2 group/message-group", assistantChat && !showCosts && "pb-5")}>
-      {answer && (
-        <CompletedWork first={items[0].message} last={answer.message} scrollRef={scrollRef}>
-          {displayItems.slice(0, -1).map(renderItem)}
+      {completed && (
+        <CompletedWork first={items[0].message} last={completed.answer.message} failures={completed.failures} denied={completed.denied} scrollRef={scrollRef}>
+          {completed.work.map(renderItem)}
         </CompletedWork>
       )}
       {visibleItems.map(renderItem)}
       {searchLimit && !items.some(item => isSessionErrorMessage(item.message) && parseProviderUsageLimit(getMessagesText([item.message]))?.providerId === "eigenwelt") && <ErrorMessage error={searchLimit} scope="web-search" />}
       {assistantChat && <AssistantLinkedFileCards messages={items.map(item => item.message)} />}
       {filedTasks.length > 0 ? <ArtifactList messages={EMPTY_MESSAGES} tasks={filedTasks} /> : null}
-      {/* The graph and the sources belong under the finished answer, not among
-          the retrieval steps. They are collected across the whole turn, since
-          the tool calls and the prose that follows them are separate messages. */}
+      {/* Only fetch a graph if the turn didn't already return one for this document. */}
       {legalMemoryDocuments.length > 0 ? <div className="w-full min-w-0">
-        <LegalMemoryMatterGraph
-          rootDocumentId={legalMemoryDocuments[0]?.documentId ?? null}
-          streaming={isStreaming}
-          client={legalworkClient}
-          workspaceId={workspaceId}
-        />
+        {!items.some(({ message }) => message.parts.some(part => inlineGraphRoot(part) === legalMemoryDocuments[0].documentId)) && (
+          <LegalMemoryMatterGraph
+            rootDocumentId={legalMemoryDocuments[0].documentId}
+            streaming={isStreaming}
+            client={legalworkClient}
+            workspaceId={workspaceId}
+          />
+        )}
         <LegalMemorySourcesCard
           documents={legalMemoryDocuments}
           streaming={isStreaming}

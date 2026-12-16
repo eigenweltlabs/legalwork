@@ -1,6 +1,5 @@
 import { Plugin } from "@opencode/plugin";
 import { registerLegalWorkCatalog } from "./legalwork-catalog.js";
-import { searchSkills } from "./skill-search.js";
 import { nativeTool, nativeToolSignal, nativeObjectOutput } from "./native-tool.js";
 import { SkillLessonInputSchema } from "../skill-lesson-schema.js";
 import { researchExperienceAction } from "../research-experience-schema.js";
@@ -71,8 +70,14 @@ const createArgs = z.object({
     .describe("Replace an existing skill of the same name. Defaults to false — an existing name is reported back instead."),
 });
 
-const listArgs = z.object({
-  query: z.string().trim().min(1).max(256).optional().describe("Keywords from the task or a skill title. Returns up to five relevant descriptions. Omit for the full library."),
+const describeArgs = z.object({
+  names: z.array(z.string().trim().min(1)).min(1).describe("Exact skill or workflow names from this chat's catalog. For native skills use the listed IDs."),
+}).strict();
+const describedSkill = z.object({
+  name: z.string(),
+  displayName: z.string().optional(),
+  description: z.string(),
+  loader: z.enum(["legalwork_skill_load", "skill"]),
 });
 const packageEntry = z.object({ name: z.string(), directory: z.string(), files: z.array(z.object({ path: z.string(), size: z.number() })) }).passthrough();
 const resourceArgs = z.object({
@@ -285,11 +290,37 @@ async execute(rawArgs: unknown, context: OpenCodeContext) {
           return JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) });
         }
       }}));
+editor.add(nativeTool(ctx, {
+  name: "legalwork_skill_describe",
+  description: "Compare the full descriptions of specific skills and workflows in one call without loading them. Load a clear match directly.",
+  schema: describeArgs,
+  outputSchema: nativeObjectOutput(z.object({
+    ok: z.literal(true), skills: z.array(describedSkill), unavailable: z.array(z.string()),
+  })),
+  async execute({ names }, context) {
+    const visible = advertised(context.sessionID ?? "");
+    if (!visible) return JSON.stringify({ ok: false, error: "No skill catalog is available for this chat." });
+    const skills: z.infer<typeof describedSkill>[] = [];
+    const unavailable: string[] = [];
+    for (const name of new Set(names)) {
+      const item = visible.get(name);
+      if (!item) {
+        unavailable.push(name);
+        continue;
+      }
+      skills.push({
+        name, description: item.description,
+        loader: item.nativeName ? "skill" : "legalwork_skill_load",
+        displayName: item.nativeName !== name ? item.nativeName : undefined,
+      });
+    }
+    return JSON.stringify({ ok: true, skills, unavailable });
+  },
+}));
 editor.add(nativeTool(ctx,{name:"legalwork_skill_list", outputSchema: nativeObjectOutput(z.object({ok:z.literal(true),skills:z.array(z.object({name:z.string(),description:z.string(),kind:z.string(),scope:z.string().optional()}).passthrough()),workflows:z.array(z.object({name:z.string(),description:z.string(),kind:z.string(),scope:z.string().optional()}).passthrough())}).passthrough()),description:
-        "Search installed skill and workflow descriptions by task keywords. Use query to identify the best match before loading it. Omit query to list everything or check for duplicates before creating one.",
-schema: listArgs,
-async execute(raw: unknown, context: OpenCodeContext) {
-        const { query } = listArgs.parse(raw);
+        "List the full LegalWork skill and workflow library when asked for an inventory or to check for duplicates before creating one. To compare specific candidates use legalwork_skill_describe.",
+schema: z.object({}).strict(),
+async execute(_input, context) {
         try {
           const workspaceId = await resolveWorkspaceId(context);
           const result = await requestJson(`/workspace/${encodeURIComponent(workspaceId)}/skills?includeGlobal=true`, { context });
@@ -307,18 +338,6 @@ async execute(raw: unknown, context: OpenCodeContext) {
                 ]
               : [],
           );
-          if (query) {
-            const visible = advertised(context.sessionID ?? "");
-            const indexed = new Map(entries.map(entry => [entry.name, entry]));
-            const candidates = Array.from(visible ?? [], ([name, description]) => {
-              const installed = indexed.get(name);
-              // Native-only file packages can still be selected by exact ID.
-              return installed ?? { name, description, kind: name.startsWith("workflow-") ? "workflow" : "skill", loader: "skill" };
-            });
-            const matches = searchSkills(candidates, query);
-            return JSON.stringify({ ok: true, skills: matches.filter(item => item.kind === "skill"),
-              workflows: matches.filter(item => item.kind === "workflow") });
-          }
           return JSON.stringify(
             {
               ok: true,

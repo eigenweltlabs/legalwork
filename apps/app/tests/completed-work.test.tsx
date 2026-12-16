@@ -18,6 +18,8 @@ const { MemoryRouter } = await import("react-router-dom");
 const { MessageList } = await import("../src/components/chat/message-list");
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider");
 const { createSessionErrorUIMessage } = await import("../src/react-app/domains/session/sync/usechat-adapter");
+const { EmailDraftSchema } = await import("@legalwork/types/email-draft");
+const { CalendarEventDraftSchema } = await import("@legalwork/types/calendar-event-draft");
 
 const read = {
   type: "dynamic-tool", toolName: "read", toolCallId: "read-1",
@@ -99,6 +101,99 @@ test("splits a single message at its last tool and never invents elapsed time", 
   expect(container.querySelector("[data-turn-work]")).toBeNull();
 });
 
+const draft = { id: "b26d21f3-85ad-4c9f-a6ec-5249b2da280a", workspaceId: "test",
+  revision: "e24143f1-b8b9-4a44-a497-8a3f2b3772b7", path: ".legalwork/draft", updatedAt: 1 };
+const mail = EmailDraftSchema.parse({ ...draft, to: "example@example.org", subject: "Draft subject",
+  connectorTarget: { connectorId: "gmail", connectionId: "test-account" } });
+const event = CalendarEventDraftSchema.parse({ ...draft, title: "Test meeting", sequence: 0,
+  start: "2026-10-14", end: "2026-10-15", startInstant: "2026-10-14T00:00:00Z", endInstant: "2026-10-15T00:00:00Z",
+  connectorTarget: { connectorId: "outlook-calendar", connectionId: "test-account", calendarId: "primary" } });
+const gmail = { ...read, toolName: "legalwork_extension_call", toolCallId: "gmail",
+  input: { extensionId: "gmail", action: "create_draft" }, output: { result: { draft: mail } } };
+
+test("keeps live draft controls mounted through completion and expanding work, even in a mixed tool run", async () => {
+  client.setQueryData(["email-draft", undefined, "test", mail.id], { draft: mail });
+  client.setQueryData(["calendar-event-draft", undefined, "test", event.id], { draft: event });
+  const messages: UIMessage[] = [work[0], { id: "drafts", role: "assistant", parts: [
+    read, gmail, { ...read, toolName: "legalwork_calendar_event_draft", toolCallId: "calendar", output: { draft: event } },
+    { ...read, toolCallId: "read-more" }, { type: "text", text: "Drafts are ready." },
+  ] }];
+  await render(messages, "streaming");
+  const options = container.querySelector<HTMLButtonElement>('[aria-label="Email options"]')!;
+  await act(async () => options.click());
+  await render(messages, "ready");
+  const outer = container.querySelector<HTMLButtonElement>("[data-turn-work]")!;
+  expect(outer.getAttribute("aria-expanded")).toBe("false");
+  expect(container.textContent).not.toContain("Checking the PDF");
+  expect(container.querySelector("[data-tool-run-status]")).toBeNull();
+  for (const expanded of [false, true, false]) {
+    if (expanded !== (outer.getAttribute("aria-expanded") === "true")) await act(async () => outer.click());
+    expect(container.querySelector('[aria-label="Email options"]')).toBe(options);
+    expect(options.closest("[hidden]")).toBeNull();
+    expect(options.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent?.match(/Save draft in Gmail/g)).toHaveLength(1);
+    expect(container.textContent?.match(/Add to Outlook Calendar/g)).toHaveLength(1);
+    expect(container.textContent).toContain("Drafts are ready.");
+    if (expanded) expect(container.querySelectorAll("[data-tool-run-status]")).toHaveLength(2);
+  }
+});
+
+test("a card alone with an answer needs no empty work section, including on a history load", async () => {
+  client.setQueryData(["email-draft", undefined, "test", mail.id], { draft: mail });
+  await render([{ id: "mail", role: "assistant", parts: [gmail] }, work[3]], "ready");
+  expect(container.querySelector("[data-turn-work]")).toBeNull();
+  expect(container.textContent).toContain("Save draft in Gmail");
+});
+
+test("shows widget failures, download buttons and tool failure indicators without opening work", async () => {
+  await render([work[0], { id: "results", role: "assistant", parts: [
+    { ...gmail, state: "output-error", errorText: "Draft failed" },
+    { ...read, toolCallId: "download", toolName: "legalmemory_download_document",
+      output: { filename: "Example.docx", download_url: "https://example.org/api/downloads/Ab3-_x9y8Z7w6V5u4T3s2R1q/Example.docx" } },
+    { ...read, state: "output-error", errorText: "Sensitive diagnostics" },
+    { ...read, toolCallId: "denied", state: "output-error", errorText: "The user rejected permission to use this specific tool call" },
+  ] }, work[3]], "ready");
+  expect(container.textContent).toContain("Could not create the email draft.");
+  expect(container.textContent).toContain("Example.docx");
+  expect(container.textContent).toContain("Permission denied");
+  expect(container.textContent).toContain("1 failed action");
+  expect(container.textContent).not.toContain("Sensitive diagnostics");
+});
+
+test("keeps an explicit LegalMemory graph visible without duplicating the automatic matter graph", async () => {
+  const graph = { root_document: { document_id: "root", title: "Test matter" },
+    related_documents: [{ document_id: "other", title: "Linked document" }] };
+  const { parseLegalMemoryGraph } = await import("../src/lib/legalmemory-graph");
+  client.setQueryData(["legalmemory-graph", "test", "root"], parseLegalMemoryGraph(graph));
+  await render([work[0], work[1], { id: "graph", role: "assistant", parts: [
+    { ...read, toolName: "legalmemory_find_related_documents", toolCallId: "graph", output: graph },
+  ] }, work[3]], "ready");
+  expect(container.textContent?.match(/Matter graph · Test matter/g)).toHaveLength(1);
+  expect(container.textContent).toContain("Sources");
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-turn-work]")!.click());
+  expect(container.textContent?.match(/Matter graph · Test matter/g)).toHaveLength(1);
+});
+
+test("keeps attachments outside progress and identifies failures caught inside execute", async () => {
+  const messages: UIMessage[] = [
+    { ...work[0], parts: [...work[0].parts, { type: "file", filename: "Result.pdf", mediaType: "application/pdf", url: "Result.pdf" }] },
+    { id: "batch", role: "assistant", parts: [{ ...read, toolName: "execute",
+      callProviderMetadata: { opencode: { failedTools: ["read", "write"] } } }] },
+    work[3],
+  ];
+  await render(messages, "ready");
+  expect(container.textContent).toContain("Result.pdf");
+  expect(container.textContent).not.toContain("Checking the PDF");
+  const outer = container.querySelector<HTMLButtonElement>("[data-turn-work]")!;
+  expect(outer.getAttribute("aria-label")).toContain("2 failed actions");
+  await act(async () => outer.click());
+  expect(container.textContent?.match(/Result\.pdf/g)).toHaveLength(1);
+  await act(async () => container.querySelector<HTMLButtonElement>("[data-tool-run-status]")!.click());
+  expect(container.textContent).toContain("· Failed");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Copy message"]')!.click());
+  expect(await navigator.clipboard.readText()).toBe("The totals match.");
+});
+
 test.each(["submitted", "retrying"] satisfies ThreadStatus[])("leaves progress visible while %s", async status => {
   await render(work, status);
   expect(container.querySelector("[data-turn-work]")).toBeNull();
@@ -112,6 +207,7 @@ test("stopped runs, pending tools and turns missing the final reply stay visible
   ] };
   for (const turn of [
     work.slice(0, -1), [pending, ...work],
+    [...work, createSessionErrorUIMessage("answer", "Connection failed")],
     [...work, createSessionErrorUIMessage("answer", "Stopped", { stopped: true })],
   ]) {
     await render(turn, "ready");

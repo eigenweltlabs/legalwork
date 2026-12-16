@@ -83,7 +83,16 @@ export function isToolPartInFlight(part: AnyToolPart): boolean {
 }
 
 export function isToolPermissionDenied(part: AnyToolPart): boolean {
-  return part.state === "output-error" && part.errorText.includes("The user rejected permission to use this specific tool call");
+  return part.state === "output-denied" ||
+    (part.state === "output-error" && part.errorText.includes("The user rejected permission to use this specific tool call"));
+}
+
+/** A completed execute call may have caught failures from individual actions. */
+export function toolFailureCount(part: AnyToolPart): number {
+  if (isToolPermissionDenied(part)) return 0;
+  const nested = part.callProviderMetadata?.opencode?.failedTools;
+  if (Array.isArray(nested) && nested.length) return nested.length;
+  return part.state === "output-error" ? 1 : 0;
 }
 
 export function collectToolParts(messages: UIMessage[]): DynamicToolUIPart[] {

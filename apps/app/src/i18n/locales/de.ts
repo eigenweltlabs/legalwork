@@ -3867,6 +3867,8 @@ const de = {
   "tool_run.reviewing_results": "Ergebnisse werden geprüft…",
   "tool_run.completed": "Abgeschlossen",
   "tool_run.worked_for": "{duration} gearbeitet",
+  "tool_run.failed_action_one": "{count} fehlgeschlagene Aktion",
+  "tool_run.failed_action": "{count} fehlgeschlagene Aktionen",
   "tool_run.work_details": "Arbeitsschritte",
   "tool_run.action_count_one": "{count} Aktion",
   "tool_run.action_count": "{count} Aktionen",

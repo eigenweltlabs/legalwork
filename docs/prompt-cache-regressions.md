@@ -80,9 +80,10 @@ bun test --preload ./apps/server/test-preload.ts apps/server/src/prompt-cache.te
 Run the standard capture above, then repeat with the managed desktop plugin
 set. The second fixture uses a synthetic account identity source for Outlook
 Mail, Outlook Calendar, OneDrive and SharePoint. It exercises the real grant
-and reminder, searches for 14 tools, loads the bundled document skill, reads
-the dashboard schema, and creates and revises an unsaved preview. Both tests
-run in separate processes to keep fixture state out of other suites.
+and reminder, searches for 15 tools, compares skill descriptions, loads the
+bundled document skill, reads the dashboard schema, and creates and revises
+an unsaved preview. Both tests run in separate processes to keep fixture state
+out of other suites.
 
 ```sh
 LEGALWORK_TEST_OPENCODE_BIN=/absolute/path/to/shipped/opencode \
@@ -105,11 +106,20 @@ exceed it. Report the full result including cache reads and writes for live
 requests. The engine test checks that OpenCode's instructions, built-in skills
 and tool help reach the model. LegalWork groups its own tool listings by
 searchable prefix and shortens the descriptions of its bundled skills.
-Installed local skills and workflows keep their exact names in the prompt.
-Use `legalwork_skill_list({query: "task keywords"})` to retrieve up to five
-matching descriptions, then load the selected skill. A call without a query
-still returns the full library. Native built-ins, MCP entries, explicit skill
-selection and unfamiliar catalog formats retain their original behavior.
+The skill directory has a soft budget of 6,000 UTF-8 bytes (roughly 1,500–2,000
+tokens, depending on language and model). All advertised names and IDs stay
+visible even when they alone exceed the budget. The remaining space goes to
+bundled hints first, then single-line previews of up to 140 characters for
+`workflow-` entries. Local aliases keep both the native ID and display name.
+Native built-ins, MCP entries and unfamiliar formats keep their original text.
+
+Match by intent and load a clear match directly before advice, planning or
+execution, including brief questions and dry runs. For uncertain candidates,
+`legalwork_skill_describe({names: ["legal-research", "libra-research"]})`
+returns full descriptions and loader names from the chat's advertised catalog.
+It reads no skill bodies or resources. Use the native skill tool by ID for
+results marked `loader=skill`. Use `legalwork_skill_list({})` for library
+inventory and duplicate checks.
 The base prompt has a separate limit in `legalwork-runtime-config.test.ts`.
 
 ## Model API verification

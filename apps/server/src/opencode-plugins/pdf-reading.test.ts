@@ -9,6 +9,7 @@ import { nativePluginTestRuntime, nativeTestInvocation } from "./native-plugin-t
 const document = await PDFDocument.create();
 for (const marker of ["First page only", "Second page only"]) document.addPage().drawText(marker);
 const pdfBytes = await document.save();
+const nativeReadHelp = "Native read. Images and PDFs are presented directly to the model. Text lines are numbered.";
 const pdfFile = { type: "file", mime: "application/pdf", uri: `data:application/pdf;base64,${Buffer.from(pdfBytes).toString("base64")}`, name: "scan.pdf" } satisfies Exclude<Result["content"], string | undefined>[number];
 async function setup(supportsPdf = true, extraFields = {}) {
   const runtime = nativePluginTestRuntime("/project");
@@ -31,7 +32,7 @@ async function setup(supportsPdf = true, extraFields = {}) {
     },
     required: ["path"], additionalProperties: false,
   };
-  await ctx.tool.transform(editor => editor.add({ name: "read", description: "Native read.", input, async execute(args) { return execute(args); } }));
+  await ctx.tool.transform(editor => editor.add({ name: "read", description: nativeReadHelp, input, async execute(args) { return execute(args); } }));
   const plugin = pdfReading(); await plugin.register(ctx);
   const model = async (pdf: boolean, kind = "primary") => runtime.hook("session", "model.request", { sessionID: "chat", agent: "build", kind, model: { providerID: "fixture", id: pdf ? "pdf" : "text" } });
   await model(supportsPdf);
@@ -57,7 +58,7 @@ test("native reader advertises PDF options while retaining its path and ordinary
   expect(JSON.stringify(env.tool.input)).toContain('"text"');
   expect(JSON.stringify(env.tool.input)).toContain('"path"');
   expect(JSON.stringify(env.tool.input)).not.toContain('"filePath"');
-  expect(env.tool.description).toBe("Native read. OCR is available for PDFs with `ocr: true`.");
+  expect(env.tool.description).toBe("Native read. Images are presented directly to the model. Text lines are numbered. OCR is available for PDFs with `ocr: true`.");
   expect(env.tool.input).toMatchObject({
     properties: { path: { type: "string", description: "Original path guidance" },
       offset: { type: "integer", minimum: 0, description: "Original line offset" } },
@@ -75,7 +76,7 @@ test("native reader advertises PDF options while retaining its path and ordinary
 test("a native reader with its own PDF field keeps its schema and executor", async () => {
   const pages = { type: "string", description: "Native page range" };
   const env = await setup(true, { pages });
-  expect(env.tool.description).toBe("Native read.");
+  expect(env.tool.description).toBe(nativeReadHelp);
   expect(env.tool.input).toMatchObject({ properties: { pages } });
   expect(JSON.stringify(env.tool.input)).not.toContain('"ocr"');
   expect((await env.call()).content).toEqual([pdfFile]);

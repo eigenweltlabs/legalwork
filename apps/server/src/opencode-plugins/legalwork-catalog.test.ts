@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { compactCatalogUpdate, catalogSkill, compactLegalWorkCatalog } from "./legalwork-catalog.js";
+import { compactCatalogUpdate, catalogSkill, compactLegalWorkCatalog, type CatalogSkill } from "./legalwork-catalog.js";
 
 const tools = new Set(["legalwork_task_get", "legalwork_task_list", "word_edit", "view_custom"]);
 const skills = new Map([
@@ -11,8 +11,9 @@ const skills = new Map([
 const compact = (text: string) => compactLegalWorkCatalog(text, tools, skills);
 const code = "# Code Mode\nUse search({query: ...}). Do not guess tool names.\n## Available tools\n\n";
 const intro = "Skills provide specialized instructions and workflows for specific tasks.\nUse the skill tool as documented.\n";
-const entry = (id: string, description: string) =>
-  "  <skill>\n    <id>" + id + "</id>\n    <name>" + id + "</name>\n    <description>" + description + "</description>\n  </skill>\n";
+const entry = (id: string, description: string, name = id) =>
+  "  <skill>\n    <id>" + id + "</id>\n    <name>" + name + "</name>\n    <description>" + description + "</description>\n  </skill>\n";
+const list = (body: string) => intro + "<available_skills>\n" + body + "</available_skills>\nOriginal suffix";
 
 test("groups only registered, unexpanded LegalWork rows and preserves every other line", () => {
   const other = [
@@ -38,13 +39,13 @@ test("keeps local titles, uses managed hints only for managed files and preserve
   const project = entry("pdf-tools", "Use the custom team PDF playbook");
   const workflow = entry("workflow-assistant-cite-check", "Verify citations in court filings");
   const native = entry("opencode", "Native") + entry("report", "Native report") + entry("plugin", "Plugin skill");
-  const list = (body: string) => intro + "<available_skills>\n" + body + "</available_skills>\nOriginal suffix";
   const original = list(bundled + project + workflow + native);
-  const visible = new Map<string, string>();
+  const visible = new Map<string, CatalogSkill>();
   const result = compactLegalWorkCatalog(original, tools, skills, visible);
   expect(result).toBe(intro + "<available_skills>\n" + native + "</available_skills>\nLegalWork skills via legalwork_skill_load\n" +
     "legalwork-documents: Word, Excel, PowerPoint, Markdown, templates, redlines and locations\n" +
-    "Installed skills and workflows: pdf-tools, workflow-assistant-cite-check\nOriginal suffix");
+    "workflow-assistant-cite-check: Verify citations in court filings\n" +
+    "Other installed skills: pdf-tools\nOriginal suffix");
   expect([...visible.keys()]).toEqual(["legalwork-documents", "pdf-tools", "workflow-assistant-cite-check"]);
   expect(compact(result)).toBe(result);
   expect(compactLegalWorkCatalog(original, tools, new Map())).toBe(original);
@@ -59,12 +60,59 @@ test("recognizes installed paths without applying bundled hints to project overr
   for (const path of ["/matter/.opencode/skills/docx-edit/SKILL.md", "/shared/opencode/skills/docx-edit/SKILL.md", "/matter/Skills/docx-edit/SKILL.md"]) {
     expect(catalogSkill({ ...skill, path })?.bundled).toBe(false);
   }
-  expect(catalogSkill({ ...skill, name: "custom" })).toBeUndefined();
-  expect(catalogSkill({ ...skill, path: "mcp://remote/skills/docx-edit/SKILL.md" })).toBeUndefined();
-  expect(catalogSkill({ ...skill, id: "opencode", name: "opencode" })).toBeUndefined();
+  expect(catalogSkill({ ...skill, name: "custom" })).toEqual({ bundled: false, nativeName: "custom", description: "Custom" });
+  expect(catalogSkill({ ...skill, path: "/app/skills/group/docx-edit/SKILL.md" })?.nativeName).toBeUndefined();
+  expect(catalogSkill({ ...skill, path: "/app/skills/synced/group/docx-edit/SKILL.md" })?.nativeName).toBe("docx-edit");
+  expect(catalogSkill({ ...skill, id: "_helper", name: "_helper" })?.nativeName).toBe("_helper");
+  expect(catalogSkill({ ...skill, path: "mcp://remote/skills/docx-edit/SKILL.md" })).toMatchObject({ verbatim: true, nativeName: "docx-edit" });
+  expect(catalogSkill({ ...skill, id: "opencode", name: "opencode" })).toMatchObject({ verbatim: true, nativeName: "opencode" });
   expect(catalogSkill({ ...skill, autoinvoke: false })).toBeUndefined();
 });
 
+test("keeps local aliases loadable by native ID and indexed with full multiline descriptions", () => {
+  const description = "Check tables.\nUse for financial statements.";
+  const local = { description, bundled: false, nativeName: "accounts" };
+  const packages = new Map([["firm-check", local]]);
+  const visible = new Map<string, CatalogSkill>();
+  const original = list(entry("firm-check", description, "accounts"));
+  const result = compactLegalWorkCatalog(original, tools, packages, visible);
+  expect(result).toContain("Native skill IDs via skill: firm-check (accounts)");
+  expect(result).not.toContain("legalwork_skill_load");
+  expect(result).not.toContain("financial statements");
+  expect(visible.get("firm-check")).toEqual(local);
+  const changed = list(entry("firm-check", description, "different"));
+  expect(compactLegalWorkCatalog(changed, tools, packages)).toBe(changed);
+});
+
+test("reserves all names and native entries, then budgets core and workflow hints in order", () => {
+  const description = "Check\n  clauses " + "für Kündigungen ".repeat(20) + "rare search keyword";
+  const packages = new Map<string, CatalogSkill>();
+  for (let i = 0; i < 120; i++) packages.set("workflow-assistant-check-" + i, { description, bundled: false });
+  packages.set("legalwork-documents", { description: "Documents", bundled: true });
+  const native = entry("report", "Native report");
+  const original = list(native + [...packages].map(([id, item]) => entry(id, item.description)).join(""));
+  const visible = new Map<string, CatalogSkill>();
+  const result = compactLegalWorkCatalog(original, tools, packages, visible);
+  const catalog = result.slice(intro.length, -"\nOriginal suffix".length);
+  expect(Buffer.byteLength(catalog)).toBeLessThanOrEqual(6_000);
+  expect(catalog).toContain(native);
+  expect(catalog).toContain("legalwork-documents: Word, Excel");
+  expect(catalog).toContain("workflow-assistant-check-0: Check clauses für Kündigungen");
+  expect(catalog).toContain("…");
+  expect(catalog).not.toContain("rare search keyword");
+  expect(catalog).toEndWith("workflow-assistant-check-119");
+  expect([...visible]).toEqual([...packages]);
+  expect(compactLegalWorkCatalog(original, tools, packages)).toBe(result);
+});
+
+test("when names alone exceed the budget, keep every name and no optional descriptions", () => {
+  const ids = Array.from({ length: 300 }, (_, i) => "workflow-assistant-contract-" + i);
+  const packages = new Map(ids.map(id => [id, { description: "Long hint", bundled: false }]));
+  const original = list(ids.map(id => entry(id, "Long hint")).join(""));
+  const result = compactLegalWorkCatalog(original, tools, packages);
+  expect(result).toContain(ids.join("\n"));
+  expect(result).not.toContain("Long hint");
+});
 
 test("leaves other text and unknown formats unchanged", () => {
   const row = "- legalwork_task_get (1 tool, none shown)";

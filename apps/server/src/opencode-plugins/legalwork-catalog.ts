@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin";
+import { isValidSkillName } from "../validators.js";
 import { registerModelContext } from "./native-review-worker.js";
 
 const routes: Record<string, string> = {
@@ -51,8 +52,20 @@ function compactTools(text: string, tools: ReadonlySet<string>) {
 const skillHeader = "<available_skills>\n";
 const skillFooter = "</available_skills>";
 
-export type CatalogSkill = { description: string; bundled: boolean };
-type Visible = Map<string, string>;
+export type CatalogSkill = { description: string; bundled: boolean; nativeName?: string; verbatim?: boolean };
+type Visible = Map<string, CatalogSkill>;
+
+// Roughly 1,500–2,000 tokens across providers. Preserve names and native
+// entries even if they alone exceed the budget. Spend the rest on hints.
+const catalogBytes = 6_000;
+
+function workflowHint(description: string) {
+  const line = description.replace(/\s+/g, " ").trim();
+  const characters = Array.from(line);
+  if (characters.length <= 140) return line;
+  const prefix = characters.slice(0, 139).join("");
+  return (prefix.replace(/\s+\S*$/, "") || prefix) + "…";
+}
 
 function compactSkills(text: string, skills: ReadonlyMap<string, CatalogSkill>, visible: Visible) {
   const header = text.indexOf(skillHeader);
@@ -60,26 +73,45 @@ function compactSkills(text: string, skills: ReadonlyMap<string, CatalogSkill>, 
   const end = text.indexOf(skillFooter, start);
   if (header < 0 || end < 0 || !text.slice(0, header).includes(skillIntro)) return text;
 
-  const hints: string[] = [];
+  const core: [string, string][] = [];
+  const workflows: [string, string][] = [];
   const titles: string[] = [];
+  const native: string[] = [];
   const remaining = text.slice(start, end).replace(
-    /^  <skill>\n    <id>([\w.-]+)<\/id>\n    <name>\1<\/name>\n    <description>([^<\n]*)<\/description>\n  <\/skill>\n/gm,
-    (entry, id: string, description: string) => {
+    /^  <skill>\n    <id>([\w.:-]+)<\/id>\n    <name>([^<\n]+)<\/name>\n    <description>([^<]*)<\/description>\n  <\/skill>\n/gm,
+    (entry, id: string, name: string, description: string) => {
       const match = skills.get(id);
-      if (!match || match.description !== description) return entry;
-      visible.set(id, description);
-      if (match.bundled && Object.hasOwn(routes, id)) hints.push(id + ": " + routes[id]);
+      if (!match || (match.nativeName ?? id) !== name || match.description !== description) return entry;
+      visible.set(id, match);
+      if (match.verbatim) return entry;
+      if (match.nativeName) native.push(id === name ? id : id + " (" + name + ")");
+      else if (match.bundled && Object.hasOwn(routes, id)) core.push([id, routes[id]]);
+      else if (id.startsWith("workflow-")) workflows.push([id, workflowHint(description)]);
       else titles.push(id);
       return "";
     },
   );
-  if (!hints.length && !titles.length) return text;
-  if (titles.length) hints.push("Installed skills and workflows: " + titles.join(", "));
-  return text.slice(0, start) + remaining + skillFooter + "\nLegalWork skills via legalwork_skill_load\n" +
-    hints.join("\n") + text.slice(end + skillFooter.length);
+  if (!core.length && !workflows.length && !titles.length && !native.length) return text;
+
+  const hints = [...core, ...workflows];
+  const rows = hints.map(([id]) => id);
+  const before = [skillHeader + remaining + skillFooter];
+  if (rows.length || titles.length) before.push("LegalWork skills via legalwork_skill_load");
+  if (titles.length) rows.push("Other installed skills: " + titles.join(", "));
+  if (native.length) rows.push("Native skill IDs via skill: " + native.join(", "));
+
+  const render = () => [...before, ...rows].join("\n");
+  let available = catalogBytes - Buffer.byteLength(render());
+  for (const [i, [id, hint]] of hints.entries()) {
+    const cost = Buffer.byteLength(": " + hint);
+    if (!hint || cost > available) continue;
+    rows[i] = id + ": " + hint;
+    available -= cost;
+  }
+  return text.slice(0, header) + render() + text.slice(end + skillFooter.length);
 }
 
-// Leave built-in help, native skills, MCP namespaces, inline signatures and
+// Leave built-in help, MCP namespaces, inline signatures and
 // unfamiliar formats verbatim. Never edit the registry or the user's files.
 export function compactLegalWorkCatalog(text: string, tools: ReadonlySet<string>, skills: ReadonlyMap<string, CatalogSkill>, visible: Visible = new Map()) {
   if (text.startsWith("# Code Mode\n")) return compactSkills(compactTools(text, tools), skills, visible);
@@ -87,12 +119,18 @@ export function compactLegalWorkCatalog(text: string, tools: ReadonlySet<string>
 }
 
 export function catalogSkill(skill: { id: string; name: string; path?: string; description?: string; autoinvoke?: boolean }): CatalogSkill | undefined {
-  if (skill.id !== skill.name || !skill.description || skill.autoinvoke === false ||
-      skill.id === "opencode" || skill.id === "report") return;
+  if (!skill.description || skill.autoinvoke === false) return;
   const path = skill.path?.replaceAll("\\", "/");
-  // Only local installed packages. A plugin supplying a similarly named skill
-  // or a native ID that differs from the name retains its own advertisement.
-  if (!path || !/(?:^|\/)(?:skills|Skills)\/.+\/SKILL\.md$/.test(path) || path.includes("://")) return;
+  const packagePath = path?.match(/(?:^|\/)(?:skills|Skills)\/(.+)\/SKILL\.md$/)?.[1];
+  // Built-ins and remote skills keep their original XML and native loader.
+  if (!path || path.includes("://") || !packagePath || skill.id === "opencode" || skill.id === "report") {
+    return { description: skill.description, bundled: false, nativeName: skill.name, verbatim: true };
+  }
+  // listSkillsInDir supports direct packages and one category level.
+  // Keep deeper imports, aliases and unsupported names on their native ID.
+  if (skill.id !== skill.name || !isValidSkillName(skill.id) || packagePath.split("/").length > 2) {
+    return { description: skill.description, bundled: false, nativeName: skill.name };
+  }
   return { description: skill.description, bundled: path.endsWith("/capability-library/.opencode/skills/" + skill.id + "/SKILL.md") };
 }
 
@@ -109,7 +147,7 @@ export function compactCatalogUpdate(text: string, tools: ReadonlySet<string>) {
 
 export async function registerLegalWorkCatalog(ctx: Plugin.Context) {
   const tools = bundledTools.get(ctx) ?? new Set<string>();
-  // Search only entries the engine actually advertised to this session.
+  // Describe only entries the engine actually advertised to this session.
   // Keep description references, never the contents of skill files.
   const advertised = new Map<string, Visible>();
   let loaded: Promise<Map<string, CatalogSkill>> | undefined;

@@ -370,8 +370,20 @@ describe("legalwork runtime config files", () => {
     ]) });
     // The base prompt routes to skills; their procedures load on demand and must ship with the app.
     const system = parsed.agents?.legalwork?.system ?? "";
+    expect(system).not.toContain("AGENTS.md");
+    expect(system).toContain("Never use system temp for agent work (/tmp, /private/tmp, /var/tmp, macOS /var/folders or system TMPDIR)");
+    expect(system).toContain(".legalwork/scratch/<task>/ under the engine directory");
+    expect(system).toContain("Set TMPDIR");
+    expect(system).toContain("main project folder");
     const coreSkill = (name: string) => CORE_OPENCODE_FILES.find(file => file.path === `.opencode/skills/${name}/SKILL.md`)?.content;
     expect(system).toContain("start-tabular-review");
+    expect(system).toContain("Match installed skills and workflows by intent");
+    expect(system).toContain("Load a match before giving advice, planning or acting, including for brief questions and dry runs");
+    expect(system).toContain("Load a clear match directly");
+    expect(system).toContain("tools.legalwork_skill_describe({names:");
+    expect(system).not.toContain("legalwork_skill_list");
+    expect(system).not.toContain("For routine tasks");
+    expect(system).toContain("Never compute legal deadlines yourself");
     expect(system).not.toContain("at most one short sentence");
     expect(coreSkill("start-tabular-review")).toContain("at most one short sentence");
     expect(system).toContain("Redline only the necessary words");

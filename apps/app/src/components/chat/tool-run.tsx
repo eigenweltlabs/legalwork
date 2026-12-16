@@ -4,7 +4,7 @@ import { isReasoningUIPart, isToolUIPart, type DynamicToolUIPart, type ToolUIPar
 import { Ban, ChevronDown, ListChecks } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { isEnvVarRequestToolPart, isQuestionToolPart } from "@/lib/build-in-tools";
-import { isToolPartInFlight, isToolPermissionDenied } from "@/lib/tool-activity";
+import { isToolPartInFlight, isToolPermissionDenied, toolFailureCount } from "@/lib/tool-activity";
 import { getToolHistoryLabel, getToolIcon, getToolRunActivityLabel } from "@/components/tools/tool-presentation";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
@@ -69,7 +69,7 @@ export function ToolRun({ parts, showDetails, renderTool, active = false, defaul
             <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
               <PartIcon className="size-3.5 shrink-0" strokeWidth={1.6} aria-hidden />
               <span className={cn("truncate", isToolPartInFlight(part) && "lw-tool-shimmer")}>{getToolHistoryLabel(part)}</span>
-              {part.state === "output-error" && !isToolPermissionDenied(part) && <span className="shrink-0 text-xs opacity-50">· {t("tool_run.failed")}</span>}
+              {toolFailureCount(part) > 0 && <span className="shrink-0 text-xs opacity-50">· {t("tool_run.failed")}</span>}
             </div>}
         </div>;
         })}

@@ -175,11 +175,11 @@ export function pdfReading() {
         if (!original) return;
         editor.update(original.id, tool => {
           const execute = tool.execute;
-          // Preserve the native reader's help, constraints and fields. Only add
-          // LegalWork's PDF options. A future native field takes precedence.
+          // Leave the native reader intact if it gains its own PDF options.
           const native = Schema.isSchema(tool.input) ? Schema.toJsonSchemaDocument(tool.input).schema : tool.input;
           const fields = "properties" in native ? native.properties : undefined;
           if (!fields || typeof fields !== "object" || Object.keys(pdfReadOptions.shape).some(key => Object.hasOwn(fields, key))) return;
+          tool.description = tool.description.replace("Images and PDFs are presented directly to the model.", "Images are presented directly to the model.");
           tool.description += " OCR is available for PDFs with `ocr: true`.";
           tool.input = { ...native, properties: { ...fields, ...pdfFields } };
           // Native text/directory results and PDF extraction envelopes are both retained truthfully.
