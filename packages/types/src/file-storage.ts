@@ -371,7 +371,7 @@ export type StorageOAuthStatus = { connected: boolean; pending: boolean; error?:
 const folderLocation = z.object({ storageId: z.string().min(1).max(500), path: z.string().max(4096) }).strict();
 export type FolderLocation = z.infer<typeof folderLocation>;
 const recordTarget = z.object({ localCopy: z.boolean().optional(), expectedUserId:z.string().min(1).max(500), directoryId: z.string().min(1).max(200), recordId: z.uuid(), fieldId: z.string().max(120).optional() });
-const folderCreation = recordTarget.extend({ projectName: z.string().max(120).optional(), clientId: z.uuid().optional(),
+const folderCreation = recordTarget.extend({ projectName: z.string().max(120).optional(), clientId: z.uuid().optional(), destination: folderLocation.optional(),
   visibility: z.enum(["private","inherited"]).optional() });
 export const folderFieldRequest = z.discriminatedUnion("action", [
   recordTarget.extend({ action: z.literal("list") }),
@@ -387,6 +387,13 @@ export type FolderFieldEntry = {
   linkId: string; revision: number; fieldId: string; primary: boolean; visibility: "private" | "inherited"; owned: boolean;
   location?: FolderLocation; folder?: RecordFolder; deviceOnly?: boolean; personalOnly?: boolean;
 };
-export type FolderCreationPlan = { locations: FolderLocation[]; targetIndex?: number; token: string };
+export type FolderCreationPlan = {
+  locations: FolderLocation[]; targetIndex: number; token: string;
+  status: "new" | "folder" | "file" | "limited" | "unavailable";
+  error?: string;
+  /** Parents to be created on confirmation. They cannot be listed by the picker yet. */
+  pendingParents: string[];
+  privateParent?: boolean;
+};
 export type FolderFieldResult = { canShare?:boolean; entries: FolderFieldEntry[]; legacy?: RecordFolder[]; preview?: FolderCreationPlan };
 export type FolderTag = { objectId: string; recordId: string; name: string; private: boolean };

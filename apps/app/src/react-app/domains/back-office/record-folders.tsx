@@ -3,15 +3,16 @@ import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import type { BackOfficeDirectory } from "./api";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Folder, FolderPlus, Link2, Lock, MoreHorizontal, Plus, Star, Unlink } from "lucide-react";
 import { Dropdown } from "twenty-ui/components/navigation";
 import { Button } from "twenty-ui/primitives/input";
-import { DirectoryDialog, DirectoryMenu } from "./twenty-controls";
+import { DirectoryMenu } from "./twenty-controls";
+import { folderError, RecordFolderPicker } from "./record-folder-picker";
 import { LinkedProperty } from "./linked-property";
 import { folderFields, type BackOfficeObject, type FolderField } from "@legalwork/types/back-office";
 import type { FolderFieldRequest, FolderFieldEntry, FolderLocation, StorageRoot } from "@legalwork/types/file-storage";
-import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
+import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { openDesktopPath } from "@/app/lib/desktop";
 import { t } from "@/i18n";
 import { folderFieldLabel } from "./labels";
@@ -26,14 +27,6 @@ function folderPath(location: FolderLocation, roots: StorageRoot[]) {
   }
   const storage = root?.name ?? (location.storageId === "firm" ? t("files.legalwork_storage") : location.storageId);
   return [storage, path].filter(Boolean).join(" / ");
-}
-
-function folderError(cause: unknown) {
-  if (cause instanceof LegalworkServerError) {
-    if (cause.code === "folder_client_required") return t("filing.client_required");
-    if (cause.code === "folder_plan_changed") return t("filing.path_changed");
-  }
-  return cause instanceof Error && cause.message ? cause.message : t("storage.failed");
 }
 
 export function selectionOf(folder: PickedFolder) {
@@ -91,35 +84,18 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
   const options = folderFieldQuery(client, workspaceId, target);
   const query = useQuery({ ...options, refetchInterval: 30_000 });
   const editable = recordEditable && query.data?.canShare === true;
-  // Only an explicit click requests a preview. Background refreshes must not change the path being confirmed.
-  const review = useMutation({
-    retry: false, networkMode: "always", gcTime: 0,
-    mutationFn: async (clientId?: string) => {
-      if (!workspaceId) throw new Error(t("storage.failed"));
-      const { preview } = await client.folderFields(workspaceId, { ...target, action: "preview", clientId });
-      if (!preview) throw new Error(t("storage.failed"));
-      // Older servers only return the paths in creation order. The matter comes first in Matter / Client.
-      const location = preview.locations[preview.targetIndex ?? (field.layout === "matter-client" ? 0 : preview.locations.length - 1)];
-      if (!location) throw new Error(t("filing.already_linked"));
-      return { location, token: preview.token };
-    },
-  });
+  const [creation, setCreation] = useState<{ clientId?: string } | null>(null);
   const preview = (clientId?: string) => {
     setError("");
-    review.mutate(clientId);
+    setCreation({ clientId });
   };
-  const closeReview = () => {
-    if (busy) return;
-    review.reset();
-    setError("");
-  };
-  const save = async (input: FolderFieldRequest) => {
-    if (!workspaceId || busy) return;
+  const save = async (input: FolderFieldRequest, workspace = workspaceId) => {
+    if (!workspace || busy) return;
     setBusy(true);
     setError("");
     try {
-      cache.setQueryData(options.queryKey, await client.folderFields(workspaceId, input));
-      if (input.action === "provision") review.reset();
+      cache.setQueryData(options.queryKey, await client.folderFields(workspace, input));
+      setCreation(null);
       for (const key of ["storage-children", "record-folders"]) void cache.invalidateQueries({ queryKey: [key] });
     } catch (cause) {
       setError(folderError(cause));
@@ -135,9 +111,6 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
   const existing = entries.length > 0 || legacy.length > 0;
   const label = folderFieldLabel(field);
   const allowLink = field.multiple || !existing;
-  const plan = review.data;
-  const reviewError = error || (review.error && folderError(review.error));
-  const missingClient = review.error instanceof LegalworkServerError && review.error.code === "folder_client_required";
   const addFolder = allowLink && (
     <DirectoryMenu align="start" trigger={
       <Button size="sm" variant="ghost" disabled={busy || !workspaceId || query.isLoading}
@@ -209,29 +182,10 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
         })}
         {addFolder}
       </div>
-      {!review.isIdle && (
-        <DirectoryDialog title={t("filing.create")} onClose={closeReview}>
-          {review.isPending && <p role="status" className="bo-muted">{t("common.loading")}</p>}
-          {plan && <div className="bo-folder-plan">
-            <span className="bo-muted">{t("filing.path")}</span>
-            <div><FolderPlus size={15} aria-hidden /><span>{folderPath(plan.location, picker.places.roots)}</span></div>
-          </div>}
-          {reviewError && <p className="bo-error bo-folder-error" role="alert">{reviewError}</p>}
-          <div className="bo-modal-footer bo-folder-footer">
-            <Button size="sm" variant="ghost" disabled={busy} onClick={closeReview}>
-              {t(reviewError ? "common.close" : "common.cancel")}
-            </Button>
-            {reviewError ? !missingClient && (
-              <Button size="sm" onClick={() => preview(review.variables)}>{t("back_office.history.retry")}</Button>
-            ) : plan && (
-              <Button size="sm" variant="solid" color="accent" disabled={busy} onClick={() => void save({
-                ...target, action: "provision", clientId: review.variables, expectedPlan: plan.token,
-              })}>{t(busy ? "filing.creating" : "filing.create")}</Button>
-            )}
-          </div>
-        </DirectoryDialog>
-      )}
-      {review.isIdle && (error || query.error) && (
+      {creation && <RecordFolderPicker client={client} places={picker.places} target={{ ...target, ...creation }}
+        busy={busy} error={error} clearError={() => setError("")} onSave={save}
+        onClose={() => { if (!busy) { setCreation(null); setError(""); } }} />}
+      {!creation && (error || query.error) && (
         <p className="bo-error" role="alert">
           {error || query.error?.message}
         </p>

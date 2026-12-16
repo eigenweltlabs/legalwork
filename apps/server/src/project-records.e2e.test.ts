@@ -41,9 +41,9 @@ test("a matter lists its projects, a project's record is only edited in Back Off
     });
     const originalFolders = await json(await folders({ action: "list" }));
     expect(await json(await folders({ action: "preview" }))).toMatchObject({
-      preview: { locations: [{ storageId: "firm", path: "Kündigung" }] },
+      preview: { status: "unavailable", locations: [{ storageId: "firm", path: "Kündigung" }] },
     });
-    expect(await (await folders({ action: "provision", expectedPlan: "0".repeat(64) })).json()).toMatchObject({ code: "folder_plan_changed" });
+    expect(await (await folders({ action: "provision", expectedPlan: "0".repeat(64) })).json()).toMatchObject({ code: "legal_storage_unavailable" });
     expect(await json(await folders({ action: "list" }))).toEqual(originalFolders);
 
     // The matter's record page lists the project, with the project on this computer.

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { FolderCreationPlan, FolderLocation } from "@legalwork/types/file-storage";
+import type { FolderCreationPlan, FolderLocation, StorageEntry } from "@legalwork/types/file-storage";
 import { ApiError } from "../errors.js";
 import { storagePath } from "../file-storage/common.js";
 import type { BackOfficeRecord, FolderField, FolderLocator } from "./schema.js";
@@ -8,6 +8,7 @@ import type { FolderDirectory, LinkVisibility } from "./folder-directory.js";
 type RecordRow = BackOfficeRecord;
 type Place = FolderLocation & { locator: FolderLocator };
 export type FilingStorage = {
+  lookup?(location: FolderLocation): Promise<StorageEntry | null>;
   locate(locator: FolderLocator): Promise<FolderLocation | undefined>;
   markShared?(locator: FolderLocator): Promise<void>;
   existingClient?(id: string): Promise<FolderLocation | undefined>;
@@ -42,6 +43,7 @@ const root = (field: FolderField) => ({ storageId: field.storageId, path: storag
 
 type FilingInput = {
   action?: "preview" | "provision"; expectedPlan?: string;
+  destination?: FolderLocation;
   clientId?: string; projectName?: string; visibility?: LinkVisibility;
 };
 type Destination = FolderLocation & { private?: boolean };
@@ -54,12 +56,66 @@ export function folderDestination(base: FolderLocation, name: string): FolderLoc
   return { storageId: base.storageId, path: storagePath([base.path, name].filter(Boolean).join("/"), false) };
 }
 
-/** Recompute the destinations on confirmation. The client never supplies a path to write to. */
-export function folderCreationPlan(locations: FolderLocation[], expectedPlan?: string): FolderCreationPlan {
-  const token = createHash("sha256").update(JSON.stringify(locations)).digest("hex");
-  if (expectedPlan && token !== expectedPlan)
+/** A rename keeps the planned parents. Picking another branch only files the requested record there. */
+function chooseDestination(steps: FolderStep[], index: number, destination: FolderLocation): FolderStep[] {
+  const step = steps[index];
+  if (!step) throw refuse("A folder is already linked.");
+  const parts = storagePath(destination.path, false).split("/");
+  const name = parts.pop()!;
+  if (segment(name) !== name || /^~lw~[A-Za-z0-9_-]+~/.test(name)) throw refuse("Choose a valid folder name.");
+  const base: Destination = { storageId: destination.storageId, path: parts.join("/") };
+  if (step.base.private && step.base.storageId === base.storageId && base.path.startsWith(step.base.path + "/"))
+    base.private = true;
+  if (base.storageId !== step.base.storageId || base.path !== step.base.path)
+    return [{ base, name, destination, link: step.link }];
+  step.name = name;
+  // Later steps may take their base from this one (Matter / Client).
+  for (const item of steps.slice(index)) item.destination.path = folderDestination(item.base, item.name).path;
+  return steps;
+}
+
+/** Recheck the provider before a confirmed write, including the parents of a suggested folder. */
+export async function folderCreationPlan(storage: FilingStorage, initial: FolderStep[], index: number, input: FilingInput) {
+  const steps = input.destination ? chooseDestination(initial, index, input.destination) : initial;
+  const targetIndex = steps === initial ? index : 0;
+  const target = steps[targetIndex];
+  const missing = new Set<Destination>();
+  const existing = new Map<FolderStep, StorageEntry>();
+  const locations = steps.map(({ destination }) => destination);
+  if (input.destination && input.action !== "preview" && !input.expectedPlan) throw refuse("Review the folder location first.");
+  if (storage.lookup && (input.action === "preview" || input.expectedPlan)) {
+    for (const step of steps) {
+      let found: StorageEntry | null;
+      try {
+        found = missing.has(step.base) ? null : await storage.lookup(step.destination);
+      } catch (error) {
+        if (input.action !== "preview" || !(error instanceof ApiError)) throw error;
+        // Keep the suggested location navigable when its storage is disconnected.
+        const preview: FolderCreationPlan = { locations, targetIndex, token: "", status: "unavailable", error: error.message, pendingParents: [] };
+        return { preview, steps: [] };
+      }
+      if (found) existing.set(step, found);
+      else missing.add(step.destination);
+      if (found?.kind === "file" || found?.limited || (step === target && found)) break;
+    }
+  }
+  const identities = steps.map(step => {
+    const item = existing.get(step);
+    return item && [item.kind, item.path, item.id, item.limited];
+  });
+  const token = createHash("sha256").update(JSON.stringify([locations, identities, targetIndex])).digest("hex");
+  if (input.expectedPlan && token !== input.expectedPlan)
     throw new ApiError(409, "folder_plan_changed", "The folder location changed. Review the new path before creating the folder.");
-  return { locations, token };
+  const match = existing.get(target);
+  const blocked = [...existing.values()].find(entry => entry.kind === "file" || entry.limited);
+  const status = match?.limited ? "limited" : match?.kind ?? (blocked?.limited ? "limited" : blocked ? "file" : "new");
+  const pendingParents = [...missing].filter(place => place.storageId === target?.destination.storageId &&
+    target.destination.path.startsWith(place.path + "/")).map(place => place.path);
+  if (match) locations[targetIndex] = { storageId: target.destination.storageId, path: match.path };
+  const preview: FolderCreationPlan = { locations, targetIndex, token, status, pendingParents, privateParent: target?.base.private };
+  if (input.action !== "preview" && status !== "new") throw refuse("Choose the existing folder or change the folder name.");
+  // Reuse an existing parent as a container without silently linking it to another record.
+  return { preview, steps: steps.filter(step => !existing.has(step)) };
 }
 
 /** Resolve the entire hierarchy before writing anything, including any previously linked parent. */
@@ -140,11 +196,10 @@ export async function provision(
   dir: FolderDirectory, storage: FilingStorage, record: RecordRow, field: FolderField, input: FilingInput,
 ) {
   const requested = input.visibility ?? (dir.canShare(record) ? undefined : "private");
-  const steps = await planFolders(dir, storage, record, field, input, requested);
+  const initial = await planFolders(dir, storage, record, field, input, requested);
+  const { preview, steps } = await folderCreationPlan(storage, initial, initial.findIndex(step => step.link?.row.id === record.id), input);
   dir.parent(record.id);
-  const plan = folderCreationPlan(steps.map(step => step.destination), input.expectedPlan);
-  // Keep the entire hierarchy in the confirmation token. Only this record's folder is shown.
-  if (input.action === "preview") return { ...plan, targetIndex: steps.findIndex(step => step.link?.row.id === record.id) };
+  if (input.action === "preview") return preview;
   for (const { base, name, destination, link } of steps) {
     const made = await storage.create(base, name);
     if (!link) continue;

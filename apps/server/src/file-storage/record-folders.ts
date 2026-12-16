@@ -179,6 +179,11 @@ export class RecordFolders {
   async locate(locator: FolderLocator) {
     return (await this.resolve(locator)).location;
   }
+  async lookup({ storageId, path }: FolderLocation) {
+    if (storageId.startsWith("project:")) throw invalid("Choose the original connection.");
+    const connection = await this.selected(storageId);
+    return withStorage(connection, adapter => findEntry(adapter, path));
+  }
   async create(base: FolderLocation, name: string) {
     const { storageId } = base;
     if (storageId.startsWith("project:")) throw invalid("Choose the original connection.");
@@ -249,9 +254,10 @@ export class RecordFolders {
         else {
           const base = { storageId: field.storageId, path: field.root };
           const name = folderName(field.pattern, parent);
-          const preview = folderCreationPlan([folderDestination(base, name)], input.action === "provision" ? input.expectedPlan : undefined);
+          const { preview, steps } = await folderCreationPlan(this, [{ base, name, destination: folderDestination(base, name) }], 0, input);
           if (input.action === "preview") return { entries: [], preview };
-          selection = await this.create(base, name);
+          dir.parent(parent.id);
+          selection = await this.create(steps[0].base, steps[0].name);
         }
         const locator = "localPath" in selection
           ? await captureDrive(dir, await realpath(selection.localPath))

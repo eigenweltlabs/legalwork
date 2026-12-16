@@ -229,6 +229,7 @@ test("Back Office files a matter, reuses both folders, and Files exposes only ac
     status:409,body:{code:"folder_client_required",message:"Select a filing client for this matter."},
   });
   const {preview}= (await fields({action:"preview"})).body;
+  expect(preview).toMatchObject({status:"new",pendingParents:["Filing demo"]});
   expect(preview.locations).toEqual([{storageId:"firm",path:"Filing demo"},{storageId:"firm",path:"Filing demo/Mediation"}]);
   expect((await fields({action:"list"})).body.entries).toEqual([]);
   expect((await fields({action:"provision",expectedPlan:"0".repeat(64)})).body.code).toBe("folder_plan_changed");
@@ -252,10 +253,32 @@ test("Back Office files a matter, reuses both folders, and Files exposes only ac
   expect(removed.body.entries).toEqual([]);
   expect((await listing()).entries[0].tags).toBeUndefined();
   expect((await listing()).entries[0].name).toBe("Mediation");
+  const found=(await fields({action:"preview"})).body.preview;
+  expect(found).toMatchObject({status:"folder",pendingParents:[],locations:[entry.location]});
+  expect((await fields({action:"provision",expectedPlan:found.token})).status).toBe(409);
+  expect((await fields({action:"list"})).body.entries).toEqual([]);
   const attached=await fields({action:"attach",selection:entry.location});
   expect(attached.body.entries[0].visibility).toBe("inherited");
   expect((await fields({action:"attach",selection:{storageId:"firm",path:"../Mediation"}})).status).toBe(400);
   expect((await fields({action:"provision",directoryId:"local:changed"})).status).toBe(409);
+
+  // The client path is only a suggestion. An existing unlinked parent can contain an
+  // existing matter folder or a new one, without implicitly linking that parent.
+  const otherClient=store.saveRecord(scope,actor,{objectId:"clients",revision:0,values:{name:"Other client"}});
+  const otherMatter=store.saveRecord(scope,actor,{objectId:"matters",revision:0,values:{name:"Existing",clients:[otherClient.id]}});
+  const recordId=otherMatter.id;
+  const before=(await fields({action:"preview",recordId})).body.preview;
+  expect((await send("POST","/folders",{path:"Other client"})).status).toBe(201);
+  expect((await fields({action:"provision",recordId,expectedPlan:before.token})).body.code).toBe("folder_plan_changed");
+  expect((await send("POST","/folders",{path:"Other client/Existing"})).status).toBe(201);
+  const matched=(await fields({action:"preview",recordId})).body.preview;
+  expect(matched).toMatchObject({status:"folder",targetIndex:1,pendingParents:[]});
+  const renamed={storageId:"firm",path:"Other client/Changed name"};
+  const changedName=(await fields({action:"preview",recordId,destination:renamed})).body.preview;
+  expect(changedName.status).toBe("new");
+  const made=await fields({action:"provision",recordId,destination:renamed,expectedPlan:changedName.token});
+  expect(made.body.entries[0].location).toEqual(renamed);
+  expect((await fields({action:"list",recordId:otherClient.id})).body.entries).toEqual([]);
 },30000);
 
 test("a connected local drive uses its configured base, stays private and never writes record markers",async()=>{
@@ -283,6 +306,27 @@ test("a connected local drive uses its configured base, stays private and never 
   expect(await (await call(actor.userId)).json()).toEqual(one);
   const folder=join(drive,"Work","North","Tax");
   await access(folder);
+  const alternateClient=store.saveRecord(scope,actor,{objectId:"clients",revision:0,values:{name:"Alternate client"}});
+  const alternateMatter=store.saveRecord(scope,actor,{objectId:"matters",revision:0,values:{name:"Elsewhere",clients:[alternateClient.id]}});
+  const pick=async (path:string, expectedPlan?:string) => {
+    const response=await fetch(base+"/folder-fields",{method:"POST",headers,body:JSON.stringify({
+      action:expectedPlan?"provision":"preview",directoryId,expectedUserId:actor.userId,recordId:alternateMatter.id,
+      fieldId:"folders",destination:{storageId,path},expectedPlan,
+    })});
+    return {status:response.status,body:await response.json()};
+  };
+  await writeFile(join(drive,"Work","Taken"),"preserve");
+  expect((await pick("Work/Taken")).body.preview.status).toBe("file");
+  expect((await pick("Work/North/Tax")).body.preview.status).toBe("folder");
+  const moved=(await pick("Work/Chosen")).body.preview;
+  expect(moved.locations).toEqual([{storageId,path:"Work/Chosen"}]);
+  expect((await pick("Work/Changed",moved.token)).status).toBe(409);
+  expect((await pick("Work/Chosen",moved.token)).body.entries[0]).toMatchObject({
+    visibility:"private",location:{storageId,path:"Work/Chosen"},
+  });
+  await access(join(drive,"Work","Chosen"));
+  await expect(access(join(drive,"Work","Alternate client"))).rejects.toThrow();
+  expect(await readFile(join(drive,"Work","Taken"),"utf8")).toBe("preserve");
   await expect(access(join(folder,".legalwork-folder.json"))).rejects.toThrow();
   expect(JSON.stringify(store.records(scope,actor,"folders"))).not.toContain(drive);
   const children=await (await fetch(base+"/"+encodeURIComponent(storageId)+"/children?path=Work%2FNorth",{headers})).json();

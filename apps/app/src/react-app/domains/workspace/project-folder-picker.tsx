@@ -168,15 +168,35 @@ export function useFolderPicker(props: { client: LegalworkServerClient | null; w
 
 type Place = { kind: "legal-storage" } | { kind: "drive"; root: StorageRoot } | { kind: "cloud"; source: FolderSource };
 
-function FolderPickerDialog(props: {
+export type FolderBrowserPlace = { storageId: string; workspaceId: string; name: string };
+function browserPlace(place: Place, workspaceId: string | null): FolderBrowserPlace {
+  if (place.kind === "cloud") return { storageId: place.source.connectionId, workspaceId: place.source.sourceWorkspaceId, name: place.source.name };
+  if (place.kind === "drive") return { storageId: place.root.id, workspaceId: workspaceId ?? "", name: driveName(place.root) };
+  return { storageId: LEGAL_STORAGE, workspaceId: workspaceId ?? "", name: t("files.legalwork_storage") };
+}
+
+export function FolderPickerDialog(props: {
   client: LegalworkServerClient;
   places: ReturnType<typeof useFolderPlaces>;
   newFolder?: string;
+  /** Filing starts in a suggested place, with the same storage chooser one level above it. */
+  initialStorageId?: string;
+  browser?: (place: FolderBrowserPlace, leave: () => void) => ReactNode;
+  content?: ReactNode;
+  chooserError?: string;
   onClose: () => void;
   onPick: (folder: PickedFolder) => void;
 }) {
-  const [place, setPlace] = useState<Place | null>(null);
+  const [place, setPlace] = useState<Place | null | undefined>();
   const { places } = props;
+  const leave = () => setPlace(null);
+  const initial = props.initialStorageId;
+  const source = places.sources.find(item => item.connectionId === initial);
+  const root = places.roots.find(item => item.id === initial);
+  const location = place ? browserPlace(place, places.workspaceId) : place === undefined && initial ? {
+    storageId: initial, workspaceId: source?.sourceWorkspaceId ?? places.workspaceId ?? "",
+    name: root?.name ?? source?.name ?? (initial === LEGAL_STORAGE ? t("files.legalwork_storage") : initial),
+  } : null;
   // The rows clicked leave the page as the view changes: focus goes to the first control of the new view.
   const body = useRef<HTMLDivElement>(null);
   const moved = useRef(false);
@@ -195,8 +215,9 @@ function FolderPickerDialog(props: {
         <DialogDescription>{t("project_folders.choose_description")}</DialogDescription>
       </DialogHeader>
       <div ref={body} className="contents">
-        {place ? <PlaceBrowser client={props.client} workspaceId={places.workspaceId} place={place} newFolder={props.newFolder}
-          onBack={() => setPlace(null)} onCancel={props.onClose} onPick={props.onPick} />
+        {props.content ?? (location && props.browser ? props.browser(location, leave)
+          : place ? <PlaceBrowser client={props.client} workspaceId={places.workspaceId} place={place} newFolder={props.newFolder}
+          onBack={leave} onCancel={props.onClose} onPick={props.onPick} />
           : <>
             {places.loading ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
               : <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
@@ -206,13 +227,29 @@ function FolderPickerDialog(props: {
                   name={source.name} detail={t("project_folders.cloud_hint")} onClick={() => setPlace({ kind: "cloud", source })} />)}
                 {places.computer && <PlaceRow icon={<Laptop className="size-5 text-muted-foreground" />} name={t("folders.choose_on_computer")} detail={t("folders.on_computer_hint")} onClick={() => void fromComputer()} />}
               </div>}
+            {props.chooserError && <p role="alert" className="text-sm text-destructive">{props.chooserError}</p>}
             <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
               <Button type="button" variant="ghost" onClick={props.onClose}>{t("common.cancel")}</Button>
             </DialogFooter>
-          </>}
+          </>)}
       </div>
     </DialogContent>
   </Dialog>;
+}
+
+export function FolderNameInput(props: {
+  value: string; invalid: boolean; busy: boolean; hint: string; onName: (name: string) => void;
+  onSubmit: () => void; onCancel?: () => void; children?: ReactNode;
+}) {
+  return <form className="mb-1 flex items-center gap-2 rounded-lg bg-muted px-3 py-1.5" onSubmit={(event) => {
+    event.preventDefault(); event.stopPropagation(); props.onSubmit();
+  }}>
+    <FolderPlus className="size-5 shrink-0 text-muted-foreground" />
+    <Input autoFocus value={props.value} maxLength={120} disabled={props.busy} aria-label={t("folders.new_folder_name")} placeholder={t("folders.new_folder_name")}
+      aria-invalid={props.invalid} aria-describedby={props.invalid ? props.hint : undefined} className="h-8 bg-background" onChange={(event) => props.onName(event.target.value)} />
+    {props.children}
+    {props.onCancel && <Button type="button" variant="ghost" size="icon-sm" aria-label={t("common.cancel")} disabled={props.busy} onClick={props.onCancel}><X /></Button>}
+  </form>;
 }
 
 function PlaceRow(props: { icon: ReactNode; name: string; detail: string; onClick: () => void }) {
@@ -243,9 +280,7 @@ function PlaceBrowser(props: {
 }) {
   const { place } = props;
   const legal = place.kind === "legal-storage";
-  const storageId = place.kind === "cloud" ? place.source.connectionId : place.kind === "drive" ? place.root.id : LEGAL_STORAGE;
-  const storageWorkspace = place.kind === "cloud" ? place.source.sourceWorkspaceId : props.workspaceId ?? "";
-  const rootName = place.kind === "cloud" ? place.source.name : place.kind === "drive" ? driveName(place.root) : t("files.legalwork_storage");
+  const { storageId, workspaceId: storageWorkspace, name: rootName } = browserPlace(place, props.workspaceId);
   const [trail, setTrail] = useState<FolderCrumb[]>([]);
   const [selected, setSelected] = useState<FolderCrumb | null>(null);
   const [naming, setNaming] = useState<string | null>(props.newFolder ?? null);
@@ -318,13 +353,10 @@ function PlaceBrowser(props: {
       action={canName && naming === null ? <Button type="button" variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => { setNaming(""); setFailed(null); }}>
         <FolderPlus />{t("files.new_folder")}
       </Button> : null}>
-      {naming !== null && <form className="mb-1 flex items-center gap-2 rounded-lg bg-muted px-3 py-1.5" onSubmit={(event) => { event.preventDefault(); event.stopPropagation(); void create(); }}>
-        <FolderPlus className="size-5 shrink-0 text-muted-foreground" />
-        <Input autoFocus value={naming} maxLength={120} disabled={creating} aria-label={t("folders.new_folder_name")} placeholder={t("folders.new_folder_name")}
-          aria-invalid={invalid} aria-describedby={invalid ? hint : undefined} className="h-8 bg-background" onChange={(event) => { setNaming(event.target.value); setFailed(null); }} />
+      {naming !== null && <FolderNameInput value={naming} invalid={invalid} busy={creating} hint={hint} onSubmit={() => void create()}
+        onName={value => { setNaming(value); setFailed(null); }} onCancel={() => { setNaming(null); setFailed(null); }}>
         <Button type="submit" size="sm" disabled={creating || !validFolderName(naming)} aria-busy={creating}>{creating ? <Loader2 className="animate-spin" /> : null}{t("files.create")}</Button>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label={t("common.cancel")} disabled={creating} onClick={() => { setNaming(null); setFailed(null); }}><X /></Button>
-      </form>}
+      </FolderNameInput>}
     </StorageFolderPicker>
     {invalid ? <p id={hint} role="alert" className="text-sm text-destructive">{t("storage.invalid_name")}</p>
       : failed ? <p role="alert" className="text-sm text-destructive">{failed}</p>
