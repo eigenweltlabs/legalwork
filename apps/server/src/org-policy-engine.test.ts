@@ -170,7 +170,8 @@ describe("the firm's tool permissions in the engine", () => {
       ]));
     }
     const enforced = await readJson(join(orgPolicyEngineDir(config), "opencode.json"));
-    expect(enforced.policies).toEqual(expect.arrayContaining(["shell", "bash", "webfetch", "websearch", "codesearch"].map(action => ({ action: "tool.use", resource: `${action}:*`, effect: "deny" }))));
+    expect((await readJson(mandatoryRuntimeConfigFilePath(config))).plugins).toContain("-opencode.config.websearch");
+    expect(enforced.policies).toEqual(expect.arrayContaining(["shell", "bash", "webfetch", "codesearch"].map(action => ({ action: "tool.use", resource: `${action}:*`, effect: "deny" }))));
   });
 
   test("protected commands enforce firm rules before launch even with stale agent permissions", async () => {

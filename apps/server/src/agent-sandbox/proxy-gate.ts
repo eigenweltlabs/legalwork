@@ -23,7 +23,7 @@ export function sandboxSessionBody(path: string, body: ArrayBuffer | undefined):
   const value = z.record(z.string(), z.unknown()).parse(JSON.parse(Buffer.from(body).toString()));
   if (value.permissions !== undefined) {
     const rules = z.array(z.object({ action: z.string(), resource: z.string(), effect: z.enum(["allow", "ask", "deny"]) })).parse(value.permissions);
-    const nativeTools: Record<string, string> = { shell: "legalwork_shell", webfetch: "legalwork_webfetch", websearch: "legalwork_websearch", codesearch: "legalwork_websearch" };
+    const nativeTools: Record<string, string> = { shell: "legalwork_shell", webfetch: "legalwork_webfetch", codesearch: "websearch" };
     value.permissions = [
       ...rules.map(rule => ({ ...rule, action: nativeTools[rule.action] ?? rule.action })),
       ...Object.keys(nativeTools).map(action => ({ action, resource: "*", effect: "deny" })),

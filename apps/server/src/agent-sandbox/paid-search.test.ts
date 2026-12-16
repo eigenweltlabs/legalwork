@@ -102,6 +102,7 @@ test("paid search uses the saved gateway key, even with no hosted chat models", 
     bodyBase64: Buffer.from(JSON.stringify({ provider: "aws", region: "us-east-1", results: [
       { title: "§ 823 BGB", url: "https://example.org/law", text: "Provision text", publishedDate: null },
     ] })).toString("base64") }, undefined, provider);
+  expect(result).toMatchObject({ results: [{ title: "§ 823 BGB", url: "https://example.org/law", content: "Provision text", time: {} }] });
   expect(result.output).toContain("URL: https://example.org/law");
   expect(result.output).toContain("Provision text");
   expect(result.metadata).toEqual({ provider: "aws", region: "us-east-1" });

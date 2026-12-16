@@ -28,6 +28,10 @@ test("native sandbox removes host tools, guards shell creation and preserves man
       });
       return Response.json({ output, exitCode: 0, truncated: false, sandbox: "virtual-machine", future: "preserved" });
     }
+    if (path.endsWith("/sandbox/web") && !webFailure && body && typeof body === "object" && "kind" in body && body.kind === "search") {
+      if (!("sessionID" in body)) throw new Error("Missing session");
+      return Response.json({ results: [{ url: "https://example.org", title: body.sessionID, time: {} }], metadata: { provider: "aws", region: "eu-west-1" } });
+    }
     if (path.endsWith("/sandbox/web")) return webFailure
       ? Response.json({ code: "web_search_usage_limit", message: limitMessage, details: { ...limit, privateQuery: "discard me" } }, { status: 429 })
       : Response.json({ title: "Page", output: "page body", metadata: { url: "https://example.org" }, attachments: [{ type: "file", url: "file:///page.png", mime: "image/png" }] });
@@ -41,8 +45,18 @@ test("native sandbox removes host tools, guards shell creation and preserves man
     for (const name of ["shell", "bash", "webfetch", "websearch", "codesearch", "read"]) {
       runtime.tools.set(name, { name, description: name, input: { type: "object" }, execute: async () => ({ content: "host" }) });
     }
+    runtime.tools.set("websearch", {
+      name: "websearch", description: "native", input: { type: "object" },
+      async execute(input, call) {
+        const provider = runtime.searchProviders.get(String(runtime.searchEditor.default.get()));
+        if (!provider) throw new Error("Missing provider");
+        await Bun.sleep(1);
+        const results = await provider.execute({ query: input.query }, { signal: call.signal });
+        return { content: results[0]?.title };
+      },
+    });
     await runtime.start(LegalWorkSandbox);
-    expect([...runtime.tools.keys()]).toEqual(["read", "legalwork_raw_http", "legalwork_webfetch", "legalwork_websearch", "legalwork_shell"]);
+    expect([...runtime.tools.keys()]).toEqual(["websearch", "read", "legalwork_raw_http", "legalwork_webfetch", "legalwork_shell"]);
     await expect(runtime.hook("shell", "create.before", { command: "touch escaped", cwd: directory, timeout: 1000, shell: "sh", env: {} })).rejects.toThrow("Use legalwork_shell");
     await expect(runtime.hook("tool", "execute.before", { tool: "shell", input: {}, ...nativeTestInvocation() })).rejects.toThrow("Use legalwork_shell");
     const tool = runtime.tools.get("legalwork_shell");
@@ -90,9 +104,16 @@ test("native sandbox removes host tools, guards shell creation and preserves man
     await expect(cancelled).rejects.toThrow();
     for (let attempt = 0; attempt < 100 && !observedAbort; attempt++) await Bun.sleep(5);
     expect(observedAbort).toBe(true);
-    webFailure = true;
-    const search = runtime.tools.get("legalwork_websearch");
+    const search = runtime.tools.get("websearch");
     if (!search) throw new Error("No native web search");
+    expect(search.description).toBe("native");
+    const provider = runtime.searchProviders.get("legalwork");
+    if (!provider) throw new Error("Missing registered search provider");
+    await expect(provider.execute({ query: "public law" }, { signal: new AbortController().signal })).rejects.toThrow("active chat");
+    const sessions = ["ses_first", "ses_second"];
+    const hits = await Promise.all(sessions.map(session => search.execute({ query: "public law" }, nativeTestInvocation(session))));
+    expect(hits.map(hit => hit.content)).toEqual(sessions);
+    webFailure = true;
     await expect(search.execute({ query: "public law" }, nativeTestInvocation("ses_sandbox"))).rejects.toMatchObject({
       message: limitMessage, metadata: { legalworkWebSearchUsageLimit: limit },
     });

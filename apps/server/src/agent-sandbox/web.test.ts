@@ -128,3 +128,14 @@ test("a conversion deadline terminates the parser without blocking server timers
 test("deeply nested markup is rejected without exhausting the parser", async () => {
   await expect(convertHtml("<blockquote>".repeat(160) + "text" + "</blockquote>".repeat(160), "markdown", signal)).rejects.toThrow("deeply nested");
 });
+
+test("free search returns individual Exa hits with native timestamps", async () => {
+  const text = "Title: First\nURL: https://example.org/1\nPublished: 2020-01-02\nHighlights:\nFirst excerpt\n\n---\n\nURL: https://example.org/2\nText:\nSecond excerpt";
+  const result = await webResult({ kind: "search", sessionID: "chat", agent: "legalwork", query: "test", numResults: 8,
+    type: "auto", livecrawl: "fallback" }, "https://mcp.exa.ai/mcp", { status: 200, headers: {},
+    bodyBase64: Buffer.from(JSON.stringify({ result: { content: [{ type: "text", text }] } })).toString("base64") });
+  expect(result).toMatchObject({ metadata: { provider: "exa" }, results: [
+    { url: "https://example.org/1", title: "First", content: "First excerpt", time: { published: Date.parse("2020-01-02") } },
+    { url: "https://example.org/2", content: "Second excerpt", time: {} },
+  ] });
+});

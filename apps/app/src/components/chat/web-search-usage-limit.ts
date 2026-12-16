@@ -6,7 +6,7 @@ export function webSearchUsageLimitError(parts: UIMessage["parts"]) {
   for (const part of parts) {
     if (!isToolUIPart(part)) continue;
     const source = part.callProviderMetadata?.opencode;
-    const search = part.type === "dynamic-tool" && part.toolName === "legalwork_websearch";
+    const search = part.type === "dynamic-tool" && (part.toolName === "websearch" || part.toolName === "legalwork_websearch");
     const nested = part.type === "dynamic-tool" && part.toolName === "execute" && Array.isArray(source?.failedTools)
       && source.failedTools.includes("legalwork_websearch");
     if (!search && !nested) continue;

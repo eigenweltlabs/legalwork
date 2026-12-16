@@ -51,6 +51,22 @@ export function webRequest(input: WebInput, provider: SearchProvider = { name: "
   } })).toString("base64") };
 }
 
+function searchHit(url: string | null, title: string | null, content: string, date?: string | null) {
+  if (!url || !/^https?:\/\//i.test(url)) return [];
+  const published = date ? Date.parse(date) : NaN;
+  return [{ url, ...(title && title !== "N/A" ? { title } : {}), content,
+    time: Number.isFinite(published) ? { published } : {} }];
+}
+
+function exaHits(output: string) {
+  return output.split(/\r?\n---\r?\n/).flatMap(block => searchHit(
+    block.match(/^URL:[ \t]*(.+)$/m)?.[1]?.trim() ?? null,
+    block.match(/^Title:[ \t]*(.+)$/m)?.[1]?.trim() ?? null,
+    block.match(/^(?:Highlights|Text):\s*([\s\S]*)$/m)?.[1]?.trim() ?? "",
+    block.match(/^Published:[ \t]*(.+)$/m)?.[1]?.trim(),
+  ));
+}
+
 export async function webResult(input: WebInput, url: string, response: OutboundResponse, signal = new AbortController().signal,
   provider: SearchProvider = { name: "exa" }) {
   signal.throwIfAborted();
@@ -97,15 +113,20 @@ export async function webResult(input: WebInput, url: string, response: Outbound
       })) }).safeParse(payload);
       if (!result.success) throw new Error("The search provider returned an unreadable response.");
       let remaining = input.contextMaxCharacters ?? 50000;
-      const output = result.data.results.map(item => {
+      const results = result.data.results.map(item => {
         const text = item.text.slice(0, Math.max(0, remaining));
         remaining -= text.length;
-        return `Title: ${item.title ?? "Web information"}\n${item.url ? `URL: ${item.url}\n` : ""}${item.publishedDate ? `Published: ${item.publishedDate}\n` : ""}Highlights:\n${text}`;
+        return { ...item, text };
+      });
+      const output = results.map(item => {
+        return `Title: ${item.title ?? "Web information"}\n${item.url ? `URL: ${item.url}\n` : ""}${item.publishedDate ? `Published: ${item.publishedDate}\n` : ""}Highlights:\n${item.text}`;
       }).join("\n\n");
       const notes: string[] = [];
       if (/(?:^|\s)site:[^\s/]+\/\S+/i.test(input.query))
         notes.push("Query note: URL paths inside site: may return no matches. Use a domain-only site: filter plus relevant keywords, then check result URLs; keywords do not enforce a path. No matches do not establish that the source is absent.");
-      return { title: `Web search: ${input.query}`, output: [...notes, output || "No search results found."].join("\n\n"), metadata: { provider: "aws", region: result.data.region } };
+      return { title: `Web search: ${input.query}`, output: [...notes, output || "No search results found."].join("\n\n"),
+        results: results.flatMap(item => searchHit(item.url, item.title, item.text, item.publishedDate)),
+        metadata: { provider: "aws", region: result.data.region } };
     }
     const payloads = content.trim().startsWith("{") ? [content] : content.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim());
     for (const payload of payloads) {
@@ -115,7 +136,7 @@ export async function webResult(input: WebInput, url: string, response: Outbound
       if (!result.success) continue;
       const output = result.data.result.content.flatMap(part => part.text ? [part.text] : []).join("\n");
       if (result.data.result.isError) throw new Error(output || "Web search failed.");
-      return { title: `Web search: ${input.query}`, output: output || "No search results found.", metadata: { provider: "exa" } };
+      return { title: `Web search: ${input.query}`, output: output || "No search results found.", results: exaHits(output), metadata: { provider: "exa" } };
     }
     throw new Error("The search provider returned an unreadable response.");
   }

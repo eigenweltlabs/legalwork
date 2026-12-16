@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin";
-import { Error as ToolError } from "@opencode/plugin/promise/tool";
+import { registerWebSearch } from "./native-web-search.js";
 import { z } from "zod";
-import { webFetchArgs, webSearchArgs } from "../agent-sandbox/web.js";
+import { webFetchArgs } from "../agent-sandbox/web.js";
 import { resolveWorkspaceId, serverUrl, workspaceToolHeaders } from "./office-plugin-shared.js";
 import { isBrowserTool, requireBrowserNetwork } from "./browser-network-policy.js";
 import { nativeTool, nativeToolSignal } from "./native-tool.js";
@@ -9,7 +9,6 @@ import { registerAppStateReminders } from "./native-app-state-reminders.js";
 import { registerPrimaryContext } from "./native-review-worker.js";
 import { nativeHostExecutionActions } from "../agent-sandbox/engine-policy.js";
 import { rawHttpInputSchema, rawHttpOutputSchema, rawHttpToolName } from "../agent-sandbox/raw-http-schema.js";
-import { usageLimitDetailsSchema } from "../provider-usage-limit.js";
 
 const args = z.object({
   command: z.string().min(1).max(128000).describe("Command to execute using the shell and paths in the latest sandbox-settings reminder."),
@@ -26,9 +25,8 @@ const webResult = z.object({ title: z.string(), output: z.string(), metadata: z.
 }).passthrough();
 const shellResult = z.object({ output: z.string(), exitCode: z.number(), truncated: z.boolean(), sandbox: z.enum(["host", "virtual-machine"]) }).passthrough();
 const hostTools = new Set(nativeHostExecutionActions);
-const webKinds: Array<"fetch" | "search"> = ["fetch", "search"];
 const wikiCommandGuidance = "Wiki chats require protected execution for shell commands. When sandboxing is off, use wiki tools, read and glob instead; ask the user to enable Sandbox only if a command is necessary.";
-const guidance = "Execute shell commands through legalwork_shell. Read web pages through legalwork_webfetch and search through legalwork_websearch. These web tools follow the same chat network setting as commands. The latest sandbox-settings reminder describes this chat's execution mode, shell and paths. In project chats, sandboxing off runs commands on the host; on runs in a protected Linux environment with only shared folders. Use host paths for ordinary file tools. Stricter tool and agent permissions still apply. A protected execution error must be resolved through the user's settings; never try another execution route to bypass it. " + wikiCommandGuidance;
+const guidance = "Execute shell commands through legalwork_shell. Read web pages through legalwork_webfetch and search through websearch. For paid search keep each query within 200 characters. Use domain-only site: filters and check the returned URLs. These web tools follow the same chat network setting as commands. The latest sandbox-settings reminder describes this chat's execution mode, shell and paths. In project chats, sandboxing off runs commands on the host; on runs in a protected Linux environment with only shared folders. Use host paths for ordinary file tools. Stricter tool and agent permissions still apply. A protected execution error must be resolved through the user's settings; never try another execution route to bypass it. " + wikiCommandGuidance;
 
 export const LegalWorkSandbox = Plugin.define({
   id: "legalwork.sandbox",
@@ -55,13 +53,14 @@ export const LegalWorkSandbox = Plugin.define({
     // native shell domain as well, before it can create any host process.
     await ctx.shell.hook("create.before", () => { throw new Error("Use legalwork_shell for command execution."); });
     await ctx.tool.hook("execute.before", async event => {
-      if (hostTools.has(event.tool)) throw new Error("Use legalwork_shell, legalwork_webfetch or legalwork_websearch so this chat's execution and network settings are enforced.");
+      if (hostTools.has(event.tool)) throw new Error("Use legalwork_shell, legalwork_webfetch or websearch so this chat's execution and network settings are enforced.");
       const input = event.input && typeof event.input === "object" && !Array.isArray(event.input) ? Object.fromEntries(Object.entries(event.input)) : {};
       if (isBrowserTool(event.tool, input)) {
         const session = await ctx.session.get({ sessionID: event.sessionID });
         await requireBrowserNetwork({ sessionID: event.sessionID, directory: session.location.directory });
       }
     });
+    await registerWebSearch(ctx);
     await ctx.tool.transform(editor => {
       for (const tool of editor.list()) if (hostTools.has(tool.name) || hostTools.has(tool.id)) editor.remove(tool.id);
       // The patched native executor reserves this ID for built-in fetch and
@@ -82,39 +81,25 @@ export const LegalWorkSandbox = Plugin.define({
           return { output, content: [], metadata: { method: input.method, url: input.url } };
         },
       }));
-      for (const kind of webKinds) {
-        const webTool = nativeTool(ctx, {
-          name: kind === "fetch" ? "legalwork_webfetch" : "legalwork_websearch",
-          description: kind === "fetch" ? "Read a web page using this chat's network setting and web permissions. Approval appears in the chat before contacting the website. Redirects require separate approval." : "Search the web using regional AWS search for paid LegalWork accounts or Exa for free accounts, following this chat's network setting and web permissions. The firm's Model API region policy controls search location. If both EU and US are enabled, the hosted chat model supplies a preference; BYOK or unknown models default to EU. The query is sent only after any required approval. Paid queries must be at most 200 characters; use the default type and livecrawl. Use legalwork_webfetch to read complete source pages.",
-          schema: kind === "fetch" ? webFetchArgs : webSearchArgs,
-          outputSchema: webResult,
-          permission: "domain",
-          async execute(input, context) {
-            if (!context.sessionID || !context.agent) throw new Error("Web access requires a session and agent identity.");
-            const workspace = await resolveWorkspaceId(context, { requireDirectory: true });
-            const response = await fetch(`${serverUrl()}/workspace/${encodeURIComponent(workspace)}/sandbox/web`, {
-              method: "POST", headers: { ...await workspaceToolHeaders(context), "Content-Type": "application/json" },
-              body: JSON.stringify({ ...input, kind, sessionID: context.sessionID, agent: context.agent }), signal: nativeToolSignal(900000, context),
-            });
-            if (!response.ok) {
-              const body = await response.text();
-              if (kind === "search" && response.status === 429) {
-                let payload: unknown;
-                try { payload = JSON.parse(body); } catch { /* Preserve the normal web error. */ }
-                const error = z.object({ code: z.literal("web_search_usage_limit"), message: z.string(), details: usageLimitDetailsSchema }).safeParse(payload);
-                if (error.success) throw new ToolError({ message: error.data.message,
-                  metadata: { legalworkWebSearchUsageLimit: error.data.details } });
-              }
-              throw new Error(`Web access failed (${response.status}): ${body}`);
-            }
-            const result = webResult.parse(await response.json());
-            return { output: result, metadata: { ...result.metadata, title: result.title },
-              content: [{ type: "text", text: result.output }, ...(result.attachments ?? []).map(file => ({ type: file.type, mime: file.mime, uri: file.url }))] };
-          },
-        });
-        // Reuse Settings → Tool Permissions → Web Search for both web tools.
-        editor.add({ ...webTool, options: { ...webTool.options, permission: "legalwork_webfetch" } });
-      }
+      editor.add(nativeTool(ctx, {
+        name: "legalwork_webfetch",
+        description: "Read a web page using this chat's network setting and web permissions. Approval appears in the chat before contacting the website. Redirects require separate approval.",
+        schema: webFetchArgs,
+        outputSchema: webResult,
+        permission: "domain",
+        async execute(input, context) {
+          if (!context.sessionID || !context.agent) throw new Error("Web access requires a session and agent identity.");
+          const workspace = await resolveWorkspaceId(context, { requireDirectory: true });
+          const response = await fetch(`${serverUrl()}/workspace/${encodeURIComponent(workspace)}/sandbox/web`, {
+            method: "POST", headers: { ...await workspaceToolHeaders(context), "Content-Type": "application/json" },
+            body: JSON.stringify({ ...input, kind: "fetch", sessionID: context.sessionID, agent: context.agent }), signal: nativeToolSignal(900000, context),
+          });
+          if (!response.ok) throw new Error(`Web access failed (${response.status}): ${await response.text()}`);
+          const result = webResult.parse(await response.json());
+          return { output: result, metadata: { ...result.metadata, title: result.title },
+            content: [{ type: "text", text: result.output }, ...(result.attachments ?? []).map(file => ({ type: file.type, mime: file.mime, uri: file.url }))] };
+        },
+      }));
       editor.add(nativeTool(ctx, {
         name: "legalwork_shell",
         description: "Execute commands using this chat's sandbox setting and the user's shell and file permissions. Supply both command and description. With sandboxing on, Linux commands have isolated files and controlled network access, with no host fallback. In project chats with sandboxing off, commands use the local shell and host paths. " + wikiCommandGuidance,

@@ -679,7 +679,12 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
     // trusted authored document removes plugins. The command adapter enforces
     // shell permissions; the agent adapter excludes verified old bundled copies
     // while preserving the native declaration fold. Native MCP loading remains.
-    await writeGeneratedConfigFile(mandatoryRuntimeConfigFilePath(config), JSON.stringify({ plugins: [...mandatoryPlugins, "-opencode.config.command", "-opencode.config.agent"] }));
+    await writeGeneratedConfigFile(mandatoryRuntimeConfigFilePath(config), JSON.stringify({
+      // ConfigWebSearch runs after external plugins. Project settings must
+      // never replace the managed provider or enable random provider selection.
+      plugins: [...mandatoryPlugins, "-opencode.config.command", "-opencode.config.agent",
+        ...(config.agentSandboxEnabled ? ["-opencode.config.websearch"] : [])],
+    }));
     await writeOrgPolicyEngineLayer(config, await buildOrgPolicyEngineLayerFor(config, workspaceId));
     // The shared document lives outside the native configuration directory.
     // Signal the completed publication inside its recursive watch as well: an
