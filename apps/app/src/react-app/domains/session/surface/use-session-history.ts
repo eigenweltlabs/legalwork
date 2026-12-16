@@ -46,13 +46,14 @@ export function useSessionHistory(input: {
   virtual?: boolean;
 }) {
   const scope = `${input.client.baseUrl}:${input.workspaceId}:${input.sessionId}`;
-  const [state, setState] = useState<{ scope: string; batches: HistoryBatch[] } | null>(null);
+  const [state, setState] = useState<{ scope: string; batches: HistoryBatch[]; initialView?: HistoryBatch[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<"older" | "newer" | null>(null);
   const [latestRevision, setLatestRevision] = useState(0);
-  const batches = state?.scope === scope ? state.batches : null;
-  const current = useRef({ input, batches, scope });
-  current.current = { input, batches, scope };
+  const pages = state?.scope === scope ? state.batches : null;
+  const batches = pages && (state?.initialView ?? pages);
+  const current = useRef({ input, batches, pages, scope });
+  current.current = { input, batches, pages, scope };
   const pending = useRef<AbortController | null>(null);
   const anchor = useRef<HistoryAnchor | null>(null);
   // Distance from the bottom, kept when older pages are prepended above a
@@ -106,6 +107,7 @@ export function useSessionHistory(input: {
     adjusting.current = false;
     latestReady.current = onReady;
     current.current.batches = null;
+    current.current.pages = null;
     setState(null); setLoading(false); setError(null);
     setLatestRevision(revision => revision + 1);
   }, []);
@@ -117,9 +119,9 @@ export function useSessionHistory(input: {
   }, [batches, latestRevision]);
 
   const load = useCallback(async (direction: "older" | "newer") => {
-    const { input, batches, scope } = current.current;
+    const { input, pages, scope } = current.current;
     if (latestReady.current || pending.current || !input.snapshot?.historyPage) return;
-    const existing = batches ?? [batchOf(input.snapshot, input.assistantDate)];
+    const existing = pages ?? [batchOf(input.snapshot, input.assistantDate)];
     // Native cursors can point past the end. The live tail already tells us
     // that this window contains the newest message, so no probe is needed.
     if (direction === "newer" && (includesLatest(existing, input.live, input.sessionId) || (input.virtual && reachesAssistantToday(existing, input.live, input.sessionId)))) return;
@@ -220,7 +222,15 @@ export function useSessionHistory(input: {
     // stay loaded as one continuous scroll.
     if (atLatest && atBottom && !input.assistantDate) return true;
     const manual = getSessionScrollState(useSessionScrollStore.getState().sessions, input.sessionId).mode === "manual";
-    if (!batches && manual) setState({ scope, batches: [batchOf(input.snapshot, input.assistantDate)] });
+    if (!batches && manual) {
+      // The engine page counts hidden messages, so switching to it can
+      // remove rows above the reader and clamp scrollTop back to the end.
+      // Freeze the ordered rows already on screen. Page against the real
+      // snapshot so overlapping cached rows never follow a fetched page.
+      const page = batchOf(input.snapshot, input.assistantDate);
+      const initialView = input.virtual && !input.assistantDate ? [{ ...page, messages: input.live }] : undefined;
+      setState({ scope, batches: [page], initialView });
+    }
     // A window that ends in today's live messages scrolls like a live chat:
     // the scroll controller decides whether the view follows new messages.
     // Any other window is history, where its bottom is not the latest message.
