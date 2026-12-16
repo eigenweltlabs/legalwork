@@ -90,8 +90,8 @@ async function runFixture(injectTimestamp: boolean) {
       try { if (prior) assertCachePrefix(prior, input, `${trajectory}/${epoch} request ${step + 1}`); }
       catch (error) { contractError = error instanceof Error ? error : new Error(String(error)); }
       captures.push({ trajectory, sessionID, kind, epoch, request: input }); previous.set(key, input); steps.set(trajectory, step + 1);
-      if (child && step === 0) call = { name: "read", arguments: JSON.stringify({ path: join(workspace.path, "nested", "fixture.txt") }) };
-      if (!child && step === 0) { await Bun.sleep(1100); surface = "opened-during-tool.docx"; call = { name: "read", arguments: JSON.stringify({ path: join(workspace.path, "nested", "fixture.txt") }) }; }
+      if (child && step === 0) call = { name: "read", arguments: JSON.stringify({ path: join(workspace.path, "fixture.txt") }) };
+      if (!child && step === 0) { await Bun.sleep(1100); surface = "opened-during-tool.docx"; call = { name: "read", arguments: JSON.stringify({ path: join(workspace.path, "fixture.txt") }) }; }
       if (!child && step === 1) call = { name: "execute", arguments: JSON.stringify({ code: 'return search({query:"echo",namespace:"cachefixture"});' }) };
       if (!child && step === 2) {
         const result = input.messages.find(message => message.role === "tool" && Reflect.get(message, "tool_call_id") === "call_parent_1");
@@ -175,7 +175,6 @@ async function runFixture(injectTimestamp: boolean) {
     await client.model.list({ location });
     const agents = (await client.agent.list({ location })).data;
     expect(agents.some(agent => agent.id === "legalwork")).toBe(true); expect(agents.some(agent => agent.id === "explore")).toBe(true);
-    expect((await client.command.list({ location })).data.map(command => command.name)).not.toContain("init");
     const skills = (await client.skill.list({ location })).data;
     skillID = skills.find(skill => skill.name === "cache-fixture")?.id ?? ""; expect(skillID).not.toBe("");
     await ready(async () => (await client!.mcp.list({ location })).data.find(server => server.name === "cachefixture")?.status.status, value => value === "connected");
@@ -207,13 +206,7 @@ async function runFixture(injectTimestamp: boolean) {
   };
   try {
     for (const directory of [workspace.path, instrumentation, ...["home", "config", "data", "cache", "state"].map(name => join(root, name))]) await mkdir(directory, { recursive: true });
-    // Native discovery previously inserted a root file into the system prompt and a
-    // sibling file as a synthetic user message after the first read.
-    await mkdir(join(workspace.path, "nested"));
-    await writeFile(join(workspace.path, "AGENTS.md"), "ROOT_INSTRUCTION_MARKER");
-    await writeFile(join(workspace.path, "nested", "AGENTS.md"), "NESTED_INSTRUCTION_MARKER");
-    await writeFile(join(workspace.path, "Rules.md"), "EXPLICIT_RULE_MARKER");
-    await writeFile(join(workspace.path, "nested", "fixture.txt"), "SYNTHETIC FILE CONTENT\n");
+    await writeFile(join(workspace.path, "fixture.txt"), "SYNTHETIC FILE CONTENT\n");
     const skill = join(workspace.path, ".opencode", "skills", "cache-fixture"); await mkdir(skill, { recursive: true });
     await writeFile(join(skill, "SKILL.md"), "---\nname: cache-fixture\ndescription: Synthetic cache regression skill\n---\nUse the synthetic fixture file.\n");
     await writeFile(discovery, JSON.stringify({ baseUrl: ui.url.origin, token: "fixture" }));
@@ -230,7 +223,7 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
 }});`);
     if (injectTimestamp) { await mkdir(mutation); await writeFile(join(mutation, "index.js"), `import{Plugin}from'@opencode/plugin';export default Plugin.define({id:'legalwork.cache-negative',async setup(ctx){await ctx.session.hook('context',event=>{event.system.push({type:'text',text:'CACHE_REGRESSION_TIME: '+new Date().toISOString()});});}});`); }
     await writeRuntimeOpencodeConfig(config, GLOBAL_TOOL_PERMISSIONS_ID, () => ({ permissions: [{ action: "*", resource: "*", effect: "allow" }] }));
-    await writeRuntimeOpencodeConfig(config, workspace.id, () => ({ instructions: [join(workspace.path, "Rules.md")], plugins: [instrumentation, ...(injectTimestamp ? [mutation] : [])],
+    await writeRuntimeOpencodeConfig(config, workspace.id, () => ({ plugins: [instrumentation, ...(injectTimestamp ? [mutation] : [])],
       mcp: { servers: { cachefixture: { type: "local", command: [process.execPath, join(import.meta.dir, "prompt-cache-mcp.ts")] } } },
       providers: { fixture: { package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: `${provider.url.origin}/v1`, apiKey: "fixture" }, models: {
         fixture: { name: "Fixture", limit: { context: 128_000, output: 4096 }, capabilities: { tools: true } }, alternate: { name: "Alternate fixture", limit: { context: 128_000, output: 4096 }, capabilities: { tools: true } },
@@ -259,10 +252,10 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
     expect(JSON.stringify(recovered[0].request.messages)).toContain("Today's date: Mon Nov 02 2026");
     const initial = recovered[0].request;
     const initialSystem = initial.messages.find(message => message.role === "system")?.content;
-    expect(initialSystem).toContain("EXPLICIT_RULE_MARKER");
     expect(initialSystem).toContain(".legalwork/scratch/<task>/");
     expect(initialSystem).toContain("/private/tmp");
     if (desktop) {
+      expect(JSON.stringify(initial.messages)).not.toContain("Check its AGENTS.md before edits.");
       expect(JSON.stringify(initial.messages)).toContain("Create .legalwork/scratch/<task>/ in the default command directory");
       expect(JSON.stringify(initial.messages)).toContain("Never create, read, search for or request access to scratch files in system temp");
     }
@@ -339,9 +332,6 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
     await prompt("Continue with alternate fixture model.", "APP MODEL CHANGE CONTEXT"); await prompt("Continue with this model.", "APP MODEL FOLLOW-UP CONTEXT"); if (contractError) throw contractError;
     for (const boundary of ["compaction", "model-change"]) expect(captures.filter(capture => capture.trajectory === "parent" && capture.epoch === boundary)).toHaveLength(2);
     expect(auxiliary.some(capture => capture.kind === "compaction")).toBe(true);
-    for (const { request } of [...captures, ...auxiliary]) {
-      expect(JSON.stringify(request.messages)).not.toMatch(/AGENTS\.md|(?:ROOT|NESTED)_INSTRUCTION_MARKER/i);
-    }
     console.log(`Native prefix contract: ${parent.length} parent requests, ${captures.filter(capture => capture.trajectory === "child").length} child requests, ${auxiliary.length} separately recorded auxiliary requests; direct/nested recovery, Berlin midnight, connector disconnect/reconnect, Code Mode/MCP/subagent/skill/production plugins and persisted service restart. This is not a provider cache-hit or cost-performance claim.`);
   } finally {
     if (process.env.LEGALWORK_CACHE_CAPTURE) await writeFile(process.env.LEGALWORK_CACHE_CAPTURE + (injectTimestamp ? ".negative" : ""), JSON.stringify({ negativeControl: injectTimestamp, captures, auxiliary, inventory, diagnostics, limits: { infrastructureDeadlinesMs: deadlines, modelFixture: { context: 128_000, output: 4096 }, outputCaps: [] } }, null, 2), { mode: 0o600 });

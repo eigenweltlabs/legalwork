@@ -312,8 +312,6 @@ export async function createManagedOpencodeServer(options: {
     ...serviceEnv,
     // FFF's background scan reads document contents; filename lookup can use ripgrep.
     OPENCODE_DISABLE_FFF: "true",
-    // Project preferences come from LegalWork. Never discover instructions in document folders.
-    OPENCODE_DISABLE_AGENTS_MD: "1",
     // Use the native saver inside each project, grouped by chat.
     OPENCODE_PROJECT_TOOL_OUTPUT: "1",
     // Use the runtime's supported OS trust store for native provider/MCP TLS.
@@ -327,7 +325,6 @@ export async function createManagedOpencodeServer(options: {
     ...(options.env ?? {}),
     ...serviceEnv,
     OPENCODE_DISABLE_FFF: "true",
-    OPENCODE_DISABLE_AGENTS_MD: "1",
     OPENCODE_PROJECT_TOOL_OUTPUT: "1",
     NODE_USE_SYSTEM_CA: "1",
     ...(options.service ? {} : { OPENCODE_PASSWORD: password }),

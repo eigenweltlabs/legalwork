@@ -51,7 +51,6 @@ fs.writeFileSync(counter + ".pid", String(process.pid));
 fs.writeFileSync(counter + ".fff", process.env.OPENCODE_DISABLE_FFF || "");
 fs.writeFileSync(counter + ".system-ca", process.env.NODE_USE_SYSTEM_CA || "");
 fs.writeFileSync(counter + ".project-output", process.env.OPENCODE_PROJECT_TOOL_OUTPUT || "");
-fs.writeFileSync(counter + ".agents-md", process.env.OPENCODE_DISABLE_AGENTS_MD || "");
 const portIdx = process.argv.indexOf("--port");
 const port = portIdx >= 0 ? process.argv[portIdx + 1] : "0";
 if (n <= failUntil) {
@@ -196,17 +195,15 @@ test("native stdin lease uses JSON readiness and normal Stop closes EOF without 
   expect(existsSync(counter + ".sigterm")).toBe(false);
 });
 
-test("keeps FFF and AGENTS.md disabled in the child and execution details even if caller env enables them", async () => {
+test("keeps FFF disabled in the child and execution details even if caller env enables it", async () => {
   const { bin, counter, candidateBuild } = await fakeBin();
   const server = await createManagedOpencodeServer({
     bin, candidateBuild,
     cwd: dir!,
-    env: { FAKE_OPENCODE_COUNTER: counter, OPENCODE_DISABLE_FFF: "false", OPENCODE_DISABLE_AGENTS_MD: "0", NODE_USE_SYSTEM_CA: "0" },
+    env: { FAKE_OPENCODE_COUNTER: counter, OPENCODE_DISABLE_FFF: "false", NODE_USE_SYSTEM_CA: "0" },
   });
   try {
     expect(readFileSync(counter + ".fff", "utf8")).toBe("true");
-    expect(readFileSync(counter + ".agents-md", "utf8")).toBe("1");
-    expect(server.execution.env).toContainEqual({ name: "OPENCODE_DISABLE_AGENTS_MD", value: "1", redacted: false });
     expect(readFileSync(counter + ".system-ca", "utf8")).toBe("1");
     expect(server.execution.env.find(entry => entry.name === "NODE_USE_SYSTEM_CA")).toEqual({ name: "NODE_USE_SYSTEM_CA", value: "1", redacted: false });
     expect(server.execution.env.find(entry => entry.name === "OPENCODE_DISABLE_FFF")).toEqual({

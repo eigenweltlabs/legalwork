@@ -345,17 +345,6 @@ describe("legalwork runtime config files", () => {
     expect(pluginTargets(common.plugins).some(target => /firecrawl/i.test(target))).toBe(false);
   });
 
-  test("legacy document roots do not contribute implicit project instructions", async () => {
-    const { config, root } = await setup();
-    const content = join(root, "files");
-    await mkdir(content);
-    await writeFile(join(content, "AGENTS.md"), "Document, not instructions.");
-    config.workspaces[0]!.contentPath = content;
-    await writeRuntimeOpencodeConfig(config, "ws_1", () => ({ instructions: ["Rules.md"] }));
-    const { configuration } = await buildLegalworkRuntimeSettings(config, "ws_1");
-    expect(configuration.instructions).toEqual([join(content, "Rules.md")]);
-  });
-
   test("writes native project MCPs and defaults, with common and mandatory plugin layers", async () => {
     const { config } = await setup();
     await writeRuntimeOpencodeConfig(config, "ws_1", current => ({
