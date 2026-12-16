@@ -57,6 +57,7 @@ import { WikiManager } from "../domains/wiki/wiki-manager";
 import { useResearchWiki } from "../domains/wiki/use-research-wiki";
 import { PageLoading, PageLoadingSpinner } from "@/components/page";
 import type { WikiVault } from "@legalwork/types/wiki";
+import { useLauncherHandoff } from "../launcher/use-launcher-handoff";
 import { useComposerStateStore } from "../domains/session/surface/composer-state-store";
 import {
   TASKS_PANE_OPEN_EVENT,
@@ -683,6 +684,7 @@ export function SessionRoute() {
       panels.adoptChat(workspacePanelKey(current.workspace.id), current.day.sessionId, current.profile.name ?? t("assistant.title"), { preserveLayout: true });
       setWorkspaces(previous => previous.some(item => item.id === current.workspace.id) ? previous : [...previous, { ...current.workspace, displayNameResolved: current.profile.name ?? t("assistant.title") }]);
       navigate(workspaceSessionRoute(current.workspace.id, current.day.sessionId), { replace: options?.replace });
+      return current.day.sessionId;
     } catch (error) { toast.error(error instanceof Error ? error.message : t("assistant.unavailable")); }
   }, [client, assistantIncluded, assistant.data, navigate, setWorkspaces]);
   useEffect(() => {
@@ -2299,6 +2301,11 @@ export function SessionRoute() {
     if (result.kind === "sessions") navigateToWorkspaceSession(result.workspaceId, result.id);
     else navigate(workspaceProjectRoute(result.workspaceId));
   }, [navigate, navigateToWorkspaceSession]);
+
+  useLauncherHandoff({
+    server: client?.baseUrl, ready: !loading && !assistantDisabled,
+    openResult: openSearchResult, openAssistant: () => openAssistant({ replace: true }),
+  });
 
   const handleReorderWorkspaces = useCallback((workspaceIds: string[]) => {
     const activeWorkspaceIds = new Set(workspacesRef.current.map((workspace) => workspace.id));

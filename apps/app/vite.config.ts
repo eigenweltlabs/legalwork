@@ -86,6 +86,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         app: resolve(appRoot, "index.html"),
+        ...(isElectronPackagedBuild ? { launcher: resolve(appRoot, "launcher.html") } : {}),
         overlay: resolve(appRoot, "overlay.html"),
         liveOverlay: resolve(appRoot, "live-overlay.html"),
       },

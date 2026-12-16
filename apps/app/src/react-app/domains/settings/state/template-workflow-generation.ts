@@ -1,3 +1,4 @@
+import { HIDDEN_WORKSPACES_KEY, readPersistedHiddenWorkspaceIds } from "./hidden-template-workspaces";
 import { sendSessionPrompt } from "@/app/lib/system-reminder";
 import { createSessionView } from "@/app/lib/opencode-read";
 import { readSessionStatuses } from "@/app/lib/opencode-read";
@@ -126,20 +127,7 @@ export function dismissTemplateWorkflowRun() {
 // Workflows progress banner. Ids are persisted so the filter survives reloads
 // and dismissed runs.
 
-const HIDDEN_WORKSPACES_KEY = "legalwork.templateWorkspaceIds";
-
 let hiddenWorkspaceIds: string[] = readPersistedHiddenWorkspaceIds();
-
-function readPersistedHiddenWorkspaceIds(): string[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(HIDDEN_WORKSPACES_KEY);
-    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string" && !!id) : [];
-  } catch {
-    return [];
-  }
-}
 
 function markTemplateWorkspaceHidden(workspaceId: string) {
   if (!workspaceId || hiddenWorkspaceIds.includes(workspaceId)) return;

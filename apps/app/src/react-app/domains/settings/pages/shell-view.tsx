@@ -1,4 +1,9 @@
 /** @jsxImportSource react */
+import { useEffect, useState } from "react";
+import type { LauncherShortcut, LauncherStatus } from "@legalwork/types/desktop-ipc";
+import { desktopBridge } from "@/app/lib/desktop";
+import { isDesktopRuntime, isMacPlatform } from "@/app/utils";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 
@@ -39,6 +44,7 @@ export function ShellCustomizationView({ client = null }: { client?: import("@/a
       <ProjectDefaultsSection client={client} />
 
       <NewWindowPreference />
+      {isDesktopRuntime() && <LauncherPreference />}
 
       <LayoutSection>
         <LayoutSectionItem className="gap-3">
@@ -130,4 +136,37 @@ export function NewWindowPreference() {
         </LayoutSectionItemHeaderActions>
       </LayoutSectionItemHeader></LayoutSectionItem></LayoutSection>
   );
+}
+
+function LauncherPreference() {
+  const [status, setStatus] = useState<LauncherStatus>();
+  const [failed, setFailed] = useState(false);
+  const options: Record<LauncherShortcut, string> = {
+    "CommandOrControl+Shift+Space": isMacPlatform() ? "⌘ ⇧ Space" : "Ctrl + Shift + Space",
+    "Control+F8": "Ctrl + F8",
+    "Alt+Space": isMacPlatform() ? "⌥ Space" : "Alt + Space",
+    "": t("common.off"),
+  };
+  useEffect(() => {
+    void desktopBridge.launcherStatus().then(setStatus, () => setFailed(true));
+  }, []);
+  return <LayoutSection><LayoutSectionItem><LayoutSectionItemHeader>
+    <LayoutSectionItemTitle>{t("launcher.title")}</LayoutSectionItemTitle>
+    <LayoutSectionItemDescription>
+      {failed ? t("launcher.unavailable") : status?.shortcut && !status.registered ? t("launcher.conflict") : t("launcher.description")}
+    </LayoutSectionItemDescription>
+    <LayoutSectionItemHeaderActions>
+      {status && <Select value={status.shortcut} onValueChange={value => {
+        if (value !== "" && value !== "CommandOrControl+Shift+Space" && value !== "Control+F8" && value !== "Alt+Space") return;
+        setFailed(false);
+        void desktopBridge.launcherStatus(value).then(setStatus, () => setFailed(true));
+      }}>
+        <SelectTrigger aria-label={t("launcher.title")}><SelectValue>{options[status.shortcut]}</SelectValue></SelectTrigger>
+        <SelectContent>{Object.entries(options).map(([key, label]) => <SelectItem key={key} value={key}>{label}</SelectItem>)}</SelectContent>
+      </Select>}
+      <Button variant="outline" size="sm" onClick={() => void desktopBridge.launcherControl("show").catch(() => setFailed(true))}>
+        {t("launcher.open")}
+      </Button>
+    </LayoutSectionItemHeaderActions>
+  </LayoutSectionItemHeader></LayoutSectionItem></LayoutSection>;
 }

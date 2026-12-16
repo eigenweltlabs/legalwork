@@ -6,6 +6,7 @@ Use this map when you know what you want to do but not where to start. The assis
 
 | Screen | What it is for | Guide |
 | --- | --- | --- |
+| Quick search (desktop) | Open the floating search bar, find work from any app, draft a question or change its global shortcut | [Quick search](workspaces-chats.md#quick-search-from-any-app) |
 | Welcome | First-run account, folder, audio and integration setup, and the choice of what is in the sidebar | [Getting started](getting-started.md) |
 | Save logins for the in-app browser | Save your own logins for legal research websites so you and your agent can use them | [Research databases](integrations.md#research-databases) |
 | Help above Settings | Open a blank chat in your last project or reach the support person on duty when signed in | [Get support in chat](troubleshooting.md#get-support-in-chat) |
@@ -65,7 +66,7 @@ Opening a project or changing a filter can reveal items hidden in an aggregate l
 | Personalisation | Where do writing instructions, tone and legacy memory controls live? | [Settings](settings-privacy.md) |
 | Notifications | Which task events produce notifications or badges? | [Tasks](tasks-intake.md) |
 | Tool Permissions | What can the assistant do automatically? | [Settings](settings-privacy.md) |
-| Customization | How do I change language, appearance, project defaults and Show costs? | [Settings](settings-privacy.md), [Localization](localization.md) |
+| Customization | How do I change language, appearance, the Quick search shortcut, project defaults and Show costs? | [Settings](settings-privacy.md), [Localization](localization.md) |
 | Secrets | How do I save browser passwords, use automatic filling and apply environment changes? | [Settings](settings-privacy.md) |
 | Privacy | How do usage analytics and online catalog updates work? | [Settings](settings-privacy.md) |
 | Unsaved changes before closing or restarting | Save or discard pending workflow and file edits, or open an affected file | [Unsaved changes](settings-privacy.md#unsaved-changes-when-closing-or-restarting) |
