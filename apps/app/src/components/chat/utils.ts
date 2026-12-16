@@ -9,6 +9,9 @@ import { isCalculationTool } from "./calculation/calculation-card";
 import { shouldRenderJevSearchCard, jevSearchIdentity, withLatestJevSearchProgress } from "./review/jev-search-card";
 import { isReviewCardTool, reviewCardIdentity } from "./review/review-tool";
 import { isSubagentTool } from "./subagent-tool";
+import { isLegalMemoryDownloadToolPart, isLegalMemoryGraphToolPart } from "@/lib/build-in-tools";
+import { parseLegalMemoryDownload } from "@/lib/legalmemory-download";
+import { parseLegalMemoryGraph } from "@/lib/legalmemory-graph";
 import { APP_BUILD_TOOLS, appBuildPath } from "@/react-app/domains/apps/app-build-part";
 import { viewToolOutcome } from "@/react-app/domains/views/view-generation";
 import { isReasoningUIPart, isToolUIPart, type DynamicToolUIPart, type FileUIPart, type ReasoningUIPart, type ToolUIPart, type UIMessage } from "ai"
@@ -167,10 +170,11 @@ export function groupMessages(messages: UIMessage[], status: ThreadStatus): Mess
   return items
 }
 
-type AssistantRenderGroup =
+export type AssistantRenderGroup =
   | { kind: "text"; text: string }
   | { kind: "reasoning"; text: string; isStreaming: boolean }
   | { kind: "file"; part: FileUIPart }
+  | { kind: "legalmemory-card"; part: DynamicToolUIPart }
   | { kind: "jev-search"; part: ToolUIPart | DynamicToolUIPart }
   | { kind: "review"; part: ToolUIPart | DynamicToolUIPart }
   | { kind: "reviews"; parts: Array<ToolUIPart | DynamicToolUIPart> }
@@ -254,10 +258,28 @@ export function groupAssistantToolRuns(items: UIMessageWithIndex[], showThinking
   return result
 }
 
+/** Keep the same grouping and deduplication used during streaming. Only
+ * progress text, reasoning and ordinary activity belong in the disclosure. */
+export function splitCompletedGroups(parts: UIMessage["parts"], showThinking: boolean) {
+  const details: AssistantRenderGroup[] = []
+  const results: AssistantRenderGroup[] = []
+  for (const group of getAssistantRenderGroups(parts, showThinking)) {
+    if (group.kind === "tools" || group.kind === "reasoning" || group.kind === "text") details.push(group)
+    else results.push(group)
+  }
+  return { details, results }
+}
+
 /** Only a trailing tool row can carry the live status in place. Rich cards cannot. */
 export function hasToolRunTail(items: UIMessageWithIndex[], showThinking: boolean): boolean {
   const tail = groupAssistantToolRuns(items, showThinking).at(-1);
   return Boolean(tail && getAssistantRenderGroups(tail.message.parts, showThinking).at(-1)?.kind === "tools");
+}
+
+export function inlineGraphRoot(part: UIMessage["parts"][number]) {
+  if (!isToolUIPart(part) || !isLegalMemoryGraphToolPart(part) || part.state !== "output-available") return
+  const graph = parseLegalMemoryGraph(part.output)
+  return graph?.relatedCount ? graph.root.id : undefined
 }
 
 /** A failed dashboard attempt that the agent followed with another one was its own correction: only the outcome is shown. */
@@ -339,6 +361,13 @@ export function getAssistantRenderGroups(
     }
 
     if (isToolUIPart(part)) {
+      if (part.type === "dynamic-tool" && part.state === "output-available" && (
+        (isLegalMemoryDownloadToolPart(part) && parseLegalMemoryDownload(part.output)) ||
+        inlineGraphRoot(part)
+      )) {
+        groups.push({ kind: "legalmemory-card", part });
+        continue;
+      }
       if (part.type === "dynamic-tool" && suggestionTools.includes(part.toolName) && suggestionOutcome(part.output)) { groups.push({ kind: "wiki-suggestion", part }); continue; }
       if (part.type === "dynamic-tool" && ["view_create", "view_update", "view_read"].includes(part.toolName)) {
         if (part.toolName !== "view_read") dropCorrectedViewAttempts(groups);
