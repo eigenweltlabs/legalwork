@@ -112,8 +112,9 @@ bundled hints first, then single-line previews of up to 140 characters for
 `workflow-` entries. Local aliases keep both the native ID and display name.
 Native built-ins, MCP entries and unfamiliar formats keep their original text.
 
-Load a clear match directly. Routine tool use needs no preliminary skill search.
-When a specialist match is unclear, `legalwork_skill_list({query: "task keywords"})`
+Match by intent and load a clear match directly before advice, planning or
+execution, including brief questions and dry runs. When the match is unclear,
+`legalwork_skill_list({query: "task keywords"})`
 searches the full advertised descriptions and returns up to five matches.
 Use the native skill tool by ID for results marked `loader=skill`. A call
 without a query still returns the full LegalWork library.

@@ -32,7 +32,7 @@ When creating a skill, an invalid or already-used name shows a red hint below **
 
 ## Run a workflow
 
-The assistant can recognize a workflow by its name and a short description. Give it a specific name and put the most important use case first in **Details**. In large libraries, the assistant may see only the name at first. It can search full descriptions when it needs help choosing. For routine requests, such as checking recent email, it can use the connected service directly.
+The assistant loads a matching skill or workflow even if you don't name it, including when you ask for advice or a dry run. Give your workflow a specific name and put its main use case first in **Details**. In large libraries, the assistant may see only the name at first. It can search full descriptions when it needs help choosing.
 
 Select a workflow and the documents/folder to use, or start it from a task's **Start workflow** action. Explain the intended result and any matter-specific constraints. Templates and instructions are inputs, so the assistant still needs the actual matter information. A skill that tells an agent how to do something does not itself grant credentials or access to folders.
 
