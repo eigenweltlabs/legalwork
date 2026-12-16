@@ -29,8 +29,8 @@ export function unknownRecords(store: BackOfficeStore, scope: string) {
   return store.db.all("SELECT r.id,json_extract(r.data,'$.revision') AS revision" + unknownSource + " ORDER BY r.id", [scope]);
 }
 
-// A presentation-only overlay on this device. These rows are not firm records or picker options.
-export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, includeRelations = false, archived = false, recordId?: string) {
+// This device's pending records are kept separate from firm queries and firm picker results.
+export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, includeRelations = false, archived = false, recordId?: string, ownedProjects?: ReadonlySet<string>) {
   store.requireAccount(scope, actor);
   if (scope === "local" || !actor.principalKey || !actor.edit || isInternalBackOfficeObject(objectId, store.model(scope))) return [];
   const local = store.model("local").objects.find(o => o.id === objectId && !o.archived);
@@ -41,8 +41,11 @@ export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: B
       AND (? IS NULL OR r.id=?)
       AND (s.id IS NULL OR (s.principal=? AND s.staged IS NULL))
       AND NOT EXISTS (SELECT 1 FROM bo_records t WHERE t.scope=? AND t.id=r.id)`, [scope, objectId, Number(archived), recordId ?? null, recordId ?? null, actor.principalKey, scope]);
-  const readable = (record: BackOfficeRecord, principal: unknown) =>
-    visibleBackOfficeRecord(record.ownerId === "local" && principal === actor.principalKey ? { ...record, ownerId: actor.userId } : record, actor);
+  const readable = (record: BackOfficeRecord, principal: unknown) => {
+    // An older private project can predate the account binding. Only its active, verified owner may select it.
+    const owned = principal === actor.principalKey || (!principal && record.objectId === "projects" && ownedProjects?.has(record.id));
+    return visibleBackOfficeRecord(record.ownerId === "local" && owned ? { ...record, ownerId: actor.userId } : record, actor);
+  };
   return candidates.flatMap(row => {
     const record = BackOfficeRecordSchema.parse(JSON.parse(String(row.data)));
     if (!readable(record, row.principal)) return [];

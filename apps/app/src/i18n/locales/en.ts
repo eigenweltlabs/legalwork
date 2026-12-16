@@ -9502,6 +9502,7 @@ export default {
   "back_office.invoices.plural": "Invoices",
   "back_office.projects.singular": "Project",
   "back_office.projects.plural": "Projects",
+  "back_office.record_projects.local_link_hint": "Links to firm projects stay on this computer until this record syncs with your firm.",
   "back_office.record_projects.not_here": "This project is not on this computer.",
   "back_office.open_task": "Open task",
   "back_office.open_in_calendar": "Open in calendar",

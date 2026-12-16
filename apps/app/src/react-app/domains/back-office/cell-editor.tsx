@@ -47,6 +47,8 @@ type CellEditorProps = {
   projectScope?: string;
   canTab?: (backward: boolean) => boolean;
   allowedRelationIds?: readonly string[];
+  /** A pending matter can also choose a firm project. Only that picker can hold a link until approval. */
+  localProjectChoices?: BackOfficeRecord[];
   onTab?: (event: KeyboardEvent<HTMLElement>) => void;
   multiline?: boolean;
 };
@@ -54,11 +56,11 @@ type CellEditorProps = {
 /** Where records are read by query, a relation's choices are: the first page of its type, searched as you type, and the chosen ones by id. */
 export function CellEditor(props: CellEditorProps) {
   const source = useRecordSource(), creation = useRecordCreation();
-  // This computer's own records not at the firm yet link only to what is on this computer (their `records`).
+  // Pending records normally have only this computer's choices. Project links have their own first-sync handling.
   const local = useContext(LocalCreationScope) || props.record && creation?.state.localRows?.some(row => row.id === props.record?.id);
   // Choices of a screen's own (time sheet members, activities) are not records to query.
   const queried = props.field.target === allRecordsTarget || source?.directory.model.objects.some(object => object.id === props.field.target);
-  return source && !local && queried && props.field.type === "relation" && !props.allowedRelationIds ? <QueriedChoices {...props} source={source} /> : <EditorBody {...props} />;
+  return source && (!local || props.localProjectChoices) && queried && props.field.type === "relation" && !props.allowedRelationIds ? <QueriedChoices {...props} source={source} /> : <EditorBody {...props} />;
 }
 const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
 function QueriedChoices({ source, ...props }: CellEditorProps & { source: RecordSource }) {
@@ -78,11 +80,13 @@ function QueriedChoices({ source, ...props }: CellEditorProps & { source: Record
       queryFn: ({ signal }: { signal: AbortSignal }) => matterSearch ? queryAllWords(source, input, signal) : queryRecords(source, input, signal), placeholderData: keepPreviousData };
   }) });
   const selected = Array.isArray(props.value) ? props.value.filter(item => typeof item === "string") : typeof props.value === "string" ? [props.value] : [];
-  const chosen = useRecordsById(source, types.length === 1 ? types[0] : undefined, selected);
+  const localProjects = props.localProjectChoices ?? [];
+  const chosen = useRecordsById(source, types.length === 1 ? types[0] : undefined, selected.filter(id => !localProjects.some(item => item.id === id)));
   const object = rules ? model.objects.find(item => item.id === types[0]) : undefined;
   const found = choices.flatMap(choice => choice.data?.records ?? []).filter(record => !object || matchesProjectReferenceFilters(record, object, rules));
   // Searching shows what the search found; otherwise the chosen ones come first (known by id, also beyond the first page).
-  const records = searched ? found : [...new Map([...chosen.data?.records ?? props.records.filter(record => selected.includes(record.id)), ...found].map(record => [record.id, record])).values()];
+  const local = localProjects.filter(item => !searched || String(item.values.name).toLocaleLowerCase().includes(searched.toLocaleLowerCase()));
+  const records = searched ? [...local, ...found] : [...new Map([...chosen.data?.records ?? props.records.filter(record => selected.includes(record.id)), ...local, ...found].map(record => [record.id, record])).values()];
   return <EditorBody {...props} records={records} matchWords={matterSearch} linked={choices.flatMap(choice => choice.data?.links.map(linkRecord) ?? [])} onQuery={setSearch} onTargetType={setType} searching={choices.some(choice => choice.isFetching)} />;
 }
 
@@ -98,6 +102,7 @@ function EditorBody({
   projectScope,
   canTab,
   allowedRelationIds,
+  localProjectChoices,
   onTab,
   multiline,
   onQuery,
@@ -172,7 +177,11 @@ function EditorBody({
     const available = [...new Map([...created.filter(item => item.replica === creation?.state.permissions.replicaId).map(item => item.record), ...records].map(item => [item.id, item])).values()]
       .filter(item => (polymorphic ? !item.objectId.startsWith("@") && !isInternalBackOfficeObject(item.objectId, creation?.state.model) && linkTargetAllowed(field, item.objectId) && (!targetType || item.objectId === targetType) : item.objectId === field.target) && !item.archivedAt && (!allowedRelationIds || allowedRelationIds.includes(item.id)));
     options = relationPickerOptions(available, onQuery && !matchWords ? "" : query, field.target === "matters" ? projectScope : undefined, linked ?? creation?.state.records)
-      .map(({ record, subtitle }) => ({ id: record.id, label: String(record.values.name ?? ""), subtitle:polymorphic ? creation?.state.model.objects.find(o=>o.id===record.objectId)?.label : subtitle }))
+      .map(({ record, subtitle }) => ({
+        id: record.id, label: String(record.values.name ?? ""),
+        subtitle: localProjectChoices?.some(item => item.id === record.id) ? t("back_office.local_copy")
+          : polymorphic ? creation?.state.model.objects.find(o => o.id === record.objectId)?.label : subtitle,
+      }))
       .sort((a, b) => {
         const left = selected.indexOf(a.id), right = selected.indexOf(b.id);
         return (left < 0 ? selected.length : left) - (right < 0 ? selected.length : right);
@@ -308,6 +317,7 @@ function EditorBody({
                 }}
               />
             </div>
+            {localProjectChoices && <p className="bo-muted px-2 py-1 text-xs">{t("back_office.record_projects.local_link_hint")}</p>}
             <div className="bo-choices">
               {!field.required && !query && (
                 <ListItem

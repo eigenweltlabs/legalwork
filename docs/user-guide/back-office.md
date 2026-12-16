@@ -40,7 +40,11 @@ Open a project's record to see its fields. **Open project** takes you to its Pro
 
 A project can link to several matters and clients. To link an existing project from a matter or client, click the empty space in **Projects**, search for the project and select it. Select a checked project to unlink it. This updates **Matters** or **Clients** on that project. If the project shares access with the people of its matters, review the confirmation before adding a matter.
 
-Select a project name to open the project. If it is unavailable on this computer, its Back Office record opens instead. Choose **Open project** there to set it up if you have permission. To see the project's work, open **Tasks** or **Calendar** in the project. The matter panel shows the project links only. While a local record awaits team sync, you can view the projects linked to it and change those links after it syncs.
+Select a project name to open the project. If it is unavailable on this computer, its Back Office record opens instead. Choose **Open project** there to set it up if you have permission. To see the project's work, open **Tasks** or **Calendar** in the project. The matter panel shows the project links only.
+
+If the matter or client says **On this computer**, use the same **Projects** field. Projects marked **On this computer** update locally. When you select a firm project, only you see the link on this computer until the firm receives the matter or client. You can uncheck the project before then to cancel the link. If the project's sharing settings or your permissions change, you may need to select it again after sync.
+
+Linking a project does not share the local record. To share unassigned records, open **Back Office > More actions > Team sync**. Check the number of records and the firm name before choosing **Share with [firm name]**. This shares all the unassigned records shown in that prompt.
 
 #### A project with every new matter
 

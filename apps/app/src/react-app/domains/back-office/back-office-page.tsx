@@ -823,7 +823,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 {hasFolderFields && data.directoryId && <RecordFolders key={localCopy ? "pending" : "active"} localCopy={localCopy} client={client} object={detailObject} recordId={detail.id}
                   directoryId={data.directoryId} userId={data.permissions.userId} editable={canEditDirectoryRecord(detail,team,data.permissions.userId)}
                   clientChoices={detail.objectId==="matters" && Array.isArray(detail.values.clients) ? detail.values.clients.flatMap(id=>typeof id==="string" ? [{id,name:String(detailRecords.find(r=>r.id===id)?.values.name??id)}]:[]) : []} />}
-                {["matters", "clients"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} localCopy={localCopy} saveProject={save} />}
+                {["matters", "clients"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} localCopy={localCopy} saveProject={save} confirmMatter={matterAddition.confirm} />}
                 {detail.objectId !== "matters" && !memberWritten(detail.objectId) &&
                   <NativeBacklinks client={client} state={data} record={detail} localCopy={localCopy} onOpen={openRecord} />}
               </>}

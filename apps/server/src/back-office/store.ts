@@ -108,6 +108,9 @@ CREATE TABLE IF NOT EXISTS bo_first_sync (id TEXT PRIMARY KEY, principal TEXT NO
 CREATE INDEX IF NOT EXISTS bo_first_sync_operation ON bo_first_sync(operation) WHERE operation IS NOT NULL;
 CREATE INDEX IF NOT EXISTS bo_first_sync_pending ON bo_first_sync(principal,staged);
 CREATE TABLE IF NOT EXISTS bo_first_sync_projects (principal TEXT NOT NULL, workspace TEXT NOT NULL, generation INTEGER NOT NULL, PRIMARY KEY(principal,workspace));
+CREATE TABLE IF NOT EXISTS bo_first_sync_project_links (
+  principal TEXT NOT NULL, scope TEXT NOT NULL, record_id TEXT NOT NULL, project_id TEXT NOT NULL, field_id TEXT NOT NULL,
+  project_created_at TEXT NOT NULL, confirmed_follow INTEGER NOT NULL, PRIMARY KEY(principal,record_id,project_id));
 CREATE TABLE IF NOT EXISTS bo_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bo_models (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS bo_records (scope TEXT NOT NULL, id TEXT NOT NULL, object_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope,id));
@@ -1434,6 +1437,8 @@ export class BackOfficeStore {
     const key = `"${id}"`;
     this.db.run(`UPDATE bo_rebase SET data=json_remove(data,'$.held.${key}','$.tries.${key}','$.links.${key}') WHERE scope=?`, [scope]);
     if (scope === "local") this.db.run("DELETE FROM bo_first_sync WHERE id=?", [id]);
+    this.db.run("DELETE FROM bo_first_sync_project_links WHERE (record_id=? AND (?='local' OR scope=?)) OR (project_id=? AND scope=?)",
+      [id, scope, scope, id, scope]);
     this.db.run("INSERT INTO bo_erasures VALUES(?,?)", [scope, id]);
     for (const hook of this.eraseHooks) hook(scope, id);
   }
@@ -2476,6 +2481,8 @@ export class BackOfficeStore {
           )
             this.db.run("DELETE FROM bo_outbox WHERE id=?", [String(row.id)]);
         }
+        // Discarding the draft also cancels project selections that depended on its first upload.
+        this.db.run("DELETE FROM bo_first_sync_project_links WHERE principal=? AND scope=? AND record_id=?", [entry.change.authorKey ?? "", scope, id]);
         // A reviewed first-sync draft now follows the team copy; do not enqueue it again.
         this.db.run("UPDATE bo_first_sync SET operation=NULL,confirmed=1 WHERE id=? AND principal=? AND operation IS NOT NULL", [id, entry.change.authorKey ?? ""]);
         this.db.run("DELETE FROM bo_records WHERE scope=? AND id=?", [

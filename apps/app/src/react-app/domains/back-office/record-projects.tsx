@@ -10,10 +10,11 @@ import { workspaceProjectRoute } from "../../shell/workspace-routes";
 import { useProjectSyncStore } from "../workspace/project-sync-store";
 import { useBackOfficeNavigate } from "./back-office-navigation";
 import type { BackOfficeDirectory } from "./api";
-import { queryRecords } from "./record-pages";
+import { linkRecord, queryRecords } from "./record-pages";
 import { ReverseRelation } from "./reverse-relation";
 
 const linkedProjects = z.object({
+  localProjects: z.array(z.object({ id: z.string(), name: z.string() })).optional(),
   projects: z.array(z.object({ id: z.string(), name: z.string(), workspaceId: z.string().nullable(), canOpen: z.boolean().default(false) })),
 });
 
@@ -47,11 +48,12 @@ function OpenProject({ client, projectId }: { client: LegalworkServerClient; pro
 }
 
 /** A project's own panel opens it. On a matter or client edit the project's corresponding relation. */
-export function RecordProjects({ client, state, record, localCopy, saveProject }: {
+export function RecordProjects({ client, state, record, localCopy, saveProject, confirmMatter }: {
   client: LegalworkServerClient;
   state: BackOfficeDirectory;
   record: BackOfficeRecord;
   localCopy?: boolean;
+  confirmMatter?: () => Promise<boolean>;
   saveProject?: (project: BackOfficeRecord, values: Record<string, BackOfficeValue>) => Promise<void>;
 }) {
   const navigate = useBackOfficeNavigate();
@@ -71,7 +73,18 @@ export function RecordProjects({ client, state, record, localCopy, saveProject }
   const field = source?.fields.find(f => f.type === "relation" && f.multiple && f.id === record.objectId && f.target === record.objectId);
   if (!source || !field) return null;
   if (query.isError) return <Button size="sm" variant="ghost" onClick={() => void query.refetch()}>{t("back_office.history.retry")}</Button>;
+  const localProjects = query.data?.localProjects?.map(project => linkRecord({ objectId: "projects", id: project.id, title: project.name }));
   const change = async (id: string, add: boolean) => {
+    if (localCopy) {
+      const write = async (confirmedFollow: boolean) => z.object({ confirmFollow: z.boolean() }).parse(
+        await client.backOffice("/linked-projects/" + record.id, { method: "POST", team: true, body: {
+          directoryId: state.directoryId, expectedUserId: state.permissions.userId, expectedPrincipalKey: state.permissions.principalKey,
+          projectId: id, localProject: localProjects?.some(project => project.id === id) ?? false, add, confirmedFollow,
+        } }),
+      );
+      if ((await write(false)).confirmFollow && await confirmMatter?.()) await write(true);
+      return;
+    }
     // Read the current project, including its other matters/clients and sharing, before applying this one change.
     const { records } = await queryRecords({ client, directory: state }, { objectId: source.id, ids: [id], limit: 1 });
     const project = records.find(row => row.id === id);
@@ -85,6 +98,7 @@ export function RecordProjects({ client, state, record, localCopy, saveProject }
       const workspace = projects.find(p => p.id === project.id)?.workspaceId;
       navigate(workspace ? workspaceProjectRoute(workspace) : "/back-office/projects?record=" + encodeURIComponent(project.id));
     }}
-    onChange={query.isSuccess && !localCopy && state.permissions.edit && saveProject ? change : undefined}
+    localProjectChoices={localCopy ? localProjects : undefined}
+    onChange={query.isSuccess && state.permissions.edit && (localCopy ? localProjects : saveProject) ? change : undefined}
     refresh={() => query.refetch()} />;
 }

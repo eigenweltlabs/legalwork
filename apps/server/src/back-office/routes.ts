@@ -64,6 +64,8 @@ import { verifyBackOfficeHistoryExport } from "./history-export.js";
 import { eraseRecord, eraseRefusal } from "./erase.js";
 import { workspaceContentPath } from "../project-storage-paths.js";
 import { readProjectDetails } from "../project-store.js";
+import { projectSyncStore } from "../project-sync-store.js";
+import { changeLocalProjectLink, localProjectLinks, ownedLocalProjects } from "./local-project-links.js";
 import { linkedProjects, localProjectWorkspaces, syncProjectRecords } from "./project-records.js";
 import { appRefused, requestAppGrant, type AppGrant } from "../apps/access.js";
 
@@ -1109,17 +1111,35 @@ export function registerBackOfficeRoutes(options: {
   // and whether this user may open one that is not (edit on its record).
   route("GET", "/linked-projects/:id", async (ctx, store, { scope, actor }) => {
     const pending = ctx.url.searchParams.get("localCopy") === "1";
-    const record = pending ? pendingLocalRecord(store, scope, actor, ctx.params.id) : store.raw(scope, ctx.params.id);
-    if (!record || (!pending && !store.canRead(scope, record, actor))) throw new ApiError(404, "back_office_record_missing", "This record is unavailable.");
+    if (pending) {
+      if (actor.agentId || ctx.agentAccess) throw appRefused("Open local projects in LegalWork.");
+      const [sync, local] = await Promise.all([projectSyncStore(options.config), localProjectWorkspaces(options.config)]);
+      const owned = ownedLocalProjects(sync.links(scope), scope, actor);
+      const { projects, localProjects } = localProjectLinks(store, scope, actor, ctx.params.id, owned);
+      return { localProjects, projects: projects.map(project => ({ ...project, workspaceId: local.get(project.id) ?? null, canOpen: false })) };
+    }
+    const record = store.raw(scope, ctx.params.id);
+    if (!record || !store.canRead(scope, record, actor)) throw new ApiError(404, "back_office_record_missing", "This record is unavailable.");
     const field = record.objectId === "matters" ? "matters" : record.objectId === "clients" ? "clients" : null;
-    const related = field ? linkedProjects(store, pending ? "local" : scope, actor, record.id, field) : record.objectId === "projects" ? [record] : [];
-    const projects = related.filter(project => !pending || pendingLocalRecord(store, scope, actor, project.id))
-      .map(project => ({ id: project.id, name: String(project.values.name ?? "") }));
+    const projects = field ? linkedProjects(store, scope, actor, record.id, field) : record.objectId === "projects" ? [record] : [];
     const local = await localProjectWorkspaces(options.config);
     const editable = (id: string) => { const raw = store.raw(scope, id); return Boolean(raw && backOfficeRoleAllows(store.role(scope, raw, actor), "edit")); };
     return {
-      projects: projects.map(project => ({ ...project, workspaceId: local.get(project.id) ?? null, canOpen: !pending && !local.has(project.id) && editable(project.id) })),
+      projects: projects.map(project => ({ id: project.id, name: String(project.values.name ?? ""),
+        workspaceId: local.get(project.id) ?? null, canOpen: !local.has(project.id) && editable(project.id) })),
     };
+  });
+  route("POST", "/linked-projects/:id", async (ctx, store, { scope, actor }) => {
+    if (actor.agentId || ctx.agentAccess) throw appRefused("Edit local project links in LegalWork.");
+    const body = z.strictObject({
+      directoryId: z.string(), expectedUserId: z.string(), expectedPrincipalKey: z.string(),
+      projectId: z.uuid(), localProject: z.boolean(), add: z.boolean(), confirmedFollow: z.boolean(),
+    }).parse(await input(ctx));
+    if (scope === "local" || body.expectedPrincipalKey !== actor.principalKey || body.expectedUserId !== actor.userId ||
+        body.directoryId !== await directoryIdentity(options.config, scope, store))
+      throw new ApiError(409, "back_office_account_changed", "Reopen the record with the current account.");
+    const owned = ownedLocalProjects((await projectSyncStore(options.config)).links(scope), scope, actor);
+    return changeLocalProjectLink(store, scope, actor, owned, { ...body, recordId: ctx.params.id });
   });
   route("GET", "/projects", async () => ({
     projects: options.config.workspaces.map((workspace) => ({

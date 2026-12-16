@@ -8,6 +8,7 @@ import { firmBillingRecords, firmNamesTaken } from "./firm-reads.js";
 import { ONLINE_BILLING_OBJECTS, isUnreachable } from "./billing-online.js";
 import { bytes, CONTAINER_REQUEST_BYTES, ContainersUnsupported, HELD_BYTES, pullContainers } from "./container-sync.js";
 import { createHash, randomUUID } from "node:crypto";
+import { applyConfirmedProjectLinks } from "./local-project-links.js";
 import { firstSyncBatch, assignLocalRecords, firstSyncStatus, unknownRecords, connectFirstSyncProjects, stageFirstSync } from "./first-sync.js";
 import { syncProjectRecords } from "./project-records.js";
 import { syncRecordFiles } from "./file-sync.js";
@@ -271,11 +272,12 @@ async function syncBackOfficeNow(config: ServerConfig, options: { uploadOnly?: b
       } while (batch.length);
       store.requireAccount(scope, actor);
       const staged = stageFirstSync(store, scope, actor, new Set(links.links().filter(link => link.orgId === scope && link.state === "active").flatMap(link => [link.workspaceId, link.projectId])));
-      if (staged || ((accepted || conflicted) && firstSyncBatch(store, scope, actor).length > 0))
+      const linked = applyConfirmedProjectLinks(store, scope, actor);
+      if (staged || linked || ((accepted || conflicted) && firstSyncBatch(store, scope, actor).length > 0))
         scheduleBackOfficeSync(config, undefined, run);
       await connectFirstSyncProjects(config, store, scope, actor, backOfficeDirectoryKey(connection.platformURL!, scope));
       // Project records that came or changed: the projects here take them (and a project's own record is made).
-      if (staged || pulled || before.cursor !== store.syncState(scope, actor).cursor) void syncProjectRecords(config, undefined, run).catch(() => undefined);
+      if (staged || linked || pulled || before.cursor !== store.syncState(scope, actor).cursor) void syncProjectRecords(config, undefined, run).catch(() => undefined);
       retryDelay.delete(config.configPath ?? "default");
       // Tasks: their parts, arrivals and what moves into the firm's directory (task-records.ts).
       void syncTaskRecords(config, { complete: !more, signal: run }).catch(error => console.warn("[tasks] Task sync failed", error instanceof Error ? error.message : "unknown error"));

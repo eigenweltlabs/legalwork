@@ -9849,6 +9849,7 @@ const de = {
   "back_office.invoices.plural": "Rechnungen",
   "back_office.projects.singular": "Projekt",
   "back_office.projects.plural": "Projekte",
+  "back_office.record_projects.local_link_hint": "Verknüpfungen mit Kanzleiprojekten bleiben auf diesem Computer, bis dieser Datensatz mit Ihrer Kanzlei synchronisiert wird.",
   "back_office.record_projects.not_here": "Dieses Projekt ist nicht auf diesem Computer.",
   "back_office.open_task": "Aufgabe öffnen",
   "back_office.open_in_calendar": "Im Kalender öffnen",

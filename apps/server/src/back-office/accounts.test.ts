@@ -1,4 +1,5 @@
 import { assignLocalRecords, firstSyncStatus, firstSyncBatch, editLocalCopy, createLocalRelated, pendingLocalRows, stageFirstSync } from "./first-sync.js";
+import { applyConfirmedProjectLinks, changeLocalProjectLink, localProjectLinks, ownedLocalProjects } from "./local-project-links.js";
 import { FolderDirectory } from "./folder-directory.js";
 import { provision } from "./folder-provision.js";
 import { pendingFolderDirectory, RecordFolders } from "../file-storage/record-folders.js";
@@ -552,4 +553,133 @@ test("unassigned rows can be edited and linked on their source device without pu
   expect(store.raw("firm", client.id)).toBeNull();
   expect(firstSyncStatus(store, "firm", bob).unassigned).toBe(2);
   expect(() => editLocalCopy(store, "firm", bob, { id: matter.id, objectId: "matters", revision: change.record.revision, values: { clients: [crypto.randomUUID()] } })).toThrow("available record");
+});
+
+async function pendingProjectFixture() {
+  const data = await fixture();
+  const { config, store, signIn } = data;
+  await writeEigenweltConnection(config, { account: null, platformToken: null });
+  const local = { userId: "local", edit: true, model: true, finance: true };
+  const matter = store.saveRecord("local", local, { objectId: "matters", revision: 0, values: { name: "On this computer" } });
+  const client = store.saveRecord("local", local, { objectId: "clients", revision: 0, values: { name: "Local client" } });
+  const project = store.saveRecord("local", local, {
+    id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Earlier project" },
+    sharing: { entries: [], follows: false },
+  });
+  await signIn("alice");
+  await scheduleOrgPolicySync(config, { force: true });
+  const { actor: alice } = await backOfficeAccess(config, true);
+  return { ...data, alice, matter, client, project };
+}
+
+test("a verified owner can link and unlink a pre-login project from local matters and clients without assigning them", async () => {
+  const { store, alice, matter, client, project } = await pendingProjectFixture();
+  const owner: Parameters<typeof ownedLocalProjects>[0][number] = {
+    projectId: project.id, orgId: "firm", ownerUserId: alice.userId, role: "owner", confirmed: true, state: "active",
+  };
+  const unverified = ownedLocalProjects([{ ...owner, confirmed: false }, { ...owner, orgId: "other" },
+    { ...owner, state: "revoked" }, { ...owner, ownerUserId: "bob" }, { ...owner, role: "member" }], "firm", alice);
+  const owned = ownedLocalProjects([owner], "firm", alice);
+  const input = { recordId: matter.id, projectId: project.id, add: true, localProject: true, confirmedFollow: false };
+  expect(localProjectLinks(store, "firm", alice, matter.id, unverified).localProjects).toEqual([]);
+  expect(() => changeLocalProjectLink(store, "firm", alice, unverified, input)).toThrow("changed");
+  const option = { id: project.id, name: "Earlier project" };
+  expect(localProjectLinks(store, "firm", alice, matter.id, owned).localProjects).toEqual([option]);
+  for (const record of [matter, client]) {
+    changeLocalProjectLink(store, "firm", alice, owned, { ...input, recordId: record.id });
+    expect(localProjectLinks(store, "firm", alice, record.id, owned).projects).toEqual([option]);
+    expect(store.raw("firm", record.id)).toBeNull();
+  }
+  changeLocalProjectLink(store, "firm", alice, owned, { ...input, add: false });
+  expect(localProjectLinks(store, "firm", alice, matter.id, owned).projects).toEqual([]);
+  expect(store.raw("local", project.id)?.values.clients).toEqual([client.id]);
+  expect(stageFirstSync(store, "firm", alice, new Set())).toBe(false);
+  expect(store.raw("firm", project.id)).toBeNull();
+  expect(store.pending("firm", 100, alice)).toHaveLength(0);
+});
+
+test("firm project selections on a local matter are cancellable and only merged into the latest project after acknowledgement", async () => {
+  const { store, alice, matter, client } = await pendingProjectFixture();
+  const owned = new Set<string>();
+  const other = store.saveRecord("firm", alice, { objectId: "matters", revision: 0, values: { name: "Other" } });
+  const project = store.saveRecord("firm", alice, {
+    id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Firm project" },
+    sharing: { entries: [], follows: true },
+  });
+  reachFirm(store, alice, other.id);
+  reachFirm(store, alice, project.id);
+  const input = { recordId: matter.id, projectId: project.id, add: true, localProject: false, confirmedFollow: false };
+  const links = () => localProjectLinks(store, "firm", alice, matter.id, owned).projects;
+  expect(changeLocalProjectLink(store, "firm", alice, owned, input)).toEqual({ confirmFollow: true });
+  expect(links()).toEqual([]);
+  const select = () => changeLocalProjectLink(store, "firm", alice, owned, { ...input, confirmedFollow: true });
+  select();
+  expect(links()).toEqual([{ id: project.id, name: "Firm project" }]);
+  changeLocalProjectLink(store, "firm", alice, owned, { ...input, add: false });
+  expect(links()).toEqual([]);
+  select();
+  changeLocalProjectLink(store, "firm", alice, owned, { ...input, recordId: client.id });
+  changeLocalProjectLink(store, "firm", alice, owned, { ...input, recordId: client.id, add: false });
+  expect(stageFirstSync(store, "firm", alice, new Set())).toBe(false);
+  expect(store.raw("firm", matter.id)).toBeNull();
+  expect(store.pending("firm", 100, alice)).toHaveLength(0);
+  store.saveRecord("firm", alice, { id: project.id, objectId: "projects", revision: project.revision, values: { matters: [other.id] } });
+  assignLocalRecords(store, "firm", alice, firstSyncStatus(store, "firm", alice).selection!);
+  stageFirstSync(store, "firm", alice, new Set());
+  expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(false);
+  expect(store.raw("firm", project.id)?.values.matters).toEqual([other.id]);
+  reachFirm(store, alice, matter.id);
+  reachFirm(store, alice, client.id);
+  expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(true);
+  expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(false);
+  expect(store.raw("firm", project.id)?.values.matters).toEqual([other.id, matter.id]);
+  expect(store.raw("firm", project.id)?.values.clients ?? []).toEqual([]);
+});
+
+test("another signed-in user cannot see, change or release someone's pending firm project selection", async () => {
+  const { store, alice, matter, config, signIn } = await pendingProjectFixture();
+  const project = store.saveRecord("firm", alice, {
+    id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Private project" },
+  });
+  const owned = new Set<string>();
+  const input = { recordId: matter.id, projectId: project.id, add: true, localProject: false, confirmedFollow: true };
+  changeLocalProjectLink(store, "firm", alice, owned, input);
+  await signIn("bob");
+  await scheduleOrgPolicySync(config, { force: true });
+  const { actor: bob } = await backOfficeAccess(config, true);
+  expect(() => changeLocalProjectLink(store, "firm", alice, owned, input)).toThrow();
+  expect(localProjectLinks(store, "firm", bob, matter.id, owned).projects).toEqual([]);
+  expect(() => changeLocalProjectLink(store, "firm", bob, owned, input)).toThrow();
+  assignLocalRecords(store, "firm", bob, firstSyncStatus(store, "firm", bob).selection!);
+  stageFirstSync(store, "firm", bob, new Set());
+  reachFirm(store, bob, matter.id);
+  expect(applyConfirmedProjectLinks(store, "firm", bob)).toBe(false);
+  expect(store.raw("firm", project.id)?.values.matters ?? []).toEqual([]);
+});
+
+test("a new sharing rule or a discarded upload cancels the link instead of granting unconfirmed access", async () => {
+  const { store, alice, matter, client } = await pendingProjectFixture();
+  const project = store.saveRecord("firm", alice, {
+    id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Firm project" },
+    sharing: { entries: [], follows: false },
+  });
+  for (const record of [matter, client]) {
+    const input = { recordId: record.id, projectId: project.id, add: true, localProject: false, confirmedFollow: false };
+    expect(changeLocalProjectLink(store, "firm", alice, new Set(), input)).toEqual({ confirmFollow: false });
+  }
+  const changed = store.saveRecord("firm", alice, { id: project.id, objectId: "projects", revision: project.revision,
+    values: {}, sharing: { entries: [], follows: true } });
+  assignLocalRecords(store, "firm", alice, firstSyncStatus(store, "firm", alice).selection!);
+  stageFirstSync(store, "firm", alice, new Set());
+  const draft = store.pending("firm", 100, alice).find(entry => entry.change.kind === "record" &&
+    BackOfficeRecordSchema.parse(entry.change.data).id === client.id);
+  expect(draft).toBeDefined();
+  store.discardQueued("firm", draft!.change.id, alice);
+  expect(store.db.get("SELECT 1 FROM bo_first_sync_project_links WHERE record_id=?", [client.id])).toBeFalsy();
+  reachFirm(store, alice, matter.id);
+  expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(false);
+  store.saveRecord("firm", alice, { id: project.id, objectId: "projects", revision: changed.revision,
+    values: {}, sharing: { entries: [], follows: false } });
+  expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(false);
+  expect(store.raw("firm", project.id)?.values.matters ?? []).toEqual([]);
 });

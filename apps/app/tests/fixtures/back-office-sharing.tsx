@@ -48,6 +48,8 @@ const viewOnly = record("clients", { name: "Bens Mandantin" }, { entries: [{ kin
 const managed = record("companies", { name: "Beta GmbH" }, { entries: [{ kind: "user", id: ben.userId, role: "manage" }], follows: false });
 const closed = record("clients", { name: "Geheime Mandantin" }, { entries: [], follows: false }, ben.userId);
 const localMatter = record("matters", { name: "Local matter" }, firmWide, "local");
+const localOption = { id: crypto.randomUUID(), name: "Local project" };
+const selectedProjects = new Map<string, { id: string; name: string }>();
 const named = record("matters", { name: "Akte mit Geheimnis", clients: [closed.id] }, firmWide);
 const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
 const model = defaultBackOfficeModel();
@@ -123,8 +125,23 @@ const client = {
   backOffice: async (path: string, options?: { method?: string; body?: unknown }) => {
     const body = options?.body === undefined ? {} : Object(options.body);
     if (path.startsWith("?")) return { scope, ...(scope === "firm" && path.includes("pendingLocalObject=matters") ?
-      { localRows: [localMatter], firstSync: { unassigned: 1, selection: "one", waiting: 0, firm: "Fixture" } } : {}), directoryId: `${scope}:fixture`, model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
+      { localRows: [localMatter], firstSync: { unassigned: 1, selection: "one", waiting: 0, firm: "Fixture" } } : {}), directoryId: `${scope}:fixture`, model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first", principalKey: "fixture-owner" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
     if (path === "/members") return { members: [{ userId: "anna", name: "Anna", email: "anna@kanzlei.test", role: "org:admin" }, { userId: "ben", name: "Ben", email: null, role: "org:member" }, { userId: "cleo", name: "Cleo", email: null, role: "org:member" }] };
+    if (path.startsWith("/linked-projects/" + localMatter.id)) {
+      if (options?.method === "POST") {
+        assert.equal(body.directoryId, "firm:fixture");
+        assert.equal(body.expectedPrincipalKey, "fixture-owner");
+        assert.equal(body.expectedUserId, anna.userId);
+        assert.equal(body.localProject, body.projectId === localOption.id);
+        const choice = body.localProject ? localOption : { id: project.id, name: String(project.values.name) };
+        assert.equal(body.projectId, choice.id);
+        if (!body.localProject && body.add && !body.confirmedFollow) return { confirmFollow: true };
+        if (body.add) selectedProjects.set(choice.id, choice);
+        else selectedProjects.delete(choice.id);
+        return { confirmFollow: false };
+      }
+      return { projects: [...selectedProjects.values()].map(item => ({ ...item, workspaceId: null })), localProjects: [localOption] };
+    }
     if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
     if (path.startsWith("/native-linked/")) return { links: [] };
     const answer = answerRecordQuery(store, "firm", actor, path, options?.body);
@@ -239,7 +256,29 @@ try {
   const propertyLabels = [...document.querySelectorAll("aside.bo-detail .bo-property > label")].map(label => label.textContent);
   for (const label of ["Folders", "Projects"]) assert.ok(propertyLabels.includes(label), propertyLabels.join(", "));
   for (const label of ["Tasks", "Deadlines", "Tasks and deadlines"]) assert.ok(!propertyLabels.includes(label), propertyLabels.join(", "));
-  assert.equal(document.querySelector('button[aria-label="Edit Projects"]'), null, "A pending matter cannot change firm projects");
+  const toggleProject = async (label: string) => {
+    if (!document.querySelector('button[role="option"]')) await click(button("Edit Projects", document.querySelector("aside.bo-detail")!));
+    await wait();
+    assert.ok(text().includes(t("back_office.record_projects.local_link_hint")), text().slice(-800));
+    const option = [...document.querySelectorAll('button[role="option"]')].find(item => item.textContent?.includes(label));
+    assert.equal(option?.textContent?.includes(t("back_office.local_copy")), label === localOption.name);
+    await choose(label);
+    await wait();
+  };
+  await toggleProject(localOption.name);
+  assert.ok(panel().includes(localOption.name), panel());
+  await toggleProject("Kündigung");
+  await click(button(t("common.cancel")));
+  assert.deepEqual([...selectedProjects.keys()], [localOption.id]);
+  await toggleProject("Kündigung");
+  await click(button(t("back_office.matter_addition.confirm")));
+  await wait();
+  assert.ok(panel().includes("Kündigung") && panel().includes(localOption.name), panel());
+  await toggleProject("Kündigung");
+  await toggleProject(localOption.name);
+  assert.equal(selectedProjects.size, 0);
+  assert.equal(store.raw("firm", localMatter.id), null);
+  await render(<BackOfficePage client={client} />, `/back-office/matters?record=${localMatter.id}`);
   assert.ok(panel().includes("Team sync") && !panel().includes("Everyone in the firm"), panel());
   await click(button(t("filing.link_or_create"), document.querySelector("aside.bo-detail")!));
   await choose(t("filing.link"));
