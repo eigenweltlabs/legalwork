@@ -33,7 +33,8 @@ root.dataset.legalworkDeployment = getLegalWorkDeployment();
 
 const platform = createDefaultPlatform();
 const queryClient = getReactQueryClient();
-const Router = isDesktopRuntime() ? HashRouter : BrowserRouter;
+const desktop = isDesktopRuntime();
+const Router = desktop ? HashRouter : BrowserRouter;
 
 ReactDOM.createRoot(root).render(
   <React.StrictMode>

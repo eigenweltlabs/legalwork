@@ -22,23 +22,26 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse as parseYaml } from "yaml";
 
-import { app, autoUpdater, BaseWindow, BrowserWindow, WebContentsView, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain as electronIpcMain, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences } from "electron";
+import { app, autoUpdater, BaseWindow, BrowserWindow, WebContentsView, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain as electronIpcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
 import { createActaportConnection, prepareActaportRuntime } from "./actaport.mjs";
 import { notificationIcon, showNativeNotification } from "./desktop-notifications.mjs";
 import { CommunicationNotifications } from "./communication-notifications.mjs";
 import { configureRemoteDebugging } from "./remote-debugging.mjs";
 import { configureFakeMediaForTests, installMediaPermissionHandlers } from "./media-permissions.mjs";
 import { appendLoopbackFeatureFlags, disableLoopbackAudio, enableLoopbackAudio, isLoopbackCaptureArmed } from "./audio/loopback.mjs";
+import { appendFeatures, isFeatureSwitch } from "./chromium-features.mjs";
 import { captureAuthStatus, openCapturePermissionSettings, requestCapturePermission } from "./audio/capture-permissions.mjs";
 import { DictationPermissions } from "./audio/dictation-permissions.mjs";
 import { AppAudioTap } from "./audio/app-audio.mjs";
 import { CallOverlay } from "./audio/call-overlay.mjs";
 import { requestHudStopwatch } from "./audio/hud-stopwatch.mjs";
+import { listenServerSyncEvents } from "./server-sync-events.mjs";
 import { DictationHud } from "./audio/dictation-hud.mjs";
 import { MeetingMonitor } from "./audio/meeting-monitor.mjs";
 import { DictationMicrophones } from "./audio/dictation-microphones.mjs";
 import { createWorkdayRecordingReporter } from "./workday-recordings.mjs";
 import { RecorderService } from "./audio/recorder-service.mjs";
+import { watchUserInput } from "./background-work.mjs";
 import { requestRecorderServer } from "./audio/recorder-server-request.mjs";
 import { SystemDictationService } from "./audio/system-dictation.mjs";
 import { SystemKeyMonitor, resolveKeyMonitorPath } from "./audio/system-key-monitor.mjs";
@@ -56,11 +59,16 @@ import { LauncherFileDrag } from "./launcher/file-drag.mjs";
 import { ScreenCapture } from "./launcher/screen-capture.mjs";
 import { RaycastPairing } from "./launcher/raycast-pairing.mjs";
 import { pinWindowsProcessQoS } from "./windows-qos.mjs";
+import { loadWindowsNative } from "./windows-native.mjs";
 import { registerMigrationIpc } from "./migration.mjs";
 import { createRuntimeManager, resolveLegalworkServerConfigPath } from "./runtime.mjs";
+import { createServerProcessHost, serverProcessMode } from "./server-process-host.mjs";
+import { NetworkWatch } from "./network-watch.mjs";
 import { architectureInfo, findArchitectureDownload, normalizeRuntimeArch, resolveSystemArch as nativeSystemArch } from "./architecture.mjs";
 import { createMcpOAuthCallbackBroker, watchMcpOAuthOwner } from "./mcp-oauth-callback.mjs";
-import { buildSupportBundleText, collectTechnicalSupportBundle, defaultSupportBundleFileName } from "./support-bundle.mjs";
+import { createServerProcessStatus, SERVER_PROCESS_STATUS_EVENT } from "./server-process-host.mjs";
+import { buildSupportBundleText, collectTechnicalSupportBundle, defaultSupportBundleFileName, readChatSupportLog } from "./support-bundle.mjs";
+import { createSupportTicketConfirmations } from "./support-ticket.mjs";
 import { installMainErrorLog, logWindowErrors } from "./main-error-log.mjs";
 import {
   ELECTRON_UPDATER_FALLBACK_FEEDS,
@@ -72,6 +80,7 @@ import { createOpenComputerUseIntegration } from "./open-computer-use.mjs";
 import { assistantRecorderLibrary } from "./audio/assistant-recorder.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
 import { windowAppearanceOptions, windowsTitleBarOverlay } from "./window-chrome.mjs";
+import { createStartupGate, keepStorageFlushed, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
 import { createHttpRequests } from "./http-requests.mjs";
 import { createEventStreams } from "./event-streams.mjs";
 import { BROWSER_PRELOAD_CHANNELS, createBrowserPanel } from "./browser-panel.mjs";
@@ -209,76 +218,6 @@ const RELEASE_DOWNLOAD_BASE_URL = ELECTRON_UPDATER_FEEDS.stable;
 const RELEASE_DOWNLOAD_FALLBACK_BASE_URL = ELECTRON_UPDATER_FALLBACK_FEEDS.stable;
 const RELEASE_PAGE_URL = "https://github.com/eigenweltlabs/legalwork/releases/latest";
 
-const WINDOWS_PASTE_SCRIPT = `
-$source = @'
-using System;
-using System.Runtime.InteropServices;
-
-public static class LegalWorkPaste {
-  [StructLayout(LayoutKind.Sequential)]
-  private struct INPUT {
-    public uint type;
-    public InputUnion data;
-  }
-
-  // MOUSEINPUT is the widest member of the real Win32 union and is what gives
-  // INPUT its size (40 bytes on x64, 28 on x86). Declaring only KEYBDINPUT
-  // marshals INPUT to 32 bytes, and SendInput rejects a cbSize that doesn't
-  // match its own sizeof(INPUT) with ERROR_INVALID_PARAMETER — returning 0
-  // events sent, so the paste silently fails on every 64-bit Windows machine.
-  // It is never written to; it exists purely to size the union correctly.
-  [StructLayout(LayoutKind.Explicit)]
-  private struct InputUnion {
-    [FieldOffset(0)] public MOUSEINPUT mouse;
-    [FieldOffset(0)] public KEYBDINPUT keyboard;
-  }
-
-  [StructLayout(LayoutKind.Sequential)]
-  private struct MOUSEINPUT {
-    public int dx;
-    public int dy;
-    public uint mouseData;
-    public uint flags;
-    public uint time;
-    public UIntPtr extraInfo;
-  }
-
-  [StructLayout(LayoutKind.Sequential)]
-  private struct KEYBDINPUT {
-    public ushort virtualKey;
-    public ushort scanCode;
-    public uint flags;
-    public uint time;
-    public UIntPtr extraInfo;
-  }
-
-  [DllImport("user32.dll", SetLastError = true)]
-  private static extern uint SendInput(uint count, INPUT[] inputs, int size);
-
-  private static INPUT Key(ushort virtualKey, uint flags) {
-    return new INPUT {
-      type = 1,
-      data = new InputUnion {
-        keyboard = new KEYBDINPUT { virtualKey = virtualKey, flags = flags }
-      }
-    };
-  }
-
-  public static bool Paste() {
-    INPUT[] inputs = {
-      Key(0x11, 0),
-      Key(0x56, 0),
-      Key(0x56, 2),
-      Key(0x11, 2)
-    };
-    return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == (uint)inputs.Length;
-  }
-}
-'@
-Add-Type -TypeDefinition $source -ErrorAction Stop
-if (-not [LegalWorkPaste]::Paste()) { exit 2 }
-`;
-
 /** @returns {Promise<boolean>} */
 function runChildProcess(executable, args, notInsertedCode = null) {
   return new Promise((resolve, reject) => {
@@ -317,12 +256,11 @@ async function runSystemPasteCommand(platform) {
     ]);
   }
   if (platform === "windows") {
-    return runChildProcess("powershell.exe", [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      WINDOWS_PASTE_SCRIPT,
-    ]);
+    // SendInput through the Windows API: no PowerShell or C# compiler per paste.
+    const native = await loadWindowsNative();
+    if (!native) throw new Error("Windows keyboard input is unavailable.");
+    if (!native.sendPasteShortcut()) throw new Error("Windows did not accept the paste keystroke.");
+    return true;
   }
   return Promise.reject(new Error("Automatic paste is not available on this platform."));
 }
@@ -393,7 +331,7 @@ async function showSupportLogsProgressWindow(parent) {
 // path, or null when the user cancels the dialog. `runtimeManager` is created
 // later at module scope; the click/IPC always happens after startup, so the
 // late binding via closure is safe.
-async function collectSupportLogsAndReveal(technical = false, days = 7) {
+async function collectSupportLogsAndReveal(technical = false, days = 2) {
   let defaultDir;
   try {
     defaultDir = app.getPath("desktop");
@@ -414,28 +352,14 @@ async function collectSupportLogsAndReveal(technical = false, days = 7) {
   const progressWindow = await showSupportLogsProgressWindow(parent);
   try {
     if (technical) {
-      const text = await collectTechnicalSupportBundle({ app, runtimeManager, serverInfo: await runtimeManager.legalworkServerInfo(), days });
+      const text = await collectDetailedSupportLogs(days);
       writeFileSync(filePath, text, { encoding: "utf8", mode: 0o600 });
       shell.showItemInFolder(filePath);
       return filePath;
     }
     // Give the progress window one paint before collecting diagnostics.
     await new Promise((resolve) => setTimeout(resolve, 80));
-    // The embedded server's own requests (e.g. to GitHub) ignore the system
-    // proxy that the app window uses, so record it to tell a proxy network
-    // from a flaky connection.
-    const network = {
-      systemProxyForGithub: await session.defaultSession
-        .resolveProxy("https://api.github.com")
-        .catch((error) => `unknown (${error.message})`),
-      proxyEnv: Object.fromEntries(
-        Object.entries(process.env)
-          .filter(([name]) => /^(https?|all|no)_proxy$/i.test(name))
-          .map(([name, value]) => [name, String(value).replace(/\/\/[^/@]*@/, "//<redacted>@")]),
-      ),
-    };
-    // Build after the dialog so the diagnostics snapshot is as fresh as possible.
-    writeFileSync(filePath, await buildSupportBundleText({ app, runtimeManager, network }), "utf8");
+    writeFileSync(filePath, await collectSupportLogsText(), "utf8");
   } finally {
     if (!progressWindow.isDestroyed()) progressWindow.close();
   }
@@ -635,6 +559,15 @@ if (process.platform === "darwin") {
 }
 nativeTheme.on("updated", applyDockIcon);
 
+// Windows are throttled while hidden (backgroundThrottling). Chromium's native
+// occlusion tracking can report a maximised, foreground window as hidden and
+// stop painting it (seen on a Windows Server VM's console session); a minimised
+// window is reported hidden without it. Only minimising hides the window here:
+// a window that is visible but covered by another one is not throttled.
+if (process.platform === "win32") appendFeatures(app, "disable-features", ["CalculateNativeWinOcclusion"]);
+
+startupMark("main-module-loaded");
+
 // Apply extra Chromium flags from ELECTRON_EXTRA_LAUNCH_ARGS.
 // Used in headless environments to pass e.g. --disable-gpu.
 const extraLaunchArgs = (process.env.ELECTRON_EXTRA_LAUNCH_ARGS ?? "").trim();
@@ -643,9 +576,9 @@ if (extraLaunchArgs) {
     const cleaned = arg.replace(/^--/, "");
     if (!cleaned) continue;
     const eqIdx = cleaned.indexOf("=");
-    if (eqIdx > 0) {
-      app.commandLine.appendSwitch(cleaned.slice(0, eqIdx), cleaned.slice(eqIdx + 1));
-    } else {
+    if (eqIdx > 0 && isFeatureSwitch(cleaned.slice(0, eqIdx))) {
+      appendFeatures(app, cleaned.slice(0, eqIdx) === "enable-features" ? "enable-features" : "disable-features", cleaned.slice(eqIdx + 1).split(","));
+    } else if (eqIdx > 0) {
       app.commandLine.appendSwitch(cleaned);
     }
   }
@@ -720,6 +653,14 @@ const secondaryWindows = new Set();
 const eventStreams = createEventStreams();
 const httpRequests = createHttpRequests();
 const pendingDeepLinks = [];
+// Tells every app window when the server process stopped for good (the supervisor gave up restarting it),
+// so the window asks for a restart of LegalWork instead of failing silently. A window opened later reads
+// the same status on mount (legalwork:server-process:status). In-process mode has no supervisor: never stopped.
+const serverProcessStatus = createServerProcessStatus((status) => {
+  for (const window of [mainWindow, ...secondaryWindows]) {
+    if (window && !window.isDestroyed()) window.webContents.send(SERVER_PROCESS_STATUS_EVENT, status);
+  }
+});
 
 // Relay a content-free error signal to the renderer, which turns it into an
 // `app_error` analytics event (only when the user has analytics enabled).
@@ -757,7 +698,7 @@ process.on("unhandledRejection", (reason) => {
 const browserPanel = createBrowserPanel({
   nativeImage,
   app, BaseWindow, WebContentsView, clipboard, session,
-  loadBrowserPasswords: async () => (await runtimeManager.credentialVault()).browserPasswords,
+  loadBrowserPasswords: () => runtimeManager.browserPasswords(),
   resolveEngine: () => runtimeManager.engineInfo(),
   resolveLegalworkServer: () => runtimeManager.legalworkServerInfo(),
   authorizeBrowserAutomation: async (context) => requireBrowserNetwork(context, await runtimeManager.legalworkServerInfo()),
@@ -790,6 +731,9 @@ const appAudioTap = new AppAudioTap({
 // in flight (recording, import, dictation transcribe+paste) — never while
 // merely armed for the hotkey.
 const powerSessions = new PowerSessions({ powerSaveBlocker });
+
+// Keys, clicks and scrolls in the app's windows hold heavy background work back (background-work.mjs).
+watchUserInput(app);
 
 const workdayRecordings = createWorkdayRecordingReporter({
   directory: path.join(app.getPath("userData"), "workday-recording-outbox"),
@@ -829,6 +773,7 @@ const callOverlay = new CallOverlay({
 const dictationHud = new DictationHud({
   stopwatchRequest: async (action, profileId, includeMatters) =>
     requestHudStopwatch(await runtimeManager.legalworkServerInfo(), action, profileId, includeMatters),
+  watchServer: (onPoke, onLive) => listenServerSyncEvents(() => runtimeManager.legalworkServerInfo(), onPoke, { onLive }),
   onStart: () => systemDictation.toggleHandsFree(),
   onSetup: () => {
     void createMainWindow().then(window => {
@@ -1288,6 +1233,26 @@ function fitSkillName(raw) {
   return candidate.replace(/-+$/g, "") || null;
 }
 
+async function collectSupportLogsText() {
+  const network = {
+    systemProxyForGithub: await session.defaultSession.resolveProxy("https://api.github.com")
+      .catch((error) => `unknown (${error.message})`),
+    proxyEnv: Object.fromEntries(Object.entries(process.env)
+      .filter(([name]) => /^(https?|all|no)_proxy$/i.test(name))
+      .map(([name, value]) => [name, String(value).replace(/\/\/[^/@]*@/, "//<redacted>@")])),
+  };
+  return buildSupportBundleText({ app, runtimeManager, network });
+}
+
+/** @param {number} days @param {AbortSignal} [signal] */
+async function collectDetailedSupportLogs(days, signal) {
+  return collectTechnicalSupportBundle({ app, runtimeManager, serverInfo: await runtimeManager.legalworkServerInfo(), days, signal });
+}
+
+const supportTicketConfirmations = createSupportTicketConfirmations();
+
+// Read once: the runtime manager and the start sequence in whenReady must agree on it.
+const serverProcessHostMode = serverProcessMode({ userDataDirectory: app.getPath("userData") });
 const runtimeManager = createRuntimeManager({
   app,
   // Chromium networking follows the system/PAC proxy and enterprise certificates.
@@ -1296,6 +1261,16 @@ const runtimeManager = createRuntimeManager({
   getApprovalWindow: () => mainWindow,
   presentApproval: (request, signal) => launcherService.presentApproval(request, signal),
   onLegalworkServerReady: () => raycastPairing.refresh().catch(error => console.warn("[launcher] Could not refresh Raycast pairing", error.message)),
+  desktopSupport: {
+    confirm: (signal) => {
+      const focused = BrowserWindow.getFocusedWindow()?.webContents;
+      const contents = focused && isAppUrl(focused.getURL()) ? focused : mainWindow?.webContents;
+      if (!contents || contents.isDestroyed() || !isAppUrl(contents.getURL())) return Promise.resolve("cancel");
+      return supportTicketConfirmations.request(contents, signal);
+    },
+    collectLogs: collectDetailedSupportLogs,
+    readChatLog: (sessionId) => readChatSupportLog(app, sessionId),
+  },
   desktopRoot: path.resolve(__dirname, ".."),
   listLocalWorkspacePaths: () => workspaceStore.listLocalWorkspacePaths(),
   recorder: {
@@ -1326,6 +1301,7 @@ const runtimeManager = createRuntimeManager({
       const detail = await recorderService().getRecording(id);
       return detail ? { segments: detail.segments } : null;
     },
+    shareProjectRecordings: (projectId, folder, known, by) => recorderService().shareProjectRecordings(projectId, folder, known, by),
     exportProjectRecording: async (projectId, id, projectRoot) => {
       if (!/^[a-zA-Z0-9_-]+$/.test(id)) return false;
       const linked = (await recorderService().listRecordings()).some((recording) => recording.id === id && recording.projectIds?.includes(projectId));
@@ -1338,6 +1314,29 @@ const runtimeManager = createRuntimeManager({
   // an unexpected exit as a content-free `sidecar_exit` app_error. Intentional
   // stops/restarts are filtered out inside the runtime manager.
   onSidecarExit: (detail) => relayAppError("sidecar_exit", { name: "Error" }, "sidecar", detail?.exitCode ?? null),
+  // The server runs in its own process unless LEGALWORK_SERVER_PROCESS=in-process (server-process-host.mjs).
+  serverProcess: serverProcessHostMode === "utility" ? createServerProcessHost({
+    fork: (modulePath) => {
+      const child = utilityProcess.fork(modulePath, [], {
+        serviceName: "legalwork-server",
+        // Model downloads follow the window's network settings (proxy, enterprise certificates).
+        session: session.defaultSession,
+        // "inherit" does not reach a redirected stdout on Windows; keep the access log where it was.
+        stdio: "pipe",
+        // Development only: an inspector for the server process, under the same gate as the window's
+        // remote debugging (configureRemoteDebugging never enables it in packaged builds).
+        ...(app.commandLine.hasSwitch("remote-debugging-port") && /^\d{4,5}$/.test(process.env.LEGALWORK_SERVER_PROCESS_INSPECT ?? "")
+          ? { execArgv: [`--inspect=127.0.0.1:${process.env.LEGALWORK_SERVER_PROCESS_INSPECT}`] } : {}),
+      });
+      child.stdout?.pipe(process.stdout);
+      child.stderr?.pipe(process.stderr);
+      return child;
+    },
+    entryPath: path.join(__dirname, "server-process.mjs"),
+    // Resolved at the first start: the logs path is not available before the app is ready.
+    logsDirectory: () => app.getPath("logs"),
+    onStateChange: serverProcessStatus.onStateChange,
+  }) : null,
 });
 
 let runtimeDisposedForQuit = false;
@@ -1884,7 +1883,7 @@ async function openAppWindow(event, route, title = "") {
     ...windowAppearanceOptions(process.platform, nativeTheme.shouldUseDarkColors, nativeAppearanceMode === "blackout"),
     ...(APP_ICON_IMAGE && !APP_ICON_IMAGE.isEmpty() ? { icon: APP_ICON_IMAGE } : {}),
     webPreferences: {
-      backgroundThrottling: false,
+      backgroundThrottling: true,
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
@@ -2056,6 +2055,23 @@ const desktopCommandHandlers = {
       const bundlePath = await collectSupportLogsAndReveal();
       return { path: bundlePath };
   },
+  "startupRequestsAccount": async (event) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isAppUrl(event.senderFrame.url)) return null;
+    return runtimeManager.startupRequestsAccount();
+  },
+  "startupSupport": async (event, includeContact) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isAppUrl(event.sender.getURL()))
+      throw new Error("Startup support is available only in the LegalWork window.");
+    return runtimeManager.startupSupport(includeContact === true);
+  },
+  "supportTicketConfirmationGet": async (event) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isAppUrl(event.senderFrame.url)) return null;
+    return supportTicketConfirmations.read(event.sender);
+  },
+  "supportTicketConfirmationReply": async (event, id, choice) => {
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isAppUrl(event.senderFrame.url)) return false;
+    return supportTicketConfirmations.reply(event.sender, id, choice);
+  },
   "technicalSupportBundleCollect": async (event, ...args) => ({ path: await collectSupportLogsAndReveal(true, args[0]?.days) }),
   "runtimeStatus": async (event, ...args) => {
       return runtimeManager.runtimeStatus();
@@ -2156,21 +2172,6 @@ const desktopCommandHandlers = {
         ...state.workspaces.flatMap(workspace => [workspace.path, workspace.contentPath])]);
       app.exit(0);
       return undefined;
-  },
-  "orchestratorStartDetached": async (event, ...args) => {
-      return runtimeManager.orchestratorStartDetached(args[0] ?? {});
-  },
-  "sandboxDoctor": async (event, ...args) => {
-      return runtimeManager.sandboxDoctor();
-  },
-  "sandboxStop": async (event, ...args) => {
-      return runtimeManager.sandboxStop(String(args[0] ?? "").trim());
-  },
-  "sandboxCleanupLegalworkContainers": async (event, ...args) => {
-      return runtimeManager.sandboxCleanupLegalworkContainers();
-  },
-  "sandboxDebugProbe": async (event, ...args) => {
-      return runtimeManager.sandboxDebugProbe();
   },
   "legalworkServerInfo": async (event, ...args) => {
       return runtimeManager.legalworkServerInfo();
@@ -2717,6 +2718,15 @@ const desktopCommandHandlers = {
   "audioImportFinish": async (event, ...args) => {
       return recorderService().importFileFinish(String(args[0] ?? ""), Number(args[1]) || 0);
   },
+  "audioImportStop": async (event, ...args) => {
+      return recorderService().stopImport(String(args[0] ?? ""));
+  },
+  "audioTranscriptionResume": async (event, ...args) => {
+      return recorderService().resumeTranscription(String(args[0] ?? ""));
+  },
+  "audioRecordingAudioRead": async (event, ...args) => {
+      return recorderService().readRecordingAudio(String(args[0] ?? ""));
+  },
   "audioRecordingSaveToWorkspace": async (event, ...args) => {
       return recorderService().saveToWorkspace(String(args[0] ?? ""), String(args[1] ?? ""));
   },
@@ -3089,7 +3099,12 @@ const desktopCommandHandlers = {
   },
 };
 
+// The window is created before main-process initialization has finished;
+// desktop commands wait for it so they see the same state as before.
+const mainInitialized = createStartupGate();
+
 async function handleDesktopInvoke(event, command, ...args) {
+  await mainInitialized.opened;
   const handler = desktopCommandHandlers[command];
   if (!handler) {
     throw new Error(`Electron desktop bridge method is not implemented yet: ${command}`);
@@ -3103,7 +3118,9 @@ async function handleDesktopInvoke(event, command, ...args) {
 }
 
 
-async function createMainWindow() {
+/** @param {{ showAtOnce?: boolean }} [options] Show the window on creation in the
+ * title bar's colour (Windows start-up) instead of after the renderer's first frame. */
+async function createMainWindow(options = {}) {
   if (mainWindow) return mainWindow;
 
   const preloadPath = path.join(__dirname, "preload.cjs");
@@ -3112,13 +3129,16 @@ async function createMainWindow() {
     width: 1180,
     height: 820,
     title: APP_NAME,
-    show: false,
+    show: options.showAtOnce === true,
+    ...(options.showAtOnce ? { backgroundColor: windowsTitleBarOverlay(nativeTheme.shouldUseDarkColors, false).color } : {}),
     ...windowAppearanceOptions(process.platform, nativeTheme.shouldUseDarkColors, nativeAppearanceMode === "blackout"),
     ...(APP_ICON_IMAGE && !APP_ICON_IMAGE.isEmpty() ? { icon: APP_ICON_IMAGE } : {}),
     webPreferences: {
-      // The renderer owns session dispatch + event streams; keep it running
-      // while hidden/minimized so background tasks are not interrupted.
-      backgroundThrottling: false,
+      // A hidden or minimised window is throttled and its page learns it is
+      // hidden, so screens stop their reads. While the page has work that must
+      // go on in the background (a chat runs, a recording, desktop activity
+      // capture) it asks to keep running (legalwork:window:keepRunningInBackground).
+      backgroundThrottling: true,
       preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
@@ -3142,6 +3162,7 @@ async function createMainWindow() {
   }
 
   mainWindow.once("ready-to-show", () => {
+    startupMark("window-ready-to-show");
     if (isDevMode) {
       mainWindow?.setTitle(APP_NAME);
     }
@@ -3256,6 +3277,11 @@ async function createMainWindow() {
 }
 
 ipcMain.handle("legalwork:desktop", handleDesktopInvoke);
+ipcMain.handle("legalwork:shell:openSupportPhone", async (event, phone) => {
+  if (event.senderFrame !== event.sender.mainFrame || typeof phone !== "string" || !/^\+[1-9]\d{6,14}$/.test(phone))
+    throw new Error("Invalid support phone number.");
+  await shell.openExternal(`tel:${phone}`);
+});
 ipcMain.handle("legalwork:shell:openExternal", async (_event, url) => {
   if (typeof url === "string" && url.trim().length > 0) {
     await safeOpen.openExternal(url);
@@ -3267,6 +3293,7 @@ ipcMain.handle("legalwork:shell:relaunch", async () => {
   app.relaunch();
   app.quit();
 });
+ipcMain.handle("legalwork:server-process:status", async () => serverProcessStatus.status());
 ipcMain.handle("legalwork:system:architecture", async () => resolveArchitectureInfo());
 ipcMain.handle("legalwork:system:architecture-download", async () => findArchitectureDownload({
   platform: process.platform,
@@ -3302,6 +3329,14 @@ for (const [channel, method] of Object.entries({
   workdayDesktopStatus: workdayDesktop.status, requestWorkdayDesktopPermission: workdayDesktop.requestPermission,
   sampleWorkdayDesktopActivity: workdayDesktop.sample,
 })) ipcMain.handle("legalwork:system:" + channel, event => { requireWorkdayMainFrame(event); return method(); });
+// A window whose page has background work (a running chat, a recording,
+// desktop activity capture) is not throttled while hidden; otherwise it is,
+// and the page pauses its reads until it is shown again.
+ipcMain.handle("legalwork:window:keepRunningInBackground", (event, keep) => {
+  if (typeof keep !== "boolean" || !event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isAppUrl(event.sender.getURL())) return false;
+  event.sender.setBackgroundThrottling(!keep);
+  return true;
+});
 ipcMain.handle("legalwork:system:microphoneStatus", async () => {
   if (process.platform !== "darwin") return { platform: process.platform, status: "not-mac" };
   return { platform: process.platform, status: systemPreferences.getMediaAccessStatus("microphone") };
@@ -3413,7 +3448,8 @@ ipcMain.on("legalwork:audio:overlay-hide", () => {
 });
 
 registerMigrationIpc({ app, ipcMain });
-const { ensureAutoUpdater } = registerUpdaterIpc({ app, ipcMain, getMainWindow: () => mainWindow, beforeRestart: () => shutdownGuard.confirm("restart") });
+const { ensureAutoUpdater } = registerUpdaterIpc({ app, ipcMain, getMainWindow: () => mainWindow, beforeRestart: () => shutdownGuard.confirm("restart"),
+  platformReleases: () => runtimeManager.desktopReleaseChannels() });
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -3473,11 +3509,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    startupMark("app-ready");
     void workdayRecordings.flush();
     setInterval(() => { void workdayRecordings.flush(); }, 60_000).unref();
-    await prepareActaportMcpRuntime().catch(() => console.warn("Actaport MCP bundle unavailable. Rebuild LegalWork to enable Actaport."));
-    // Recreate the private token bridge before workspace engines reconnect saved MCP entries.
-    await getActaportConnection().environment();
     // Serve recording audio to <audio> elements. The element loads this URL
     // natively (no async JS between the click and play()), so first-play works
     // within the user gesture, and Range requests stream the file for seeking.
@@ -3533,6 +3567,35 @@ if (!app.requestSingleInstanceLock()) {
     pinWindowsProcessQoS([process.pid]);
     installMediaPermissionHandlers(session, () => mainWindow, { isLoopbackCaptureArmed });
     applicationMenu.install();
+    startupMark("main-ready");
+
+    // Window first: the renderer loads its bundle and paints while the rest of
+    // start-up runs. A launch into the background (login item) keeps the old order.
+    if (process.platform === "darwin" && !startHiddenPending) {
+      try {
+        startHiddenPending = app.getLoginItemSettings().wasOpenedAtLogin === true;
+      } catch {
+        // Login-item status is a convenience; never block startup on it.
+      }
+    }
+    // On Windows the window is shown on creation, in the colour of its title bar,
+    // instead of after the renderer's first frame; the renderer paints into it.
+    // The saved start view (renderer localStorage) must survive an app that is ended from outside.
+    const flushStorage = keepStorageFlushed(session.defaultSession, 30_000);
+    app.on("before-quit", flushStorage);
+    const earlyWindow = startHiddenPending ? null : createMainWindow({ showAtOnce: process.platform === "win32" });
+    if (earlyWindow) startupMark("window-created");
+    await prepareActaportMcpRuntime().catch(() => console.warn("Actaport MCP bundle unavailable. Rebuild LegalWork to enable Actaport."));
+    // Recreate the private token bridge before workspace engines reconnect saved MCP entries.
+    await getActaportConnection().environment();
+    // In-process mode: importing the embedded server freezes this process for
+    // seconds. With the window already open, start it once the renderer has run
+    // its bundle (or after 3 s), so the first paint does not wait on that freeze.
+    // The renderer's own runtimeBootstrap request starts it earlier when it comes
+    // first. Server-process mode: the import runs in its own process and cannot
+    // freeze this one, so the server starts at once, in parallel with the window.
+    const serverStartSignal = serverProcessHostMode === "utility" ? Promise.resolve("server-process")
+      : mainWindow ? rendererLoadedOrTimeout(mainWindow.webContents, 3_000) : Promise.resolve("no-window");
     await runtimeManager.prepareFreshRuntime().catch(() => undefined);
 
     // Use Tauri's existing workspace state file as canonical so rollback and
@@ -3592,20 +3655,21 @@ if (!app.requestSingleInstanceLock()) {
     await uiControlServer.start().catch((error) => {
       console.warn("[ui-control] failed to start", error);
     });
-    runtimeBootstrapPromise = bootRuntimeForSelectedWorkspace().catch(describeRuntimeBootFailure);
-
     await launcherService.initialize().catch((error) => console.warn("[launcher] initialize failed", error));
+    void serverStartSignal.then((reason) => {
+      startupMark(`server-start:${runtimeBootstrapPromise ? "renderer-request" : reason}`);
+      return ensureRuntimeBootstrap();
+    }).then(() => {
+      startupMark("runtime-ready");
+      flushStorage();
+    });
+
     await launcherOutputs.initialize().catch(error => console.warn("[assistant-output]", error.message));
     queueDeepLinks(await launcherService.handleDeepLinks(forwardedDeepLinks(process.argv)));
-    if (process.platform === "darwin" && !startHiddenPending) {
-      try {
-        startHiddenPending = app.getLoginItemSettings().wasOpenedAtLogin === true;
-      } catch {
-        // Login-item status is a convenience; never block startup on it.
-      }
-    }
     await systemDictation.initialize();
-    await meetingMonitor.initialize();
+    // The first meeting probe starts a PowerShell helper (up to 8 s on a busy
+    // machine). The window does not need its answer; its status arrives through onChange.
+    void meetingMonitor.initialize().catch((error) => console.warn("[meeting-monitor] initialize failed", error));
     syncBackgroundPresence();
 
     // Suspend/resume/lock sequencing: stop work immediately on suspend (the
@@ -3643,8 +3707,15 @@ if (!app.requestSingleInstanceLock()) {
       },
     });
     powerLifecycle.start();
+    new NetworkWatch({
+      isOnline: () => net.isOnline(),
+      powerMonitor,
+      onBack: () => runtimeManager.networkMayBeBack(),
+    }).start();
+    mainInitialized.open();
+    startupMark("main-initialized");
 
-    const win = await createMainWindow();
+    const win = await (earlyWindow ?? createMainWindow());
     win.webContents.on("did-finish-load", () => {
       flushPendingDeepLinks();
     });

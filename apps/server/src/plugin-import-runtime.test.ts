@@ -12,6 +12,7 @@ import type { ServerConfig } from "./types.js";
 import { startServer } from "./server.js";
 import { writeInstalledCloudPlugins } from "./cloud-plugins.js";
 import { runtimeMcpMapForWorkspace } from "./mcp.js";
+import { preferredLoopbackPort } from "./loopback-ports.js";
 
 async function fixture(run: (root: string, config: ServerConfig) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "plugin-runtime-test-"));
@@ -39,7 +40,7 @@ test("a Claude Context7 import installs the canonical OAuth callback into the en
   await installPluginImport(config, "test", root, imported, true);
   const entries = Object.values(await runtimeMcpMapForWorkspace(config, "test"));
   expect(entries).toHaveLength(1);
-  expect(entries[0]).toMatchObject({ type: "remote", url, oauth: { redirect_uri: "http://localhost:19876/mcp/oauth/callback" } });
+  expect(entries[0]).toMatchObject({ type: "remote", url, oauth: { redirect_uri: `http://localhost:${preferredLoopbackPort("mcpOAuth")}/mcp/oauth/callback` } });
 }));
 test("plugin runtime retains Codex headers, token requirements, callback URL and launch settings", () => fixture(async (root, config) => {
   const imported = await plan(root, {

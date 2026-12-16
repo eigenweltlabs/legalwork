@@ -6,7 +6,8 @@ import { z } from "zod";
 import type { FileBase, FileBaseStore } from "./project-file-sync.js";
 import type { ReviewBase, ReviewBaseStore } from "./project-review-sync.js";
 import type { RemoteFileIndex } from "./eigenwelt-project-storage.js";
-import type { RemoteProjectFile } from "./eigenwelt-projects.js";
+import type { ProjectItemsIndex } from "./project-items-storage.js";
+import { remoteProjectSchema, type RemoteProject, type RemoteProjectFile } from "./eigenwelt-projects.js";
 import { openSqlite, runtimeDbPath, type Row, type SqliteHandle } from "./runtime-db.js";
 import type { ServerConfig } from "./types.js";
 import { ensureDir } from "./utils.js";
@@ -95,6 +96,12 @@ export const PROJECT_SYNC_SCHEMA = [
     project_id TEXT PRIMARY KEY NOT NULL,
     seq INTEGER NOT NULL
   )`,
+  // A layout 2 project's notes and reviews at the firm as last listed (without their bodies), and their change number.
+  `CREATE TABLE IF NOT EXISTS project_items_index (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    seq INTEGER NOT NULL,
+    items_json TEXT NOT NULL
+  )`,
   // Copies kept when both sides changed a file, until the user dismisses them.
   `CREATE TABLE IF NOT EXISTS project_conflicts (
     project_id TEXT NOT NULL,
@@ -134,6 +141,14 @@ export const PROJECT_SYNC_SCHEMA = [
     owner_user_id TEXT NOT NULL,
     decision TEXT,
     created_at INTEGER NOT NULL
+  )`,
+  // A firm project shared with everyone from a folder on a drive, whose folder
+  // this computer cannot open yet: whoever opens the folder gets the project,
+  // so it arrives once the folder is found here. `remote` is its last listing.
+  `CREATE TABLE IF NOT EXISTS project_waiting (
+    project_id TEXT PRIMARY KEY NOT NULL,
+    org_id TEXT NOT NULL,
+    remote TEXT NOT NULL
   )`,
   // Recordings already copied into a project's folder: each is copied once,
   // and a copy the member deletes there stays deleted.
@@ -197,6 +212,9 @@ const opSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("settings"), settings: projectSyncSettingsSchema }),
   z.object({ kind: z.literal("stop") }),
+  // A layout 2 project's shared folder connection, as it is when it goes out, or taken off the project.
+  z.object({ kind: z.literal("connection"), id: z.string().uuid() }),
+  z.object({ kind: z.literal("connection-removed"), id: z.string().uuid() }),
 ]);
 
 /** A local write to a project record, waiting to be pushed. */
@@ -300,6 +318,9 @@ function toLink(row: Row): ProjectLink {
   };
 }
 
+/** Where a layout 2 project's recordings keep what both sides last agreed, apart from its notes'. */
+export const recordingsBase = (projectId: string) => `${projectId}#recordings`;
+
 export class ProjectSyncStore {
   private constructor(private readonly db: SqliteHandle) {}
 
@@ -388,11 +409,14 @@ export class ProjectSyncStore {
   removeLink(workspaceId: string): void {
     const link = this.linkByWorkspace(workspaceId);
     if (!link) { this.releaseCopy(workspaceId); return; }
-    this.db.run("DELETE FROM project_file_base WHERE project_id = ?", [link.projectId]);
-    this.db.run("DELETE FROM project_file_base_text WHERE project_id = ?", [link.projectId]);
+    for (const id of [link.projectId, recordingsBase(link.projectId)]) {
+      this.db.run("DELETE FROM project_file_base WHERE project_id = ?", [id]);
+      this.db.run("DELETE FROM project_file_base_text WHERE project_id = ?", [id]);
+    }
     this.db.run("DELETE FROM project_review_base WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_remote_files WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_remote_seq WHERE project_id = ?", [link.projectId]);
+    this.db.run("DELETE FROM project_items_index WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_conflicts WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_recording_exports WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_links WHERE workspace_id = ?", [workspaceId]);
@@ -485,6 +509,22 @@ export class ProjectSyncStore {
   }
 
   /** Forget what both sides last agreed on: the next round treats every file as new on both sides. */
+  itemsIndex(projectId: string): ProjectItemsIndex {
+    const itemSchema = z.object({ path: z.string(), kind: z.enum(["note", "review"]), key: z.string(), sha256: z.string(), version: z.string(), size: z.number() });
+    return {
+      read: () => {
+        const row = this.db.get("SELECT seq, items_json FROM project_items_index WHERE project_id = ?", [projectId]);
+        const items = row ? z.array(itemSchema).safeParse(jsonOf(text(row.items_json))) : null;
+        return row && items?.success ? { seq: nullableNumber(row.seq) ?? 0, items: items.data } : null;
+      },
+      save: (seq, items) => this.db.run(
+        "INSERT INTO project_items_index (project_id, seq, items_json) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET seq = excluded.seq, items_json = excluded.items_json",
+        [projectId, seq, JSON.stringify(items)],
+      ),
+      clear: () => this.db.run("DELETE FROM project_items_index WHERE project_id = ?", [projectId]),
+    };
+  }
+
   clearFileBase(projectId: string): void {
     this.db.run("DELETE FROM project_file_base WHERE project_id = ?", [projectId]);
     this.db.run("DELETE FROM project_file_base_text WHERE project_id = ?", [projectId]);
@@ -602,6 +642,19 @@ export class ProjectSyncStore {
     );
   }
 
+  /** A layout 2 project's recordings shared now (the recorder's step in project sync), in place of those before. */
+  setSharedRecordings(projectId: string, recordingIds: string[], now: number = Date.now()): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.run("DELETE FROM project_recording_exports WHERE project_id = ?", [projectId]);
+      for (const id of recordingIds) this.db.run("INSERT OR IGNORE INTO project_recording_exports (project_id, recording_id, exported_at) VALUES (?, ?, ?)", [projectId, id, now]);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   markRecordingExported(projectId: string, recordingId: string, now: number = Date.now()): void {
     this.db.run(
       "INSERT OR IGNORE INTO project_recording_exports (project_id, recording_id, exported_at) VALUES (?, ?, ?)",
@@ -641,6 +694,11 @@ export class ProjectSyncStore {
   }
 
   /** The firm project this one was until its owner stopped syncing it here, in this firm; forgotten once taken. */
+  /** Its owner stopped syncing the project here: it stays on this computer. */
+  isStopped(workspaceId: string, orgId: string): boolean {
+    return Boolean(this.db.get("SELECT project_id FROM project_stopped WHERE workspace_id = ? AND org_id = ?", [workspaceId, orgId]));
+  }
+
   takeStopped(workspaceId: string, orgId: string): string | null {
     const row = this.db.get("SELECT project_id FROM project_stopped WHERE workspace_id = ? AND org_id = ?", [workspaceId, orgId]);
     this.db.run("DELETE FROM project_stopped WHERE workspace_id = ?", [workspaceId]);
@@ -679,8 +737,30 @@ export class ProjectSyncStore {
     this.db.run("DELETE FROM project_offers WHERE project_id = ?", [projectId]);
   }
 
+  // --- Projects waiting for their folder on this computer ----------------------
+
+  saveWaiting(orgId: string, remote: RemoteProject): void {
+    this.db.run(
+      `INSERT INTO project_waiting (project_id, org_id, remote) VALUES (?, ?, ?)
+       ON CONFLICT(project_id) DO UPDATE SET org_id = excluded.org_id, remote = excluded.remote`,
+      [remote.id, orgId, JSON.stringify(remote)],
+    );
+  }
+
+  waiting(orgId: string): RemoteProject[] {
+    return this.db.all("SELECT remote FROM project_waiting WHERE org_id = ?", [orgId]).flatMap((row) => {
+      const parsed = remoteProjectSchema.safeParse(jsonOf(text(row.remote)));
+      return parsed.success ? [parsed.data] : [];
+    });
+  }
+
+  dropWaiting(projectId: string): void {
+    this.db.run("DELETE FROM project_waiting WHERE project_id = ?", [projectId]);
+  }
+
   /** Sign-out: nothing of the firm's project list stays behind. */
   forgetOrg(orgId: string): void {
+    this.db.run("DELETE FROM project_waiting WHERE org_id = ?", [orgId]);
     this.db.run("DELETE FROM project_sync_state WHERE org_id = ?", [orgId]);
     this.db.run("DELETE FROM project_removed WHERE org_id = ?", [orgId]);
     this.db.run("DELETE FROM project_offers WHERE org_id = ?", [orgId]);

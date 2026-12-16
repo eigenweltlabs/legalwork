@@ -4,7 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { HubTabs } from "../segmented-tabs";
-import { normalizeCustomConnectorUrl, MCP_OAUTH_REDIRECT_URI } from "@/app/mcp-custom-connector";
+import { normalizeCustomConnectorUrl } from "@/app/mcp-custom-connector";
 
 export type PluginConnectorForm = {
   mode: "remote" | "local" | "existing";
@@ -66,7 +66,7 @@ function ConnectionValues(props: { label: string; rows: PluginConnectorForm["hea
   </div>;
 }
 
-export function PluginConnectorFields({ form, onChange, disabled }: { form: PluginConnectorForm; onChange: (form: PluginConnectorForm) => void; disabled: boolean }) {
+export function PluginConnectorFields({ form, onChange, disabled, redirectUri }: { form: PluginConnectorForm; onChange: (form: PluginConnectorForm) => void; disabled: boolean; redirectUri?: string | null }) {
   const patch = (value: Partial<PluginConnectorForm>) => onChange({ ...form, ...value });
   return <fieldset disabled={disabled} className="space-y-4">
     <div className="flex items-center justify-between gap-3 text-sm">
@@ -85,7 +85,7 @@ export function PluginConnectorFields({ form, onChange, disabled }: { form: Plug
         <p className="text-xs text-muted-foreground">{t("plugin_create.oauth_hint")}</p>
         <label className="block space-y-2 text-sm">{t("plugin_create.client_id")}<Input value={form.clientId} onChange={event => patch({ clientId: event.target.value })} /></label>
         <label className="block space-y-2 text-sm">{t("plugin_create.client_secret")}<Input type="password" autoComplete="off" value={form.clientSecret} onChange={event => patch({ clientSecret: event.target.value })} /></label>
-        <p className="break-all text-xs text-muted-foreground">{t("plugin_create.redirect")}: {MCP_OAUTH_REDIRECT_URI}</p>
+        {redirectUri ? <p className="break-all text-xs text-muted-foreground">{t("plugin_create.redirect")}: {redirectUri}</p> : null}
       </div> : form.auth === "key" ? <label className="block space-y-2 text-sm">{t("plugin_create.api_key")}<Input type="password" autoComplete="off" value={form.apiKey} onChange={event => patch({ apiKey: event.target.value })} /></label> : null}
       <ConnectionValues label={t("plugin_create.headers")} rows={form.headers} disabled={disabled} onChange={headers => patch({ headers })} />
         </div>

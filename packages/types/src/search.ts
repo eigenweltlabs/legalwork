@@ -35,6 +35,11 @@ export type ContentSearchResponse = {
   limited?: boolean;
   skipped?: number;
   preparing?: number;
+  /** While documents are being prepared: why preparation does not move right now (other background work runs first,
+   * or it is paused while the user works). */
+  preparingHeld?: { state: "queued" | "paused"; waitingFor?: string };
+  /** Documents (scanned PDFs, images) whose contents are not searchable until they are prepared. */
+  unprepared?: number;
   incomplete?: number;
   issues?: Array<{ path: string; reason: string }>;
   retryable?: boolean;

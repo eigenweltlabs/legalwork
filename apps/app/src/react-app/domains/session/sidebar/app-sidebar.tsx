@@ -106,6 +106,7 @@ import { useProjectPersonalisation } from "../../workspace/project-personalisati
 import type { SidebarContextValue } from "./app-sidebar-provider";
 import { SidebarUpdateBadge } from "./sidebar-update-badge";
 import { SidebarWorkflowGenerationBadge } from "./sidebar-workflow-generation-badge";
+import { openRequestsWorkspaceTab } from "../panel/panel-tab-store";
 import { workspaceSessionRoute } from "@/react-app/shell/workspace-routes";
 import {
   MAX_SESSIONS_PREVIEW,
@@ -130,7 +131,7 @@ import {
 import { cn } from "@/lib/utils";
 import { WorkspaceIcon } from "../../../design-system/workspace-icon";
 import { UnreadDot, SessionInboxIndicators, SessionStatusIndicator, isSessionActivityStatus, type SessionStatusIndicatorProps } from "@/components/chat/session-inbox-indicators";
-import { DEFAULT_SHELL_CONFIG, useShellConfig, type ShellWindowNavKey } from "../../../shell/shell-config";
+import { DEFAULT_SHELL_CONFIG, useShellConfig } from "../../../shell/shell-config";
 import { allProjectSessions, SessionProjectHover } from "./session-project-hover";
 import { SidebarCustomization, SIDEBAR_ITEMS } from "./sidebar-customization";
 import { startSessionDrag, acceptsSessionsDrag, readSessionsDrag } from "./session-drag";
@@ -138,15 +139,19 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { MainActionRail, type MainRailActions } from "./main-action-rail";
 import { EigenweltAccountMenu } from "./eigenwelt-account-menu";
 import { ProjectFolderIcon } from "../../workspace/project-sync";
+import { useProjectFolderConnections, withoutConnections } from "../../workspace/project-folder-connections";
+import { revealDesktopItemInDir } from "@/app/lib/desktop";
 import { useProjectRemoving } from "@/app/lib/project-removal-state";
-import { projectSectionGroups, reorderProjectSection } from "./project-sections";
+import { projectSectionGroups, reorderProjectSection, sortProjectGroupsByName } from "./project-sections";
+import { VIRTUAL_PROJECT_THRESHOLD, VirtualProjectList } from "./virtual-project-list";
 import { useProjectSyncStore } from "../../workspace/project-sync-store";
-import { unreadSession, unreadWorkspace, runningWorkspace, useSessionInboxStore } from "./session-inbox-store";
+import { projectChatsUnread, unreadSession, unreadWorkspace, runningWorkspace, useSessionInboxStore } from "./session-inbox-store";
+import { useSessionListDemand } from "../../../shell/session-list-demand";
 import { workspaceServerId } from "@/app/lib/workspace-endpoint";
 import { useProjectFavoritesStore } from "../../workspace/project-favorites-store";
 
-function useUnreadChats(sessions: SessionListItem[]) {
-  return useSessionInboxStore(state => sessions.some(session => !isSessionArchived(session) && unreadSession(state, session.id)));
+function useUnreadChats(sessions: SessionListItem[], workspaceId?: string) {
+  return useSessionInboxStore(state => projectChatsUnread(state, sessions.filter(session => !isSessionArchived(session)), workspaceId));
 }
 
 function ScheduledSessionIcon({ sessionId }: { sessionId: string }) {
@@ -405,6 +410,30 @@ function SessionContextMenu({ children, sessionId, workspaceId, isPinned, isArch
   );
 }
 
+/** This sidebar's server, for what a project's menu asks only once it opens. */
+const SidebarClientContext = React.createContext<LegalworkServerClient | null>(null);
+
+/**
+ * Reveal in Finder or Explorer: a project's main folder where this computer
+ * has it, and no item for one only online or in Legal storage (whose copy
+ * here is the app's own). A project made before folder connections, or on an
+ * older server, shows its folder as before.
+ */
+function RevealProjectItem({ workspace }: { workspace: WorkspaceInfo }) {
+  const ctx = useSidebarContext();
+  const client = React.use(SidebarClientContext);
+  const connections = useProjectFolderConnections(client, workspace.id);
+  const main = connections.data?.layout === 2 ? connections.data.folders.at(0) : undefined;
+  if (client && !connections.data && !withoutConnections(connections.error)) return null;
+  if (connections.data?.layout === 2 && (!main?.localPath || main.kind === "legal-storage")) return null;
+  return (
+    <DropdownMenuItem onClick={() => main?.localPath ? void revealDesktopItemInDir(main.localPath).catch(() => undefined) : ctx.onRevealWorkspace(workspace.id)}>
+      <FolderOpen className="size-4" />
+      {isWindowsPlatform() ? t("workspace_list.reveal_explorer") : t("workspace_list.reveal_finder")}
+    </DropdownMenuItem>
+  );
+}
+
 type WorkspaceActionsMenuProps = {
   workspace: WorkspaceInfo;
   className: string;
@@ -415,7 +444,7 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
   const pinned = useProjectFavoritesStore(state => state.favoriteIds.includes(workspace.id));
   const toggleFavorite = useProjectFavoritesStore(state => state.toggleFavorite);
   const openPersonalisation = useProjectPersonalisation();
-  const shared = useProjectSyncStore((store) => store.states[workspace.id] !== undefined);
+  const shared = useProjectSyncStore((store) => store.shared[workspace.id] === true);
   const share = useProjectSyncStore((store) => store.share);
 
   return (
@@ -454,12 +483,7 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
             {shared ? t("project_sync.manage_sharing") : t("project_sync.share_project")}
           </DropdownMenuItem>
         ) : null}
-        {workspace.workspaceType === "local" ? (
-          <DropdownMenuItem onClick={() => ctx.onRevealWorkspace(workspace.id)}>
-            <FolderOpen className="size-4" />
-            {isWindowsPlatform() ? t("workspace_list.reveal_explorer") : t("workspace_list.reveal_finder")}
-          </DropdownMenuItem>
-        ) : null}
+        {workspace.workspaceType === "local" ? <RevealProjectItem workspace={workspace} /> : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => ctx.onOpenCreateGroupModal?.(workspace.id)}>
           <FolderPlus className="size-4" />
@@ -497,7 +521,6 @@ export type AppSidebarProps = {
   selectedSessionId: string | null;
   onOpenProjectFiles: (workspaceId: string) => void;
   projectFilesOpen?: boolean;
-  onOpenNavWindow?: (key: ShellWindowNavKey) => void;
   onOpenSettings?: () => void;
   onOpenProjectWindow?: SidebarContextValue["onOpenProjectWindow"];
   activeProjectView?: SidebarContextValue["activeProjectFeature"];
@@ -533,7 +556,7 @@ export type AppSidebarProps = {
    */
   onShowTasks?: () => void;
   /** Which main-pane nav tab is currently shown (shades it like hover). */
-  activeNav?: "wikis" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "back-office" | "time" | null;
+  activeNav?: "wikis" | "scheduled" | "calendar" | "evals" | "workflows" | "extensions" | "recorder" | "tasks" | "requests" | "back-office" | "time" | "files" | null;
   onReorderWorkspaces?: (workspaceIds: string[]) => void;
   onStartResize?: React.PointerEventHandler<HTMLButtonElement>;
 };
@@ -630,6 +653,9 @@ function AppSidebarContent(props: AppSidebarProps) {
     if (!id) return;
     expandWorkspace(id);
   }, [props.selectedWorkspaceId, props.selectedSessionId, expandWorkspace]);
+  // An expanded project shows its chats: ask for its list now.
+  const showSessionList = useSessionListDemand(state => state.show);
+  React.useEffect(() => { for (const id of expandedWorkspaceIds) showSessionList(id); }, [expandedWorkspaceIds, showSessionList]);
 
   React.useEffect(() => {
     const workspaceId = props.selectedWorkspaceId.trim();
@@ -722,6 +748,9 @@ function AppSidebarContent(props: AppSidebarProps) {
     navWikis: { onClick: () => props.onShowWikis ? props.onShowWikis() : navigate("/wikis"), active: props.activeNav === "wikis" },
     navEvaluations: { onClick: () => props.onShowEvals?.(), active: props.activeNav === "evals" },
   };
+  // With hundreds of projects only the rows near the visible part are rendered.
+  const [projectScroller, setProjectScroller] = React.useState<HTMLDivElement | null>(null);
+  const renderProject = (group: WorkspaceSessionGroup) => <WorkspaceReorderItem key={group.workspace.id} group={group} showInitialLoading={props.showInitialLoading} canReorder={Boolean(props.onReorderWorkspaces) && !shellConfig.sortProjectsByName} />;
   const sessionSection = (key: "sectionPinned" | "sectionRecent") => {
     const sessions = allSessions.filter(({ session }) => key === "sectionPinned" ? pinned.has(session.id) : !pinned.has(session.id));
     if (key === "sectionPinned") sessions.sort((a, b) => pinOrder.indexOf(a.session.id) - pinOrder.indexOf(b.session.id));
@@ -746,6 +775,7 @@ function AppSidebarContent(props: AppSidebarProps) {
     activeProjectFeature: props.activeProjectView !== undefined ? props.activeProjectView : props.activeNav || projectsPage || location.pathname === "/home" ? null : projectViewFromPath(location.pathname) ?? (props.selectedSessionId ? "sessions" : null),
     onOpenWorkspace: async workspaceId => {
       if (await props.onSelectWorkspace(workspaceId) === false) return;
+      if (location.pathname === "/requests") openRequestsWorkspaceTab(workspaceId,location.search,t("requests.title"));
       navigate(workspaceSessionRoute(workspaceId) + "?view=workspace");
     },
     onOpenProjectPage: async (workspaceId, page) => {
@@ -782,6 +812,7 @@ function AppSidebarContent(props: AppSidebarProps) {
 
   return (
     <SidebarContext.Provider value={contextValue}>
+      <SidebarClientContext.Provider value={props.accountClient}>
       <Sidebar
         collapsible="icon"
         role="navigation"
@@ -789,11 +820,11 @@ function AppSidebarContent(props: AppSidebarProps) {
         className="group/project-sidebar mac:**:data-[sidebar=sidebar]:bg-transparent"
       >
         <div className="flex min-h-0 flex-1">
-        {(!customizingNavigation || collapsed) && <MainActionRail client={props.accountClient} actions={actions} onOpenWindow={props.onOpenNavWindow} onOpenSettings={props.onOpenSettings} unreadTasks={unreadTasks}>
+        {(!customizingNavigation || collapsed) && <MainActionRail client={props.accountClient} workspaceId={props.selectedWorkspaceId} actions={actions} onOpenSettings={props.onOpenSettings} unreadTasks={unreadTasks}>
           <EigenweltAccountMenu client={props.accountClient} workspaceId={props.selectedWorkspaceId} />
         </MainActionRail>}
         <div className={cn("lw-chat-sidebar flex min-h-0 min-w-0 flex-1 flex-col group-data-[collapsible=icon]:hidden", props.assistantActive && "hidden")}>
-        {customizingNavigation ? <SidebarCustomization assistantIcon={props.assistantProfile?.icon} onDone={finishCustomizingNavigation} /> : <>
+        {customizingNavigation ? <SidebarCustomization client={props.accountClient} workspaceId={props.selectedWorkspaceId} assistantIcon={props.assistantProfile?.icon} onDone={finishCustomizingNavigation} /> : <>
         <div className="flex shrink-0 flex-col pb-1 mac:titlebar-no-drag">
         <div className="shrink-0 px-2 pb-1 mac:titlebar-no-drag">
           <div className={cn("lw-sidebar-brand flex gap-2.5 px-3", showSidebarBrandName ? "items-center py-2" : "items-center py-0") }>
@@ -827,7 +858,7 @@ function AppSidebarContent(props: AppSidebarProps) {
           {newChatSection}
         </SidebarMenu>
         </div>
-        <LazyMotion features={domMax}><m.div layoutScroll data-slot="sidebar-content" data-sidebar="content" className="no-scrollbar min-h-0 flex-1 overflow-y-auto pt-1 mac:titlebar-no-drag">
+        <LazyMotion features={domMax}><m.div ref={setProjectScroller} layoutScroll data-slot="sidebar-content" data-sidebar="content" className="no-scrollbar min-h-0 flex-1 overflow-y-auto pt-1 mac:titlebar-no-drag">
           {shellConfig.chatSectionOrder.filter(key => key !== "navNewChat").filter(key => shellConfig[key]).map(key => {
             if (key === "sectionPinnedProjects") return pinnedProjects.length ? <section key={key} className="px-2 pb-3">
               <button className="flex h-9 w-full items-center gap-1.5 px-2 text-xs text-muted-foreground" onClick={() => toggleSection(key)} aria-expanded={!closedSections.has(key)}>
@@ -837,15 +868,18 @@ function AppSidebarContent(props: AppSidebarProps) {
             </section> : null;
             if (key !== "sectionProjects" && key !== "sectionSharedProjects") return sessionSection(key);
             const shared = key === "sectionSharedProjects";
-            const groups = projectSectionGroups(props.workspaceSessionGroups, projectRoles, shared);
+            const sectionGroups = projectSectionGroups(props.workspaceSessionGroups, projectRoles, shared);
+            const groups = shellConfig.sortProjectsByName ? sortProjectGroupsByName(sectionGroups) : sectionGroups;
             return <section key={key} className="pb-3">
               <div className="flex h-9 items-center gap-1 px-4">
                 <button className="flex flex-1 items-center gap-1.5 text-xs text-muted-foreground" aria-expanded={!closedSections.has(key)} onClick={() => toggleSection(key)}>{t(SIDEBAR_ITEMS[key].label)}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90")} /><UnreadDot unread={closedSections.has(key) && groups.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} /></button>
                 <Button variant="ghost" size="icon-xs" aria-label={t("sidebar.all_projects")} title={t("sidebar.all_projects")} onClick={() => props.onShowProjects?.()}><LayoutGrid className="size-3.5" /></Button>
                 {!shared && <Button variant="ghost" size="icon-xs" aria-label={t("projects.create")} onClick={props.onOpenCreateWorkspace}><Plus className="size-3.5" /></Button>}
               </div>
-              {!closedSections.has(key) && <Reorder.Group as="div" axis="y" values={groups.map(group => group.workspace.id)} onReorder={ids => props.onReorderWorkspaces?.(reorderProjectSection(props.workspaceSessionGroups.map(group => group.workspace.id), ids))} className="flex flex-col gap-px">
-                {groups.map(group => <WorkspaceReorderItem key={group.workspace.id} group={group} showInitialLoading={props.showInitialLoading} canReorder={Boolean(props.onReorderWorkspaces)} />)}
+              {!closedSections.has(key) && <Reorder.Group as="div" axis="y" values={groups.map(group => group.workspace.id)} onReorder={ids => props.onReorderWorkspaces?.(reorderProjectSection(props.workspaceSessionGroups.map(group => group.workspace.id), ids))} className={cn("flex flex-col", groups.length <= VIRTUAL_PROJECT_THRESHOLD && "gap-px")}>
+                {groups.length > VIRTUAL_PROJECT_THRESHOLD
+                  ? <VirtualProjectList items={groups} itemKey={group => group.workspace.id} keepMounted={group => expandedWorkspaceIds.has(group.workspace.id)} scrollElement={projectScroller} renderItem={renderProject} />
+                  : groups.map(renderProject)}
                 {shared && !groups.length && <p className="px-4 py-2 text-xs text-muted-foreground">{t("projects.shared_empty")}</p>}
               </Reorder.Group>}
             </section>;
@@ -866,6 +900,7 @@ function AppSidebarContent(props: AppSidebarProps) {
           onPointerDown={props.onStartResize}
         />}
       </Sidebar>
+      </SidebarClientContext.Provider>
     </SidebarContext.Provider>
   );
 }
@@ -984,7 +1019,7 @@ function WorkspaceSidebarGroup({
   const ctx = useSidebarContext();
   const workspace = group.workspace;
   const removing = useProjectRemoving(workspace.id);
-  const unread = useUnreadChats(group.sessions);
+  const unread = useUnreadChats(group.sessions, workspaceServerId(workspace));
   const backgroundRunning = useSessionInboxStore(state => runningWorkspace(state, workspaceServerId(workspace)));
   const isConnecting = ctx.connectingWorkspaceId === workspace.id;
   const connectionState: WorkspaceConnectionState = ctx.workspaceConnectionStateById[workspace.id] ?? {

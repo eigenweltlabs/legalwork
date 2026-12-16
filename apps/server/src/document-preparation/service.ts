@@ -6,12 +6,14 @@ import { z } from "zod";
 import type { PageStructure } from "@legalwork/types/document-structure";
 import { ReviewOcrSchema } from "../reviews/schema.js";
 import { ApiError } from "../errors.js";
-import { createConfiguredOcrService } from "../ocr/index.js";
+import { cloudOcrStatusMessage, createConfiguredOcrService } from "../ocr/index.js";
 import { OcrManager } from "../ocr/manager.js";
+import { onePagePdf, parsePdf } from "../ocr/pdf-pages.js";
 import { languageSchema, OcrError } from "../ocr/types.js";
 import type { OcrEngineInfo } from "../ocr/types.js";
 import type { OcrService } from "../ocr/service.js";
 import { LayoutRuntime } from "./layout-runtime.js";
+import { backgroundWork, type BackgroundJob, type JobOrigin } from "../background-work/scheduler.js";
 import { assemblePageStructure, pageReviewReasons, unavailableStructure, type DocumentLayout, type LayoutDetection } from "./structure.js";
 import { linkDocumentStructure } from "./relations.js";
 import { openDocument, type RenderedDocument } from "./render.js";
@@ -33,7 +35,7 @@ export const prepareInput = z.strictObject({
 const hasOwnText = (text: string) => (text.match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= 100;
 
 type Entry = { file: string; status: "queued" | "running" | "complete" | "needs-review" | "error"; completedPages: number; pageCount: number; preparationPath?: string; error?: string };
-type Job = { id: string; workspace: string; engine: OcrEngineInfo; status: "queued" | "running" | "complete" | "needs-review" | "cancelled"; documents: Entry[]; controller: AbortController; createdAt: number };
+type Job = { id: string; workspace: string; engine: OcrEngineInfo; status: "queued" | "running" | "complete" | "needs-review" | "cancelled"; documents: Entry[]; controller: AbortController; createdAt: number; work: BackgroundJob };
 type Snapshot = { service: OcrService; fingerprint: string };
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const within = (root: string, path: string) => { const part = relative(root, path); return part !== ".." && !part.startsWith(`..${sep}`) && !isAbsolute(part); };
@@ -53,11 +55,22 @@ export async function documentPath(workspace: string, input: string) {
 }
 
 async function snapshot(ocr: OcrManager): Promise<Snapshot> {
-  const settings = await ocr.store.read();
+  const settings = await ocr.memberSettings();
   const engine = settings.engines.find(engine => engine.id === settings.defaultEngineId);
   if (!engine) throw new ApiError(400, "ocr_not_ready", "Choose an OCR model in Settings → AI Providers.");
   if (engine.kind === "local" && (ocr.runtime.busy || !await ocr.runtime.ready(engine.model)))
     throw new ApiError(400, "ocr_not_ready", "Download the selected OCR model in Settings → AI Providers, then retry the review.");
+  if (engine.kind === "cloud-ocr") {
+    const { status } = await ocr.cloud?.state() ?? { status: "not-offered" as const };
+    if (status !== "ready")
+      throw new ApiError(400, "ocr_not_ready", `${cloudOcrStatusMessage(status)} To use another OCR model, choose it in Settings → AI Providers.`);
+    // The managed engine resolves the account for each page; no key is pinned here. The engine names the platform's model,
+    // which the run keeps. Pages go to it as PDFs of their own.
+    return {
+      service: createConfiguredOcrService({ ...settings, engines: [engine] }, { localRuntime: ocr.runtime.local, resolveApiKey: async () => undefined, cloudRuntime: ocr.cloud }),
+      fingerprint: digest(JSON.stringify(engine) + ":pdf-pages-1"),
+    };
+  }
   const key = engine.kind !== "local" && engine.apiKeyRef !== null ? await ocr.vault.get(engine.apiKeyRef) : undefined;
   if (engine.kind !== "local" && engine.apiKeyRef !== null && !key)
     throw new ApiError(400, "ocr_key_required", "Add the selected model's API key in Settings → AI Providers, then retry.");
@@ -68,18 +81,19 @@ async function snapshot(ocr: OcrManager): Promise<Snapshot> {
   };
 }
 
-/** Shared document preparation for review tools. Jobs and page OCR are serialized across runs. */
+/** Shared document preparation for review tools. Runs are jobs of the background-work scheduler: one runs at a
+ * time unless a chat turn waits for it, pages pause while the user works, and page OCR is serialized by the worker. */
 export class DocumentPreparation {
   private readonly jobs = new Map<string, Job>();
   private readonly layout: DocumentLayout;
-  private pending: Promise<unknown> = Promise.resolve();
   constructor(private readonly ocr: OcrManager, private readonly options: {
     layout?: DocumentLayout;
     snapshot?: () => Promise<Snapshot>;
     open?: (bytes: Uint8Array, kind: "pdf" | "image") => Promise<RenderedDocument>;
   } = {}) { this.layout = options.layout ?? new LayoutRuntime(ocr.runtime.local); }
 
-  async start(workspace: string, raw: unknown, contentPath = workspace) {
+  /** `origin`: "user" when the user asked for it and nobody's chat waits; "interactive" when a chat turn's tool waits. */
+  async start(workspace: string, raw: unknown, contentPath = workspace, origin: JobOrigin = "user") {
     const input = prepareInput.parse(raw);
     const root = await realpath(workspace);
     // Bound jobs without ever evicting running work.
@@ -95,11 +109,21 @@ export class DocumentPreparation {
     const selected = await (this.options.snapshot ? this.options.snapshot() : snapshot(this.ocr));
     const engine = selected.service.listEngines()[0];
     if (!engine) throw new Error("Missing OCR engine");
-    const job: Job = { id: randomUUID(), workspace: root, engine, status: "queued", documents: sources.map(source => ({ file: source.file, status: "queued", completedPages: 0, pageCount: 0 })), controller: new AbortController(), createdAt: Date.now() };
+    const controller = new AbortController();
+    const work = backgroundWork().start({ kind: "document-preparation", origin, signal: controller.signal,
+      label: sources.length === 1 ? sources[0]!.file.split("/").at(-1) ?? sources[0]!.file : `${sources.length} documents`,
+      cancel: () => { controller.abort(); job.status = "cancelled"; } });
+    const job: Job = { id: randomUUID(), workspace: root, engine, status: "queued", documents: sources.map(source => ({ file: source.file, status: "queued", completedPages: 0, pageCount: 0 })), controller, createdAt: Date.now(), work };
     this.jobs.set(job.id, job);
-    this.pending = this.pending.catch(() => undefined).then(() => this.run(job, root, sources, input, selected, engine))
-      // Model processes stay loaded across the job's pages and documents, and stop with it.
-      .finally(() => { selected.service.close(); this.layout.close?.(); });
+    void (async () => {
+      try {
+        // Waits for the scheduler's lane (visible as "queued"); cancelling while queued ends the run here.
+        await work.checkpoint(controller.signal);
+        await backgroundWork().within(work, () => this.run(job, root, sources, input, selected, engine));
+      } catch { /* Cancelled while queued; the status already says so. */ }
+      // Model processes stay loaded across the job's pages and documents; the shared workers exit when idle.
+      finally { work.finish(); selected.service.close(); this.layout.close?.(); }
+    })();
     return this.status(root, job.id);
   }
 
@@ -138,9 +162,17 @@ export class DocumentPreparation {
           // A page that fails the whole document stops the pages still running.
           const stop = new AbortController(), signal = AbortSignal.any([job.controller.signal, stop.signal]);
           let fatal: unknown;
+          // An engine that reads PDF pages gets each page as it is; layout and previews keep the rendered page.
+          let parsed: ReturnType<typeof parsePdf> | undefined;
+          const split = engine.input === "pdf" && source.kind === "pdf" ? async (page: number) => {
+            const pdf = await (parsed ??= parsePdf(bytes, document.pageCount));
+            return pdf && onePagePdf(pdf, page, engine.pdfMaxBytes).catch(() => undefined);
+          } : undefined;
           // Pages ask for OCR in page order; only rendering and layout run ahead.
           let turn = Promise.resolve();
           const preparePage = async (page: number) => {
+            // Rendering and OCR of a page are one unit: the scheduler may hold the run here while the user works.
+            await job.work.checkpoint(signal);
             const previous = turn;
             let requested!: () => void;
             turn = new Promise(resolve => { requested = resolve; });
@@ -163,10 +195,13 @@ export class DocumentPreparation {
                   if (error instanceof OcrError && error.code === "runtime-unavailable") layoutUnavailable = true;
                 }
                 const blocks = detected && [...detected.regions].sort((a, b) => a.order - b.order).map(({ label, box, confidence, mask }) => ({ label, box, confidence, mask }));
+                // A page that cannot be copied (an encrypted or damaged file) or whose PDF is larger than the engine reads
+                // (a high-resolution scan) is read from its rendered image.
+                const pdfPage = existing?.ocr ? undefined : await split?.(page);
                 // A layout retry can reuse successful OCR without sending the document again.
                 await previous;
                 const extraction = existing?.ocr ? Promise.resolve(existing.ocr)
-                  : selected.service.extract({ sourceId: sourceSha256, pages: [{ ...renderedPage.image, blocks }], languages: input.languages, signal }).then(result => result.pages[0]!);
+                  : selected.service.extract({ sourceId: sourceSha256, pages: [pdfPage ?? { ...renderedPage.image, blocks }], languages: input.languages, signal }).then(result => result.pages[0]!);
                 // The OCR service queues a request as soon as it is made, so the next page may ask now.
                 requested();
                 const ocr = await extraction;
@@ -191,6 +226,7 @@ export class DocumentPreparation {
             doc.status = "needs-review";
             await save();
             entry.completedPages++;
+            job.work.progress(job.documents.reduce((done, item) => done + item.completedPages, 0), job.documents.reduce((total, item) => total + item.pageCount, 0));
           };
           const pending: number[] = [];
           for (let page = 1; page <= doc.pageCount; page++) {
@@ -251,7 +287,12 @@ export class DocumentPreparation {
   }
   async status(workspace: string, id: string) {
     const job = await this.job(workspace, id);
-    return { id: job.id, engine: job.engine, status: job.status, documents: job.documents.map(document => ({ ...document })) };
+    const scheduled = job.status === "queued" || job.status === "running" ? backgroundWork().snapshot().find(item => item.id === job.work.id) : undefined;
+    // Why the run does not move right now: waiting for other background work, or paused while the user works.
+    let wait: { state: "queued" | "paused"; position?: number; waitingFor?: string } | undefined;
+    if (scheduled?.state === "queued") wait = { state: "queued", position: scheduled.position, waitingFor: scheduled.waitingFor };
+    else if (scheduled?.state === "paused") wait = { state: "paused" };
+    return { id: job.id, engine: job.engine, status: job.status, documents: job.documents.map(document => ({ ...document })), ...wait ? { wait } : {}, backgroundJobId: job.work.id };
   }
   async cancel(workspace: string, id: string) {
     const job = await this.job(workspace, id);

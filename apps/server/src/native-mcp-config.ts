@@ -1,6 +1,7 @@
 import { Config } from "@opencode/schema/config";
 import { Schema } from "effect";
 import { ApiError } from "./errors.js";
+import { mcpOAuthRedirectUri } from "./loopback-ports.js";
 
 type NativeConfiguration = typeof Config.Info.Type;
 export type NativeMcpDefinition = NonNullable<NonNullable<NativeConfiguration["mcp"]>["servers"]>[string];
@@ -13,6 +14,14 @@ export function nativeMcpDefinition(value: Record<string, unknown>): NativeMcpDe
     if (!definition) throw new Error("Missing connector definition");
     return definition;
   } catch { throw new ApiError(400, "invalid_mcp_config", "Use native OpenCode connector settings."); }
+}
+
+/** A pre-registered client (the connector's own, or one LegalWork registered)
+ * signs in on the callback it was registered with; without one the engine
+ * picks a random port and path. The account's own port keeps people on a
+ * shared Windows host from taking each other's callbacks. */
+function registeredClientRedirect(authentication: Record<string, unknown> | undefined): string | undefined {
+  return authentication?.clientId && authentication.callbackPort === undefined ? mcpOAuthRedirectUri() : undefined;
 }
 
 /** The LegalWork connector form is an app command, with named UI controls.
@@ -28,6 +37,6 @@ export function connectorCommandFields(value: Record<string, unknown>): Record<s
   return { ...fields,
     ...(enabled === undefined ? {} : { disabled: !enabled }),
     ...(timeout === undefined ? {} : { timeout: { startup: timeout, catalog: timeout, execution: timeout } }),
-    ...(oauth === undefined ? {} : { oauth: oauth === false ? false : Object.fromEntries(Object.entries({ client_id: authentication?.clientId, client_secret: authentication?.clientSecret, scope: authentication?.scope, callback_port: authentication?.callbackPort, redirect_uri: authentication?.redirectUri }).filter(([, item]) => item !== undefined)) }),
+    ...(oauth === undefined ? {} : { oauth: oauth === false ? false : Object.fromEntries(Object.entries({ client_id: authentication?.clientId, client_secret: authentication?.clientSecret, scope: authentication?.scope, callback_port: authentication?.callbackPort, redirect_uri: authentication?.redirectUri ?? registeredClientRedirect(authentication) }).filter(([, item]) => item !== undefined)) }),
   };
 }

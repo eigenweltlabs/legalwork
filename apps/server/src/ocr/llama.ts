@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { assetReady, downloadModelAsset, type ModelDownloadFetch, type ModelDownloadProgress } from "./models.js";
 import { OcrError } from "./types.js";
+import { lowerPriority } from "./worker-process.js";
 
 const build = "b11234";
 const builds: Record<string, { name: string; bytes: number; sha256: string; folder: string }> = {
@@ -159,6 +160,7 @@ export class LlamaServer {
       "--port", String(port), "--api-key-file", keyFile, "--no-webui", "--no-slots", "-c", String(16384 * readers), "-np", String(readers)],
     { env: this.launcher.env, stdio: ["pipe", "ignore", "ignore"] });
     child.stdin?.on("error", () => { /* The exit handler forgets a server that died. */ });
+    lowerPriority(child);
     this.child = child;
     let exited = false;
     const forget = () => { exited = true; if (this.child === child) { this.child = undefined; this.server = undefined; } };

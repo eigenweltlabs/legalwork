@@ -592,8 +592,9 @@ describe("the firm's own providers", () => {
     const templates = await orgChatProviderTemplates(config);
     expect(templates["org-azure-1"]?.settings?.baseURL).toBe("https://azure.example.com/v1");
     const mandatory = await readJson(mandatoryRuntimeConfigFilePath(config));
-    expect(mandatory.plugins?.some(plugin => typeof plugin === "object"
-      && JSON.stringify(plugin.options?.connectionProviders) === JSON.stringify(templates))).toBe(true);
+    // Plugin options are nested per plugin inside the combined engine plugins.
+    expect(mandatory.plugins?.some(plugin => typeof plugin === "object" && [plugin.options, ...(Array.isArray(plugin.options?.plugins) ? plugin.options.plugins.map((inner: { options?: Record<string, unknown> }) => inner.options) : [])]
+      .some(options => JSON.stringify(options?.connectionProviders) === JSON.stringify(templates)))).toBe(true);
     expect(provider?.anthropic?.settings?.apiKey).toBeUndefined();
     expect(JSON.stringify({ provider, templates })).not.toContain("sk-firm");
   });

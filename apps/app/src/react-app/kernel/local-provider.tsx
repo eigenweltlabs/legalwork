@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import type { OnboardingStage } from "../domains/onboarding/onboarding-steps";
 import {
   useCallback,
   useEffect,
@@ -51,10 +52,17 @@ export type LocalPreferences = {
    * as 0 and get the current default applied once.
    */
   showThinkingDefaultVersion: number;
+  /**
+   * After a reply, ask the chat model for a short follow-up and show it in the
+   * empty message box. Each suggestion is one more model request.
+   */
+  promptSuggestions: boolean;
   /** When to exclude the window from screen shares / recordings. */
   hideAppMode: HideAppMode;
   modelVariant: string | null;
   defaultModel: ModelRef | null;
+  /** A provider fallback is not a saved choice to carry into the dial. */
+  modelAutoSelected?: boolean;
   /** Independent model and thinking effort for the personal Assistant. */
   assistantModel?: ModelSelection | null;
   /**
@@ -73,18 +81,16 @@ export type LocalPreferences = {
     microsandboxCreateSandbox: boolean;
   };
   /**
-   * Set to true after the user completes the welcome/onboarding flow
-   * (creates or connects their first workspace). When false and the
+   * Set to true once the user leaves the welcome screen. When false and the
    * workspace list is empty, the app redirects to /welcome.
    */
   hasCompletedOnboarding: boolean;
   /**
-   * Persisted so a reload or crash resumes the current step. Desktop order:
-   * office -> audio (meetings) -> dictation -> ai -> permissions -> research -> done.
-   * "setup" is a legacy value treated as "office". The welcome route starts
-   * at "office" on desktop and "ai" on the web.
+   * Persisted so a reload or crash resumes the current step. The order is in
+   * domains/onboarding/onboarding-steps.ts; the welcome route starts at "ai".
+   * "setup" is a legacy value treated as "office".
    */
-  onboardingStage: "ai" | "office" | "audio" | "dictation" | "permissions" | "research" | "setup" | "done";
+  onboardingStage: OnboardingStage | "setup" | "done";
   researchCountry: string;
   /**
    * User preference committed from the welcome-screen toggle (nothing is
@@ -119,6 +125,7 @@ const INITIAL_PREFS: LocalPreferences = {
   // 0, not the current version: readPersisted fills missing fields from here,
   // so an older store must still look "behind" for applyShowThinkingDefault.
   showThinkingDefaultVersion: 0,
+  promptSuggestions: true,
   hideAppMode: "recording",
   modelVariant: null,
   defaultModel: null,

@@ -92,7 +92,17 @@ async function relocateSupportLinks(staging: string, source: string, target: str
   for (const folder of folders) await walk(join(staging, folder)).catch(error => { if (!missing(error)) throw error; });
 }
 
+// Completed migrations do not become pending again unless their receipt is
+// rewritten here; remember them instead of re-reading every receipt per check.
+const completedMigrations = new Set<string>();
+export const projectMigrationKey = (workspace: WorkspaceInfo) => JSON.stringify([workspace.id, workspace.previousPath ?? "", resolve(workspace.path)]);
+export function rememberCompletedProjectMigrations(keys: Iterable<string>): void { for (const key of keys) completedMigrations.add(key); }
+export function completedProjectMigration(workspace: WorkspaceInfo): boolean { return completedMigrations.has(projectMigrationKey(workspace)); }
+
 async function saveReceipt(root: string, receipt: z.infer<typeof receiptSchema>) {
+  if (!receipt.complete || !receipt.referencesComplete) {
+    for (const key of completedMigrations) if (JSON.parse(key)[2] === resolve(root)) completedMigrations.delete(key);
+  }
   const temporary = `${receiptPath(root)}.${randomUUID()}.tmp`;
   try { await writeFile(temporary, JSON.stringify(receipt), { mode: 0o600 }); await rename(temporary, receiptPath(root)); }
   finally { await rm(temporary, { force: true }); }
@@ -313,9 +323,12 @@ export async function finishLocalProject(workspace: WorkspaceInfo, progress?: Se
 
 export async function localProjectMigrationPending(workspace: WorkspaceInfo): Promise<boolean> {
   if (!workspace.previousPath) return false;
+  if (completedProjectMigration(workspace)) return false;
   const receipt = receiptSchema.parse(JSON.parse(await readFile(receiptPath(workspace.path), "utf8")));
   if (receipt.id !== workspace.id || receipt.source !== workspace.previousPath) throw new Error("Project migration ownership is invalid.");
-  return !receipt.complete || !receipt.referencesComplete;
+  const pending = !receipt.complete || !receipt.referencesComplete;
+  if (!pending) completedMigrations.add(projectMigrationKey(workspace));
+  return pending;
 }
 
 /** Incomplete placement is temporary, never evidence that a saved chat vanished. */

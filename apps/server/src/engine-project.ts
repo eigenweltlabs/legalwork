@@ -265,6 +265,9 @@ async function writeProjectProjection(config: ServerConfig, workspace: Workspace
       let publishing = published.get(path);
       if (!publishing) {
         publishing = (async () => {
+          // Content-addressed: an existing identical value needs no new copy.
+          const existing = await readFile(path, "utf8").catch(error => { if (missing(error)) return undefined; throw error; });
+          if (existing === content) return;
           const temporary = `${path}.${randomUUID()}.tmp`;
           try {
             await writeFile(temporary, content, { mode: 0o600 });
@@ -313,6 +316,8 @@ async function writeProjectProjection(config: ServerConfig, workspace: Workspace
         if (!before || !after.isFile() || after.isSymbolicLink() || before.dev !== after.dev || before.ino !== after.ino
           || !(await readFile(path)).equals(currentBytes)) return false;
       }
+      // Unchanged publication with a matching receipt: nothing to write.
+      if (current === content && !recoveryBackup && record.projection?.path === path && record.projection.digest === digest(content)) return true;
       let transitioning = false;
       try {
       if (current !== content) {

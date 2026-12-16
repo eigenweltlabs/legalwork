@@ -25,10 +25,11 @@ export async function searchFolderFiles(folders: { list: () => ReturnType<Launch
           updatedAt: entry.mtimeMs, revision: `${entry.mtimeMs}:${entry.size}`, fileType: entry.directory ? "folder" : entry.ext.slice(1), size: entry.size, match, score, actions: [],
         }));
         let coverage: LauncherSearchResponse["sources"][number]["coverage"] = index.state(sourceId) === "indexing" ? "indexing" : "filename-only";
-        let limited = index.state(sourceId) === "limited";
+        let unprepared = 0, limited = index.state(sourceId) === "limited";
         if (input.content && input.query.length >= 2) {
           try {
             const result = await content(folder, AbortSignal.any([signal, AbortSignal.timeout(2500)]));
+            unprepared = result.unprepared ?? 0;
             limited ||= Boolean(result.limited);
             for (const item of result.items) {
               if (isLauncherInternalPath(item.id) || !item.sources?.length || found.some(existing => existing.id === item.id)) continue;
@@ -37,12 +38,12 @@ export async function searchFolderFiles(folders: { list: () => ReturnType<Launch
               found.push({ id: item.id, kind: "files", workspaceId: null, folderId: folder.id, sourceId, title: basename(item.id), subtitle: folder.name, sourceKind: "folder", path: item.id,
                 updatedAt: item.updatedAt, excerpt: item.sources[0].quote, match: "content", score: 300, actions: [], sources: item.sources, incomplete: item.incomplete });
             }
-            coverage = result.preparing || coverage === "indexing" ? "indexing" : limited || result.skipped ? "partial" : "complete";
+            coverage = result.preparing || coverage === "indexing" ? "indexing" : limited || unprepared || result.skipped ? "partial" : "complete";
           } catch { /* Filename results remain useful when extraction is unavailable. */ }
         }
         const visible = await existingLauncherFiles(folder.path, found);
         response.items.push(...visible.map(item => ({ ...item, actions: launcherResultActions(item) })));
-        response.sources.push({ id: sourceId, kind: "files", workspaceId: null, label: folder.name, coverage, count: visible.length, limited });
+        response.sources.push({ id: sourceId, kind: "files", workspaceId: null, label: folder.name, coverage, count: visible.length, limited, unprepared });
       } catch (error) {
         index.invalidate(sourceId);
         response.unavailable.push(sourceId);

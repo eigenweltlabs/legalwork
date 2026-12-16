@@ -35,6 +35,7 @@
  * says so, in its own words, before anything is saved.
  */
 import { ApiError } from "./errors.js";
+import { mcpOAuthRedirectUri } from "./loopback-ports.js";
 
 export type McpProbeStepId = "connect" | "resource_metadata" | "authorization_server";
 
@@ -82,6 +83,16 @@ export type McpProbeOptions = {
   exactUrl?: boolean;
 };
 
+/** RFC 8252 §7.3: a provider accepts any port on a loopback IP redirect, so a
+ * client metadata document may list it without one. Each account signs in on
+ * its own port. */
+function portlessLoopback(redirectUri: string): string | undefined {
+  const url = new URL(redirectUri);
+  if (url.protocol !== "http:" || !["127.0.0.1", "[::1]"].includes(url.hostname) || !url.port) return undefined;
+  url.port = "";
+  return url.href;
+}
+
 export async function legalworkMcpClientIdentity(probe: McpProbeResult, redirectUri: string, options: McpProbeOptions): Promise<string | undefined> {
   const configured = options.clientMetadataUrl || process.env.LEGALWORK_MCP_CLIENT_METADATA_URL;
   if (!probe.oauth?.clientIdMetadataDocuments || !configured) return undefined;
@@ -106,7 +117,7 @@ export async function legalworkMcpClientIdentity(probe: McpProbeResult, redirect
   } finally { await reader.cancel().catch(() => undefined); }
   let metadata: unknown;
   try { metadata = JSON.parse(text); } catch { throw new ApiError(400, "invalid_client_metadata", "LegalWork's OAuth client metadata is invalid JSON."); }
-  if (!isRecord(metadata) || metadata.client_id !== configured || typeof metadata.client_name !== "string" || !Array.isArray(metadata.redirect_uris) || !metadata.redirect_uris.includes(redirectUri) || metadata.token_endpoint_auth_method !== "none") throw new ApiError(400, "invalid_client_metadata", "LegalWork's OAuth client metadata must identify this URL, declare a public client and allow the exact callback used for this connection.");
+  if (!isRecord(metadata) || metadata.client_id !== configured || typeof metadata.client_name !== "string" || !Array.isArray(metadata.redirect_uris) || !metadata.redirect_uris.some(listed => listed === redirectUri || listed === portlessLoopback(redirectUri)) || metadata.token_endpoint_auth_method !== "none") throw new ApiError(400, "invalid_client_metadata", "LegalWork's OAuth client metadata must identify this URL, declare a public client and allow the exact callback used for this connection.");
   return configured;
 }
 
@@ -407,16 +418,10 @@ export async function probeMcpServer(input: string, options: McpProbeOptions = {
   return result;
 }
 
-/**
- * The engine's loopback OAuth callback. Mirrors apps/app/src/app/mcp-custom-connector.ts
- * and apps/desktop/electron/mcp-oauth-callback.mjs; a registered client must allow it.
- */
-export const MCP_OAUTH_REDIRECT_URI = "http://127.0.0.1:19876/mcp/oauth/callback";
-
 export type McpRegisteredClient = { clientId: string; clientSecret?: string };
 
 export type McpRegisterClientResult =
-  | { registered: true; client: McpRegisteredClient; registrationEndpoint: string }
+  | { registered: true; client: McpRegisteredClient; registrationEndpoint: string; redirectUri: string }
   | {
       registered: false;
       /** `unsupported`: nowhere to register; `refused`: the provider answered no; `unreachable`: it did not answer. */
@@ -470,7 +475,7 @@ export async function registerMcpClient(input: string, options: McpProbeOptions 
   const scope = options.scope ?? probe.oauth?.scopesSupported.join(" ");
   const metadata = {
     client_name: "LegalWork",
-    redirect_uris: [options.redirectUri ?? MCP_OAUTH_REDIRECT_URI],
+    redirect_uris: [options.redirectUri ?? mcpOAuthRedirectUri()],
     grant_types: ["authorization_code", "refresh_token"],
     response_types: ["code"],
     token_endpoint_auth_method: "none",
@@ -515,5 +520,5 @@ export async function registerMcpClient(input: string, options: McpProbeOptions 
       ? info.client_secret
       : undefined;
   if (method === "client_secret_post" && !secret) return { registered: false, reason: "refused", status: response.status, message: "The provider requires a client secret but did not supply a usable one." };
-  return { registered: true, client: { clientId, ...(method === "client_secret_post" && secret ? { clientSecret: secret } : {}) }, registrationEndpoint: endpoint };
+  return { registered: true, client: { clientId, ...(method === "client_secret_post" && secret ? { clientSecret: secret } : {}) }, registrationEndpoint: endpoint, redirectUri: metadata.redirect_uris[0]! };
 }

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { and, eq, sql } from "drizzle-orm";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import type { EigenweltAccountIdentity, EigenweltEntitlements } from "./eigenwelt-auth.js";
+import type { EigenweltAccountIdentity, EigenweltDataAccess, EigenweltEntitlements } from "./eigenwelt-auth.js";
 import {
   eigenweltPlatformUrl,
   parseEigenweltAccountIdentity,
@@ -12,7 +12,7 @@ import {
 } from "./eigenwelt-auth.js";
 import type { ServerConfig } from "./types.js";
 import { ensureDir } from "./utils.js";
-import { eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
+import { eigenweltConnectionPlatformUrl, validateEigenweltDataUrl } from "./eigenwelt-endpoints.js";
 import { invalidateConnectorCredentials } from "./connectors/credential-cache.js";
 
 /**
@@ -34,6 +34,7 @@ const eigenweltConnections = sqliteTable("eigenwelt_connections", {
   accountJson: text("account_json"),
   platformUrl: text("platform_url"),
   regionalRouteJson: text("regional_route_json"),
+  dataAccessJson: text("data_access_json"),
   platformToken: text("platform_token"),
   refreshToken: text("refresh_token"),
   refreshRequestId: text("refresh_request_id"),
@@ -47,6 +48,7 @@ type EigenweltConnectionRow = {
   accountJson: string | null;
   platformUrl: string | null;
   regionalRouteJson: string | null;
+  dataAccessJson: string | null;
   platformToken: string | null;
   refreshToken: string | null;
   refreshRequestId: string | null;
@@ -60,6 +62,7 @@ type UpsertValue = {
   accountJson: string | null;
   platformUrl: string | null;
   regionalRouteJson: string | null;
+  dataAccessJson: string | null;
   platformToken: string | null;
   refreshToken: string | null;
   refreshRequestId: string | null;
@@ -79,6 +82,7 @@ type EigenweltConnectionDb = {
 export type EigenweltConnection = {
   /** Routing destination; platformURL remains the stable local account identity. */
   regionalPlatformURL?: string | null;
+  dataAccess?: EigenweltDataAccess | null;
   entitlements: EigenweltEntitlements | null;
   account: EigenweltAccountIdentity | null;
   platformURL: string | null;
@@ -103,7 +107,12 @@ export type EigenweltEntitlementsView = {
   connected: boolean;
   /** A temporary refresh failure; the saved account/plan is still connected. */
   reconnecting?: boolean;
+  /** The last refresh could not reach the platform at all: the plan shown is the last known one. */
+  offline?: boolean;
 };
+
+/** The refresh error recorded when the platform could not be reached or did not answer in time. */
+export const EIGENWELT_UNREACHABLE = "network_or_timeout";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -124,6 +133,7 @@ const MIGRATION_COLUMNS = [
   "ALTER TABLE eigenwelt_connections ADD COLUMN account_json TEXT",
   "ALTER TABLE eigenwelt_connections ADD COLUMN refresh_request_id TEXT",
   "ALTER TABLE eigenwelt_connections ADD COLUMN refresh_error TEXT",
+  "ALTER TABLE eigenwelt_connections ADD COLUMN data_access_json TEXT",
 ];
 
 // Earlier builds kept one connection per workspace, so the paid models came
@@ -135,7 +145,9 @@ const ACCOUNT_ROW_MIGRATION = [
   `DELETE FROM eigenwelt_connections WHERE workspace_id <> '${ACCOUNT_ROW_ID}'`,
 ];
 
-export function runtimeDbPath(config: ServerConfig): string {
+type ConnectionLocation = Pick<ServerConfig, "configPath">;
+
+export function runtimeDbPath(config: ConnectionLocation): string {
   const override = process.env.LEGALWORK_RUNTIME_DB?.trim();
   if (override) return resolve(override);
   const configPath = config.configPath?.trim();
@@ -218,13 +230,13 @@ async function openDb(path: string): Promise<EigenweltConnectionDb> {
     // copy failed: the legacy rows stay, and the next open retries
   }
   const get = sqlite.prepare(
-    "SELECT entitlements_json AS entitlementsJson, account_json AS accountJson, platform_url AS platformUrl, regional_route_json AS regionalRouteJson, platform_token AS platformToken, refresh_token AS refreshToken, refresh_request_id AS refreshRequestId, refresh_error AS refreshError, platform_token_expires_at AS platformTokenExpiresAt FROM eigenwelt_connections WHERE workspace_id = ?",
+    "SELECT entitlements_json AS entitlementsJson, account_json AS accountJson, platform_url AS platformUrl, regional_route_json AS regionalRouteJson, data_access_json AS dataAccessJson, platform_token AS platformToken, refresh_token AS refreshToken, refresh_request_id AS refreshRequestId, refresh_error AS refreshError, platform_token_expires_at AS platformTokenExpiresAt FROM eigenwelt_connections WHERE workspace_id = ?",
   );
   const upsert = sqlite.prepare(
-    "INSERT INTO eigenwelt_connections (workspace_id, entitlements_json, account_json, platform_url, regional_route_json, platform_token, refresh_token, refresh_request_id, refresh_error, platform_token_expires_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET entitlements_json = excluded.entitlements_json, account_json = excluded.account_json, platform_url = excluded.platform_url, regional_route_json = excluded.regional_route_json, platform_token = excluded.platform_token, refresh_token = excluded.refresh_token, refresh_request_id = excluded.refresh_request_id, refresh_error = excluded.refresh_error, platform_token_expires_at = excluded.platform_token_expires_at, updated_at = excluded.updated_at",
+    "INSERT INTO eigenwelt_connections (workspace_id, entitlements_json, account_json, platform_url, regional_route_json, data_access_json, platform_token, refresh_token, refresh_request_id, refresh_error, platform_token_expires_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET entitlements_json = excluded.entitlements_json, account_json = excluded.account_json, platform_url = excluded.platform_url, regional_route_json = excluded.regional_route_json, data_access_json = excluded.data_access_json, platform_token = excluded.platform_token, refresh_token = excluded.refresh_token, refresh_request_id = excluded.refresh_request_id, refresh_error = excluded.refresh_error, platform_token_expires_at = excluded.platform_token_expires_at, updated_at = excluded.updated_at",
   );
   const update = sqlite.prepare(
-    "UPDATE eigenwelt_connections SET entitlements_json = ?, account_json = ?, platform_url = ?, regional_route_json = ?, platform_token = ?, refresh_token = ?, refresh_request_id = ?, refresh_error = ?, platform_token_expires_at = ?, updated_at = ? WHERE workspace_id = ? AND refresh_token = ? AND refresh_request_id = ?",
+    "UPDATE eigenwelt_connections SET entitlements_json = ?, account_json = ?, platform_url = ?, regional_route_json = ?, data_access_json = ?, platform_token = ?, refresh_token = ?, refresh_request_id = ?, refresh_error = ?, platform_token_expires_at = ?, updated_at = ? WHERE workspace_id = ? AND refresh_token = ? AND refresh_request_id = ?",
   );
   const claim = sqlite.prepare(
     "UPDATE eigenwelt_connections SET refresh_request_id = coalesce(refresh_request_id, ?) WHERE workspace_id = ? AND refresh_token = ? RETURNING refresh_request_id",
@@ -239,6 +251,7 @@ async function openDb(path: string): Promise<EigenweltConnectionDb> {
         accountJson: typeof row.accountJson === "string" ? row.accountJson : null,
         platformUrl: typeof row.platformUrl === "string" ? row.platformUrl : null,
         regionalRouteJson: typeof row.regionalRouteJson === "string" ? row.regionalRouteJson : null,
+        dataAccessJson: typeof row.dataAccessJson === "string" ? row.dataAccessJson : null,
         platformToken: typeof row.platformToken === "string" ? row.platformToken : null,
         refreshToken: typeof row.refreshToken === "string" ? row.refreshToken : null,
         refreshRequestId: typeof row.refreshRequestId === "string" ? row.refreshRequestId : null,
@@ -254,6 +267,7 @@ async function openDb(path: string): Promise<EigenweltConnectionDb> {
         value.accountJson,
         value.platformUrl,
         value.regionalRouteJson,
+        value.dataAccessJson,
         value.platformToken,
         value.refreshToken,
         value.refreshRequestId,
@@ -263,7 +277,7 @@ async function openDb(path: string): Promise<EigenweltConnectionDb> {
       );
     },
     updateIfCurrent: (value, expected) => update.run(
-      value.entitlementsJson, value.accountJson, value.platformUrl, value.regionalRouteJson, value.platformToken,
+      value.entitlementsJson, value.accountJson, value.platformUrl, value.regionalRouteJson, value.dataAccessJson, value.platformToken,
       value.refreshToken, value.refreshRequestId, value.refreshError, value.platformTokenExpiresAt,
       value.updatedAt, value.workspaceId, expected.refreshToken, expected.refreshRequestId,
     ).changes > 0,
@@ -285,7 +299,7 @@ export async function closeEigenweltConnectionForTests(config: ServerConfig): Pr
   (await db).close();
 }
 
-async function connectionDb(config: ServerConfig): Promise<EigenweltConnectionDb> {
+async function connectionDb(config: ConnectionLocation): Promise<EigenweltConnectionDb> {
   const path = runtimeDbPath(config);
   const existing = dbByPath.get(path);
   if (existing) return existing;
@@ -323,8 +337,19 @@ function decodeRegionalRoute(json: string | null, account: EigenweltAccountIdent
   } catch { return null; }
 }
 
+/** The data service route, bound to the account like the regional route. */
+function decodeDataAccess(json: string | null, account: EigenweltAccountIdentity | null): EigenweltDataAccess | null {
+  if (!json || !account) return null;
+  try {
+    const value: unknown = JSON.parse(json);
+    if (!isRecord(value) || value.userId !== account.userId || value.orgId !== account.orgId) return null;
+    if (typeof value.url !== "string" || typeof value.token !== "string" || typeof value.expiresAt !== "number") return null;
+    return { url: validateEigenweltDataUrl(value.url), token: value.token, expiresAt: value.expiresAt };
+  } catch { return null; }
+}
+
 /** Full connection incl. the secret tokens — server-side callers only. */
-export async function readEigenweltConnection(config: ServerConfig): Promise<EigenweltConnection> {
+export async function readEigenweltConnection(config: ConnectionLocation): Promise<EigenweltConnection> {
   const db = await connectionDb(config);
   const row = db.get(ACCOUNT_ROW_ID);
   if (!row) {
@@ -333,6 +358,7 @@ export async function readEigenweltConnection(config: ServerConfig): Promise<Eig
       account: null,
       platformURL: null,
       regionalPlatformURL: null,
+      dataAccess: null,
       platformToken: null,
       refreshToken: null,
       refreshRequestId: null,
@@ -345,6 +371,7 @@ export async function readEigenweltConnection(config: ServerConfig): Promise<Eig
     account: decodeAccount(row.accountJson),
     platformURL: row.platformUrl,
     regionalPlatformURL: decodeRegionalRoute(row.regionalRouteJson, decodeAccount(row.accountJson)),
+    dataAccess: decodeDataAccess(row.dataAccessJson, decodeAccount(row.accountJson)),
     platformToken: row.platformToken,
     refreshToken: row.refreshToken,
     refreshRequestId: row.refreshRequestId,
@@ -354,6 +381,12 @@ export async function readEigenweltConnection(config: ServerConfig): Promise<Eig
 }
 
 /** App-safe read: entitlements + platformURL, with the secret tokens stripped. */
+/** Startup navigation uses the signed-in profile even before a workspace is connected. */
+export async function readStartupRequestsAccount(location: ConnectionLocation) {
+  const {account, entitlements, platformToken, refreshToken} = await readEigenweltConnection(location);
+  return account && (platformToken || refreshToken) && entitlements?.features.includes("client_mcp") ? account : null;
+}
+
 export async function readEigenweltEntitlementsView(config: ServerConfig): Promise<EigenweltEntitlementsView> {
   const connection = await readEigenweltConnection(config);
   const { entitlements, account, platformURL, platformToken, refreshToken, refreshRequestId, refreshError } = connection;
@@ -377,12 +410,15 @@ export async function readEigenweltEntitlementsView(config: ServerConfig): Promi
     platformURL: safePlatformURL,
     connected: Boolean(platformToken) || Boolean(refreshToken) || entitlements !== null,
     ...((refreshRequestId || refreshError) && refreshToken ? { reconnecting: true } : {}),
+    ...(refreshError === EIGENWELT_UNREACHABLE && refreshToken ? { offline: true } : {}),
   };
 }
 
 export type WriteEigenweltConnectionInput = {
   /** Internal refresh metadata; never supplied by a browser or connector. */
   regionalPlatformURL?: string | null;
+  /** From sign-in and refresh: the firm's own data service, or null when Eigenwelt hosts its data. */
+  dataAccess?: EigenweltDataAccess | null;
   entitlements?: EigenweltEntitlements | null;
   account?: EigenweltAccountIdentity | null;
   platformURL?: string | null;
@@ -407,9 +443,12 @@ async function persistConnection(
   const db = await connectionDb(config);
   const current = db.get(ACCOUNT_ROW_ID);
 
+  const previousAccount = decodeAccount(current?.accountJson ?? null);
+  const identityChanged = input.account !== undefined &&
+    (input.account?.orgId !== previousAccount?.orgId || input.account?.userId !== previousAccount?.userId);
   const nextEntitlementsJson =
     input.entitlements === undefined
-      ? current?.entitlementsJson ?? null
+      ? (identityChanged ? null : current?.entitlementsJson ?? null)
       : input.entitlements === null
         ? null
         : JSON.stringify(input.entitlements);
@@ -449,6 +488,14 @@ async function persistConnection(
       : input.regionalPlatformURL === undefined ? current?.regionalRouteJson ?? null
       : input.regionalPlatformURL === null ? null : JSON.stringify({
         platformURL: validateEigenweltPlatformUrl(input.regionalPlatformURL),
+        userId: decodeAccount(nextAccountJson)?.userId, orgId: decodeAccount(nextAccountJson)?.orgId,
+      }),
+    // Like the regional route, a sign-in or sign-out never inherits it.
+    dataAccessJson: input.dataAccess === undefined
+      ? (!expected && (input.account !== undefined || input.platformURL !== undefined || input.platformToken === null || input.refreshToken === null)
+        ? null : current?.dataAccessJson ?? null)
+      : input.dataAccess === null ? null : JSON.stringify({
+        url: validateEigenweltDataUrl(input.dataAccess.url), token: input.dataAccess.token, expiresAt: input.dataAccess.expiresAt,
         userId: decodeAccount(nextAccountJson)?.userId, orgId: decodeAccount(nextAccountJson)?.orgId,
       }),
     platformToken: nextPlatformToken,

@@ -27,6 +27,8 @@ interface MessageListContextValue {
   onRevertToUserMessage: (messageId: string) => void
   onForkAtMessage: (messageId: string) => void
   onEditUserMessage: (messageId: string, text: string) => void
+  /** Opens this chat's model picker; absent where the model is fixed. */
+  onChooseModel?: () => void
 }
 
 const MessageListContext = React.createContext<MessageListContextValue | null>(null)
@@ -48,6 +50,7 @@ interface MessageListProviderProps {
   onRevertToUserMessage: (messageId: string) => void
   onForkAtMessage: (messageId: string) => void
   onEditUserMessage: (messageId: string, text: string) => void
+  onChooseModel?: () => void
   displaySuggestions: boolean
   providerConnectedCount: number
   dispatchAction: (action: DispatchAction) => void
@@ -57,7 +60,7 @@ interface MessageListProviderProps {
 export interface DispatchAction {
   target: "settings"
   action: "open"
-  section: "commands" | "skills" | "mcps" | "plugins" | "providers"
+  section: "commands" | "skills" | "mcps" | "plugins" | "providers" | "account"
 }
 
 const emptyPendingSessionIds: string[] = [];
@@ -83,6 +86,7 @@ export function MessageListProvider({
   onRevertToUserMessage,
   onForkAtMessage,
   onEditUserMessage,
+  onChooseModel,
 }: MessageListProviderProps) {
   const value = React.useMemo(
     () => ({
@@ -105,6 +109,7 @@ export function MessageListProvider({
       onRevertToUserMessage,
       onForkAtMessage,
       onEditUserMessage,
+      onChooseModel,
     }),
     [
       legalworkClient,
@@ -126,6 +131,7 @@ export function MessageListProvider({
       onRevertToUserMessage,
       onForkAtMessage,
       onEditUserMessage,
+      onChooseModel,
     ],
   )
 

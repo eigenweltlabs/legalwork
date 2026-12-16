@@ -1,5 +1,3 @@
-import { connectorDefinitions } from "@legalwork/types/connectors";
-import { resolveBrandIconSrc } from "../../../design-system/extension-icon-src";
 import { hasStorageEntryDragForWorkspace } from "@/app/lib/storage-entry-drag";
 import { useProjectFiles } from "../../workspace/project-file-context";
 import { hasProjectFileDrag } from "@/app/lib/project-file-drag";
@@ -26,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
+import { DriveMark } from "../../files/drive-mark";
 import { StorageEntryMenu } from "./storage-entry-menu";
 import { StorageTransferStatus } from "./storage-transfer-status";
 import { StorageAccessError } from "./storage-access-error";
@@ -449,7 +448,8 @@ function StorageFolder(props: FolderProps) {
             className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
           />
           <span className="relative flex size-5 shrink-0 items-center justify-center">
-            {depth === 0 && root.provider && connectorDefinitions.some((item) => item.id === root.provider) ? <img src={resolveBrandIconSrc(undefined, connectorDefinitions.find((item) => item.id === root.provider)?.icon)} alt="" className="size-4 object-contain" /> : <FolderIcon open={open} empty={empty} />}
+            {/* A location's own mark, as on Files: Legal storage's, a sync app's or the connection's logo. */}
+            {depth === 0 ? <DriveMark root={root} className="size-5" /> : <FolderIcon open={open} empty={empty} />}
             {isPending && <span className="absolute -right-1 -bottom-1 flex size-3.5 items-center justify-center rounded-full bg-background text-foreground ring-2 ring-background"><Loader2 className="size-3 animate-spin" /></span>}
           </span>
           <span className={cn("min-w-0 flex-1 truncate", depth === 0 && "font-medium", empty && "text-muted-foreground")}>{name}</span>

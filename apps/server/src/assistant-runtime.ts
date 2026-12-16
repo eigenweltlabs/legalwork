@@ -247,6 +247,8 @@ export async function createAssistantRuntime(config: ServerConfig, options: {
       const authority = await assistantSessionAccess.prepare(sessionId, session.directory, ceiling);
       assertAssistantDispatchAuthority(authority, workspace.id);
     }),
+    /** The assistant's own project, created when first needed: where a calendar entry that belongs to no project is kept. */
+    workspace: () => mainAssistant.workspace(),
     async startTimeReview(profileId: string, date: string, requestId: string, model?: Pick<WorkdayModel, "providerID" | "modelID">, previousDate?: string) {
       const workspace = await openTimekeepingProject(config, profileId, options.changed);
       const { day } = await mainAssistant.projectDay(workspace);

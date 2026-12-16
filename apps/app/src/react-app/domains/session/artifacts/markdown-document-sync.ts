@@ -17,8 +17,18 @@ export function documentFingerprint(value: unknown): string {
   });
 }
 
-/** These dialects are not represented by the configured rich editor schema. */
+let lastCheck: { source: string; literalHtml: boolean; required: boolean } | null = null;
+
+/** These dialects are not represented by the configured rich editor schema.
+ * Lexes the whole document: callers ask once per loaded text or typing pause, and a repeat for the same text is free. */
 export function requiresMarkdownSource(source: string, literalHtml = false): boolean {
+  if (lastCheck?.source === source && lastCheck.literalHtml === literalHtml) return lastCheck.required;
+  const required = lexRequiresMarkdownSource(source, literalHtml);
+  lastCheck = { source, literalHtml, required };
+  return required;
+}
+
+function lexRequiresMarkdownSource(source: string, literalHtml: boolean): boolean {
   const tokens = marked.lexer(markdownFrontmatter(source).body);
   let unsupported = false;
   marked.walkTokens(tokens, token => {

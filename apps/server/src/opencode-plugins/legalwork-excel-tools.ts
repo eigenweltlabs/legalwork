@@ -97,8 +97,8 @@ export default Plugin.define({
   async setup(ctx) {
     const cleanup = await registerAppStateReminders(ctx, {
       topic: "excel-pane",
-      read: async (_sessionID, directory) => {
-        const pane = await officePaneIfKnown("excel", directory);
+      read: async (_sessionID, directory, step) => {
+        const pane = await officePaneIfKnown("excel", directory, step);
         if (pane === undefined) return null;
         return pane ? excelModeInstruction(pane.documentUrl) : "";
       },

@@ -86,3 +86,38 @@ export function eigenweltCallbackPlatform(expectedState: string, receivedState: 
   }
   return null;
 }
+
+/**
+ * A firm's own data service address, as the platform hands it out at sign-in
+ * and refresh: HTTPS (plain HTTP only on this machine), no credentials,
+ * query or fragment. Its data tokens go only there.
+ */
+export function validateEigenweltDataUrl(value: string): string {
+  let candidate: URL;
+  try { candidate = new URL(value.trim()); }
+  catch { throw new Error("Invalid data service URL."); }
+  const local = candidate.hostname === "127.0.0.1" || candidate.hostname === "localhost" || candidate.hostname === "[::1]";
+  if ((candidate.protocol !== "https:" && !(candidate.protocol === "http:" && local)) ||
+      candidate.username || candidate.password || candidate.search || candidate.hash) {
+    throw new Error("Invalid data service URL.");
+  }
+  return candidate.toString().replace(/\/+$/, "");
+}
+
+/**
+ * Where the firm's synced data (projects, Back Office, hub, tasks, calendars,
+ * policies, settings, team storage) is read and written, and with which
+ * token: the firm's own data service with its data token when the platform
+ * named one, otherwise the platform with the platform token. Everything else
+ * (sign-in, models, usage, transcription, connectors) always uses the platform.
+ */
+export function eigenweltDataTarget(connection: {
+  platformURL: string | null;
+  regionalPlatformURL?: string | null;
+  platformToken: string | null;
+  dataAccess?: { url: string; token: string; expiresAt: number } | null;
+}): { url: string; token: string } | null {
+  if (connection.dataAccess) return { url: connection.dataAccess.url, token: connection.dataAccess.token };
+  if (!connection.platformToken) return null;
+  return { url: eigenweltConnectionPlatformUrl(connection), token: connection.platformToken };
+}

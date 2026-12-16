@@ -14,10 +14,12 @@ import { t } from "@/i18n";
 import { StorageDeleteEntry } from "./storage-delete-entry";
 import { useProjectFiles } from "../../workspace/project-file-context";
 
-export function StorageEntryMenu({ client, workspaceId, root, file, children, onOpen, onRefresh, onUpload, onNewFolder, onDeleted, disabled }: {
+export function StorageEntryMenu({ client, workspaceId, root, file, children, onOpen, onRefresh, onUpload, onNewFolder, onDeleted, disabled, actions = [] }: {
   client: LegalworkServerClient; workspaceId: string; root: StorageRoot; file: StorageEntry; children: ReactNode;
   onOpen: () => void; onRefresh?: () => void; onUpload?: () => void; onNewFolder?: () => void; disabled?: boolean;
   onDeleted?: () => void;
+  /** Further actions, after Open. */
+  actions?: { label: string; icon: ReactNode; onClick: () => void }[];
 }) {
   const queryClient = useQueryClient();
   const access = useProjectFiles();
@@ -29,8 +31,9 @@ export function StorageEntryMenu({ client, workspaceId, root, file, children, on
   const writable = root.writable && !disabled && !busy;
   return <>
     <StorageDeleteEntry client={client} workspaceId={workspaceId} root={root} file={file} disabled={disabled || busy} onDeleted={() => { changePinnedPaths(workspaceId, root.id, file.path); onDeleted?.(); }} trigger={(remove) =>
-      <FileEntryActions name={file.name} source={source ?? undefined} onOpen={!disabled && file.kind === "file" ? onOpen : undefined} pin={file.kind === "file" ? { workspaceId, source: root.id, path: file.path, name: file.name } : undefined} actions={[
+      <FileEntryActions name={file.name} source={source ?? undefined} pin={file.kind === "file" ? { workspaceId, source: root.id, path: file.path, name: file.name } : undefined} actions={[
         { label: t("storage.open"), icon: <FolderOpen />, onClick: onOpen, disabled },
+        ...actions,
         ...(onRefresh ? [{ label: t("storage.refresh_folder", { name: file.name }), icon: <RefreshCw />, onClick: onRefresh }] : []),
         ...(root.writable ? [
           ...(onUpload ? [{ label: t("storage.upload"), icon: <Upload />, disabled: !writable, onClick: onUpload }] : []),

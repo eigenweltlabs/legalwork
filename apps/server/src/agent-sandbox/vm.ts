@@ -13,6 +13,7 @@ import { SandboxFilesystem, filesystemError, filesystemRequestSchema } from "./f
 import { SharedVmRuntime } from "./runtime.js";
 import { bootWithFallback, canUseMacHypervisor, type Accelerator } from "./acceleration.js";
 import { vmResources } from "./resources.js";
+import { backgroundWork } from "../background-work/scheduler.js";
 export { validateMounts, within, type SandboxMount } from "./files.js";
 
 const exec = promisify(execFile);
@@ -87,7 +88,10 @@ export class VmSandbox {
     const key = `${this.resources}:${this.acceleration}:${directNetwork}`;
     let runtime = VmSandbox.runtimes.get(key);
     if (!runtime) {
-      runtime = this.startRuntime(directNetwork, () => { if (VmSandbox.runtimes.get(key) === runtime) VmSandbox.runtimes.delete(key); });
+      // The boot (file check, QEMU start, guest boot: up to a minute without hardware acceleration) is work a chat
+      // turn waits for: it starts at once and holds OCR and transcription jobs back until the guest is ready.
+      runtime = backgroundWork().run({ kind: "sandbox-boot", origin: "interactive", label: "Protected environment" },
+        () => this.startRuntime(directNetwork, () => { if (VmSandbox.runtimes.get(key) === runtime) VmSandbox.runtimes.delete(key); }));
       VmSandbox.runtimes.set(key, runtime);
       void runtime.catch(() => { if (VmSandbox.runtimes.get(key) === runtime) VmSandbox.runtimes.delete(key); });
     }

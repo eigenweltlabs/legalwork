@@ -44,6 +44,8 @@ export type CalendarOccurrence = {
   provenance: CalendarItem["provenance"] | null; verified: boolean; recurring: boolean;
   /** Present only on the server’s personal workday query. */
   participantUserId?: string;
+  /** The entry's revision, which a change names. Absent on a due task and on an entry of a connected calendar. */
+  revision?: number;
 };
 
 export const CalendarCreateSchema = z.strictObject({

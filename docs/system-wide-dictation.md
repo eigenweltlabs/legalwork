@@ -123,7 +123,7 @@ Teams, Slack, and Webex can trigger a prompt when using the microphone;
 browsers also need a meeting URL or call window title for Google Meet,
 Teams, or Zoom, with the meeting tab visible in a browser window.
 
-On Windows, a hidden PowerShell/.NET helper enumerates active **capture**
+On Windows, a worker thread enumerates active **capture**
 sessions through Core Audio and resolves audio helper processes back to
 supported call applications. Chrome, Edge, and Firefox are supported: UI
 Automation reads address controls in browser toolbars, skipping web documents,
@@ -133,12 +133,13 @@ queries, and fragments are discarded. Playing audio alone never triggers a
 prompt, and LegalWork's own capture is excluded. No audio stream is opened by
 detection, and audio routing is unchanged.
 
-The Windows helper is compiled once and reused between polls. It stops when
-detection is disabled, the computer suspends, or LegalWork quits. A hung probe
-is terminated; unavailable or policy-blocked PowerShell uses a retry backoff
-and leaves manual recording available. No administrator access, additional
-runtime download, or execution-policy bypass is required. The Windows CI job
-compiles and runs the exact shipped helper without recording audio.
+The worker calls Core Audio and UI Automation directly through the Windows API
+layer (`apps/server/src/windows-native`, Koffi); no PowerShell or compiler is
+started. It is reused between polls and stops when detection is disabled, the
+computer suspends, or LegalWork quits. A hung probe is terminated and retried
+with a backoff, leaving manual recording available. No administrator access or
+additional runtime download is required. The Windows CI job runs the shipped
+worker without recording audio.
 
 On macOS, the native helper reads Core Audio's process microphone activity;
 browser detection additionally needs Accessibility permission. Other platforms

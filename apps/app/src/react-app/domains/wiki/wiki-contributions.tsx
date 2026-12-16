@@ -1,6 +1,7 @@
 import { WikiDiffStats } from "./wiki-diff";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { Inbox, Loader2 } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
@@ -12,7 +13,9 @@ import { suggestionTab } from "./wiki-suggestion-model";
 export function WikiContributions({ client, wikiId, workspaceId }: { client: LegalworkServerClient; wikiId: string; workspaceId: string }) {
   const [open, setOpen] = useState(false);
   const requestTab = useRequestPanelTab({ kind: "workspace", workspaceId });
-  const query = useQuery({ queryKey: ["wiki-contributions", client.baseUrl, wikiId], queryFn: () => client.wikiContributions(wikiId), refetchInterval: 10_000 });
+  const query = useQuery({ queryKey: ["wiki-contributions", client.baseUrl, wikiId], queryFn: () => client.wikiContributions(wikiId),
+    // Contributions change through suggestion routes, which are announced ("suggestions", kernel/sync-events.ts).
+    refetchInterval: () => useSyncEventsLive.getState().live ? false : 10_000 });
   const title = t("wiki.pending_contributions");
   return <>
     <button className="wiki-nav-row" title={title} onClick={() => setOpen(true)}><Inbox size={15} /><span>{title}</span><span className="wiki-contributions-count">{query.error ? "!" : query.data?.items.length ?? "…"}</span></button>

@@ -9,7 +9,10 @@ Nango integration or client-secret configuration is needed for these connections
 
 - Public client ID: `d3a9a5d6-889f-4ee2-a0f0-781ddf14d0b7`.
 - Platform: Mobile and desktop applications.
-- Registered callback: `http://localhost:53683/callback`.
+- Registered callback: `http://localhost:53683/callback`. Microsoft ignores the
+  port of `localhost` callbacks, so each account signs in on its own loopback
+  port (see `apps/server/src/loopback-ports.ts`); on a shared Windows host
+  users no longer compete for one port.
 - Audience: work/school and personal Microsoft accounts. Outlook uses `common`,
   business OneDrive and SharePoint use `organizations`, and personal OneDrive
   uses `consumers`.

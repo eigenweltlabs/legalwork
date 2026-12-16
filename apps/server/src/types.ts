@@ -126,12 +126,23 @@ export interface RecorderBridge {
   readProjectRecording?: (projectId: string, id: string) => Promise<Pick<AudioRecordingDetail, "segments"> | null>;
   /** Copy a finished recording linked to the project into its `recordings/` folder, for project sync; false when not written. */
   exportProjectRecording?: (projectId: string, id: string, projectRoot: string) => Promise<boolean>;
+  /**
+   * A layout 2 project's recordings in step with their shared copy in `folder` (`<id>/` each), both ways: `known` were shared
+   * before, `by` names who shares them from here. The ids shared now.
+   */
+  shareProjectRecordings?: (projectId: string, folder: string, known: string[], by: string | null) => Promise<string[]>;
   status: (workspacePath: string) => RecorderLiveTranscriptStatus | Promise<RecorderLiveTranscriptStatus>;
   setLiveTranscript: (
     enabled: boolean,
     workspacePath: string,
   ) => RecorderLiveTranscriptStatus | Promise<RecorderLiveTranscriptStatus>;
 }
+
+export type DesktopSupport = {
+  confirm: (signal: AbortSignal) => Promise<import("@legalwork/types/desktop-ipc").SupportTicketChoice>;
+  collectLogs: (days: number, signal: AbortSignal) => Promise<string>;
+  readChatLog: (sessionId: string) => string[];
+};
 
 export interface ServerConfig {
   /** Read-only migration from the previous desktop safeStorage connector store. */
@@ -159,12 +170,18 @@ export interface ServerConfig {
   recorder?: RecorderBridge | null;
   /** In-process host confirmation. Never set from client input or persisted config. */
   requestHostApproval?: HostApprovalHandler;
+  desktopSupport?: DesktopSupport;
   /** Host-owned managed execution capability, not the user’s sandbox preference. Routes both native and protected commands; never accepted from API config patches. */
   agentSandboxEnabled?: boolean;
   /** Host-owned admission boundary for native project automation discovery. */
   engineProjectTrustRequired?: boolean;
   /** Host-owned source policy. Managed engines ignore project/ancestor native discovery. */
   engineConfigurationMode?: "managed" | "native-project";
+  /** Host-owned: publish a project's engine configuration on its first use instead of
+   * every project's on each start and global change. Unpublished projects stay unadmitted. */
+  engineProjectsOnDemand?: boolean;
+  /** Called after a project's engine configuration was first published in this process. */
+  onEngineProjectActivated?: (workspaceId: string) => void;
   managedEngineStorageDirectory?: string;
   /** Host-owned history identity and current owned connection; never client configuration. */
   managedImageAffinity?: (workspace: WorkspaceInfo) => import("./managed-image-affinity.js").ManagedImageAffinity | undefined;
@@ -173,6 +190,8 @@ export interface ServerConfig {
   managedEngineStarting?: boolean;
   managedEngineStatus?: "starting" | "migrating" | "ready" | "error";
   waitForManagedEngineEndpoint?: () => Promise<void>;
+  /** Host-only: settles when the managed engine this process starts is published (or failed to start). */
+  managedEngineStartup?: Promise<void>;
   /** Host-only coordinator state; never accepted from project/client config. */
   /** Host-owned startup gate, never supplied through project configuration. */
   projectStorageMigrating?: boolean;

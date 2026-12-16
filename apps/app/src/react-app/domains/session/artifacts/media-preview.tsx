@@ -73,7 +73,7 @@ export function MediaPreview({ kind, src, title }: { kind: "audio" | "video"; sr
   const seekable = Number.isFinite(duration) && duration > 0;
 
   return (
-    <div className="h-full overflow-auto bg-muted/25 p-4 sm:p-6">
+    <div className="lw-document-scroll h-full overflow-auto bg-muted/25 p-4 sm:p-6">
       <div className="flex min-h-full items-center justify-center">
         <div ref={container} data-media-player={kind} className={`w-full overflow-hidden border border-border bg-background shadow-sm ${fullscreen ? "flex h-full max-w-none flex-col rounded-none" : "max-w-3xl rounded-2xl"}`}>
           {kind === "video" ? <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">

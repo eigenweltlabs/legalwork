@@ -3,23 +3,25 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createLegalworkServerClient } from "../src/app/lib/legalwork-server";
 import { ResearchDatabasesStep } from "../src/react-app/domains/onboarding/research-databases";
+import { onboardingProgress } from "../src/react-app/domains/onboarding/onboarding-steps";
 
 test("onboarding suggests databases by country and offers custom and deferred setup", () => {
   const client = createLegalworkServerClient({ baseUrl: "http://fixture.invalid", token: "fixture", hostToken: "fixture-host" });
   const cache = new QueryClient();
   cache.setQueryData(["browser-passwords", client.baseUrl], { items: [] });
-  const render = (initialCountry: string, totalSteps = 7) => renderToStaticMarkup(<QueryClientProvider client={cache}>
-    <ResearchDatabasesStep client={client} workspaceId="project" initialCountry={initialCountry} totalSteps={totalSteps} onCountryChange={() => {}} onDone={() => {}} />
+  const render = (initialCountry: string, desktop = true) => renderToStaticMarkup(<QueryClientProvider client={cache}>
+    <ResearchDatabasesStep client={client} workspaceId="project" initialCountry={initialCountry} progress={onboardingProgress("research", { desktop, recorder: true })} onCountryChange={() => {}} onDone={() => {}} />
   </QueryClientProvider>);
   try {
     const german = render("DE");
     expect(german).toContain("beck-online"); expect(german).toContain("juris"); expect(german).not.toContain("Bloomberg Law");
     expect(german).toContain("Libra (Wolters Kluwer)"); expect(german).toContain("app.libratech.ai");
     expect(german).toContain("Add another website"); expect(german).toContain("Save logins later");
-    expect(german).toContain('aria-valuenow="7"'); expect(german).toContain('aria-valuemax="7"');
-    const american = render("US", 4);
+    // Research comes before the project, the last step.
+    expect(german).toContain('aria-valuenow="8"'); expect(german).toContain('aria-valuemax="9"');
+    const american = render("US", false);
     expect(american).toContain("CourtListener"); expect(american).toContain("Free account"); expect(american).toContain("Westlaw");
-    expect(american).not.toContain("beck-online"); expect(american).toContain('aria-valuenow="4"');
+    expect(american).not.toContain("beck-online"); expect(american).toContain('aria-valuenow="5"');
     expect(render("")).not.toContain('role="checkbox"');
   } finally { cache.clear(); }
 });

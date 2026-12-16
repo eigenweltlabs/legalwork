@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { COMBINED_PLUGIN_IMPLEMENTATION, COMBINED_PLUGIN_PREFIX } from "./combined-plugin-layout.js";
 import { writeLegalworkRuntimeConfigFile } from "./legalwork-runtime-config.js";
 import { closeRuntimeOpencodeConfig } from "./runtime-opencode-config-store.js";
 import type { ServerConfig } from "./types.js";
@@ -14,8 +16,18 @@ test("rebuilding settings never rewrites immutable plugin entries or publishes p
   try {
     await writeLegalworkRuntimeConfigFile(config, "matter");
     const bundles = join(root, "private", "bundled-plugins");
-    const entries = (await readdir(bundles)).map(name => join(bundles, name, "index.js"));
-    expect(entries.length).toBeGreaterThan(20);
+    // Every staged plugin module: the combined plugins' entry modules and shared implementation (combined-plugin-layout.ts) and any separate bundle.
+    const entries = (await readdir(bundles, { recursive: true })).filter(name => name.endsWith(".js")).map(name => join(bundles, name));
+    expect(entries.filter(path => path.endsWith("index.js")).length).toBeGreaterThanOrEqual(6);
+    // The combined tree is content-addressed over every file, the implementation and its chunks included: the entry
+    // modules import the implementation through a computed URL the engine does not watch, so changed code needs a new path.
+    const implementation = entries.find(path => basename(dirname(path)) === COMBINED_PLUGIN_IMPLEMENTATION);
+    if (!implementation) throw new Error("Missing combined implementation");
+    const tree = dirname(dirname(implementation));
+    const names = (await readdir(tree)).filter(name => name.startsWith(COMBINED_PLUGIN_PREFIX)).sort();
+    const hash = createHash("sha256");
+    for (const name of names) hash.update(name).update("\0").update(createHash("sha256").update(await readFile(join(tree, name, "index.js"))).digest("hex")).update("\0");
+    expect(basename(tree)).toBe(hash.digest("hex"));
     const before = await Promise.all(entries.map(path => stat(path)));
     await Promise.all([writeLegalworkRuntimeConfigFile(config, "matter"), writeLegalworkRuntimeConfigFile(config, "matter")]);
     const after = await Promise.all(entries.map(path => stat(path)));

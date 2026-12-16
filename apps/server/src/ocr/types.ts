@@ -15,13 +15,15 @@ export const boxSchema = z.strictObject({
 
 export const pageSchema = z.strictObject({
   pageNumber: z.number().int().positive(),
-  mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  /** application/pdf: the page as a PDF of its own, for engines whose `input` is "pdf"; width and height are in points. */
+  mimeType: z.enum(["image/png", "image/jpeg", "image/webp", "application/pdf"]),
   width: z.number().int().positive().max(20000),
   height: z.number().int().positive().max(20000),
   data: z.instanceof(Uint8Array).refine((data) => data.byteLength > 0 && data.byteLength <= OCR_MAX_PAGE_BYTES),
   /** Layout blocks in reading order. Block-reading engines return one region per recognized block. */
   blocks: z.array(z.strictObject({ label: z.string().min(1).max(64), box: boxSchema, confidence: z.number().min(0).max(1).optional(), mask: z.string().max(7000).optional() })).max(1000).optional(),
-}).refine((page) => page.width * page.height <= 40_000_000, "Page exceeds 40 million pixels");
+}).refine((page) => page.mimeType === "application/pdf" || page.width * page.height <= 40_000_000, "Page exceeds 40 million pixels")
+  .refine((page) => page.mimeType !== "application/pdf" || Buffer.from(page.data.subarray(0, 5)).toString("latin1") === "%PDF-", "Not a PDF page");
 
 export const contentSchema = z.strictObject({
   text: z.string().max(1_000_000),
@@ -57,6 +59,10 @@ export type OcrEngineInfo = {
   warnings: readonly OcrWarning[];
   /** Pages the engine reads at once. Local models read one; remote APIs may take several. */
   concurrentPages?: number;
+  /** "pdf": also reads a page given as a PDF of its own, and prefers it to a rendered image. Others read images only. */
+  input?: "pdf";
+  /** With input "pdf": the largest page PDF it reads. A page whose PDF is larger is rendered for it instead. */
+  pdfMaxBytes?: number;
 };
 export type OcrContext = { languages: readonly string[]; signal: AbortSignal };
 export interface OcrEngine {

@@ -34,6 +34,7 @@ const recordingInputs: AudioRecordingStartInput[] = [];
 let retainedRecordings: AudioRecordingMeta[] = [];
 let captureSources: AudioCaptureSourceKind[] = [];
 let meetingOpens = 0;
+let diarizationDownloads = 0;
 let meetingStatus: AudioMeetingStatus = { detectionEnabled: true, detectionSupported: true, detected: null, state: "idle", recordingId: null, startedAt: null, error: null };
 let captureCallbacks: CaptureCallbacks | null = null;
 let captureOptions: { dictation?: boolean; signal?: AbortSignal } | undefined;
@@ -46,6 +47,11 @@ let pasteError: string | null = null;
 let pasteCopiedOnly = false;
 let miniBarError = false;
 let transcript = "A dictated sentence.";
+// What macOS says about the microphone, and what the member answers when asked.
+let microphoneState: "granted" | "denied" | "not-determined" = "granted";
+let microphoneAnswer: "granted" | "denied" = "granted";
+let microphonePrompts = 0;
+const transcriberStarts: string[] = [];
 const capture: CaptureHandle = { readLevels: () => ({ microphone: 0.5 }), stop: async () => { captureStops += 1; } };
 let captureResult = Promise.resolve(capture);
 let stopResult = Promise.resolve(meta);
@@ -83,25 +89,29 @@ mock.module("../src/app/lib/desktop", () => ({
   audioRecordingStop: async () => { const result = await stopResult; if (!result.ephemeral) retainedRecordings = [result]; return result; },
   audioRecordingCancel: async () => { cancelled += 1; }, audioRecordingDelete: async () => { deleted += 1; return []; },
   audioRecordingGet: async () => ({ meta, segments: transcript ? [{ id: "s", text: transcript, startMs: 0, endMs: 1000, final: true }] : [] }),
-  audioTranscriberStart: async () => ({ state: "ready", modelId: "test-model", error: null }),
-  audioRecordingsList: async () => retainedRecordings, audioCapturePermissions: async () => ({ platform: "darwin", packaged: false, microphone: "granted", systemAudio: "granted" }),
+  audioTranscriberStart: async (input: { modelId: string }) => { transcriberStarts.push(input.modelId); return { state: "ready", modelId: "test-model", error: null }; },
+  audioRecordingsList: async () => retainedRecordings, audioCapturePermissions: async () => ({ platform: "darwin", packaged: false, microphone: microphoneState, systemAudio: "granted" }),
   audioMeetingGet: async () => meetingStatus,
   audioMeetingDetectionSet: async (enabled: boolean) => { meetingStatus = { ...meetingStatus, detectionEnabled: enabled }; return meetingStatus; },
   audioMeetingSetState: async (state: AudioMeetingStatus["state"], recordingId?: string, error?: string) => {
     meetingFeedback.push(state); meetingStatus = { ...meetingStatus, state, recordingId: recordingId ?? null, error: error ?? null }; return meetingStatus;
   },
   audioMeetingOpen: async () => { meetingOpens += 1; },
-  audioCaptureOpenSettings: noop, audioCapturePermissionsRequest: noop, audioDiarizationDownload: noop,
+  audioCaptureOpenSettings: noop, audioCapturePermissionsRequest: async () => {
+    microphonePrompts += 1; microphoneState = microphoneAnswer;
+    return { platform: "darwin", packaged: false, microphone: microphoneState, systemAudio: "granted" };
+  }, audioDiarizationDownload: async () => { diarizationDownloads += 1; },
   audioModelDelete: noop, audioModelDownload: noop, audioModelDownloadCancel: noop, audioOverlaySetVisible: noop, audioRecorderBootstrap: () => bootstrapResult(),
   audioSystemDictationMicrophonesGet: async () => ({ selection: "auto", selectedName: null, devices: [], resolvedDeviceId: null, activeName: null }),
   audioSystemDictationMicrophonesUpdate: noop, audioSystemDictationMicrophoneSelect: noop, audioSystemDictationMicrophoneActive: noop,
   audioSystemDictationGet: async () => status, audioSystemDictationOpenSettings: noop, audioSystemDictationReadiness: noop,
   audioSystemDictationRepairPermission: noop, audioSystemDictationRequestPermission: noop, audioSystemDictationSetEnabled: noop,
   audioSystemDictationSetAppearance: noop, audioSystemDictationSetShortcut: noop, audioSystemDictationSetShortcutCapture: noop,
-  audioLiveTranscriptStart: async (root: string) => { liveShareStarts.push(root); return { ok: true, fileName: "live-call-transcript.md" }; }, audioLiveTranscriptStop: noop, audioImportStart: noop, audioImportSource: noop, audioImportFinish: noop,
+  audioLiveTranscriptStart: async (root: string) => { liveShareStarts.push(root); return { ok: true, fileName: "live-call-transcript.md" }; }, audioLiveTranscriptStop: noop, audioImportStart: noop, audioImportStop: noop, audioImportSource: noop, audioImportFinish: noop, audioTranscriptionResume: noop, audioRecordingAudioRead: noop,
   audioRecordingRename: noop, audioRecordingSaveToWorkspace: noop, desktopBridge: {},
 }));
 const { useRecorderStore: store, isCloudAvailabilityError, isTranscriptionReady } = await import("../src/react-app/domains/recorder/recorder-store");
+const { chooseCloudDictation } = await import("../src/react-app/domains/onboarding/cloud-dictation");
 
 function deferred<T>() {
   let resolve: (value: T) => void = () => {};
@@ -116,8 +126,9 @@ beforeEach(async () => {
   pasteCopiedOnly = false;
   meterPackets.length = 0; captureCallbacks = null;
   meetingPackets.length = 0; meetingFeedback.length = 0; recordingInputs.length = 0;
-  retainedRecordings = []; meetingOpens = 0; liveShareStarts = [];
+  retainedRecordings = []; meetingOpens = 0; liveShareStarts = []; transcriberStarts.length = 0;
   transcript = "A dictated sentence.";
+  microphoneState = "granted"; microphoneAnswer = "granted"; microphonePrompts = 0;
   captureResult = Promise.resolve(capture); stopResult = Promise.resolve(meta);
   bootstrapResult = () => Promise.resolve(bootstrap);
   miniBarError = false;
@@ -128,6 +139,19 @@ beforeEach(async () => {
   await store.getState().init();
 });
 afterEach(async () => { if (store.getState().recording) await store.getState().cancelRecording(); });
+
+test("opening the recorder loads no model; a loaded model follows a language change", async () => {
+  store.setState({ initialized: false });
+  await store.getState().init();
+  store.getState().setLanguage("de");
+  await delay(0);
+  expect(transcriberStarts).toEqual([]);
+  store.setState({ transcriber: { state: "ready", modelId: "test-model", error: null } });
+  store.getState().setLanguage("en");
+  await delay(0);
+  expect(transcriberStarts).toEqual(["test-model"]);
+  store.setState({ transcriber: { state: "idle", modelId: null, error: null } });
+});
 
 test("mini bar can be hidden and restored without stopping an active recording", async () => {
   await store.getState().startSystemDictation();
@@ -322,6 +346,57 @@ test("a cloud transcription error never inserts a partial transcript", async () 
   expect(inserted).toEqual([]);
   expect(pasted).toEqual([]);
   expect(store.getState().error).toBe("Cloud disconnected");
+});
+
+test("the first chat dictation asks for the microphone, then records; later ones do not ask", async () => {
+  microphoneState = "not-determined";
+  const inserted: string[] = [];
+  await store.getState().startComposerDictation("chat-one", text => inserted.push(text));
+  expect(microphonePrompts).toBe(1);
+  expect(captureStarts).toBe(1);
+  await store.getState().stopRecording();
+  expect(inserted).toEqual([transcript]);
+  await delay(210);
+  await store.getState().startComposerDictation("chat-one", text => inserted.push(text));
+  await store.getState().stopRecording();
+  expect(microphonePrompts).toBe(1);
+  expect(inserted).toEqual([transcript, transcript]);
+});
+
+test("a refused microphone stops chat dictation and says where to allow it", async () => {
+  microphoneState = "not-determined"; microphoneAnswer = "denied";
+  await expect(store.getState().startComposerDictation("chat-one", () => {})).rejects.toThrow("System Settings");
+  expect(microphonePrompts).toBe(1);
+  expect(captureStarts).toBe(0);
+  expect(store.getState().composerDictation).toBeNull();
+  // Refused before: not asked again, the same answer.
+  await expect(store.getState().startComposerDictation("chat-one", () => {})).rejects.toThrow("System Settings");
+  expect(microphonePrompts).toBe(1);
+});
+
+test("without the Recorder, chat dictation uses the firm's cloud transcription", async () => {
+  const noLocalModel = { ...cloudBootstrap, models: [], engine: { available: false, error: "Not installed" } };
+  bootstrapResult = async () => noLocalModel;
+  store.setState({ transcriptionSource: "local", bootstrap: noLocalModel });
+  expect(await chooseCloudDictation()).toBe(true);
+  expect(store.getState().transcriptionSource).toBe("cloud");
+  expect(store.getState().cloudModelId).toBe("gemini-transcribe-live-eu");
+  const inserted: string[] = [];
+  await store.getState().startComposerDictation("chat-one", text => inserted.push(text));
+  expect(recordingInputs[0].modelId).toBe("gemini-transcribe-live-eu");
+  await store.getState().stopRecording();
+  expect(inserted).toEqual([transcript]);
+});
+
+test("choosing cloud dictation keeps a transcription that already works, and reports none to choose", async () => {
+  bootstrapResult = async () => cloudBootstrap;
+  expect(await chooseCloudDictation()).toBe(true);
+  expect(store.getState().transcriptionSource).toBe("local");
+  const nothing = { ...bootstrap, models: [], cloud: { models: [] } };
+  bootstrapResult = async () => nothing;
+  store.setState({ bootstrap: nothing });
+  expect(await chooseCloudDictation()).toBe(false);
+  expect(store.getState().transcriptionSource).toBe("local");
 });
 
 test("an unavailable cloud choice does not fall back or start capture", async () => {
@@ -836,4 +911,16 @@ test("cloud meetings enable the second speaker pass without local models and app
   handleEvent({ type: "recording-warning", recordingId: meta.id, error: "Speaker detection is unavailable." });
   expect(store.getState().recording?.id).toBe(meta.id);
   expect(captureStops).toBe(0);
+});
+
+test("speaker models are fetched when local transcription is set up or used, not at app start", async () => {
+  diarizationDownloads = 0;
+  store.setState({ initialized: false });
+  await store.getState().init();
+  expect(diarizationDownloads).toBe(0);
+  await store.getState().downloadModel("test-model");
+  expect(diarizationDownloads).toBe(1);
+  store.setState({ transcriptionSource: "cloud" });
+  await store.getState().downloadModel("test-model");
+  expect(diarizationDownloads).toBe(1);
 });

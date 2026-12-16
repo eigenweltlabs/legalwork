@@ -2,6 +2,7 @@ import { dropboxProvider } from "./dropbox.js";
 import type { StorageInput, StorageOAuthProvider } from "@legalwork/types/file-storage";
 import type { StorageAdapter } from "../common.js";
 import { ApiError } from "../../errors.js";
+import type { LoopbackPortPool } from "../../loopback-ports.js";
 
 export type OAuthConfig = Extract<StorageInput["config"], { kind: "oauth" }>;
 export type AccessToken = () => Promise<string>;
@@ -13,11 +14,12 @@ export type OAuthProvider = StorageOAuthProvider & {
   tokenUrl: string;
   scopes: (readOnly: boolean) => string[];
   authorizeParams?: Record<string, string>;
-  port?: number;
+  /** Ports the sign-in callback may use (loopback-ports.ts); without one, any free port. */
+  callbackPool?: LoopbackPortPool;
   redirectHost?: "localhost" | "127.0.0.1";
   adapter: (config: OAuthConfig, token: AccessToken) => Promise<StorageAdapter> | StorageAdapter;
 };
-export type OAuthApplication = Pick<OAuthProvider, "clientId" | "clientSecret" | "authorizeUrl" | "tokenUrl" | "scopes" | "authorizeParams" | "port" | "redirectHost">;
+export type OAuthApplication = Pick<OAuthProvider, "clientId" | "clientSecret" | "authorizeUrl" | "tokenUrl" | "scopes" | "authorizeParams" | "callbackPool" | "redirectHost">;
 // Each provider branch adds its own registration to this shared entry point.
 export const oauthProviders: OAuthProvider[] = [boxProvider, dropboxProvider];
 export function oauthProvider(id: string) {

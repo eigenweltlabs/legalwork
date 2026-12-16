@@ -377,8 +377,8 @@ function contextPayload(context: OpenCodeContext) {
 }
 
 /** The sidebar as reported to the model; null when the app cannot be asked. */
-async function readSidebarState(sessionID: string): Promise<string | null> {
-  const snapshot = await taskDocumentSnapshot(sessionID);
+async function readSidebarState(sessionID: string, _directory?: string, step?: object): Promise<string | null> {
+  const snapshot = await taskDocumentSnapshot(sessionID, step);
   if (getBooleanProperty(snapshot, "ok") === false) return null;
   const surface = inAppDocumentSurface(snapshot, sessionID);
   const files = openSidebarFiles(snapshot, sessionID);

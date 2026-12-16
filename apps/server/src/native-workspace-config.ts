@@ -29,9 +29,13 @@ function overlay(target: Record<string, unknown>, source: Record<string, unknown
 
 /** A settings display projection, not a replacement for native config loading
  * or its runtime catalogs. Saved app settings remain available while offline. */
-function projectDocuments(documents: ReadonlyArray<typeof Config.Info.Type>): NativeConfig {
+export function projectDocuments(documents: ReadonlyArray<typeof Config.Info.Type>): NativeConfig {
   const result: Record<string, unknown> = {};
   for (const info of documents) overlay(result, info);
+  // The engine appends every document's rules in load order (the last match
+  // wins), so a later file's list must not hide the saved tool rules.
+  const permissions = documents.flatMap(info => info.permissions ?? []);
+  if (permissions.length) result.permissions = permissions;
   // The native policy domain gives earlier documents higher authority.
   result.policies = [...documents].reverse().flatMap(info => info.policies ?? []);
   return Schema.decodeUnknownSync(Config.Info)(result);

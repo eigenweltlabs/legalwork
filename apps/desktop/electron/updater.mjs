@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createUpdaterPreferences } from "./updater-preferences.mjs";
-import { compareVersions, resolveReleaseFeed } from "./release-feeds.mjs";
+import { compareVersions, resolveReleaseFeed, withPlatformReleases } from "./release-feeds.mjs";
 
 const ELECTRON_UPDATER_CHANNEL_FILENAME = "electron-updater-channel.v1.json";
 
@@ -99,8 +99,28 @@ async function writeElectronUpdaterChannel(app, channel) {
 
 // NSIS chooses the first .exe in a manifest. Keep legacy x64 clients on
 // latest.yml and native ARM64 clients on latest-arm64.yml, including fallback.
+// Windows downloads only the changed blocks of the installer, one byte range
+// per request: GitHub's release storage answers a multi-range request with
+// 501, which would turn every differential download into a full one.
 export function electronUpdaterFeedConfig(url, platform = process.platform, arch = process.arch) {
-  return { provider: "generic", url, ...(platform === "win32" && arch === "arm64" ? { channel: "latest-arm64" } : {}) };
+  return {
+    provider: "generic",
+    url,
+    ...(platform === "win32" ? { useMultipleRangeRequest: false } : {}),
+    ...(platform === "win32" && arch === "arm64" ? { channel: "latest-arm64" } : {}),
+  };
+}
+
+// Windows: the NSIS installer keeps a copy of itself in the updater cache, so
+// an update needs only the blocks of the published .blockmap that changed.
+// The assembled installer is checked against the manifest's SHA-512 and then
+// against the Authenticode publisher exactly like a full download; any
+// failure falls back to the full installer.
+// macOS keeps full downloads: a reconstructed zip feeds Squirrel's fragile
+// move-based install and is a common trigger for the "Failed to copy bundle
+// … no such file" abort. Linux keeps today's full downloads.
+export function applyDifferentialDownloadPolicy(updater, platform = process.platform) {
+  updater.disableDifferentialDownload = platform !== "win32";
 }
 
 function electronUpdaterFeedUrl(channel) {
@@ -333,7 +353,8 @@ export function serializeUpdaterTasks() {
 
 // electron-updater wiring. Packaged-only; dev builds skip this so the
 // updater doesn't try to probe a non-existent release channel.
-export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart = async () => true }) {
+export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart = async () => true, platformReleases = async () => null }) {
+  const resolveFeed = withPlatformReleases(resolveReleaseFeed, platformReleases);
   const preferences = createUpdaterPreferences(app);
   ipcMain.handle("legalwork:updater:getPreferences", (_event, legacy) => preferences.read(legacy));
   ipcMain.handle("legalwork:updater:setPreferences", (_event, patch) => preferences.write(patch));
@@ -377,12 +398,7 @@ export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart 
         if (process.platform === "darwin") nativeMacUpdater = (await import("electron")).autoUpdater;
         autoUpdaterInstance.autoDownload = false;
         autoUpdaterInstance.autoInstallOnAppQuit = false;
-        // Differential (blockmap) downloads reconstruct the update zip from the
-        // installed app + a diff. On macOS that reconstructed bundle is what
-        // feeds Squirrel's fragile move-based install, and is a common trigger
-        // for the "Failed to copy bundle … no such file" abort. Download the
-        // full zip instead — alpha builds are swapped wholesale anyway.
-        autoUpdaterInstance.disableDifferentialDownload = true;
+        applyDifferentialDownloadPolicy(autoUpdaterInstance);
         // Make Squirrel.Mac write contents in place rather than moving whole
         // bundles (see enableSquirrelDirectContentsWrite for why).
         await enableSquirrelDirectContentsWrite();
@@ -451,7 +467,7 @@ export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart 
       };
     };
     try {
-      const { channelState, result, selectedRelease } = await checkForUpdatesWithFeedFallback(app, updater);
+      const { channelState, result, selectedRelease } = await checkForUpdatesWithFeedFallback(app, updater, { resolveFeed });
       return shapeCheckResult(result, channelState, selectedRelease);
     } catch (error) {
       /* Last-ditch recovery, deliberately dumb: if anything above threw before
@@ -493,7 +509,7 @@ export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart 
       // update info came from, and channel switches clear the cache below.
       const currentVersion = resolveAppVersion(app);
       if (!checkedUpdate || !isVersionNewer(checkedUpdate.version, currentVersion)) {
-        const { channelState, result, selectedRelease } = await checkForUpdatesWithFeedFallback(app, updater);
+        const { channelState, result, selectedRelease } = await checkForUpdatesWithFeedFallback(app, updater, { resolveFeed });
         const info = result?.updateInfo ?? null;
         checkedUpdate = isEligibleUpdate(result, currentVersion)
           ? { version: info.version, release: selectedRelease, feedUrl: channelState.feedUrl }

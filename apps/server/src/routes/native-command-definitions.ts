@@ -46,7 +46,7 @@ export function registerNativeCommandDefinitionRoutes(options: {
       client.config.get({ location }),
       readRuntimeOpencodeConfig(options.config, workspace.id),
     ]);
-    const coreCommands = managedCoreConfiguration().config.commands ?? {};
+    const coreCommands = (await managedCoreConfiguration()).config.commands ?? {};
     const result = encodeCommandDefinitions(await resolveNativeCommandDefinitions(entries, { ...coreCommands, ...runtime.commands },
       { root: managedCoreLibraryRoot(options.config), commands: coreCommands }));
     const response = options.jsonResponse(result);

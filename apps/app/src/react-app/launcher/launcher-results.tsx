@@ -63,6 +63,8 @@ export function coverageLabel(sources: LauncherSourceState[]) {
   if (unavailable.length) return t("launcher.coverage.unavailable", { names: unavailable.map(source => source.label || t(categoryKeys[source.kind])).join(", ") });
   if (sources.some(source => source.coverage === "searching")) return t("launcher.coverage.searching");
   if (sources.some(source => source.coverage === "indexing")) return t("launcher.coverage.indexing");
+  const unprepared = sources.reduce((count, source) => count + (source.unprepared ?? 0), 0);
+  if (unprepared) return t("content_search.name_only", { count: unprepared });
   if (sources.some(source => source.coverage === "partial" || source.limited)) return t("launcher.coverage.partial");
   if (sources.some(source => source.coverage === "filename-only")) return t("launcher.coverage.filename_only");
   return "";

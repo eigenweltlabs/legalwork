@@ -57,7 +57,7 @@ export function isLauncherInternalPath(path: string) {
 }
 export const LauncherSourceStateSchema = z.object({
   id: z.string(), kind: LauncherSearchKindSchema, workspaceId: z.string().nullable(), label: z.string(), coverage: LauncherCoverageSchema,
-  count: z.number(), limited: z.boolean().optional(), preparing: z.number().optional(), error: z.string().optional(),
+  count: z.number(), limited: z.boolean().optional(), preparing: z.number().optional(), unprepared: z.number().optional(), error: z.string().optional(),
 });
 export type LauncherSourceState = z.infer<typeof LauncherSourceStateSchema>;
 export const LauncherSearchResponseSchema = z.object({ items: z.array(LauncherSearchResultSchema), sources: z.array(LauncherSourceStateSchema), unavailable: z.array(z.string()) });

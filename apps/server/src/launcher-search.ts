@@ -117,22 +117,24 @@ export async function searchLauncher(deps: LauncherSearchDeps, input: LauncherSe
         }
         const state = deps.fileIndex.state(workspace.id);
         let coverage: LauncherSourceState["coverage"] = state === "indexing" || (index.building && !index.complete) ? "indexing" : "filename-only";
-        let preparing = 0, limited = state === "limited";
+        let preparing = 0, unprepared = 0, limited = state === "limited";
         if (input.content && query.length >= 2) {
           try {
             const response = await withBudget(inner => deps.fileContentSearch(workspace, query, inner), budget, signal);
-            preparing = response.preparing ?? 0; limited ||= Boolean(response.limited);
+            preparing = response.preparing ?? 0;
+            unprepared = response.unprepared ?? 0;
+            limited ||= Boolean(response.limited);
             for (const result of response.items) {
               if (isLauncherInternalPath(result.id) || seen.has(result.id) || !result.sources?.length || !passes(result.id, result.updatedAt)) continue;
               fileItems.push({ id: result.id, kind: "files", workspaceId: workspace.id, sourceId: `local:${workspace.id}`, title: basename(result.id), subtitle: label, sourceKind: workspace.preset === "wiki" ? "wiki" : "project", path: result.id, excerpt: result.sources[0]?.quote, updatedAt: result.updatedAt,
                 fileType: extname(result.id).replace(/^\./, "").toLowerCase(), match: "content", score: 300, incomplete: result.incomplete, actions: [], sources: result.sources });
             }
-            coverage = preparing ? "indexing" : coverage === "indexing" ? "indexing" : limited ? "partial" : "complete";
+            coverage = preparing || coverage === "indexing" ? "indexing" : limited || unprepared || response.skipped ? "partial" : "complete";
           } catch { coverage = coverage === "indexing" ? "indexing" : "filename-only"; }
         }
         const visible = await existingLauncherFiles(workspaceContentPath(workspace), fileItems);
         items.push(...visible);
-        source({ id: `files:${workspace.id}`, kind: "files", workspaceId: workspace.id, label, coverage, count: visible.length, limited, preparing });
+        source({ id: `files:${workspace.id}`, kind: "files", workspaceId: workspace.id, label, coverage, count: visible.length, limited, preparing, unprepared });
       } catch (error) { source({ id: `files:${workspace.id}`, kind: "files", workspaceId: workspace.id, label, coverage: "unavailable", count: 0, error: error instanceof Error ? error.message : String(error) }); }
     });
   }

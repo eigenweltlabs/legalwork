@@ -18,6 +18,7 @@ import {
 import { AppProviders } from "@/react-app/shell/providers";
 import { DEFAULT_SHELL_CONFIG, SHELL_CONFIG_STORAGE_KEY } from "@/react-app/shell/shell-config";
 import { officeReady, openLegalworkApp } from "./office";
+import { installPaneConnection } from "./pane-connection";
 import { WordAddinRoot } from "./word-addin-root";
 import "@/app/index.css";
 import "./word-pane.css";
@@ -57,21 +58,26 @@ function applyAnalyticsIdentity(data: { analyticsDistinctId?: unknown; analytics
   setAnalyticsConsentOverride(data.analyticsEnabled === true);
 }
 
-// Re-read the identity every minute so a desktop consent change reaches an
-// already-open pane.
-const ANALYTICS_IDENTITY_POLL_MS = 60_000;
+// Re-read the identity whenever the pane is used again (at most once a
+// minute) so a desktop consent change reaches an already-open pane without a
+// timer running while it sits idle.
+const ANALYTICS_IDENTITY_MIN_AGE_MS = 60_000;
+let analyticsIdentityReadAt = 0;
 let analyticsIdentityPollStarted = false;
 function startAnalyticsIdentityPoll() {
   if (analyticsIdentityPollStarted) return;
   analyticsIdentityPollStarted = true;
-  setInterval(() => {
+  analyticsIdentityReadAt = Date.now();
+  window.addEventListener("focus", () => {
+    if (Date.now() - analyticsIdentityReadAt < ANALYTICS_IDENTITY_MIN_AGE_MS) return;
+    analyticsIdentityReadAt = Date.now();
     void fetch("/word-addin/bootstrap", { cache: "no-store" })
       .then((response) => (response.ok ? (response.json() as Promise<Record<string, unknown>>) : null))
       .then((data) => {
         if (data) applyAnalyticsIdentity(data);
       })
       .catch(() => undefined);
-  }, ANALYTICS_IDENTITY_POLL_MS);
+  });
 }
 
 /**
@@ -215,6 +221,9 @@ if (!root) {
 root.dataset.legalworkDeployment = getLegalWorkDeployment();
 // Scope hook for the pane-only compact styles in word-pane.css.
 document.documentElement.classList.add("lw-word-pane");
+
+// Before any request: waits out a quit LegalWork instead of retrying in loops.
+installPaneConnection();
 
 // Office.js must finish initializing before the app renders; outside Word
 // this resolves immediately and the pane behaves like a plain web client.

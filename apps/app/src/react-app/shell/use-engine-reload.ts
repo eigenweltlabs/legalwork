@@ -18,6 +18,9 @@ import { refreshProviderListQueries } from "@/react-app/infra/provider-list-quer
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import type { RouteWorkspace } from "./route-workspaces";
 
+/** While the server announces "reload" changes, a lost announcement is repaired after 5 minutes. */
+const LIVE_RECONCILE_MS = 5 * 60_000;
+
 export type UseEngineReloadInput = {
   client: LegalworkServerClient | null;
   workspaceId: string;
@@ -95,7 +98,7 @@ export function useEngineReload(input: UseEngineReloadInput) {
       // Establish a baseline before showing new changes, including after route entry.
       if (currentCursor === undefined || currentCursor === null) return;
       for (const event of response.items) reloadCoordinator.markReloadRequired(event.reason, event.trigger);
-    }, { intervalMs: () => syncRef.current.live && syncRef.current.metadata && syncRef.current.baseUrl === endpoint.client.baseUrl ? 30_000 : 3000 });
+    }, { intervalMs: () => syncRef.current.live && syncRef.current.metadata && syncRef.current.baseUrl === endpoint.client.baseUrl ? LIVE_RECONCILE_MS : 3000 });
     activePoller.current = poller;
     const unsubscribe = onSyncPoke(poke => {
       if (syncRef.current.baseUrl === endpoint.client.baseUrl && (poke.reload || poke.resync)) poller.wake();

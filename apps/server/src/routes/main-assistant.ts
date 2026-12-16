@@ -159,9 +159,11 @@ export function registerMainAssistantRoutes(options: {
     if (workspace) await accessible(workspace.id);
     return jsonResponse({ pending: workspace ? options.delegations.hasPendingWork(workspace.id) : false });
   });
-  // Setup only: the Assistant project exists after this, but no conversation or daily session is created.
-  addRoute(routes, "POST", "/assistant/workspace", "client", async ctx => {
-    write(ctx);
+  // Setup runs here before the member's first project exists: sign-in, model
+  // providers and shared settings need a project's engine, and this project
+  // exists for every member. No chat starts, so it needs no plan.
+  addRoute(routes, "POST", "/assistant/workspace", "host", async ctx => {
+    options.ensureWritable(config);
     if (ctx.request.body) {
       const body = await options.readJsonBodyLimited(ctx.request, 256 * 1024);
       if (body.projectFields !== undefined) assistant.updateProjectDefaults(body.projectFields);

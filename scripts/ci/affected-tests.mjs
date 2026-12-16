@@ -10,13 +10,17 @@ import { isTestInput, testDependencies } from './test-dependencies.mjs';
 
 export function affectedTests(area, changed, root = process.cwd()) {
   const prefix = 'apps/' + area + '/';
-  const relevant = changed.filter(file => isTestInput(area, file));
+  let graph;
+  const dependencies = () => graph ??= testDependencies(area, { root });
+  // The app kit has its own portable job. It reaches this app only through what the app
+  // imports or loads from it, so a kit file the app does not reach is not this app's input.
+  const relevant = changed.filter(file => isTestInput(area, file)
+    && (!file.startsWith('packages/app-kit/') || dependencies().reaches(file, prefix)));
   if (!relevant.length || relevant.some(f => !existsSync(path.join(root, f)) || !/\.[cm]?[jt]sx?$/.test(f))) return null;
-  const dependencies = testDependencies(area, { root });
   const excluded = new Set([...standaloneEngineTestFiles, ...sandboxRuntimeTestFiles].map(f => 'apps/server/src/' + f));
   const result = new Set();
   for (const input of relevant) {
-    const selected = dependencies.affected([input]).filter(file => file.startsWith(prefix) && !excluded.has(file));
+    const selected = dependencies().affected([input]).filter(file => file.startsWith(prefix) && !excluded.has(file));
     if (!selected.length) return null;
     for (const file of selected) result.add(path.resolve(root, file));
   }

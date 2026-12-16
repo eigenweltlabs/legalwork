@@ -61,6 +61,8 @@ type Props = {
   target: OpenTarget;
   localReadOnly?: boolean;
   saveActions?: (persist: () => Promise<boolean>, busy: boolean) => ReactNode;
+  /** Opens the file in its own app instead of the working copy, such as a Legal storage file from its synced folder. */
+  openExternal?: () => Promise<void>;
   onClose: () => void;
 };
 
@@ -70,7 +72,7 @@ export function ArtifactMarkdownPanel(props: Props) {
   </ViewHostProvider>;
 }
 
-function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot, isRemoteWorkspace, target, localReadOnly: sourceReadOnly = false, saveActions, onClose }: Props) {
+function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot, isRemoteWorkspace, target, localReadOnly: sourceReadOnly = false, saveActions, openExternal, onClose }: Props) {
   const requestPanelTab = useRequestPanelTab();
   const requestOpenTask = useRequestOpenTask();
   const projectFiles = useProjectFiles();
@@ -111,6 +113,9 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState<MarkdownDraft | null>(null);
   const draftRef = useRef<MarkdownDraft | null>(null);
+  // The editor reports typing once per pause; whatever reads the draft (save, dirty checks, close, agents) takes the rest first.
+  const flushEditor = useRef<(() => void) | null>(null);
+  const typed = useCallback(() => { flushEditor.current?.(); return draftRef.current; }, []);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const pendingSave = useRef<Promise<boolean> | null>(null);
@@ -121,6 +126,7 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
   const autosave = useDocumentPreferences(state => canAutosave && state.autosave[autosaveKey] !== false);
   const imageUrls = useRef(new Map<string, string>());
   const update = useCallback((fn: (current: MarkdownDraft | null) => MarkdownDraft | null) => {
+    flushEditor.current?.();
     draftRef.current = fn(draftRef.current);
     setDraft(draftRef.current);
   }, []);
@@ -141,10 +147,10 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
       if (loaded.error) throw loaded.error;
       if (loaded.data) update(current => loadMarkdownDraft(current, loaded.data.content, loaded.data.updatedAt ?? null));
     },
-    revision: () => draftRef.current?.content ?? "",
-    dirty: () => Boolean(draftRef.current && draftRef.current.content !== draftRef.current.baseline),
+    revision: () => typed()?.content ?? "",
+    dirty: () => { const current = typed(); return Boolean(current && current.content !== current.baseline); },
     discard: async () => {
-      const current = draftRef.current;
+      const current = typed();
       if (!current) throw new Error(t("markdown.still_loading"));
       const copy = await keepHandoffCopy(client, workspaceId, target.value, current.content);
       update(() => ({ ...current, content: current.baseline }));
@@ -175,16 +181,17 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
   }, [update, localReadOnly]);
 
   useEffect(() => registerUnsavedDocument(artifactDocumentKey(workspaceId, sessionId, target.id), target.name,
-    () => Boolean(draftRef.current && draftRef.current.content !== draftRef.current.baseline)),
-  [sessionId, workspaceId, target.id, target.name]);
+    () => { const current = typed(); return Boolean(current && current.content !== current.baseline); }),
+  [sessionId, workspaceId, target.id, target.name, typed]);
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (!draftRef.current || draftRef.current.content === draftRef.current.baseline) return;
+      const current = typed();
+      if (!current || current.content === current.baseline) return;
       event.preventDefault(); event.returnValue = "";
     };
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
-  }, []);
+  }, [typed]);
 
   const doSave = useCallback(async () => {
     if (localReadOnly || savingRef.current || !draftRef.current) return false;
@@ -193,11 +200,16 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
     try {
       // Let the rich-text editor finish its current transaction before saving.
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      const snapshot = draftRef.current;
-      if (snapshot.content === snapshot.baseline) return true;
-      // With the text as loaded: a file changed since (a colleague's edit synced in) is merged, not refused.
+      const snapshot = typed();
+      if (!snapshot || snapshot.content === snapshot.baseline) return true;
       access.assertWrite();
-      const result = await client.writeWorkspaceFile(workspaceId, { path: target.value, content: snapshot.content, baseUpdatedAt: snapshot.updatedAt, baseContent: snapshot.baseline });
+      const write = (withBase: boolean) => client.writeWorkspaceFile(workspaceId, { path: target.value, content: snapshot.content, baseUpdatedAt: snapshot.updatedAt, ...(withBase ? { baseContent: snapshot.baseline } : {}) });
+      // The text is sent once. Only when the file changed since it was loaded (a colleague's edit synced in) is
+      // the loaded text sent along, so the change is merged rather than refused.
+      const result = await write(false).catch((error: unknown) => {
+        if (error instanceof LegalworkServerError && error.status === 409 && error.code === "conflict" && !overlapOf(error.details)) return write(true);
+        throw error;
+      });
       const written = result.content ?? snapshot.content;
       update((current) => {
         if (!current) return current;
@@ -241,14 +253,14 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
     enabled: autosave,
     suspended: !access.editable || localReadOnly,
     content: draft?.content ?? "",
-    isDirty: () => Boolean(draftRef.current && draftRef.current.content !== draftRef.current.baseline),
+    isDirty: () => { const current = typed(); return Boolean(current && current.content !== current.baseline); },
     save,
   });
 
   /** Changed in the same place elsewhere: keep both (mine as a copy beside it), take theirs, or keep mine over it. */
   const resolveClash = async (choice: "both" | "theirs" | "mine") => {
     const theirs = clash;
-    const mine = draftRef.current;
+    const mine = typed();
     if (!theirs || !mine) return;
     setClash(null);
     if (choice === "mine") {
@@ -314,14 +326,14 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
     args: [{ name: "sessionId", type: "string", required: true }, { name: "path", type: "string", required: true }, { name: "toolName", type: "string", required: true }, { name: "args", type: "object" }],
     execute: async (args) => {
       if (!args || typeof args !== "object" || !controlSessionIds.includes(Reflect.get(args, "sessionId")) || Reflect.get(args, "path") !== target.value) return { ok: false, error: t("markdown.select_file_first") };
-      const current = draftRef.current;
+      const current = typed();
       if (!current) return { ok: false, error: t("markdown.still_loading") };
       const tool = Reflect.get(args, "toolName");
       if (tool === "read") return { ok: true, data: { markdown: current.content, unsavedChanges: current.content !== current.baseline } };
       if (localReadOnly || !access.editable) return { ok: false, error: t("storage.read_only") };
       if (tool === "prepare_file_edit") {
         if (pendingSave.current && !await pendingSave.current) return { ok: false, saved: false };
-        const current = draftRef.current;
+        const current = typed();
         const saved = current !== null && (current.content === current.baseline || await save());
         return { ok: saved, saved };
       }
@@ -339,10 +351,10 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
       } catch (error) { return { ok: false, error: error instanceof Error ? error.message : t("markdown.edit_failed") }; }
     },
   }), [target.name, target.value, controlSessionIds, sessionId, save, onChange, localReadOnly, access.editable]);
-  useDocumentAgentControl(surface, action, () => Boolean(draftRef.current) && access.status !== "checking", () => Boolean(draftRef.current && draftRef.current.content !== draftRef.current.baseline));
+  useDocumentAgentControl(surface, action, () => Boolean(draftRef.current) && access.status !== "checking", () => { const current = typed(); return Boolean(current && current.content !== current.baseline); });
 
   const download = () => {
-    const content = streamingPreview ? stream.content : draftRef.current?.content;
+    const content = streamingPreview ? stream.content : typed()?.content;
     if (content === undefined) return;
     const url = URL.createObjectURL(new Blob([content], { type: "text/markdown;charset=utf-8" }));
     const anchor = document.createElement("a"); anchor.href = url; anchor.download = target.name; anchor.click();
@@ -368,8 +380,8 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
           <Button variant="ghost" size="icon-sm" aria-label={t("artifact.show_in_folder")} title={t("artifact.show_in_folder")} onClick={() => void runFileAction(() => revealDesktopItemInDir(absolutePath))}><FolderOpen /></Button>
           <Button variant="ghost" size="icon-sm" aria-label={t("markdown.open_externally")} title={t("markdown.open_externally")} onClick={() => void runFileAction(async () => {
             if (localReadOnly || await save()) {
-              if (draftRef.current?.content !== draftRef.current?.baseline) return;
-              await openDesktopPath(absolutePath);
+              if (typed()?.content !== draftRef.current?.baseline) return;
+              await (openExternal ?? (() => openDesktopPath(absolutePath)))();
             }
           })}><ExternalLink /></Button>
         </>}
@@ -387,7 +399,7 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
           {t("markdown.edits_still_here_download", { error: saveError })}
         </div>}
       <div className="min-h-0 flex-1 overflow-hidden" inert={access.status === "offering" || access.status === "releasing"}>
-        {streamingPreview ? <div className="h-full overflow-auto" aria-label={t("markdown.agent_writing")}><MarkdownPreview content={stream.content} /></div> : draft ? <ArtifactMarkdownEditor value={draft.content} baseline={draft.baseline} readOnly={localReadOnly} onChange={onChange} imageUpload={imageUpload} imagePreview={imagePreview} onOpenLink={openEditorLink} openLinkOnClick={isMarkdownFileLink} />
+        {streamingPreview ? <div className="lw-document-scroll h-full overflow-auto" aria-label={t("markdown.agent_writing")}><MarkdownPreview content={stream.content} /></div> : draft ? <ArtifactMarkdownEditor value={draft.content} baseline={draft.baseline} readOnly={localReadOnly} onChange={onChange} flushRef={flushEditor} imageUpload={imageUpload} imagePreview={imagePreview} onOpenLink={openEditorLink} openLinkOnClick={isMarkdownFileLink} />
           : query.isError ? <PreviewError message={query.error instanceof Error ? query.error.message : t("markdown.open_failed")} /> : <PreviewLoading />}
       </div>
     </ArtifactFrame>

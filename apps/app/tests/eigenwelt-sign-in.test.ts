@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { OpenCode } from "@opencode/client";
 import { createLegalworkServerClient } from "../src/app/lib/legalwork-server";
-import { createProviderAuthStore } from "../src/react-app/domains/connections/provider-auth/store";
+import { createProviderAuthStore, engineReloadInFlight } from "../src/react-app/domains/connections/provider-auth/store";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 import { setLocale, t } from "../src/i18n";
 import { EigenweltSignInTimeoutError } from "../src/app/lib/eigenwelt-sign-in";
@@ -36,6 +36,7 @@ function slowResponse() {
 
 function signInFixture(saveStatus: number, reloadStatus = 200, reloadDelay: (() => Promise<void>) | undefined = undefined, waitResponse?: () => Response, engineConnected = true, saveDelay?: () => Promise<void>) {
   const requests: string[] = [];
+  const reloadFailures: string[] = [];
   let scheduledReloads = 0;
   const server = Bun.serve({
     port: 0,
@@ -93,8 +94,9 @@ function signInFixture(saveStatus: number, reloadStatus = 200, reloadDelay: (() 
     setProviderConnectedIds: () => undefined,
     setDisabledProviders: () => undefined,
     markOpencodeConfigReloadRequired: () => { scheduledReloads += 1; },
+    reportEngineReloadFailure: (message) => { reloadFailures.push(message); },
   });
-  return { store, requests, scheduledReloads: () => scheduledReloads };
+  return { store, requests, reloadFailures, scheduledReloads: () => scheduledReloads };
 }
 
 test("a failed account save fails sign-in before attempting any engine reload", async () => {
@@ -208,15 +210,36 @@ test.each(languages)("server expiry displays the customer restart instructions i
 
 test("a successful account save reloads once without scheduling a second reload", async () => {
   const fixture = signInFixture(200);
-  await expect(fixture.store.completeEigenweltSignIn("test-session")).resolves.toMatchObject({ connected: true });
+  const result = await fixture.store.completeEigenweltSignIn("test-session");
+  expect(result).toMatchObject({ connected: true });
+  await result.providersReady;
   expect(fixture.requests.filter((path) => path.endsWith("/engine/reload"))).toHaveLength(1);
   expect(fixture.requests.some((path) => path.endsWith("/api/location/reload"))).toBe(false);
   expect(fixture.scheduledReloads()).toBe(0);
+  expect(fixture.reloadFailures).toEqual([]);
+});
+
+test("the saved account is the sign-in: it does not wait for the engine reload", async () => {
+  let arrived = () => {}, answer = () => {};
+  const reloadArrived = new Promise<void>((resolve) => { arrived = resolve; });
+  const reloadAnswered = new Promise<void>((resolve) => { answer = resolve; });
+  const fixture = signInFixture(200, 200, () => { arrived(); return reloadAnswered; });
+  // Resolves although the engine's answer to the reload is held back until below.
+  const result = await fixture.store.completeEigenweltSignIn("test-session");
+  expect(result).toMatchObject({ connected: true });
+  expect(engineReloadInFlight()).toBe(true);
+  await reloadArrived;
+  answer();
+  await result.providersReady;
+  expect(engineReloadInFlight()).toBe(false);
+  expect(fixture.requests.filter((path) => path.endsWith("/engine/reload"))).toHaveLength(1);
 });
 
 test("a removed workspace cannot be recovered by disposing the instance", async () => {
   const fixture = signInFixture(200, 404);
-  await expect(fixture.store.completeEigenweltSignIn("test-session")).rejects.toThrow("Workspace not found");
+  const result = await fixture.store.completeEigenweltSignIn("test-session");
+  await result.providersReady;
+  expect(fixture.reloadFailures).toEqual(["Workspace not found"]);
   expect(fixture.requests).toEqual([
     "GET /api/eigenwelt/oauth/wait/test-session",
     "PUT /workspace/ws/eigenwelt/connection",
@@ -230,14 +253,19 @@ test("cold engine readiness may exceed the ordinary API timeout without a second
   const fixture = signInFixture(200, 200, delay.wait);
   const result = fixture.store.completeEigenweltSignIn("test-session");
   await delay.advance();
-  expect(await result).toMatchObject({ connected: true });
+  await (await result).providersReady;
+  expect(fixture.reloadFailures).toEqual([]);
   expect(fixture.requests.filter((path) => path.endsWith("/engine/reload"))).toHaveLength(1);
   expect(fixture.requests.some((path) => path.endsWith("/api/location/reload"))).toBe(false);
 }, 15_000);
 
 test("a transient managed refresh failure is surfaced without globally reloading projects", async () => {
   const fixture = signInFixture(200, 503);
-  await expect(fixture.store.completeEigenweltSignIn("test-session")).rejects.toThrow();
+  const result = await fixture.store.completeEigenweltSignIn("test-session");
+  await result.providersReady;
+  // Signed in all the same; the failed reload is shown with the way to try again.
+  expect(result).toMatchObject({ connected: true });
+  expect(fixture.reloadFailures).toEqual(["Engine is still starting"]);
   expect(fixture.requests.filter((path) => path.endsWith("/engine/reload"))).toHaveLength(1);
   expect(fixture.requests.filter((path) => path.endsWith("/api/location/reload"))).toHaveLength(0);
   expect(fixture.scheduledReloads()).toBe(0);

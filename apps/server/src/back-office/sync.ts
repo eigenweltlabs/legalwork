@@ -26,6 +26,7 @@ import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import { ApiError } from "../errors.js";
 import { projectSyncStore } from "../project-sync-store.js";
+import { acknowledgeFirmDataset, newFirmDataset } from "../firm-dataset.js";
 import type { ServerConfig } from "../types.js";
 import { BackOfficeSyncRounds } from "./sync-rounds.js";
 import { connectedBackOfficePrincipal, requireBackOfficePrincipal } from "./accounts.js";
@@ -45,7 +46,7 @@ export async function backOfficePlatform(
   const client = requireIntakeClient(await requireBackOfficePrincipal(config, principal));
   const buckets = baseline && directoryBuckets(baseline);
   const response = await intakeRequest(client, "POST", "/api/back-office", {
-    protocol: 1, changes, cursor: 0,
+    protocol: 1, orderedListFields: true, readOnlyFieldPreviews: true, changes, cursor: 0,
     recordBuckets: buckets && directoryBucketHashes(buckets, text => createHash("sha256").update(text).digest("hex")),
   });
   const snapshot = buckets && response && typeof response === "object" && "recordDelta" in response
@@ -82,8 +83,17 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
     const store = await backOfficeStore(config);
     try {
       store.restrictTeamAccess(scope, actor);
+      if (!options.uploadOnly) {
+        // Another copy of the firm's data answers now: read it whole, and put back what it lacks.
+        const dataset = await newFirmDataset(config, "backOffice");
+        if (dataset?.orgId === scope) {
+          store.startRebase(scope);
+          await acknowledgeFirmDataset(config, "backOffice", dataset);
+        }
+      }
       const before = store.syncState(scope, actor);
       const replicaBefore = store.replicaId(scope);
+      const listFieldsBefore = store.supportsOrderedListFields(scope);
       const batch = firstSyncBatch(store, scope, actor);
       // Every queued project reference must name a project already shared with this firm.
       const links = await projectSyncStore(config);
@@ -113,7 +123,7 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
           const position = store.directoryPosition(scope, actor);
           const client = { ...requireIntakeClient(await requireBackOfficePrincipal(config, initialPrincipal)), signal };
           const response = BackOfficeSnapshotSchema.pick({ accepted: true, conflicts: true }).parse(await intakeRequest(client, "POST", "/api/back-office", {
-            protocol: 1, changes: chunk, cursor: position?.cursor ?? 0, page: { access: position?.access ?? null },
+            protocol: 1, orderedListFields: true, readOnlyFieldPreviews: true, changes: chunk, cursor: position?.cursor ?? 0, page: { access: position?.access ?? null },
           }));
           store.acknowledgeUploads(scope, actor, response.accepted);
           if (response.conflicts.length || response.accepted.length < chunk.length) break;
@@ -148,7 +158,10 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
           const snapshot=result.snapshot;
           supportsNativeLinks = result.nativeLinks;
           if (result.more) scheduleBackOfficeSync(config);
-          if (result.incremental && snapshot.cursor===position?.cursor && !chunk.length && !before.error) break;
+          if (result.incremental && snapshot.cursor===position?.cursor && !chunk.length && !before.error && listFieldsBefore === !!snapshot.orderedListFields) break;
+          // A whole listing from before what this computer holds: the server went back (a restored
+          // backup). Nothing it lacks is deleted here, and newer versions go back to it.
+          if (store.isBehind(scope, snapshot.cursor, result.incremental)) store.startRebase(scope);
           if (!result.position) snapshot.records.forEach(translate);
           const replicaId=store.receive(scope,snapshot,actor,result.position,result.incremental,result.position ? inbox : undefined);
           if (replicaId) actor={...actor,replicaId};
@@ -168,7 +181,7 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
       if (supportsNativeLinks) scheduleNativeLinkSync(config,store,scope,actor);
       const after = store.syncState(scope, actor);
       if (accepted || staged || before.cursor !== after.cursor || before.pending !== after.pending ||
-          before.enabled !== after.enabled || before.error !== after.error || replicaBefore !== store.replicaId(scope))
+          listFieldsBefore !== store.supportsOrderedListFields(scope) || before.enabled !== after.enabled || before.error !== after.error || replicaBefore !== store.replicaId(scope))
         announceSyncChange(config, "backOffice");
     } catch (error) {
       if (signal?.aborted) return;
@@ -179,10 +192,9 @@ export async function syncBackOffice(config: ServerConfig, options: { uploadOnly
         error instanceof Error
           ? error.message
           : "The team directory is temporarily unavailable.";
-      if (
-        error instanceof ApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      // A refused token is not lost access: the request already asked for a new one, and a
+      // member who lost access is signed out by that refresh. Only a refusal says so.
+      if (error instanceof ApiError && error.status === 403) {
         store.suspendTeam(scope, message);
         announceSyncChange(config, "backOffice");
         // Reconcile the cached grant before another screen can select this firm.
@@ -265,10 +277,17 @@ export async function signOutBackOffice(
   }
   const replicaId = store.replicaId(scope);
   const principalKey = backOfficePrincipalKey(connection.platformURL, scope, account.userId);
-  if (!options.skipSync) await syncBackOffice(config, { uploadOnly: true });
+  const actor: BackOfficeActor = { userId: account.userId, principalKey, edit: false, model: false, finance: false };
+  if (!options.skipSync) {
+    // A round already running (the sign-out stopped it) ends first. Then only
+    // what still waits goes up: with nothing to send, no round and no request.
+    await rounds.wait(`${config.configPath}:${principalKey}`);
+    let waiting = true;
+    try { waiting = store.accountPendingCount(scope, actor) > 0; } catch { /* Another account's cache: the round sorts it out, as before. */ }
+    if (waiting) await syncBackOffice(config, { uploadOnly: true });
+  }
   if (await connectedBackOfficePrincipal(config) !== principalKey) return 0;
   if (store.replicaId(scope) !== replicaId) return 0;
-  const actor: BackOfficeActor = { userId: account.userId, principalKey, edit: false, model: false, finance: false };
   const pending = store.accountPendingCount(scope, actor);
   if (pending && !options.force) return pending;
   if (options.apply) store.clearTeam(scope, actor);

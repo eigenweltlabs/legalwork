@@ -52,6 +52,18 @@ describe("OCR service", () => {
     expect(calls).toBe(0);
     await service.extract({ ...request, languages: ["en-GB", "de-DE"] });
   });
+  test("PDF pages reach only engines that read them, and must be PDFs", async () => {
+    const received: string[] = [];
+    const reader = (id: string, input?: "pdf"): OcrEngine => ({ ...engine(id, async (each) => { received.push(`${id}:${each.mimeType}`); return content; }), info: { ...engine(id).info, input } });
+    const service = new OcrService([reader("local-fast"), reader("cloud", "pdf")]);
+    const pdf: OcrPage = { pageNumber: 1, mimeType: "application/pdf", width: 14400, height: 14400, data: new TextEncoder().encode("%PDF-1.7\n") };
+    await expect(service.extract({ ...request, pages: [pdf] })).rejects.toThrow("reads page images, not PDF pages");
+    await expect(service.extract({ ...request, engineId: "cloud", pages: [{ ...pdf, data: new Uint8Array([1, 2, 3]) }] })).rejects.toMatchObject({ code: "invalid-input" });
+    // Points, not pixels: a large PDF page is not an oversized image.
+    await service.extract({ ...request, engineId: "cloud", pages: [pdf] });
+    await service.extract({ ...request, engineId: "cloud" });
+    expect(received).toEqual(["cloud:application/pdf", "cloud:image/png"]);
+  });
   test("rejects invalid region coordinates; exposes empty/truncated output", async () => {
     const invalid = new OcrService([engine("local-fast", async () => ({ ...content, regions: [{ text: "bad", box: { x: 0.9, y: 0, width: 0.5, height: 0.1 } }] }))]);
     await expect(invalid.extract(request)).rejects.toMatchObject({ code: "invalid-response" });

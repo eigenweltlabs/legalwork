@@ -1,5 +1,4 @@
 import { useProjectFiles } from "../../workspace/project-file-context";
-import { useFileSelectionCollection, type FileSelectionItem } from "../../workspace/file-selection";
 /** @jsxImportSource react */
 import { StorageDriveTree } from "./storage-drive-tree";
 import { StorageDriveSearch } from "./storage-drive-search";
@@ -8,6 +7,7 @@ import { STORAGE_CHANGED_EVENT } from "../../settings/pages/storage-providers";
 import { MemoryDriveIcon } from "./memory-drive-icon";
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AlertCircle, Pin, ChevronRight, HardDrive, Loader2, PanelRightClose, RotateCw, Search, X } from "lucide-react";
 
@@ -118,7 +118,8 @@ function LegalMemoryFilesPanelContent({
     // Internet-offline does not make the desktop's loopback server unreachable.
     networkMode: client && isLoopbackLegalworkServerUrl(client.baseUrl) ? "always" : "online",
     enabled: Boolean(client && workspaceId),
-    refetchInterval: 30_000,
+    // The firm's storage connections change through hub/policy rounds, which are announced (kernel/sync-events.ts).
+    refetchInterval: () => useSyncEventsLive.getState().live ? 5 * 60_000 : 30_000,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
     retry: false,
@@ -134,8 +135,9 @@ function LegalMemoryFilesPanelContent({
   }, [storageRoots.refetch, storageQueryClient, workspaceId]);
   const allStorageRoots = storageRoots.data?.roots ?? [];
   const unavailableStorageRoots = storageRoots.data?.unavailableRoots ?? [];
-  // Linked folders scope the agent's tools; don't duplicate their source tree or search results.
-  const browserRoots = allStorageRoots.filter((root) => !root.sourceConnectionId || !allStorageRoots.some((source) => source.id === root.sourceConnectionId));
+  // Only what is connected for every project: a project's folders show in its Folders panel (they are links for its agent),
+  // and drives found on this computer once added as connections, as agents see them; Files lists them all.
+  const browserRoots = allStorageRoots.filter((root) => root.kind !== "disk" && root.kind !== "linked");
   const storageCatalogRevision = JSON.stringify(browserRoots.map((root) => [root.id, root.revision, root.writable]));
   const storageRefreshKey = `${storageRevision}:${storageCatalogRevision}`;
   const hasStorage = browserRoots.length > 0 || unavailableStorageRoots.length > 0;
@@ -323,12 +325,6 @@ function LegalMemoryFilesPanelContent({
       .finally(() => setOpeningId(null));
   }, [onOpenFile, openingId]);
 
-  const selectableFiles = React.useMemo(() => rows.flatMap((row): FileSelectionItem[] => {
-    if (row.kind !== "file" || !workspaceId) return [];
-    const pin: FilePin = { workspaceId, source: `memory:${row.file.source_id}`, path: row.file.source_object_id, name: row.file.name, memory: row.file };
-    return [{ key: filePinKey(pin), name: row.file.name, pin, open: () => openFile(row.file) }];
-  }), [rows, workspaceId, openFile]);
-  useFileSelectionCollection(selectableFiles);
 
   const refresh = React.useCallback(() => {
     for (const row of rows) {
@@ -597,7 +593,7 @@ function LegalMemoryTreeRow({
 }
 
 function MemoryEntryMenu({ children, name, onOpen, onRefresh, pin }: { children: React.ReactNode; name: string; onOpen: () => void; onRefresh?: () => void; pin?: FilePin }) {
-  return <FileEntryActions name={name} pin={pin} onOpen={pin ? onOpen : undefined} actions={[
+  return <FileEntryActions name={name} pin={pin} actions={[
     { label: t("storage.open"), onClick: onOpen },
     ...(onRefresh ? [{ label: t("storage.refresh_folder", { name }), onClick: onRefresh }] : []),
   ]}>{children}</FileEntryActions>;

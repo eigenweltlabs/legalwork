@@ -233,6 +233,29 @@ describe("project documents over signed links", () => {
     expect(calls.map((call) => new URL(call.url).search)).toEqual(["", "?since=5", "?since=7", ""]);
   });
 
+  test("a firm server behind the kept listing, as after restoring an older backup, is told so", async () => {
+    let rewound = 0;
+    const index: RemoteFileIndex = { ...memoryIndex(), rewound: () => { rewound += 1; } };
+    const file = (path: string, sha256: string) => ({ path, sha256, size: 1, ...FILE });
+    const answers = [
+      json({ files: [file("Klage.pdf", "a".repeat(64))], nextCursor: null, seq: 7 }),
+      // Asked what changed since 7, the restored server is at 4: it lists whole, behind.
+      json({ reset: true, files: [], removed: [], seq: 4, more: false }),
+      json({ files: [file("Klage.pdf", "0".repeat(64))], nextCursor: null, seq: 4 }),
+      // A listing reset ahead (what the project carries changed) is not going back.
+      json({ reset: true, files: [], removed: [], seq: 9, more: false }),
+      json({ files: [file("Klage.pdf", "0".repeat(64))], nextCursor: null, seq: 9 }),
+    ];
+    stubFetch(() => answers.shift() ?? json({}, 500));
+    const listed = () => eigenweltProjectStorage(client, PROJECT, index).listFiles?.("");
+    await listed();
+    expect(rewound).toBe(0);
+    await listed();
+    expect([rewound, index.seq()]).toEqual([1, 4]);
+    await listed();
+    expect([rewound, index.seq()]).toEqual([1, 9]);
+  });
+
   test("an expired or refused link fails the round, to be tried again", async () => {
     stubFetch((call) => {
       if (call.url.includes("/files/content")) return json({ sha256: "0".repeat(64), size: 1, chunks: ["https://storage.test/a?sig"] });

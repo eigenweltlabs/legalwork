@@ -111,6 +111,9 @@ test("wiki-local skill loading and resource reads retain authenticated chat orig
 describe("skill naming", () => {
   test("slugifies a free-text name, transliterating umlauts", () => {
     expect(fitSkillName("Antrag Baugenehmigung (Bayern)")).toBe("antrag-baugenehmigung-bayern");
+    expect(fitSkillName("Mandanten-E-Mails kurz und persönlich")).toBe("mandanten-e-mails-kurz-und-persoenlich");
+    expect(fitSkillName("Prüfung Größe Übersicht")).toBe("pruefung-groesse-uebersicht");
+    expect(fitSkillName("Résumé café")).toBe("resume-cafe");
   });
 
   test("drops whole trailing words to fit the 200-char name cap", () => {

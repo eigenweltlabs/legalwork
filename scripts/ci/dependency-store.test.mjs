@@ -17,10 +17,11 @@ test('packaging filters include the server and desktop workspace dependencies wi
   const filters = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).find(step => step.name === 'Install dependencies').with.filter.trim().split('\n');
   const selected = JSON.parse(execFileSync('pnpm', [...filters.flatMap(selector => ['--filter', selector]),
     'list', '--depth', '-1', '--json'], { cwd: new URL('../../', import.meta.url), encoding: 'utf8' })).map(item => item.name);
-  for (const name of ['@legalwork/desktop', 'legalwork-server', 'legalwork-orchestrator', '@legalwork/actaport-mcp', '@legalwork/types', '@legalwork/opencode-release', '@legalwork/openui']) {
+  for (const name of ['@legalwork/desktop', 'legalwork-server', '@legalwork/actaport-mcp', '@legalwork/types', '@legalwork/opencode-release', '@legalwork/openui']) {
     assert.ok(selected.includes(name), 'Missing workspace dependency: ' + name);
   }
   assert.ok(!selected.includes('@legalwork/app'), 'Shared renderer artifacts do not require rebuilding its dependency graph');
+  assert.ok(!selected.includes('legalwork-orchestrator'), 'Packages ship no orchestrator, so packaging does not install its dependencies');
 });
 
 test('filtered stores cannot restore or populate a full workspace cache', () => {

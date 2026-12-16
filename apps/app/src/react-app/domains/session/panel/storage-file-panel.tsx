@@ -26,6 +26,7 @@ import { t } from "@/i18n";
 import { ArtifactPanelView } from "../artifacts/artifact-panel";
 import { classifyOpenTarget } from "../artifacts/open-target";
 import { PreviewError, PreviewLoading } from "../artifacts/preview";
+import { openStorageFileInApp } from "../../files/open-in-app";
 
 const ArtifactMarkdownPanel = lazy(() =>
   import("../artifacts/artifact-markdown-panel").then((module) => ({ default: module.ArtifactMarkdownPanel })),
@@ -84,6 +85,8 @@ export function StorageFilePanel(props: Props) {
         updatedAt: working.updatedAt,
       }}
       localReadOnly={props.localReadOnly || !working.localWritable}
+      // A Legal storage file opens in its own app from its synced folder, where saving makes a new version.
+      openExternal={root.kind === "firm" ? () => openStorageFileInApp(client, workspaceId, root, file) : undefined}
       saveActions={(persist, busy) => (
         <StorageSaveActions {...props} copy={working} persist={persist} editorBusy={busy} />
       )}
@@ -108,6 +111,8 @@ function StorageSaveActions({
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [localDialog, setLocalDialog] = useState(false);
+  // In Legal storage, Save makes a new version there.
+  const saveTo = root.kind === "firm" ? "remote" : "working-copy";
   const [localPath, setLocalPath] = useState(file.name);
   const save = async (destination: "remote" | "local" | "working-copy") => {
     setBusy(true);
@@ -158,7 +163,7 @@ function StorageSaveActions({
     <>
       {file.exported && <p className="max-w-sm text-xs text-muted-foreground">{t("storage.export_copy")}</p>}
       <div className="flex items-center">
-        <Button size="sm" className="rounded-r-none" disabled={busy || editorBusy || !copy.localWritable} onClick={() => void save("working-copy")}>
+        <Button size="sm" className="rounded-r-none" disabled={busy || editorBusy || !copy.localWritable || (saveTo === "remote" && !copy.writable)} onClick={() => void save(saveTo)}>
           {busy || editorBusy ? t("common.saving") : t("common.save")}
         </Button>
         <DropdownMenu>

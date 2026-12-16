@@ -1,6 +1,9 @@
 import type { OpenCodeClient, SessionInfo } from "@opencode/client";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { finishLocalProject, localProjectMigrationPending, localProjectReferenceRoots } from "./project-storage.js";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { completedProjectMigration, finishLocalProject, localProjectMigrationPending, localProjectReferenceRoots, projectMigrationKey, rememberCompletedProjectMigrations } from "./project-storage.js";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { z } from "zod";
+import { runtimeStorageDir } from "./runtime-opencode-config-store.js";
 import { restoreLegacySessionPermissions } from "./session-history-permissions.js";
 import { pathKeyWithin, projectPathKey, sameProjectDirectory } from "./workspace-path-match.js";
 import { relocateProjectState, type SessionRelocation } from "./project-storage-state.js";
@@ -23,8 +26,19 @@ async function relocateStoppedSession(config: ServerConfig, workspace: Workspace
   if (!response.ok) throw new ApiError(503, "project_storage_relocation_pending", `The engine could not passively relocate this saved chat (${response.status}). Its queued work remains held; migration will retry.`);
 }
 
+/** One file lists the projects whose storage migration finished, so a start
+ * does not re-read every project's receipt. A rewritten receipt clears its entry. */
+const completedMigrationsPath = (config: ServerConfig) => join(runtimeStorageDir(config), "project-storage-migrations-complete.json");
 export async function projectSessionMovesPending(config: ServerConfig): Promise<boolean> {
+  const path = completedMigrationsPath(config);
+  const saved = await readFile(path, "utf8").then(text => z.array(z.string()).parse(JSON.parse(text)), (): string[] => []);
+  rememberCompletedProjectMigrations(saved);
   for (const workspace of config.workspaces) if (await localProjectMigrationPending(workspace)) return true;
+  const complete = config.workspaces.filter(workspace => workspace.previousPath && completedProjectMigration(workspace)).map(projectMigrationKey);
+  if (complete.length !== saved.length || complete.some(key => !saved.includes(key))) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify(complete), { mode: 0o600 }).catch(() => undefined);
+  }
   return false;
 }
 

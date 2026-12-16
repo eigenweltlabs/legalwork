@@ -72,6 +72,7 @@ jobs:
       windows_meetings: ${{ steps.plan.outputs.windows_meetings || steps.scope.outputs.windows_meetings }}
       windows_drafts: ${{ steps.plan.outputs.windows_drafts || steps.scope.outputs.windows_drafts }}
       units: ${{ ((github.event_name != 'workflow_dispatch' || inputs.replay_pr) && 'false') || steps.scope.outputs.units }}
+      data_service: ${{ steps.scope.outputs.data_service }}
       changed_files: ${{ steps.plan.outputs.changed_files }}
       targets: ${{ steps.plan.outputs.targets }}
       full_engine: ${{ steps.plan.outputs.full_engine }}
@@ -295,14 +296,29 @@ jobs:
     needs: changes
     if: needs.changes.outputs.windows_meetings == 'true' && (github.event_name != 'workflow_dispatch' || (!inputs.mac_signing_acceptance && !inputs.unit_acceptance && !inputs.windows_archive_acceptance && !inputs.native_source_acceptance))
     runs-on: windows-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 24.22.1
-      - name: Test Windows meeting detection and native metadata helper
-        run: node --test apps/desktop/electron/windows-meeting-probe.test.mjs apps/desktop/electron/meeting-monitor.test.mjs
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.4.0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      # The meeting worker and the cloud-folder checks call Windows through the
+      # server's compiled Windows API layer (Koffi), as the packaged app does.
+      - uses: ./.github/actions/install-dependencies
+        with:
+          ignore-scripts: "true"
+          filter: |
+            legalwork-server...
+      - name: Build the server's Windows API layer
+        run: pnpm --filter legalwork-server build
+      - name: Test Windows meeting detection and the Windows API layer
+        run: node --test apps/desktop/electron/windows-meeting-probe.test.mjs apps/desktop/electron/meeting-monitor.test.mjs apps/desktop/electron/windows-native.test.mjs
 
   windows-drafts:
     needs: changes
@@ -381,23 +397,26 @@ jobs:
           bun-version: 1.4.4
       - uses: ./.github/actions/install-dependencies
         with:
-          filter: ${{ (matrix.area == 'app' || matrix.area == 'openui' || startsWith(matrix.area, 'server')) && fromJSON('"@legalwork/app...\nlegalwork-server..."') || '' }}
+          filter: ${{ (matrix.area == 'app' || matrix.area == 'app-kit' || matrix.area == 'openui' || startsWith(matrix.area, 'server')) && fromJSON('"@legalwork/app...\nlegalwork-server..."') || '' }}
       - name: Provide the Word-to-PDF renderer for invoice tests
         if: startsWith(matrix.area, 'server')
         run: |
           if ! command -v soffice >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends libreoffice-writer fonts-liberation
+            sudo scripts/ci/apt-install.sh --no-install-recommends libreoffice-writer fonts-liberation
           fi
       - name: Reserve sign-in ports for server fixtures
         if: startsWith(matrix.area, 'server')
         run: |
           reserved="$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
-          sudo sysctl -w "net.ipv4.ip_local_reserved_ports=${reserved:+$reserved,}43117-43119"
+          sudo sysctl -w "net.ipv4.ip_local_reserved_ports=${reserved:+$reserved,}47000-48999"
       - name: Verify generated sources
         run: node scripts/gen-core-skills.mjs --check
       - if: matrix.area == 'openui'
         run: bun test ./packages/openui/src
+      - if: matrix.area == 'app-kit'
+        run: |
+          pnpm --filter @legalwork/app-kit typecheck
+          pnpm --filter @legalwork/app-kit test
       - if: matrix.area == 'app'
         run: |
           pnpm --filter @legalwork/app typecheck
@@ -431,6 +450,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docx == 'true'
     uses: ./.github/workflows/ci-docx.yml
+
+  data-service:
+    needs: changes
+    if: needs.changes.outputs.data_service == 'true'
+    uses: ./.github/workflows/ci-data-service.yml
 
   electron-ui:
     needs: [ changes, pr-renderer ]
@@ -574,11 +598,12 @@ jobs:
         with:
           bun-version: 1.4.4
 
+      # Sign-in fixtures bind ports of the loopback callback range (apps/server/src/loopback-ports.ts).
       - name: Reserve fixed sign-in ports from Linux ephemeral allocation
         if: runner.os == 'Linux' && needs.changes.outputs.server == 'true'
         run: |
           reserved="$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)"
-          sudo sysctl -w "net.ipv4.ip_local_reserved_ports=${reserved:+$reserved,}43117-43119"
+          sudo sysctl -w "net.ipv4.ip_local_reserved_ports=${reserved:+$reserved,}47000-48999"
 
       - name: Install dependencies
         uses: ./.github/actions/install-dependencies
@@ -589,7 +614,9 @@ jobs:
 
       - name: Typecheck app
         if: (runner.os == 'Linux') && (needs.changes.outputs.app == 'true')
-        run: pnpm --filter @legalwork/app typecheck
+        run: |
+          pnpm --filter @legalwork/app typecheck
+          pnpm --filter @legalwork/app-kit typecheck
 
       - name: Build server and native plugins
         if: needs.changes.outputs.engine == 'true'
@@ -601,7 +628,9 @@ jobs:
 
       - name: Run app unit tests
         if: needs.changes.outputs.app == 'true'
-        run: pnpm --filter @legalwork/app test
+        run: |
+          pnpm --filter @legalwork/app test
+          pnpm --filter @legalwork/app-kit test
 
       - uses: actions/download-artifact@v4
         if: (runner.os == 'macOS') && (needs.changes.outputs.app == 'true' || needs.changes.outputs.desktop == 'true')
@@ -824,6 +853,7 @@ jobs:
       - desktop-packaging
       - portable
       - docx
+      - data-service
       - electron-ui
       - windows-meetings
       - windows-drafts

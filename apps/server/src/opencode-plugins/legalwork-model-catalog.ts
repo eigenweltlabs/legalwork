@@ -1,10 +1,12 @@
 import { Integration, Plugin } from "@opencode/plugin";
 import { ConfigProvider } from "@opencode/schema/config/provider";
 import { Schema } from "effect";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { azureModelDefinitions } from "../azure-model-definitions.js";
 import { nativeModelCatalogRequestSchema, nativeModelCatalogRpc } from "../native-model-catalog-rpc.js";
 import { nativeEvents } from "./native-events.js";
+
+const AZURE_MODELS = Symbol.for("legalwork.plugins.azure-models.v1");
 
 /** Read the released engine's own catalog, including inactive providers.
  * Native OpenCode remains responsible for packages, modes and capabilities. */
@@ -15,7 +17,17 @@ export const LegalWorkModelCatalog = Plugin.define({
     const catalogPath = ctx.options.azureCatalogPath;
     const readAzure = async () => {
       if (typeof catalogPath !== "string") return [];
-      try { return azureModelDefinitions(JSON.parse(await readFile(catalogPath, "utf8"))); }
+      try {
+        // The public catalog (several MB) is the same for every project: parse
+        // it once per engine process and file version, not once per project.
+        const info = await stat(catalogPath);
+        const key = `${catalogPath}\0${info.ino}\0${info.mtimeMs}\0${info.size}`;
+        const cached: unknown = Reflect.get(globalThis, AZURE_MODELS);
+        if (cached && typeof cached === "object" && Reflect.get(cached, "key") === key) return Reflect.get(cached, "models") as ReturnType<typeof azureModelDefinitions>;
+        const models = azureModelDefinitions(JSON.parse(await readFile(catalogPath, "utf8")));
+        Reflect.set(globalThis, AZURE_MODELS, { key, models });
+        return models;
+      }
       catch { return []; } // A missing public cache must not break provider startup.
     };
     let azureModels = await readAzure();

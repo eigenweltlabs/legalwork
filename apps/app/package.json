@@ -78,6 +78,7 @@
     "@fontsource/source-sans-pro": "5.3.0",
     "@fontsource/tinos": "5.3.0",
     "@heroicons/react": "^2.2.0",
+    "@legalwork/app-kit": "workspace:*",
     "@legalwork/openui": "workspace:*",
     "@legalwork/types": "workspace:*",
     "@legalwork/ui": "workspace:*",

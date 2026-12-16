@@ -33,8 +33,6 @@ import {
 } from "./office-addin-cert.mjs";
 import { createOfficeAddinPlatformBackend } from "./office-addin-platform.mjs";
 
-const DEFAULT_PORT = 47443;
-
 function logError(message) {
   console.error(`[office-addin] ${message}`);
 }
@@ -45,9 +43,9 @@ function logError(message) {
  * @param {() => string | null} deps.locateServerDist  Directory holding the built server (word-addin.js), or null.
  * @param {() => string | null} deps.locatePaneDist    Directory holding the built task pane bundle, or null.
  * @param {() => void} [deps.onTrustStoreChanged] Host-only transport invalidation after a successful explicit OS trust change.
- * @param {() => Promise<unknown>} deps.requestServerRestart  Restart the embedded server so listener state applies.
+ * @param {() => Promise<unknown>} deps.applyListenerState  Turn the add-in listener on or off in the running server.
  */
-export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist, requestServerRestart, onTrustStoreChanged }) {
+export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist, applyListenerState, onTrustStoreChanged }) {
   const userDataDir = app.getPath("userData");
   const certDir = join(userDataDir, "office-addin-certs");
   const statePath = join(userDataDir, "office-addins.json");
@@ -61,13 +59,17 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
   }
 
   const backend = createOfficeAddinPlatformBackend({ userDataDir, certPaths: certPaths() });
+  // Runtime facts of the current launch: the port the listener actually
+  // bound, and the stored port it had to leave because it was taken.
+  let listenerPort = null;
+  let portMovedFrom = null;
 
-  function unsupportedResult(steps = []) {
+  async function unsupportedResult(steps = []) {
     return {
       ok: false,
       error: "The Office add-in installer supports macOS and Windows only.",
       steps,
-      status: status(),
+      status: await status(),
     };
   }
 
@@ -90,11 +92,12 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       }
       return {
         apps,
-        port: Number.isFinite(parsed.port) ? parsed.port : DEFAULT_PORT,
+        // The port written into this user's manifests; null until first install.
+        port: Number.isInteger(parsed.port) && parsed.port > 0 && parsed.port < 65536 ? parsed.port : null,
         installedAt: Number.isFinite(parsed.installedAt) ? parsed.installedAt : null,
       };
     } catch {
-      return { apps: emptyApps(), port: DEFAULT_PORT, installedAt: null };
+      return { apps: emptyApps(), port: null, installedAt: null };
     }
   }
 
@@ -107,19 +110,37 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
     return Object.values(state.apps).some(Boolean);
   }
 
+  async function loadServerModule() {
+    const dist = locateServerDist?.();
+    if (!dist) return null;
+    const modulePath = join(dist, "word-addin.js");
+    if (!existsSync(modulePath)) return null;
+    return import(pathToFileURL(modulePath).href);
+  }
+
+  /**
+   * The stored port, or this user's own preferred port for a first install.
+   * Terminal servers share loopback between sessions, so a port common to
+   * all users would make one user's Office reach another user's LegalWork.
+   */
+  async function resolvePort(state) {
+    return state.port ?? (await loadServerModule())?.preferredLoopbackPort?.("officeAddin") ?? null;
+  }
+
   /**
    * Server config the embedded server should launch with. Null when no app is
    * installed or the certificate is missing, so the listener stays off.
    */
-  function serverConfig() {
+  async function serverConfig() {
     const state = readState();
     if (!anyEnabled(state)) return null;
     const { leafCertPath, leafKeyPath } = certPaths();
     if (!existsSync(leafCertPath) || !existsSync(leafKeyPath)) return null;
     const distPath = locatePaneDist?.() ?? undefined;
+    const port = await resolvePort(state);
     return {
       wordAddin: true,
-      wordAddinPort: state.port,
+      ...(port ? { wordAddinPort: port } : {}),
       wordAddinCert: leafCertPath,
       wordAddinKey: leafKeyPath,
       ...(distPath ? { wordAddinDist: distPath } : {}),
@@ -128,11 +149,9 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
 
   // ── Manifests ─────────────────────────────────────────────────────────
   async function buildManifest(port, host) {
-    const dist = locateServerDist?.();
-    if (!dist) return null;
-    const modulePath = join(dist, "word-addin.js");
-    if (!existsSync(modulePath)) return null;
-    const { buildWordAddinManifest, loadOfficeConnectionToken } = await import(pathToFileURL(modulePath).href);
+    const serverModule = port ? await loadServerModule() : null;
+    if (!serverModule) return null;
+    const { buildWordAddinManifest, loadOfficeConnectionToken } = serverModule;
     const version = typeof app.getVersion === "function" ? `${app.getVersion()}.0` : undefined;
     return buildWordAddinManifest({
       baseUrl: `https://localhost:${port}`,
@@ -142,7 +161,27 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
     });
   }
 
-  // Refresh existing installations on upgrade without a confirmation step.
+  /**
+   * Called after every server start with the port the add-in listener bound
+   * (null when it is off). Stores a changed port and rewrites the manifests,
+   * which also refreshes existing installations on upgrade without a
+   * confirmation step. Office reads a manifest when it starts, so a moved
+   * port needs an Office restart; status() reports it for the settings tab.
+   */
+  async function syncListenerPort(boundPort) {
+    listenerPort = boundPort ?? null;
+    const state = readState();
+    if (!anyEnabled(state) || !listenerPort) return;
+    if (listenerPort !== state.port) {
+      if (state.port) {
+        portMovedFrom = state.port;
+        console.warn(`[office-addin] port ${state.port} is in use, possibly by another user on this computer; moved to port ${listenerPort}`);
+      }
+      writeState({ ...state, port: listenerPort });
+    }
+    await refreshManifests();
+  }
+
   async function refreshManifests() {
     if (!backend) return;
     const state = readState();
@@ -151,7 +190,7 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       try {
         const manifest = await buildManifest(state.port, backend.manifestHost(appId));
         if (!manifest) throw new Error("Office add-in server bundle is missing");
-        const written = backend.writeManifest(appId, manifest);
+        const written = await backend.writeManifest(appId, manifest);
         if (!written.ok) throw new Error(written.error);
       } catch (error) {
         // A removed Office app or unwritable manifest must not block LegalWork.
@@ -174,11 +213,11 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       return `Certificate generation failed: ${detail}`;
     }
 
-    if (backend.caTrusted()) {
+    if (await backend.caTrusted()) {
       steps.push({ step: "trust", ok: true, skipped: true });
       return null;
     }
-    const trust = backend.trustCa();
+    const trust = await backend.trustCa();
     steps.push({ step: "trust", ok: trust.ok, ...(trust.error ? { error: trust.error } : {}) });
     if (!trust.ok) {
       logError(`trust step failed: ${trust.error}`);
@@ -188,22 +227,24 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
     return null;
   }
 
-  async function applyListenerState(steps) {
+  async function applyListener(steps) {
     try {
-      await requestServerRestart();
+      await applyListenerState();
       steps.push({ step: "listener", ok: true });
     } catch (error) {
       const detail = String(error?.message ?? error);
       steps.push({ step: "listener", ok: false, error: detail });
-      logError(`server restart failed: ${detail}`);
+      logError(`add-in listener update failed: ${detail}`);
     }
   }
 
   // ── Public API ────────────────────────────────────────────────────────
-  function status() {
+  async function status() {
     const state = readState();
     const { caCertPath, leafCertPath } = certPaths();
-    const apps = (backend?.listApps() ?? []).map((entry) => ({
+    // Registry and trust-store reads run as child processes in parallel.
+    const [listed, certTrusted] = await Promise.all([backend?.listApps() ?? [], backend?.caTrusted() ?? false]);
+    const apps = listed.map((entry) => ({
       id: entry.id,
       label: entry.label,
       installed: entry.installed,
@@ -215,10 +256,12 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       platform: platform(),
       toolAvailable: officeAddinCertToolAvailable(),
       enabled: anyEnabled(state),
-      port: state.port,
+      port: listenerPort ?? state.port,
+      listenerRunning: listenerPort !== null,
+      portMovedFrom,
       installedAt: state.installedAt,
       certPresent: existsSync(leafCertPath),
-      certTrusted: backend?.caTrusted() ?? false,
+      certTrusted,
       caFingerprint: caFingerprint(caCertPath),
       paneBundlePresent: Boolean(locatePaneDist?.() && existsSync(join(locatePaneDist(), "taskpane.html"))),
       apps,
@@ -229,57 +272,58 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
   async function install(appId) {
     const steps = [];
     if (!backend) return unsupportedResult(steps);
-    const target = backend.listApps().find((entry) => entry.id === appId) ?? null;
+    const target = (await backend.listApps()).find((entry) => entry.id === appId) ?? null;
     if (!target) {
-      return { ok: false, error: `Unknown Office app: ${appId}`, steps, status: status() };
+      return { ok: false, error: `Unknown Office app: ${appId}`, steps, status: await status() };
     }
     if (!target.installed) {
-      return { ok: false, error: `${target.label} is not installed on this machine.`, steps, status: status() };
+      return { ok: false, error: `${target.label} is not installed on this machine.`, steps, status: await status() };
     }
     // Checked before any cert/trust work so unsupported Office variants
     // (e.g. Microsoft Store installs) fail fast without OS prompts.
     if (target.unsupportedReason) {
-      return { ok: false, error: target.unsupportedReason, steps, status: status() };
+      return { ok: false, error: target.unsupportedReason, steps, status: await status() };
     }
     if (!officeAddinCertToolAvailable()) {
-      return { ok: false, error: "OpenSSL is required to generate the certificate but was not found.", steps, status: status() };
+      return { ok: false, error: "OpenSSL is required to generate the certificate but was not found.", steps, status: await status() };
     }
 
     const state = readState();
 
     const certError = await ensureCertAndTrust(steps);
     if (certError) {
-      return { ok: false, steps, status: status(), error: certError };
+      return { ok: false, steps, status: await status(), error: certError };
     }
 
+    state.port = await resolvePort(state);
     const manifest = await buildManifest(state.port, backend.manifestHost(appId));
     if (!manifest) {
       const detail = "Could not build the add-in manifest (server bundle missing).";
       steps.push({ step: "manifest", ok: false, error: detail });
       logError(detail);
-      return { ok: false, steps, status: status(), error: detail };
+      return { ok: false, steps, status: await status(), error: detail };
     }
-    const written = backend.writeManifest(appId, manifest);
+    const written = await backend.writeManifest(appId, manifest);
     steps.push({ step: "manifest", ok: written.ok, ...(written.error ? { error: written.error } : {}) });
     if (!written.ok) {
       logError(written.error);
-      return { ok: false, steps, status: status(), error: written.error };
+      return { ok: false, steps, status: await status(), error: written.error };
     }
 
     state.apps[appId] = true;
     writeState({ ...state, installedAt: state.installedAt ?? Date.now() });
-    await applyListenerState(steps);
+    await applyListener(steps);
 
-    return { ok: true, steps, status: status() };
+    return { ok: true, steps, status: await status() };
   }
 
   /** @param {"word" | "excel" | "powerpoint"} appId */
   async function uninstall(appId) {
     const steps = [];
     if (!backend) return unsupportedResult(steps);
-    const target = backend.listApps().find((entry) => entry.id === appId) ?? null;
+    const target = (await backend.listApps()).find((entry) => entry.id === appId) ?? null;
     if (!target) {
-      return { ok: false, error: `Unknown Office app: ${appId}`, steps, status: status() };
+      return { ok: false, error: `Unknown Office app: ${appId}`, steps, status: await status() };
     }
 
     const state = readState();
@@ -290,14 +334,14 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       // Last app: remove the trust-store entry FIRST, before touching any
       // other state. If the user denies the OS prompt, abort with
       // everything intact instead of stranding a trusted CA in the store.
-      const untrust = backend.untrustCa();
+      const untrust = await backend.untrustCa();
       steps.push({ step: "trust", ok: untrust.ok, ...(untrust.error ? { error: untrust.error } : {}) });
       if (!untrust.ok) {
         logError(`untrust failed: ${untrust.error}`);
         return {
           ok: false,
           steps,
-          status: status(),
+          status: await status(),
           error: `The certificate was not removed (${untrust.error}). Nothing was uninstalled.`,
         };
       }
@@ -306,26 +350,26 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       steps.push({ step: "certificate", ok: true });
     }
 
-    const removed = backend.removeManifest(appId);
+    const removed = await backend.removeManifest(appId);
     steps.push({ step: "manifest", ok: removed.ok, ...(removed.error ? { error: removed.error } : {}) });
     if (!removed.ok) {
       logError(removed.error);
-      return { ok: false, steps, status: status(), error: removed.error };
+      return { ok: false, steps, status: await status(), error: removed.error };
     }
 
     writeState({ apps: nextApps, port: state.port, installedAt: lastOne ? null : state.installedAt });
-    await applyListenerState(steps);
+    await applyListener(steps);
 
-    return { ok: true, steps, status: status() };
+    return { ok: true, steps, status: await status() };
   }
 
   /** @param {"word" | "excel" | "powerpoint"} appId */
-  function openApp(appId) {
+  async function openApp(appId) {
     if (!backend) {
       return { ok: false, error: "The Office add-in installer supports macOS and Windows only." };
     }
     return backend.openApp(appId);
   }
 
-  return { readState, serverConfig, refreshManifests, status, install, uninstall, openApp };
+  return { readState, serverConfig, syncListenerPort, status, install, uninstall, openApp };
 }

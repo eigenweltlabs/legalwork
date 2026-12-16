@@ -4,16 +4,11 @@ import { engineBuildMode, prepareForBuild } from "../../../packages/opencode-rel
 import { createHash } from "crypto";
 import {
   chmodSync,
-  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
-  readSync,
   readdirSync,
-  statSync,
-  unlinkSync,
   writeFileSync,
 } from "fs";
 import { dirname, join, resolve } from "path";
@@ -29,8 +24,6 @@ const readArg = (name) => {
   return null;
 };
 
-const hasFlag = (name) => process.argv.slice(2).includes(name);
-const forceBuild = hasFlag("--force") || process.env.LEGALWORK_SIDECAR_FORCE_BUILD === "1";
 const sidecarOverride = process.env.LEGALWORK_SIDECAR_DIR?.trim() || readArg("--outdir");
 const sidecarDir = sidecarOverride ? resolve(sidecarOverride) : join(__dirname, "..", "resources", "sidecars");
 const constantsPath = resolve(__dirname, "..", "..", "..", "constants.json");
@@ -117,55 +110,6 @@ const legalworkServerTargetName = legalworkServerTargetTriple
 const legalworkServerTargetPath = legalworkServerTargetName ? join(sidecarDir, legalworkServerTargetName) : null;
 
 const legalworkServerDir = resolve(__dirname, "..", "..", "server");
-
-const resolveBuildScript = (dir) => {
-  const scriptPath = resolve(dir, "script", "build.ts");
-  if (existsSync(scriptPath)) return scriptPath;
-  const scriptsPath = resolve(dir, "scripts", "build.ts");
-  if (existsSync(scriptsPath)) return scriptsPath;
-  return scriptPath;
-};
-
-// orchestrator paths
-const orchestratorBaseName = "legalwork-orchestrator";
-const orchestratorName =
-  isWindowsTarget ? `${orchestratorBaseName}.exe` : orchestratorBaseName;
-const orchestratorPath = join(sidecarDir, orchestratorName);
-const orchestratorBuildName = bunTarget
-  ? `${orchestratorBaseName}-${bunTarget}${bunTarget.includes("windows") ? ".exe" : ""}`
-  : orchestratorName;
-const orchestratorBuildPath = join(sidecarDir, orchestratorBuildName);
-const orchestratorTargetTriple = resolvedTargetTriple;
-const orchestratorTargetName = orchestratorTargetTriple
-  ? `${orchestratorBaseName}-${orchestratorTargetTriple}${orchestratorTargetTriple.includes("windows") ? ".exe" : ""}`
-  : null;
-const orchestratorTargetPath = orchestratorTargetName ? join(sidecarDir, orchestratorTargetName) : null;
-const orchestratorDir = resolve(__dirname, "..", "..", "orchestrator");
-
-const readHeader = (filePath, length = 256) => {
-  const fd = openSync(filePath, "r");
-  try {
-    const buffer = Buffer.alloc(length);
-    const bytesRead = readSync(fd, buffer, 0, length, 0);
-    return buffer.subarray(0, bytesRead).toString("utf8");
-  } finally {
-    closeSync(fd);
-  }
-};
-
-const isStubBinary = (filePath) => {
-  try {
-    const stat = statSync(filePath);
-    if (!stat.isFile()) return true;
-    if (stat.size < 1024) return true;
-    const header = readHeader(filePath);
-    if (header.startsWith("#!")) return true;
-    if (header.includes("Sidecar missing") || header.includes("Bun is required")) return true;
-  } catch {
-    return true;
-  }
-  return false;
-};
 
 const readDirectory = (dir) => {
   let entries = [];
@@ -291,101 +235,14 @@ if (releaseTarget === opencodeReleaseTarget()) {
 }
 console.log(`OpenCode ${normalizedOpencodeVersion}: verified ${opencodeSource.kind} artifact for ${releaseTarget}`);
 
-// Build orchestrator sidecar
-let didBuildOrchestrator = false;
-const shouldBuildOrchestrator =
-  forceBuild || !existsSync(orchestratorBuildPath) || isStubBinary(orchestratorBuildPath);
-if (shouldBuildOrchestrator) {
-  mkdirSync(sidecarDir, { recursive: true });
-  if (existsSync(orchestratorBuildPath)) {
-    try {
-      unlinkSync(orchestratorBuildPath);
-    } catch {
-      // ignore
-    }
-  }
-  const orchestratorBuildScript = resolveBuildScript(orchestratorDir);
-  if (!existsSync(orchestratorBuildScript)) {
-    console.error(`Orchestrator build script not found at ${orchestratorBuildScript}`);
-    process.exit(1);
-  }
-  const orchestratorArgs = [
-    orchestratorBuildScript,
-    "--engine-mode",
-    engineMode,
-    "--outdir",
-    sidecarDir,
-    "--filename",
-    orchestratorBaseName,
-  ];
-  if (bunTarget) {
-    orchestratorArgs.push("--target", bunTarget);
-  }
-  const result = spawnSync("bun", orchestratorArgs, {
-    cwd: orchestratorDir,
-    stdio: "inherit",
-    shell: true,
-    env: {
-      ...process.env,
-      NODE_ENV: "production",
-      BUN_ENV: "production",
-    },
-  });
-  if (result.status !== 0) {
-    process.exit(result.status ?? 1);
-  }
-
-  didBuildOrchestrator = true;
-}
-
-if (existsSync(orchestratorBuildPath)) {
-  const shouldCopyCanonical =
-    didBuildOrchestrator || !existsSync(orchestratorPath) || isStubBinary(orchestratorPath);
-  if (shouldCopyCanonical && orchestratorBuildPath !== orchestratorPath) {
-    try {
-      if (existsSync(orchestratorPath)) unlinkSync(orchestratorPath);
-    } catch {
-      // ignore
-    }
-    copyFileSync(orchestratorBuildPath, orchestratorPath);
-  }
-
-  if (orchestratorTargetPath) {
-    const shouldCopyTarget =
-      didBuildOrchestrator ||
-      !existsSync(orchestratorTargetPath) ||
-      isStubBinary(orchestratorTargetPath);
-    if (shouldCopyTarget && orchestratorBuildPath !== orchestratorTargetPath) {
-      try {
-        if (existsSync(orchestratorTargetPath)) unlinkSync(orchestratorTargetPath);
-      } catch {
-        // ignore
-      }
-      copyFileSync(orchestratorBuildPath, orchestratorTargetPath);
-    }
-  }
-}
-
 adHocSignDarwinSidecars([
   ...(opencodeEngineSelection.kind === "official" ? [opencodePath, opencodeTargetPath] : []),
   // legalwork-server runs in-process — no binary to sign.
-  orchestratorBuildPath,
-  orchestratorPath,
-  orchestratorTargetPath,
 ]);
 
 const legalworkServerVersion = (() => {
   try {
     const raw = readFileSync(resolve(legalworkServerDir, "package.json"), "utf8");
-    return String(JSON.parse(raw).version ?? "").trim();
-  } catch {
-    return null;
-  }
-})();
-
-const orchestratorVersion = (() => {
-  try {
-    const raw = readFileSync(resolve(orchestratorDir, "package.json"), "utf8");
     return String(JSON.parse(raw).version ?? "").trim();
   } catch {
     return null;
@@ -401,10 +258,6 @@ const versions = {
   "legalwork-server": {
     version: legalworkServerVersion,
     sha256: "in-process",
-  },
-  "legalwork-orchestrator": {
-    version: orchestratorVersion,
-    sha256: existsSync(orchestratorPath) ? sha256File(orchestratorPath) : null,
   },
 };
 

@@ -14,7 +14,8 @@ import { t } from "@/i18n";
  */
 export type CustomConnectorProbe = LegalworkMcpProbeResult;
 export type CustomConnectorRegistration = LegalworkMcpRegisterClientResult;
-export type CustomConnectorRegisteredClient = Extract<CustomConnectorRegistration, { registered: true }>["client"];
+/** A registered client, with the callback it was registered with. */
+export type CustomConnectorRegisteredClient = Extract<CustomConnectorRegistration, { registered: true }>["client"] & { redirectUri?: string };
 
 export type CustomConnectorOAuthClient = "automatic" | "own";
 
@@ -32,9 +33,6 @@ export type CustomConnectorForm = {
 
 export const MAX_CUSTOM_HEADERS = 4;
 export const AUTHORIZATION_HEADER = "Authorization";
-
-/** The engine's loopback callback; a pre-registered OAuth client must allow it. */
-export const MCP_OAUTH_REDIRECT_URI = "http://127.0.0.1:19876/mcp/oauth/callback";
 
 export type CustomConnectorVerdict = "signin" | "open" | "credentials" | "unreachable" | "unknown";
 
@@ -129,7 +127,8 @@ export function buildCustomConnectorEntry(
       return {
         ...entry,
         oauth: true,
-        oauthConfig: { clientId: registered.clientId, ...(registered.clientSecret ? { clientSecret: registered.clientSecret } : {}) },
+        // Sign in on the callback the client was registered with.
+        oauthConfig: { clientId: registered.clientId, ...(registered.clientSecret ? { clientSecret: registered.clientSecret } : {}), ...(registered.redirectUri ? { redirectUri: registered.redirectUri } : {}) },
       };
     }
     const clientId = form.clientId.trim();

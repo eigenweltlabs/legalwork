@@ -17,6 +17,7 @@ import { openSqlite } from "../runtime-db.js";
 import { createConnectorRequest } from "./request.js";
 import { gmailAdapter, outlookAdapter, mailDraftInput, mailListInput } from "./mail.js";
 import { startServer } from "../server.js";
+import { scheduleFirmHubSync } from "../firm-hub.js";
 import { EnvService } from "../env-file.js";
 import { connectorRuntimeCapability } from "./capability.js";
 import { applyMailOrganization, previewMailOrganization, listMailContainers, createMailContainer, mailContainerCreateInput, mailContainersInput, mailOrganizeInput } from "./mail-organization.js";
@@ -758,14 +759,65 @@ test("Gmail search preserves opaque pagination and returns summaries", async () 
 });
 
 test("Outlook returns native message bodies and attachment identifiers", async () => {
-  const result = await outlookAdapter.get(async (path) => path.includes("/attachments")
+  const result = await outlookAdapter.get(Object.assign(async (path: string) => path.includes("/attachments")
     ? { value: [{ id: "attachment-1", name: "Contract.pdf", contentType: "application/pdf", size: 123 }] }
     : { id: "message-1", subject: "Contract", from: { emailAddress: { address: "client@example.com" } },
       body: { contentType: "text", content: "Private Outlook message" }, hasAttachments: true },
-  { messageId: "message-1" });
+  { response: async () => new Response(null), assertWrite: async () => {} }), { messageId: "message-1" });
   expect(result.body).toBe("Private Outlook message");
   expect(result.from).toBe("client@example.com");
   expect(result.attachments[0]).toEqual({ id: "attachment-1", filename: "Contract.pdf", mimeType: "application/pdf", size: 123 });
+});
+
+test("S/MIME email is read from its full MIME and its inner attachments download by smime identifiers", async () => {
+  const ber = (tag: number, ...parts: Buffer[]) => Buffer.concat([Buffer.from([tag, 0x80]), ...parts, Buffer.from([0, 0])]);
+  const tlv = (tag: number, body: Buffer) => Buffer.concat([Buffer.from([tag, 0x82, body.length >> 8, body.length & 255]), body]);
+  const oid = (hex: string) => tlv(0x06, Buffer.from(hex, "hex"));
+  const inner = Buffer.from(`Content-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nSigned matter update\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename="Brief.pdf"\r\nContent-Transfer-Encoding: base64\r\n\r\n${Buffer.from("%PDF synthetic").toString("base64")}\r\n--b--\r\n`);
+  const signed = ber(0x30, oid("2a864886f70d010702"), ber(0xa0, ber(0x30, tlv(0x02, Buffer.from([1])), tlv(0x31, Buffer.alloc(0)), ber(0x30, oid("2a864886f70d010701"), ber(0xa0, tlv(0x04, inner))), tlv(0x31, Buffer.alloc(0)))));
+  const encrypted = tlv(0x30, Buffer.concat([oid("2a864886f70d010703"), tlv(0xa0, tlv(0x30, tlv(0x02, Buffer.from([0]))))]));
+  const mime = (cms: Buffer, type: string) => Buffer.from(`Subject: Synthetic\r\nMIME-Version: 1.0\r\nContent-Type: application/pkcs7-mime; smime-type=${type}; name=smime.p7m\r\nContent-Transfer-Encoding: base64\r\n\r\n${cms.toString("base64")}\r\n`);
+  let raw = mime(signed, "signed-data");
+  const paths: string[] = [];
+  const outlook = Object.assign(async (path: string) => path.includes("/attachments")
+    ? { value: [{ id: "provider-p7m", name: "smime.p7m", contentType: "application/pkcs7-mime", size: 900 }] }
+    : { id: "message-1", subject: "Synthetic", body: { contentType: "html", content: "" }, hasAttachments: true },
+  { response: async (path: string) => { paths.push(path); return new Response(raw); }, assertWrite: async () => {} });
+  const result = await outlookAdapter.get(outlook, { messageId: "message-1" });
+  // The synthetic signature has no signer, so it is never verified.
+  expect(result).toMatchObject({ bodyType: "text", smime: { encrypted: false, signed: true, signature: { verified: false, signer: null } }, attachments: [{ id: "smime:0", filename: "Brief.pdf", mimeType: "application/pdf", size: 14 }] });
+  expect(result.body.trim()).toBe("Signed matter update");
+  expect(paths).toEqual(["/v1.0/me/messages/message-1/$value"]);
+  const attachment = await outlookAdapter.attachment(outlook, { messageId: "message-1", attachmentId: "smime:0" });
+  expect(attachment).toMatchObject({ filename: "Brief.pdf", mimeType: "application/pdf", expectedSize: 14, encoding: "binary" });
+  expect(await attachment.response.text()).toBe("%PDF synthetic");
+  await expect(outlookAdapter.attachment(outlook, { messageId: "message-1", attachmentId: "smime:1" })).rejects.toMatchObject({ code: "connector_item_not_found" });
+
+  const gmail = Object.assign(async (path: string) => path.includes("format=raw") ? { raw: raw.toString("base64url") }
+    : { id: "gmail-1", payload: { mimeType: "application/pkcs7-mime", filename: "smime.p7m", body: { attachmentId: "provider-p7m", size: 900 } } },
+  { response: async () => new Response(null), assertWrite: async () => {} });
+  expect(await gmailAdapter.get(gmail, { messageId: "gmail-1" })).toMatchObject({ smime: { signed: true }, attachments: [{ id: "smime:0", filename: "Brief.pdf" }] });
+  expect(await (await gmailAdapter.attachment(gmail, { messageId: "gmail-1", attachmentId: "smime:0" })).response.text()).toBe("%PDF synthetic");
+  // Gmail shows clear-signed email as multipart/signed, which is S/MIME only with a pkcs7-signature.
+  const signedType = 'multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256; boundary="s"';
+  const clearSigned = Buffer.from(`From: sender@example.test\r\nContent-Type: ${signedType}\r\n\r\n--s\r\nContent-Type: text/plain\r\n\r\nClear-signed update\r\n--s\r\nContent-Type: application/pkcs7-signature\r\nContent-Transfer-Encoding: base64\r\n\r\n${signed.toString("base64")}\r\n--s--\r\n`);
+  const clear = Object.assign(async (path: string) => path.includes("format=raw") ? { raw: clearSigned.toString("base64url") }
+    : { id: "gmail-2", payload: { mimeType: "multipart/signed", headers: [{ name: "Content-Type", value: signedType }] } },
+  { response: async () => new Response(null), assertWrite: async () => {} });
+  const clearResult = await gmailAdapter.get(clear, { messageId: "gmail-2" });
+  expect(clearResult).toMatchObject({ smime: { encrypted: false, signed: true, signature: { verified: false } } });
+  expect(clearResult.body.trim()).toBe("Clear-signed update");
+
+  // A signed document attached to an ordinary email is not S/MIME email: it stays a normal attachment.
+  const contract = Object.assign(async (path: string) => path.includes("/attachments")
+    ? { value: [{ id: "provider-contract", name: "Vertrag.pdf.p7m", contentType: "application/pkcs7-mime", size: 900 }] }
+    : { id: "message-2", subject: "Contract", body: { contentType: "text", content: "Attached." }, hasAttachments: true },
+  { response: async () => { throw new Error("Unexpected MIME download"); }, assertWrite: async () => {} });
+  expect(await outlookAdapter.get(contract, { messageId: "message-2" })).toMatchObject({ body: "Attached.", attachments: [{ id: "provider-contract", filename: "Vertrag.pdf.p7m" }] });
+
+  // Without a usable certificate the email stays listed with the reason, never a guess at its content.
+  raw = mime(encrypted, "enveloped-data");
+  expect(await outlookAdapter.get(outlook, { messageId: "message-1" })).toMatchObject({ body: "", attachments: [{ id: "provider-p7m" }], smime: { error: expect.any(String) } });
 });
 
 for (const provider of ["gmail", "outlook"] satisfies Array<"gmail" | "outlook">) {
@@ -928,6 +980,8 @@ test("Outlook listing accepts unsent drafts with no sender", async () => {
 test("HTTP routes and tool calls deny personal account access to collaborators and viewers", async () => {
   const server = await startServer(config);
   stops.push(() => server.stop());
+  // The server reads the firm's hub when it starts (its skills, then its apps): over before requests are counted.
+  await scheduleFirmHubSync(config);
   const base = `http://127.0.0.1:${server.port}`;
   expect((await nativeFetch(`${base}/connectors`)).status).toBe(401);
   for (const token of [config.token, "owt_retired_viewer"]) {

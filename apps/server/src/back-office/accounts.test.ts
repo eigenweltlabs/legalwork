@@ -12,7 +12,7 @@ import { scheduleOrgPolicySync, resetOrgPolicyRuntimeForTests } from "../org-pol
 import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSnapshot } from "./schema.js";
 import { BackOfficeStore, backOfficeStore, closeBackOfficeStoreForTests } from "./store.js";
 import { backOfficeAccess } from "./access.js";
-import { backOfficePlatform, signOutBackOffice, syncBackOffice } from "./sync.js";
+import { backOfficePlatform, cancelScheduledBackOfficeSync, signOutBackOffice, syncBackOffice } from "./sync.js";
 import { backOfficePrincipalKey } from "./principal.js";
 import { platformBackOfficeHistory } from "./history.js";
 
@@ -114,6 +114,15 @@ test("account switch erases the old readable cache and keeps remaining proposals
   expect(store.pending("firm", 100, returning)).toHaveLength(1);
   expect(store.queuedRecordIntent("firm", operation, returning).record.values.email).toBe("alice-authored@example.test");
   expect(store.checkIntegrity().locallyVerified).toBe(true);
+});
+
+test("a queued team change names the app or agent it was made through, so the firm's history can", async () => {
+  const { store, alice } = await fixture();
+  const viaApp = store.saveRecord("firm", { ...alice, agentId: "app:deadline-tracker" }, { objectId: "people", revision: 0, values: { name: "Through an app" } });
+  const own = store.saveRecord("firm", alice, { objectId: "people", revision: 0, values: { name: "Typed by the member" } });
+  const queued = (id: string) => store.pending("firm", 100, alice).find(entry => BackOfficeRecordSchema.safeParse(entry.change.data).data?.id === id)?.change;
+  expect(queued(viaApp.id)).toMatchObject({ agentId: "app:deadline-tracker", authorKey: alice.principalKey });
+  expect(queued(own.id)).not.toHaveProperty("agentId");
 });
 
 test("sign-out prunes managed data without requiring another sync or touching local records", async () => {
@@ -331,6 +340,19 @@ test("another principal's draft cannot be acknowledged or discarded through the 
   expect(store.raw("firm", own.id)).toBeNull();
   expect(store.pending("firm").map(entry => entry.change.id)).toEqual([originalOperation]);
   expect(store.checkIntegrity().locallyVerified).toBe(true);
+});
+
+test("a refused token keeps the team's unsent changes: Back Office tries again instead of suspending the team", async () => {
+  const { config, store, alice, original, backend } = await fixture();
+  // A role change, or a data token that ran out while Eigenwelt was unreachable: the firm's server refuses it.
+  store.saveRecord("firm", alice, { id: original.id, objectId: original.objectId, revision: original.revision, values: { vatId: "Edited offline" } });
+  const pending = store.pending("firm", 100, alice);
+  backend.respond = async () => Response.json({ error: { code: "unauthorized", message: "Data token refused" } }, { status: 401 });
+  await syncBackOffice(config);
+  cancelScheduledBackOfficeSync(config);
+  expect(store.pending("firm", 100, alice)).toEqual(pending);
+  expect(store.raw("firm", original.id)?.values.vatId).toBe("Edited offline");
+  expect(store.syncState("firm", alice)).toMatchObject({ enabled: true, error: expect.any(String) });
 });
 
 test("a late unauthorized history response does not erase a newly connected account", async () => {

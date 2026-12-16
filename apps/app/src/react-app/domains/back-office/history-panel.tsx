@@ -1,5 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import type { AppSummary } from "@legalwork/types/apps";
+import { appsQueryKey } from "../apps/app-queries";
 import {
   ArrowRight,
   Bot,
@@ -102,19 +104,33 @@ function historyAction(
   return t("back_office.history.changed");
 }
 
+/**
+ * The app a change was made through ("app:<id>", apps/server/src/apps), by
+ * its name when it is installed here, otherwise by its ID: a colleague's
+ * change can come through an app this computer does not have.
+ */
+export function historyAppName(agentId: string | null, names: ReadonlyMap<string, string> = new Map()): string | null {
+  if (!agentId?.startsWith("app:")) return null;
+  const id = agentId.slice(4);
+  return names.get(id) ?? id.replace(/-+/g, " ").replace(/^./, (first) => first.toUpperCase());
+}
+
 function HistoryEntry({
   item,
   records,
   userId,
+  appNames,
   onOpen,
   onDownload,
 }: {
   item: BackOfficeHistoryItem;
   records: BackOfficeRecord[];
   userId: string;
+  appNames?: ReadonlyMap<string, string>;
   onOpen: (record: BackOfficeRecord) => void;
   onDownload?: (file: BackOfficeFile, eventId: string) => void;
 }) {
+  const app = historyAppName(item.actor.agentId, appNames);
   const [details, setDetails] = useState(false);
   const old = BackOfficeStoredRecordSchema.safeParse(item.before),
     next = BackOfficeStoredRecordSchema.safeParse(item.after);
@@ -150,7 +166,9 @@ function HistoryEntry({
         <div>
           <div>
             <strong>{actor}</strong> <span className="bo-muted">{action}</span>
-            {item.actor.kind === "agent" && (
+            {app ? (
+              <span className="bo-muted"> {t("back_office.history.through_app", { app })}</span>
+            ) : item.actor.kind === "agent" && (
               <Bot size={13} aria-label={t("back_office.history.agent")} />
             )}
           </div>
@@ -265,8 +283,9 @@ function HistoryEntry({
           </dd>
           {item.actor.agentId && (
             <>
-              <dt>{t("back_office.history.agent")}</dt>
-              <dd>{item.actor.agentId}</dd>
+              {/* A LegalWork app writes as "app:<its id>" (apps/server/src/apps). */}
+              <dt>{t(app ? "back_office.history.via_app" : "back_office.history.agent")}</dt>
+              <dd>{app ?? item.actor.agentId}</dd>
             </>
           )}
           <dt>{t("back_office.history.fingerprint")}</dt>
@@ -281,12 +300,14 @@ export function HistoryEntries({
   items,
   records,
   userId,
+  appNames,
   onOpen,
   onDownload,
 }: {
   items: BackOfficeHistoryItem[];
   records: BackOfficeRecord[];
   userId: string;
+  appNames?: ReadonlyMap<string, string>;
   onOpen: (record: BackOfficeRecord) => void;
   onDownload?: (file: BackOfficeFile, eventId: string) => void;
 }) {
@@ -299,6 +320,7 @@ export function HistoryEntries({
           item={item}
           records={records}
           userId={userId}
+          appNames={appNames}
           onOpen={onOpen}
           onDownload={onDownload}
         />
@@ -365,6 +387,9 @@ export function HistoryPanel({
   const [exporting, setExporting] = useState(false),
     [error, setError] = useState("");
   const path = `/history/${target.type}/${encodeURIComponent(target.id)}`;
+  // Apps installed here, by ID, to name the app a change was made through.
+  const installed = useQueryClient().getQueryData<{ apps: AppSummary[]; drafts: AppSummary[] }>(appsQueryKey(client.baseUrl));
+  const appNames = new Map([...(installed?.drafts ?? []), ...(installed?.apps ?? [])].map((app) => [app.id, app.name]));
   const query = useInfiniteQuery({
     queryKey: [
       "back-office-history",
@@ -482,6 +507,7 @@ export function HistoryPanel({
             items={query.data?.pages.flatMap((page) => page.items) ?? []}
             records={records}
             userId={userId}
+            appNames={appNames}
             onOpen={onOpen}
             onDownload={client.downloadBackOfficeFile ? async (file, eventId) => {
               try {

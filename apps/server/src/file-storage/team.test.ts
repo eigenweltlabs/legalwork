@@ -319,6 +319,29 @@ describe("team storage sync", () => {
     payload = { ...snapshot(), connections: [] };
     expect((await team.list("storage-team", true)).connections).toEqual([]);
   });
+  test("projects share one request for the firm's feed within a lease, and ask again after it or with a renewed token", async () => {
+    const team = new TeamStorage(config);
+    const projects = Array.from({ length: 20 }, (_, index) => `project-${index}`);
+    const all = await Promise.all(projects.map((project) => team.list(project)));
+    expect(calls).toBe(1);
+    expect(all.map((each) => each.connections[0]?.workspaceId)).toEqual(projects);
+    await team.list("project-late");
+    expect(calls).toBe(1);
+    // A renewed token is not served from the old one's answer: one more request, again for all of them.
+    await signIn("firm-one", "renewed-token");
+    await Promise.all(projects.map((project) => team.list(project)));
+    expect(calls).toBe(2);
+    setSystemTime(Date.now() + 30_001);
+    await Promise.all(projects.map((project) => team.list(project)));
+    expect(calls).toBe(3);
+    // A feed that fails is asked again by the next project, not kept.
+    setSystemTime(Date.now() + 30_001);
+    status = 503;
+    await Promise.all(projects.map((project) => team.list(project)));
+    expect(calls).toBe(4);
+    status = 200;
+    expect((await team.list(projects[0] ?? "", true)).connections[0]?.id).toBe(`team:${id}`);
+  });
   test("discards credentials on rejected sync, malformed responses and mismatched firms", async () => {
     const team = new TeamStorage(config);
     await team.list("storage-team");
@@ -383,7 +406,7 @@ describe("team storage sync", () => {
     expect(settings).toContain('"configuredSecrets":["password"]');
     expect(settings).not.toContain("team-secret-not-on-disk");
     expect(await readFile(store.path, "utf8")).not.toContain("team-secret-not-on-disk");
-    expect((await store.list("storage-team")).every((item) => !item.team)).toBe(true);
+    expect((await store.list()).every((item) => !item.team)).toBe(true);
     expect((await api("DELETE", `/team:${id}`)).status).toBe(400);
   });
   test("retains a personal connector if publishing to the firm fails", async () => {
@@ -391,9 +414,9 @@ describe("team storage sync", () => {
     const local = await store.save("storage-team", input());
     status = 403;
     expect((await api("POST", "/team", { localId: local.id })).status).toBe(403);
-    expect((await store.get("storage-team", local.id)).secrets.password).toBe("team-secret-not-on-disk");
+    expect((await store.get(local.id)).secrets.password).toBe("team-secret-not-on-disk");
     status = 200;
     expect((await api("POST", "/team", { localId: local.id })).status).toBe(201);
-    await expect(store.get("storage-team", local.id)).rejects.toThrow();
+    await expect(store.get(local.id)).rejects.toThrow();
   });
 });

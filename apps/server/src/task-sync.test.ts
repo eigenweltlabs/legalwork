@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -10,7 +10,8 @@ import type { IntakeClient, IntakeTask, IntakeTaskPatch, IntakeTaskPullPage } fr
 import { ApiError } from "./errors.js";
 import { projectSyncStore, type ProjectLink } from "./project-sync-store.js";
 import { taskStore, type TaskStore } from "./task-store.js";
-import { runTaskSync, signOutOfFirmTasks, startTaskSyncTimer, type TaskSyncPlatform } from "./task-sync.js";
+import { resetFirmDatasetCacheForTests } from "./firm-dataset.js";
+import { runTaskSync, scheduleTaskSync, signOutOfFirmTasks, startTaskSyncTimer, type TaskSyncPlatform } from "./task-sync.js";
 import type { ServerConfig } from "./types.js";
 
 const ORG = "org_kanzlei";
@@ -166,6 +167,42 @@ describe("task-sync", () => {
     expect(store.outboxSize()).toBe(1);
   });
 
+  test("a new database of the firm gets every task back: details, status, notes, attachments, inbox", async () => {
+    const { config, store } = await makeConfig();
+    // The firm keeps its data at its own data service, which names the database it holds.
+    await writeEigenweltConnection(config, { platformToken: "tok_test", account: ACCOUNT,
+      dataAccess: { url: "https://data.kanzlei.test", token: "tok_test", expiresAt: Date.now() + 3_600_000 } });
+    let datasetId = "0b6f4f43-3a52-4d6f-9d38-1f7a2f1a0a01";
+    const realFetch = globalThis.fetch;
+    const asked = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) =>
+      new URL(String(input)).pathname === "/api/sync/dataset" ? Response.json({ datasetId }) : realFetch(input, init)) as typeof fetch);
+    cleanups.push(async () => { asked.mockRestore(); resetFirmDatasetCacheForTests(); });
+
+    const task = store.createTask({ title: "Vollmacht", priority: 1 }, ADA, Date.parse("2026-09-16T07:00:00.000Z"));
+    store.patchTask(task.id, { status: "in_progress", note: "Angerufen." }, ADA, Date.parse("2026-09-16T07:30:00.000Z"));
+    await store.addAttachment(task.id, { filename: "a.txt", contentType: "text/plain", bytes: new Uint8Array([1, 2]) }, { id: "11111111-1111-4111-8111-111111111111" });
+    const inbox = "22222222-2222-4222-8222-222222222222";
+    const first = fakePlatform({ pages: [{ tasks: [{ ...remoteTask({ id: "33333333-3333-4333-8333-333333333333", title: "Rückruf", origin: "intake", endpointId: inbox, status: "done" }), notes: [], submission: null }], nextCursor: null, hidden: [] }] });
+    expect((await runTaskSync(config, { platform: first.platform })).error).toBeNull();
+    expect(store.outboxSize()).toBe(0);
+
+    // An operator connects a new, empty database.
+    datasetId = "6d1c1a43-7c1e-4e57-8f0a-2b8e3c4d5e02";
+    resetFirmDatasetCacheForTests();
+    const fresh = fakePlatform();
+    expect((await runTaskSync(config, { platform: fresh.platform })).error).toBeNull();
+    const sent = (id: string) => fresh.calls.filter((call) => call.taskId === id || (call.body as { id?: string })?.id === id);
+    expect(sent(task.id).map((call) => call.method)).toEqual(["create", "patch", "upload", "patch"]);
+    expect(sent(task.id)[0]!.body).toMatchObject({ id: task.id, title: "Vollmacht", priority: 1, createdAt: "2026-09-16T07:00:00.000Z" });
+    expect(sent(task.id)[1]!.body).toMatchObject({ note: "Angerufen.", noteId: expect.any(String) });
+    expect(sent(task.id)[3]!.body).toMatchObject({ status: "in_progress" });
+    // A task from the firm's inbox goes back to its inbox, so the inbox still decides who sees it.
+    const intake = sent("33333333-3333-4333-8333-333333333333");
+    expect(intake[0]).toMatchObject({ method: "create", body: { endpointId: inbox, title: "Rückruf" } });
+    expect(intake.at(-1)!.body).toMatchObject({ status: "done" });
+    expect(store.outboxSize()).toBe(0);
+  });
+
   test("pushes the outbox in order with the firm's token, then marks the task synced", async () => {
     const { config, store } = await makeConfig();
     await connect(config);
@@ -311,7 +348,7 @@ describe("task-sync", () => {
     expect(store.getTask(task.id)?.sync.error).toBe("assignee is not a member of this firm");
   });
 
-  test("a task the platform no longer shows loses its pending writes", async () => {
+  test("a task the firm's server does not show keeps its pending writes until a pull says it is gone", async () => {
     const { config, store } = await makeConfig();
     await connect(config);
     const task = store.createTask({ title: "Entzogen" }, ADA);
@@ -319,11 +356,21 @@ describe("task-sync", () => {
     store.markSynced(task.id, ORG, null);
     store.patchTask(task.id, { status: "done" }, ADA);
     store.patchTask(task.id, { priority: 1 }, ADA);
-    const { platform, calls } = fakePlatform({ fail: { patchTask: new ApiError(404, "intake_not_found", "no such task") } });
+    const { platform, calls } = fakePlatform({
+      fail: { patchTask: new ApiError(404, "intake_not_found", "no such task") },
+      pages: [{ tasks: [], nextCursor: null, hidden: [] }, { tasks: [], nextCursor: null, hidden: [task.id] }],
+    });
 
+    // Not there (a new, empty data service would say the same): the changes wait, shown on the task.
     await runTaskSync(config, { platform });
-
     expect(calls.filter((call) => call.method === "patch")).toHaveLength(1);
+    expect(store.outboxSize()).toBe(2);
+    expect(store.getTask(task.id)).toMatchObject({ status: "done", priority: 1 });
+
+    // Gone for good: the pull says so, and the task and its changes go.
+    await runTaskSync(config, { platform });
+    await runTaskSync(config, { platform });
+    expect(store.getTask(task.id)).toBeNull();
     expect(store.outboxSize()).toBe(0);
   });
 
@@ -477,10 +524,15 @@ describe("task-sync", () => {
     await connect(config);
     const quiet = fakePlatform();
     expect(await heard(config, () => runTaskSync(config, { platform: quiet.platform }))).not.toContain("tasks");
-    const busy = fakePlatform({
-      pages: [{ tasks: [{ ...remoteTask({ id: "44444444-4444-4444-8444-444444444444" }), notes: [], submission: null }], nextCursor: null, hidden: [] }],
-    });
-    expect(await heard(config, () => runTaskSync(config, { platform: busy.platform }))).toContain('{"tasks":true}');
+    const page = { tasks: [{ ...remoteTask({ id: "44444444-4444-4444-8444-444444444444" }), notes: [], submission: null }], nextCursor: null, hidden: [] };
+    const busy = fakePlatform({ pages: [page] });
+    expect(await heard(config, () => runTaskSync(config, { platform: busy.platform }))).toContain('"tasks":true');
+    // The next round lists the same (newest) task again, unchanged, later: nothing to announce.
+    const again = fakePlatform({ pages: [page] });
+    expect(await heard(config, () => runTaskSync(config, { platform: again.platform }))).not.toContain("tasks");
+    // A hidden id this machine does not hold (or no longer holds) changes nothing either.
+    const unknown = fakePlatform({ pages: [{ tasks: [], nextCursor: null, hidden: ["55555555-5555-4555-8555-555555555555"] }] });
+    expect(await heard(config, () => runTaskSync(config, { platform: unknown.platform }))).not.toContain("tasks");
   });
 });
 
@@ -531,6 +583,30 @@ describe("task-sync: signing out", () => {
     expect(store.signedOutBefore()).toBe(false);
   });
 
+  test("with nothing to send, it asks the firm for nothing but lets the running round end before the tasks go", async () => {
+    const { config, store } = await makeConfig();
+    await connect(config);
+    store.applyRemoteTask({ ...remoteTask({ id: "44444444-4444-4444-8444-444444444444" }), notes: [], submission: null }, ORG);
+    const late = { ...remoteTask({ id: "66666666-6666-4666-8666-666666666666" }), notes: [], submission: null };
+    let pulling = () => {};
+    const started = new Promise<void>((resolve) => { pulling = resolve; });
+    const background: TaskSyncPlatform = { ...fakePlatform().platform, pullTasks: async (client) => {
+      pulling();
+      // Stopped by the sign-out, it still hands over the page that was on its way.
+      await new Promise((resolve) => client.signal?.addEventListener("abort", resolve, { once: true }));
+      await Bun.sleep(20);
+      return { tasks: [late], nextCursor: null, hidden: [] };
+    } };
+    const round = runTaskSync(config, { platform: background });
+    await started;
+    const { platform, calls } = fakePlatform();
+
+    expect(await signOutOfFirmTasks(config, { platform })).toEqual({ ok: true, removed: 2 });
+    expect(calls).toEqual([]);
+    expect(store.listTasks().tasks).toEqual([]);
+    await round;
+  });
+
   test("with no firm connected there is nothing to remove", async () => {
     const { config, store } = await makeConfig();
     store.createTask({ title: "Local" }, ADA);
@@ -576,5 +652,27 @@ describe("task-sync: the background timer", () => {
     stopEarly();
     await Bun.sleep(300);
     expect(platform.calls()).toBe(before);
+  });
+
+  test("a change or poke while a round runs brings one more round after it", async () => {
+    const { config } = await makeConfig();
+    await connect(config);
+    const counting = await countingPlatform();
+    const { platform } = fakePlatform();
+    let entered = () => {}, release = () => {};
+    const pulling = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const slow: TaskSyncPlatform = { ...platform, pullTasks: async (...args) => { entered(); await gate; return platform.pullTasks(...args); } };
+
+    const round = runTaskSync(config, { platform: slow });
+    await pulling;
+    scheduleTaskSync(config, 0);
+    await Bun.sleep(50);
+    expect(counting.calls()).toBe(0);
+    release();
+    await round;
+    for (let waited = 0; counting.calls() === 0 && waited < 2_000; waited += 20) await Bun.sleep(20);
+    expect(counting.calls()).toBeGreaterThan(0);
+    await runTaskSync(config);
   });
 });

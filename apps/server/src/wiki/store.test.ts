@@ -51,6 +51,17 @@ describe("Markdown wiki store", () => {
     const fresh = f.config.workspaces.find(item => item.id === created.workspaceId)!;
     expect(created.root).toBe(join(fresh.path, "files"));
   });
+  test("a wiki created in its own project home is local again after a restart, with nothing left to migrate", async () => {
+    const f = await fixture(); f.config.projectsDirectory = join(f.root, "homes");
+    const created = await f.store.create({ name: "Legal Research", template: "blank" });
+    // The next launch starts from the saved registry only (server.json has no entry for the wiki).
+    const restarted: ServerConfig = { ...f.config, workspaces: [], authorizedRoots: [] };
+    const store = new WikiStore(restarted); stores.push(store);
+    await store.list({ publish: false });
+    const workspace = restarted.workspaces.find(item => item.id === created.workspaceId);
+    expect(workspace).toMatchObject({ path: join(f.config.projectsDirectory, created.workspaceId), contentPath: created.root });
+    expect(restarted.workspaces.some(item => !item.contentPath)).toBe(false);
+  });
   test("contributions flatten legacy paths, resolve collisions without overwrites and recover completed publication", async () => {
     const { store } = await fixture(), wiki = await store.create({ name: "Research", template: "blank" });
     const assets = [{ path: "Sources/old-draft/a.pdf", data: Buffer.from("A") }, { path: "Sources/old-draft/b.pdf", data: Buffer.from("B") }];
@@ -474,6 +485,46 @@ test("full text search ranks titles, finds deep body passages, phrases, prefixes
   expect(await store.search(wiki.id, "!!!")).toEqual([]);
 });
 
+test("search stops at 500 ranked pages, cuts excerpts only for them and returns the snapshot's resolved pages", async () => {
+  const { store } = await fixture(), wiki = await store.create({ name: "Large search", template: "blank" });
+  // The pages arrive in the folder, as from a synced or copied wiki: saving 620 pages one by one through
+  // the store took this test over its time limit on a slow runner, and saving is not what it checks.
+  await mkdir(join(wiki.root, "Pages"), { recursive: true });
+  for (let i = 0; i < 620; i++) await writeFile(join(wiki.root, `Pages/P${String(i).padStart(3, "0")}.md`), `# Page ${i}\n\nAudit clause ${i}. See [[Pages/P000]].\n`);
+  const hits = await store.search(wiki.id, "audit");
+  expect(hits).toHaveLength(500);
+  expect(hits.every(hit => hit.excerpt.includes("Audit clause"))).toBe(true);
+  const snapshot = await store.snapshot(wiki.id), page = snapshot.pages.find(item => item.path === hits[0].path)!;
+  expect({ ...hits[0], score: undefined, excerpt: undefined }).toEqual({ ...page, score: undefined, excerpt: undefined });
+  expect(hits[0].links[0]).toMatchObject({ target: "Pages/P000.md", resolved: true });
+  expect((await store.search(wiki.id, "")).length).toBe(snapshot.pages.length);
+});
+
+test("search excerpts are cut around the first match, also deep inside a large page", async () => {
+  const { searchExcerpt } = await import("./store.js");
+  const long = "Opening words. " + "filler text here ".repeat(100000) + "the governing law of England applies " + "tail words ".repeat(100);
+  const excerpt = searchExcerpt(['"governing law"'])(long);
+  expect(excerpt).toContain("governing law of England");
+  expect(excerpt.startsWith(" … ")).toBe(true);
+  expect(excerpt.endsWith(" … ")).toBe(true);
+  expect(excerpt.length).toBeLessThan(600);
+  expect(searchExcerpt(["gover"])("# Title\n\nGoverning rules.")).toBe("# Title\n\nGoverning rules.");
+  expect(searchExcerpt(["zzz"])("No match here.")).toBe("No match here.");
+});
+
+test("the wiki list reuses a snapshot until the wiki changes", async () => {
+  const { store } = await fixture(), wiki = await store.create({ name: "Listed", template: "blank" });
+  await store.write(wiki.id, "A.md", "# A\n", "");
+  // File watcher events of the write above can arrive a little later and count as a change.
+  let first = await store.listedSnapshot(wiki.id);
+  for (let i = 0; i < 20; i++) { await new Promise(resolve => setTimeout(resolve, 50)); const next = await store.listedSnapshot(wiki.id); if (next === first) break; first = next; }
+  expect(await store.listedSnapshot(wiki.id)).toBe(first);
+  await store.write(wiki.id, "B.md", "# B\n", "");
+  const second = await store.listedSnapshot(wiki.id);
+  expect(second).not.toBe(first);
+  expect(second.wiki.pageCount).toBe(first.wiki.pageCount + 1);
+});
+
 test("forgetting and reattaching a default local wiki retains its engine workspace", async () => {
   const f = await fixture(); f.config.projectsDirectory = join(f.root, "homes");
   const wiki = await f.store.create({ name: "Default local", template: "blank" });
@@ -484,4 +535,43 @@ test("forgetting and reattaching a default local wiki retains its engine workspa
   expect(restored.id).toBe(wiki.id); expect(restored.workspaceId).toBe(wiki.workspaceId);
   expect(f.config.workspaces.find(workspace => workspace.id === restored.workspaceId)?.path).toBe(before.path);
   expect(await readFile(join(before.path, "retained.txt"), "utf8")).toBe("Local engine output");
+});
+
+describe("A wiki's folders", () => {
+  test("are kept as chosen, each once, by their real path here; a folder in the wiki is refused; the agent's file tools may use them", async () => {
+    const { root, config, store } = await fixture();
+    const wiki = await store.create({ name: "Research", root: join(root, "content"), template: "blank" });
+    const sources = join(root, "Quellen");
+    await mkdir(join(sources, "Urteile"), { recursive: true });
+    const saved = await store.update(wiki.id, { folders: [
+      { kind: "local", name: "Quellen", path: join(sources, "Urteile", "..") },
+      { kind: "local", name: "Quellen", path: sources },
+      { kind: "storage", name: "Mandate", rootId: "team:abc", path: "/Mandate/Acme/" },
+    ] });
+    expect(saved.folders?.map(({ id: _id, ...folder }) => folder)).toEqual([
+      { kind: "local", name: "Quellen", path: sources },
+      { kind: "storage", name: "Mandate", rootId: "team:abc", path: "Mandate/Acme" },
+    ]);
+    // Kept by id when saved again; gone when left out.
+    const kept = await store.update(wiki.id, { folders: [saved.folders![1]] });
+    expect(kept.folders).toEqual([saved.folders![1]]);
+    expect((await store.get(wiki.id)).folders).toEqual([saved.folders![1]]);
+    await expect(store.update(wiki.id, { folders: [{ kind: "local", name: "Seiten", path: wiki.root }] })).rejects.toMatchObject({ code: "wiki_folder_in_wiki" });
+    // A folder the wiki has stays while its drive is away, so the other settings still save.
+    const away = join(root, "Laufwerk");
+    await mkdir(away);
+    const [onDrive] = (await store.update(wiki.id, { folders: [{ kind: "local", name: "Laufwerk", path: away }] })).folders!;
+    await rm(away, { recursive: true });
+    expect((await store.update(wiki.id, { folders: [onDrive], requireAgentApproval: false })).folders).toEqual([onDrive]);
+    await expect(store.update(wiki.id, { folders: [{ kind: "local", name: "Fehlt", path: join(root, "Fehlt") }] })).rejects.toMatchObject({ code: "wiki_folder_missing" });
+
+    await store.update(wiki.id, { folders: [{ kind: "local", name: "Quellen", path: sources }] });
+    // What the engine's folder rules open to the wiki's chats (legalwork-runtime-config.ts), and to no other workspace.
+    const { wikiWorkspaceFolders } = await import("./folders.js");
+    expect(await wikiWorkspaceFolders(config, wiki.workspaceId)).toEqual([sources]);
+    expect(await wikiWorkspaceFolders(config, "another-project")).toEqual([]);
+    const { assertWikiNativeFileAccess } = await import("./native-project-guard.js");
+    await expect(assertWikiNativeFileAccess(wiki.root, "write", { filePath: join(sources, "Urteile", "Notiz.md") }, wiki.root, wiki.root, [sources])).resolves.toBeUndefined();
+    await expect(assertWikiNativeFileAccess(wiki.root, "read", { filePath: join(root, "anderes.txt") }, wiki.root, wiki.root, [sources])).rejects.toMatchObject({ code: "wiki_native_project_access" });
+  });
 });

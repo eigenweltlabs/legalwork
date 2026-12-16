@@ -555,6 +555,10 @@ export function createExtensionsStore(options: {
     const target = await pluginImportTarget();
     return target.client.pluginCreateOptions(target.id);
   }
+  async function mcpOAuthRedirectUri() {
+    const target = await pluginImportTarget();
+    return target.client.mcpOAuthRedirectUri(target.id);
+  }
   async function readPackageComponent(pluginId: string, path: string) {
     const target = await pluginImportTarget();
     return target.client.readPackageComponent(target.id, pluginId, path);
@@ -2120,6 +2124,7 @@ export function createExtensionsStore(options: {
     installHubSkill,
     discoverPluginImports,
     pluginCreateOptions,
+    mcpOAuthRedirectUri,
     readPackageComponent,
     createWorkflowPlugin,
     previewPluginImports,

@@ -13,55 +13,55 @@ function delimiterForName(name: string) {
   return extension(name) === "tsv" ? "\t" : ",";
 }
 
+/** Cells are taken as slices of the file between separators, not built a character at a time: a 10,000-row
+ * file parses without a string per character. Quotes work as before: `""` inside quotes is one quote, and a
+ * quote anywhere outside quotes starts a quoted run. */
 function parseDelimited(content: string, delimiter: string): SpreadsheetRows {
   const rows: SpreadsheetRows = [];
+  const separator = delimiter.charCodeAt(0);
 
   let row: string[] = [];
   let cell = "";
-  let quoted = false;
+  let start = 0;
+  let index = 0;
 
-  for (let index = 0; index < content.length; index += 1) {
-    const char = content[index];
-    const next = content[index + 1];
+  while (index < content.length) {
+    const code = content.charCodeAt(index);
 
-    if (quoted) {
-      if (char === '"' && next === '"') {
-        cell += '"';
-        index += 1;
-      } else if (char === '"') {
-        quoted = false;
-      } else {
-        cell += char;
+    if (code === 34) { // "
+      cell += content.slice(start, index);
+      // Inside quotes everything is text up to the closing quote; "" is a quote.
+      let from = index + 1;
+      for (;;) {
+        const close = content.indexOf('"', from);
+        if (close < 0) { cell += content.slice(from); from = content.length; break; }
+        cell += content.slice(from, close);
+        if (content.charCodeAt(close + 1) === 34) { cell += '"'; from = close + 2; continue; }
+        from = close + 1;
+        break;
       }
+      index = start = from;
       continue;
     }
 
-    if (char === '"') {
-      quoted = true;
-      continue;
+    if (code === separator || code === 10 || code === 13) {
+      cell += content.slice(start, index);
+      start = index + 1;
+      if (code === separator) {
+        row.push(cell);
+        cell = "";
+      } else if (code === 10) {
+        row.push(cell);
+        rows.push(row);
+        row = [];
+        cell = "";
+      }
     }
 
-    if (char === delimiter) {
-      row.push(cell);
-      cell = "";
-      continue;
-    }
-
-    if (char === "\n") {
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-      continue;
-    }
-
-    if (char === "\r") {
-      continue;
-    }
-
-    cell += char;
+    index += 1;
   }
 
+  cell += content.slice(start);
   if (cell || row.length) {
     row.push(cell);
     rows.push(row);

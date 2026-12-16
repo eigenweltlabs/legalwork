@@ -6,6 +6,8 @@ Open in LegalWork: [Home](legalwork://app/home), [Projects](legalwork://app/proj
 
 A project ties conversations, files and agent execution together. Select it through **Projects** or the project sidebar. Create a project with your own folder, or let LegalWork create one. Selecting another project changes the context used for new work.
 
+Open a project page from the sidebar, then choose **Open as a tab** in the window title bar to keep it open in your workspace. If you are viewing an individual tabular review, the action opens that review directly.
+
 LegalWork keeps each project's `.opencode` and `.legalwork` folders together in a private local project home. On macOS this is `~/Library/Application Support/com.eigenweltlabs.legalwork/Projects/<project-id>/`; on Windows it is `%LOCALAPPDATA%\com.eigenweltlabs.legalwork\Projects\<project-id>\`. Development installations have their own `.dev` location. These folders include the project's engine settings, saved attachments, working copies and review data.
 
 When you choose an existing folder, your documents stay there. LegalWork remembers that folder separately and shows it in Memory Drive. During upgrade, LegalWork first completes the OpenCode history upgrade. It then moves only `.opencode` and `.legalwork` to the local home; ordinary documents in Documents, cloud folders and network drives stay in place. Existing project and chat identities are kept. The migration verifies copied files and saved chat locations before retiring the old hidden folders, and retains local recovery copies. Retired source snapshots use the `.legalwork-migrated` suffix so another computer upgrading the same shared folder can still recover its original project data. LegalWork runs from the new local home. If the initial copy cannot finish, LegalWork preserves the source and retries when it becomes available. A source changed after cutover is preserved instead of removed. Completed local projects do not contact the source drive during startup.
@@ -32,7 +34,9 @@ Project menus provide the actions available in this context, including renaming 
 
 ## Conversations
 
-Long conversations load older messages automatically as you scroll up. LegalWork keeps only a few nearby batches loaded to keep memory use under control. Messages outside that window stay saved and load again when you scroll back. Loading another batch keeps the message you are reading in place. Use **Jump to latest** to return to the newest messages.
+At the bottom of a project chat, LegalWork follows the reply as it arrives. Scroll up to read an earlier message. The chat holds your place while the assistant continues writing. Scroll back to the bottom or choose **Jump to latest** to follow the reply again.
+
+Long conversations load older messages automatically as you scroll up. LegalWork keeps only nearby messages loaded to limit memory use. The rest stay saved and load again when you scroll back.
 
 In a project, **New Chat** starts a conversation in that project. From the Personal Assistant, it opens a project picker so you can choose where the new conversation belongs. The Assistant conversation stays available. **Cmd/Ctrl+N** follows the same behavior.
 
@@ -41,6 +45,10 @@ In a project, **New Chat** starts a conversation in that project. From the Perso
 Ask “What is in this project?” or “Which files are here?” to get an answer directly in chat. The agent can look up the project’s files, notes, tasks, recordings and chats and summarize what it finds.
 
 The composer accepts a task, file attachments, `@` references and available slash commands. The model selector applies to the conversation. The assistant may ask a question or request permission while working; answer in the supplied controls. You can stop an active response and send a follow-up. Queued messages wait for the running work to reach the next opportunity to handle them. Stopping also cancels document requests that are still waiting to run. An edit already applied may finish saving; Stop does not undo that edit.
+
+After a reply, the current chat model can suggest a short follow-up in the empty message box. Press **Tab** to put the suggestion into your draft, then edit or send it. A suggestion can appear when you clear the draft, even if it arrived while you were typing. Sending a message or pressing **Esc** on a visible suggestion dismisses it.
+
+To stop these suggestions, open **Settings > Customization** and turn off **Suggest follow-up messages** under **Model**. Each suggestion is one extra request to the chat model, so turning it off also saves that usage. Your firm's administrator can set this on the Model API platform under **Default settings > Customization > Follow-up suggestions**: as a starting value you can change, or locked for everyone. A locked setting shows a note from your firm under the switch.
 
 Questions appear above the composer with numbered choices. Click once to select a choice, or select several when multiple answers are allowed; selected answers have a highlighted border. Use the arrow keys to move through single-choice answers. If **Or type a custom answer** appears, you can enter your own response there. For a single question, double-click a choice, choose **Send** or press Enter in the response field to send your answer.
 
@@ -56,9 +64,25 @@ In an idle project, wiki or Assistant chat, a normal message appears immediately
 
 If the assistant's reply ends in an error and the queue is empty, send your next message as usual. If messages were already waiting when the reply failed, review them above the composer and choose **Resume queue** when you're ready to send them in order.
 
+When the connection drops or the model provider is busy or unavailable, LegalWork tries again automatically. A card in the chat names the problem, counts down to the next attempt and shows the attempt number. You do not need to do anything while it waits. If the reply then continues, automatically or after you choose **Retry**, the problem shrinks to a short note such as **Connection lost. The reply continued.**
+
+If the reply cannot continue, for example because the automatic attempts ran out, a card stays with a short explanation and **Retry**. **Retry** continues the same request; your message is not sent again. Where another step fixes the cause, the card also offers a button for it:
+
+| Card | What to do |
+| --- | --- |
+| **Connection lost**, **The AI provider is not responding** | Check your internet connection if needed, then choose **Retry**. |
+| **The model is busy** | Choose **Retry** to try the same model again, or **Choose model** to switch to another model and then send your request again. |
+| **The model declined to answer** | The provider's safety filter stopped the answer. Choose **Choose model** to switch models, or rephrase your request. LegalWork does not retry blocked answers automatically. |
+| **This model is not available** | Choose **Choose model** and pick another model, then send your request again. |
+| **Sign-in with the AI provider failed**, **Usage limit reached** | Choose **Open AI Providers** to reconnect the provider or check its plan, then choose **Retry**. You can also choose another model. |
+| **Your Eigenwelt sign-in has expired** | Choose **Open Account** and sign in to Eigenwelt again, then choose **Retry**. |
+| **The model took too long**, **The model rejected the request**, **The answer could not be read** | Choose **Retry**. If it fails again, send your request again, rephrased or split into smaller steps. |
+
+**Choose model** appears only in chats where you can change the model. Click a card, or the short note of an error the reply continued from, to see the provider's original error message, for example when contacting support. Click it again to hide the message. Only the most recent failure offers buttons.
+
 ### Steer with a queued message
 
-While a chat is working, normal sends stay in the editable queue above the composer. To have a pending message considered sooner, choose **Steer** beside it. The agent receives it at the next model step, without stopping the current task or cancelling its tools. If the task has just finished, the message becomes the next input instead.
+While a chat is working, pressing Enter or **Send** steers it: the agent receives your message at the next model step, without stopping the current task. To wait until the task finishes instead, press Cmd+Enter on a Mac or Ctrl+Enter on Windows (or hold that key while clicking **Send**). The message then stays in the editable queue above the composer. Slash commands and messages you edit in the queue always wait their turn. To have a queued message considered sooner, choose **Steer** beside it. The agent receives it at the next model step, without stopping the current task or cancelling its tools. If the task has just finished, the message becomes the next input instead.
 
 Steer keeps the active chat's model and agent, even if you selected different ones when saving that queued message. Its attachments, references and context are included. Other queued messages keep their order. You can Steer one message while the queue is paused; the rest remain paused.
 
@@ -94,7 +118,7 @@ After the agent finishes, background browser pages and their preview tiles stay 
 
 Reloading the LegalWork window keeps its browser pages and text you have entered open. Closing the app can still discard unsaved website changes; save those changes on the website before quitting.
 
-Connect cloud storage and other services through **Settings > Integrations**. Their account permissions apply separately from local folder permissions. A separately operated LegalWork server uses its own URL and access token and must remain reachable; its credentials and files belong to that server. Adding a remote agent as a workspace is no longer supported. Treat connection tokens as credentials.
+Connect cloud storage and other services through **App library > Integrations**. Their account permissions apply separately from local folder permissions. A separately operated LegalWork server uses its own URL and access token and must remain reachable; its credentials and files belong to that server. Adding a remote agent as a workspace is no longer supported. Treat connection tokens as credentials.
 
 ## Keyboard shortcuts
 

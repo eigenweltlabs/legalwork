@@ -25,12 +25,14 @@ import { installedCloudPluginMcpNames } from "./cloud-plugins.js";
 import { readJsoncFile, updateJsoncPath } from "./jsonc.js";
 import { opencodeConfigPaths } from "./workspace-files.js";
 import {
+  beginNativeConfigComponent,
+  completeNativeConfigComponent,
   GLOBAL_MCP_ID,
   readGlobalMcpMap,
   readRuntimeOpencodeConfig,
   writeRuntimeOpencodeConfig,
 } from "./runtime-opencode-config-store.js";
-import type { ServerConfig } from "./types.js";
+import type { ServerConfig, WorkspaceInfo } from "./types.js";
 import { validateMcpConfig, validateMcpName } from "./validators.js";
 import { nativeMcpDefinition, type NativeMcpDefinition } from "./native-mcp-config.js";
 import { upgradeRuntimeConfigRecord } from "./runtime-config-upgrade.js";
@@ -41,6 +43,8 @@ export type ConnectorImportSources = {
   runtimeConfigFile: string;
   /** The user's global opencode config, which earlier desktop builds wrote connectors into. */
   globalOpencodeConfigFile: string;
+  /** Projects whose own rows and files to fold in (default: all registered projects). */
+  workspaces?: WorkspaceInfo[];
 };
 
 type McpMap = Record<string, NativeMcpDefinition>;
@@ -107,8 +111,10 @@ export async function importConnectorsIntoSharedRow(
     imported.push(name);
   };
 
-  // Workspace rows first: they hold what the last connect wrote.
-  for (const workspace of config.workspaces) {
+  // Workspace rows first: they hold what the last connect wrote. With projects
+  // on demand a project's own sources are imported when it is first used.
+  const projects = sources.workspaces ?? config.workspaces;
+  for (const workspace of projects) {
     const row = (await readRuntimeOpencodeConfig(config, workspace.id)).mcp?.servers ?? {};
     if (Object.keys(row).length === 0) continue;
     const pluginOwned = await installedCloudPluginMcpNames(config, workspace.id);
@@ -124,7 +130,7 @@ export async function importConnectorsIntoSharedRow(
     sources.globalOpencodeConfigFile,
     join(globalDirectory, "opencode.jsonc"),
     join(globalDirectory, "opencode.json"),
-    ...config.workspaces
+    ...projects
       .flatMap((workspace) => opencodeConfigPaths(workspace.path)),
   ]);
   for (const path of files) {
@@ -150,4 +156,23 @@ export async function importConnectorsIntoSharedRow(
     await updateJsoncPath(path, native ? ["mcp", "servers", name] : ["mcp", name], undefined);
   }
   return { imported };
+}
+
+/** Recorded once every registered project's legacy connectors were folded in. */
+export const PROJECT_CONNECTORS_FOLDED = "connectors.project-sources-folded.v1";
+
+/**
+ * The start-up import. With projects on demand, the first start of this build
+ * still folds every registered project's legacy rows and files once (as every
+ * start did before), so a connector an earlier build saved in one project
+ * reaches all of them from the first turn. Later starts read only the shared
+ * sources and the primary project; any other project folds its own files again
+ * on first use.
+ */
+export async function importConnectorsAtStart(config: ServerConfig, sources: Omit<ConnectorImportSources, "workspaces">): Promise<{ imported: string[] }> {
+  if (!config.engineProjectsOnDemand || config.readOnly) return importConnectorsIntoSharedRow(config, sources);
+  const folded = await beginNativeConfigComponent(config, PROJECT_CONNECTORS_FOLDED) === "complete";
+  const result = await importConnectorsIntoSharedRow(config, { ...sources, ...(folded ? { workspaces: config.workspaces.slice(0, 1) } : {}) });
+  if (!folded) await completeNativeConfigComponent(config, PROJECT_CONNECTORS_FOLDED);
+  return result;
 }

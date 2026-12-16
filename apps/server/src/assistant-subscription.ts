@@ -25,6 +25,8 @@ export function assistantRouteRequiresSubscription(method: string, path: string)
   // the stored workspace before an action can resume model execution.
   if (method === "POST" && /^\/assistant\/conversations\/[^/]+\/(?:messages|attention\/reply)$/.test(path)) return false;
   if (method === "PATCH" && /^\/assistant\/conversations\/[^/]+$/.test(path)) return false;
+  // Setup creates the Assistant's project without starting work.
+  if (method === "POST" && path === "/assistant/workspace") return false;
   // The handler checks the action, allowing stop/cancel/list without starting work.
   return path !== "/assistant/session-control";
 }

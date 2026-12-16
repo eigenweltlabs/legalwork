@@ -1,5 +1,6 @@
 import { orgChatEngineId } from "@legalwork/types/org-policy";
 import { startRequestPolling } from "@/app/lib/request-poller";
+import { onSyncPoke } from "@/react-app/kernel/sync-events";
 import type { SystemOneConfiguration } from "@legalwork/types/systemone";
 import { useSyncExternalStore } from "react";
 import { EIGENWELT_SIGN_IN_TIMEOUT_MS, type EigenweltCheckoutSelection } from "@legalwork/types/eigenwelt-checkout";
@@ -187,6 +188,8 @@ type CreateProviderAuthStoreOptions = {
   setProviderConnectedIds: (value: string[]) => void;
   setDisabledProviders: (value: string[]) => void;
   markOpencodeConfigReloadRequired: () => void;
+  /** An engine reload nobody waits for any more (after a sign-in) failed. */
+  reportEngineReloadFailure: (message: string) => void;
   focusPromptSoon?: () => void;
 };
 
@@ -202,6 +205,12 @@ type MutableState = {
 
 export type ProviderAuthStore = ReturnType<typeof createProviderAuthStore>;
 
+// Engine reloads this window has asked for and not heard back from. Every
+// store talks to the same engine, and a second reload on top of a running one
+// only makes both slower.
+let engineReloadsInFlight = 0;
+export const engineReloadInFlight = () => engineReloadsInFlight > 0;
+
 export function createProviderAuthStore(options: CreateProviderAuthStoreOptions) {
   const listeners = new Set<() => void>();
 
@@ -210,7 +219,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   let started = false;
   let lastWorkspaceKey = "";
   let modelRefreshPoller: ReturnType<typeof startRequestPolling> | undefined;
-  let modelRefreshIntervalMs = 60_000;
+  let modelRefreshIntervalMs = 10 * 60_000;
+  let stopModelRefreshPokes: (() => void) | undefined;
   const modelRefreshes = new Map<string, ReturnType<typeof performModelRefresh>>();
 
   let state: MutableState = {
@@ -550,28 +560,33 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     if (!c) return null;
 
     if (optionsArg?.dispose) {
-      const legalworkSnapshot = options.legalworkServer.getSnapshot();
-      const legalworkClient = legalworkSnapshot.legalworkServerClient;
-      if (legalworkSnapshot.legalworkServerStatus === "connected" && legalworkClient) {
-        const workspaceId=options.runtimeWorkspaceId()?.trim() || (await options.ensureRuntimeWorkspaceId?.())?.trim();
-        if (!workspaceId) throw new Error(t("providers.config_api_unavailable"));
-        // A failed managed refresh must never fall back to globally disposing
-        // other projects. Surface the error so the existing connection can recover.
-        await legalworkClient.reloadEngine(workspaceId);
-      } else {
-        const active=await c.session.active();
-        if(Object.keys(active).length)throw new Error("Wait for all projects to finish before reloading this standalone engine.");
-        await c.location.reload();
-      }
-
+      engineReloadsInFlight += 1;
       try {
-        await waitForHealthy(options.client() ?? c, { timeoutMs: 30_000, pollMs: 250 });
-      } catch {
-        // ignore health wait failures and still attempt provider reads
+        const legalworkSnapshot = options.legalworkServer.getSnapshot();
+        const legalworkClient = legalworkSnapshot.legalworkServerClient;
+        if (legalworkSnapshot.legalworkServerStatus === "connected" && legalworkClient) {
+          const workspaceId=options.runtimeWorkspaceId()?.trim() || (await options.ensureRuntimeWorkspaceId?.())?.trim();
+          if (!workspaceId) throw new Error(t("providers.config_api_unavailable"));
+          // A failed managed refresh must never fall back to globally disposing
+          // other projects. Surface the error so the existing connection can recover.
+          await legalworkClient.reloadEngine(workspaceId);
+        } else {
+          const active=await c.session.active();
+          if(Object.keys(active).length)throw new Error("Wait for all projects to finish before reloading this standalone engine.");
+          await c.location.reload();
+        }
+
+        try {
+          await waitForHealthy(options.client() ?? c, { timeoutMs: 30_000, pollMs: 250 });
+        } catch {
+          // ignore health wait failures and still attempt provider reads
+        }
+        // Refresh active observers and drop inactive lists before reading the
+        // same cache below. A forced second fetch would enumerate models twice.
+        await refreshProviderListQueries(getReactQueryClient()).catch(() => undefined);
+      } finally {
+        engineReloadsInFlight -= 1;
       }
-      // Refresh active observers and drop inactive lists before reading the
-      // same cache below. A forced second fetch would enumerate models twice.
-      await refreshProviderListQueries(getReactQueryClient()).catch(() => undefined);
     }
 
     const activeClient = options.client() ?? c;
@@ -787,7 +802,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     if (!target.legalworkClient || !target.legalworkWorkspaceId || workspaceKey !== currentWorkspaceKey()) return null;
     const result = await target.legalworkClient.refreshCustomProviderModels(target.legalworkWorkspaceId, input);
     if (disposed || workspaceKey !== currentWorkspaceKey()) return result;
-    modelRefreshIntervalMs = Object.values(result.providers).some(status => status.pendingReload) ? 15_000 : 60_000;
+    // The server limits upstream discovery to once an hour; a pending reload is watched closely,
+    // otherwise new models of a custom provider are looked for every 10 minutes (and on reload announcements).
+    modelRefreshIntervalMs = Object.values(result.providers).some(status => status.pendingReload) ? 15_000 : 10 * 60_000;
     if (result.reloaded) {
       await refreshProviderListQueries(getReactQueryClient());
       await refreshProviders();
@@ -901,7 +918,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   };
 
   /** Save the account through LegalWork even before the project's agent is
-   * connected or approved. Refresh its providers only when it is connected. */
+   * connected or approved. Refresh its providers only when it is connected.
+   * The saved account is the sign-in: the engine reload that brings its models
+   * takes many seconds and runs on as `providersReady`. */
   const finalizeEigenweltConnect = async (payload: {
     systemOne?: SystemOneConfiguration;
     apiKey: string;
@@ -913,6 +932,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     accessTokenExpiresAt?: number;
     refreshToken?: string;
     platformURL?: string;
+    dataAccess?: { url: string; token: string; expiresAt: number };
   }) => {
     const baseURL = payload.baseURL?.trim();
     const models = Array.isArray(payload.models) ? payload.models : [];
@@ -945,13 +965,16 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       platformToken: payload.platformToken ?? null,
       refreshToken: payload.refreshToken ?? null,
       accessTokenExpiresAt: payload.accessTokenExpiresAt ?? null,
+      ...(payload.dataAccess ? { dataAccess: payload.dataAccess } : {}),
       ...(baseURL && payload.apiKey ? { baseURL, apiKey: payload.apiKey, models } : {}),
     });
     invalidateEigenweltEntitlements();
 
     // This refresh already reloads the engine. Scheduling the automatic
     // reload as well disposes the instance a second time during sign-in.
-    await refreshProviders({ dispose: true });
+    return { providersReady: refreshProviders({ dispose: true }).then(() => undefined, (error) => {
+      options.reportEngineReloadFailure(error instanceof Error && error.message ? error.message : t("system.reload_failed"));
+    }) };
   };
 
   /** Start "Sign in with Eigenwelt": the LegalWork server binds the OAuth
@@ -984,7 +1007,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
   async function completeEigenweltSignIn(
     sessionId: string,
     opts?: { cancelled?: () => boolean },
-  ): Promise<{ connected: boolean; cancelled?: boolean; message?: string; preferredAiProvider?: "openai" | "other" }> {
+  ): Promise<{ connected: boolean; cancelled?: boolean; message?: string; preferredAiProvider?: "openai" | "other";
+    /** Settles once the engine offers the account's models (or its reload failed and was reported). */
+    providersReady?: Promise<void> }> {
     setStateField("providerAuthError", null);
     try {
       const legalworkClient = requireEigenweltServerClient();
@@ -997,12 +1022,12 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
           continue;
         }
         if (opts?.cancelled?.()) return { connected: false, cancelled: true };
-        await finalizeEigenweltConnect(result as EigenweltSignInPayload);
+        const { providersReady } = await finalizeEigenweltConnect(result as EigenweltSignInPayload);
         if ("account" in result && result.account && "entitlements" in result &&
           result.entitlements?.plan === "sync" && isEigenweltEntitledStatus(result.entitlements.subscriptionStatus)) {
           useSyncProviderSetupState.getState().reset(`${result.account.orgId}:${result.account.userId}`);
         }
-        return { connected: true, preferredAiProvider: "preferredAiProvider" in result ? result.preferredAiProvider : undefined, message: t("providers.connected_named", { name: "Eigenwelt" }) };
+        return { connected: true, providersReady, preferredAiProvider: "preferredAiProvider" in result ? result.preferredAiProvider : undefined, message: t("providers.connected_named", { name: "Eigenwelt" }) };
       }
     } catch (error) {
       if (opts?.cancelled?.()) return { connected: false, cancelled: true };
@@ -1163,6 +1188,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     refreshSnapshot();
     emitChange();
     modelRefreshPoller = startRequestPolling(() => refreshCustomProviderModels(), { intervalMs: () => modelRefreshIntervalMs });
+    const poller = modelRefreshPoller;
+    stopModelRefreshPokes = onSyncPoke(poke => { if (poke.reload) poller.wake(); });
   };
 
   const dispose = () => {
@@ -1172,6 +1199,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     started = false;
     modelRefreshPoller?.stop();
     modelRefreshPoller = undefined;
+    stopModelRefreshPokes?.();
+    stopModelRefreshPokes = undefined;
     listeners.clear();
   };
 

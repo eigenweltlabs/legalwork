@@ -18,6 +18,9 @@ let exportDraft = false;
 let reportFixture = false;
 let reportWrongHash = false;
 let reportLibraryFixture = false;
+// An unregistered directory is looked up once more in a fresh project list (office-plugin-shared.ts);
+// what must not happen is a review request for it.
+const reviewCalls = () => calls.filter(call => call.path !== "/workspaces");
 const server = Bun.serve({ port: 0, async fetch(request) {
   if (request.headers.get("authorization") !== "Bearer fixture-relay") return new Response("", { status: 401 });
   const url = new URL(request.url), path = url.pathname;
@@ -230,12 +233,12 @@ test("review tools are scoped to the exact or closest registered project, never 
   expect(calls.at(-1)?.path).toBe("/workspace/nested/reviews/settings");
   calls.length = 0;
   expect(JSON.parse(await plugin.tool.legalwork_review_list.execute({}, { directory: "/project-elsewhere" })).ok).toBe(false);
-  expect(calls).toHaveLength(0);
+  expect(reviewCalls()).toHaveLength(0);
 });
 test("agents cannot override mode or inject backend/model settings into create or start", async () => {
-  await expect(plugin.tool.legalwork_review_create.execute({ name: "Review", files: ["a.txt"], columns: [], settings: { mode: "llm" } }, context)).rejects.toThrow(); expect(calls).toHaveLength(0);
+  await expect(plugin.tool.legalwork_review_create.execute({ name: "Review", files: ["a.txt"], columns: [], settings: { mode: "llm" } }, context)).rejects.toThrow(); expect(reviewCalls()).toHaveLength(0);
   await expect(plugin.tool.legalwork_review_start.execute({ reviewId: id, revision: 0, mode: "llm" }, context)).rejects.toThrow();
-  expect(calls).toHaveLength(0);
+  expect(reviewCalls()).toHaveLength(0);
 });
 test("create generates stable per-session retry IDs and preserves server policy errors", async () => {
   denied = true;
@@ -256,7 +259,7 @@ test("create generates stable per-session retry IDs and preserves server policy 
   expect(Reflect.get(plugin.tool.legalwork_review_start.input,"properties")).not.toHaveProperty("sessionId");
   calls.length = 0;
   await expect(plugin.tool.legalwork_review_create.execute({ ...input, requestId: id }, context)).rejects.toThrow();
-  expect(calls).toHaveLength(0);
+  expect(reviewCalls()).toHaveLength(0);
 });
 
 test("review file discovery is paginated, scoped and excludes project widget data", async () => {
@@ -297,7 +300,7 @@ test("agents can discuss saved JEV results without rerunning, and result tools r
   expect(JSON.parse(await plugin.tool.legalwork_review_results.execute({ reviewId: id }, { directory: "/project-elsewhere" })).ok).toBe(false);
   calls.length = 0;
   await expect(plugin.tool.legalwork_review_results.execute({ reviewId: id, limit: 500 }, context)).rejects.toThrow();
-  expect(calls).toHaveLength(0);
+  expect(reviewCalls()).toHaveLength(0);
 });
 
 test("corpus questions preserve per-document wording, use project scope and carry retry identity", async () => {
@@ -360,7 +363,7 @@ test("agents can wait for multiple reviews in their project without model or exe
   expect(calls.at(-1)).toMatchObject({ path: "/workspace/project/reviews/wait", method: "POST", body: input });
   calls.length = 0;
   expect(JSON.parse(await plugin.tool.legalwork_review_wait.execute(input, { directory: "/project-elsewhere" })).ok).toBe(false);
-  expect(calls).toHaveLength(0);
+  expect(reviewCalls()).toHaveLength(0);
   const output: { system: Array<{type:"text";text:string}>; tools: Record<string, unknown> } = { system: [], tools: {} }; await plugin.runtime.hook("session","context",output);
   expect(output.system.map((item:{text:string})=>item.text).join(" ")).toContain("start all requested reviews and use legalwork_review_wait");
 });

@@ -42,3 +42,4 @@ export {
 
 export { EIGENWELT_BOOTSTRAP_PLATFORM_URL, EIGENWELT_DEPLOYMENTS, EIGENWELT_LEGACY_GATEWAY_URL } from "@legalwork/types/eigenwelt-deployment";
 export type { EigenweltDeploymentRegion } from "@legalwork/types/eigenwelt-deployment";
+export { legacyClientRequestsPage, clientRequestsPage, requestAssignmentsPage, clientRequestDetail, requestAttachment, requestStatus, requestReply } from "@legalwork/types/client-requests";

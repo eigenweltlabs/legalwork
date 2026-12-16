@@ -1,9 +1,11 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
-import { access, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { afterAll, afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import * as os from "node:os";
 import { join } from "node:path";
-import { configuredCloudRoots, isCloudFolder, isMacCloudFolder, isWithinCloudRoot, syncClientRoots } from "./cloud-folder.js";
+import { spawnSync } from "node:child_process";
+import { cloudProbeTtlMs, configuredCloudRoots, forgetCloudFolderAnswers, isCloudFolder, isMacCloudFolder, isWithinCloudRoot, rememberedCloudProbe, syncClientRoots } from "./cloud-folder.js";
+import { isTresoritDrive, syncedTresors } from "./cloud-folder-windows.js";
 
 test("File Provider folders include their nested projects and fully local contents", () => {
   expect(isMacCloudFolder("/Users/test/Library/CloudStorage/OneDrive-Firm/Matters", "/Users/test")).toBe(true);
@@ -18,6 +20,11 @@ test("ordinary folders named OneDrive and sibling prefixes stay shareable", () =
 });
 
 const fixtures: string[] = [];
+// These tests give the home folder through os.homedir(); the preload's
+// override for child processes would win over it.
+const discoveryHome = process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
+delete process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
+afterAll(() => { process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME = discoveryHome; });
 afterEach(async () => {
   await Promise.all(fixtures.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });
@@ -143,6 +150,25 @@ test("read errors in optional settings do not abort detection", async () => {
   expect(await configuredCloudRoots("darwin", root, {})).toEqual([]);
 });
 
+test("a settings read the OS holds (a privacy prompt) neither blocks nor is waited for twice", async () => {
+  if (process.platform === "win32") return;
+  const root = await home();
+  const path = join(root, ".dropbox", "info.json");
+  await mkdir(join(root, ".dropbox"), { recursive: true });
+  // Reading a pipe nobody writes blocks, as macOS blocks a read of another app's container.
+  expect(spawnSync("mkfifo", [path]).status).toBe(0);
+  let started = Date.now();
+  expect(await configuredCloudRoots("darwin", root, {})).toEqual([]);
+  expect(Date.now() - started).toBeLessThan(5_000);
+  started = Date.now();
+  expect(await configuredCloudRoots("darwin", root, {})).toEqual([]);
+  expect(Date.now() - started).toBeLessThan(500);
+  // Once the read is answered, its roots are learned.
+  await writeFile(path, JSON.stringify({ personal: { path: join(root, "Dropbox") } }));
+  await new Promise((done) => setTimeout(done, 50));
+  expect(await configuredCloudRoots("darwin", root, {})).toEqual([join(root, "Dropbox")]);
+});
+
 test("learned cloud roots survive corrupt or missing settings and refresh after recovery", async () => {
   const root = await home();
   const path = join(root, ".dropbox", "info.json");
@@ -222,4 +248,81 @@ test.skipIf(!hasCloudStorage)("resolved links into File Provider folders are det
   const link = join(root, "shortcut");
   await symlink(cloudStorage, link);
   expect(await isCloudFolder(link)).toBe(true);
+});
+
+test("OS probe answers are shared while running, reused for a while and then asked again", async () => {
+  forgetCloudFolderAnswers();
+  let calls = 0;
+  let release = (_answer: boolean) => {};
+  const probe = () => { calls++; return new Promise<boolean>(done => { release = done; }); };
+  const together = [rememberedCloudProbe("c:\\cases\\a", probe), rememberedCloudProbe("c:\\cases\\a", probe)];
+  release(true);
+  expect(await Promise.all(together)).toEqual([true, true]);
+  expect(calls).toBe(1);
+  expect(await rememberedCloudProbe("c:\\cases\\a", async () => { calls++; return false; })).toBe(true);
+  expect(calls).toBe(1);
+  setSystemTime(new Date(Date.now() + cloudProbeTtlMs + 1));
+  try {
+    expect(await rememberedCloudProbe("c:\\cases\\a", async () => { calls++; return false; })).toBe(false);
+    expect(calls).toBe(2);
+  } finally { setSystemTime(); }
+  forgetCloudFolderAnswers();
+});
+
+test("probe failures are not remembered, and fresh or forgotten answers ask again", async () => {
+  forgetCloudFolderAnswers();
+  const failing = rememberedCloudProbe("c:\\cases\\b", async () => { throw new Error("helper failed"); });
+  await expect(failing).rejects.toThrow("helper failed");
+  expect(await rememberedCloudProbe("c:\\cases\\b", async () => false)).toBe(false);
+  // A remembered "no" never decides alone where sharing would be enabled.
+  expect(await rememberedCloudProbe("c:\\cases\\b", async () => true, true)).toBe(true);
+  expect(await rememberedCloudProbe("c:\\cases\\b", async () => false)).toBe(true);
+  forgetCloudFolderAnswers();
+  expect(await rememberedCloudProbe("c:\\cases\\b", async () => false)).toBe(false);
+  forgetCloudFolderAnswers();
+});
+
+test.skipIf(process.platform !== "darwin")("cloud folders are found in the user's own home while the dev app isolates HOME", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cloud-home-"));
+  const previous = process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
+  const isolated = spyOn(os, "homedir").mockReturnValue(join(root, "isolated"));
+  process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME = join(root, "user");
+  try {
+    expect(await isCloudFolder(join(root, "user", "Library", "CloudStorage", "Tresorit-Example", "Matters"))).toBe(true);
+    await mkdir(join(root, "isolated", "Library", "CloudStorage", "Tresorit-Example"), { recursive: true });
+    expect(await isCloudFolder(join(root, "isolated", "Library", "CloudStorage", "Tresorit-Example"))).toBe(false);
+  } finally {
+    isolated.mockRestore();
+    if (previous === undefined) delete process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME;
+    else process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a mapped drive is Tresorit Drive by its address, whatever its letter", () => {
+  expect(isTresoritDrive("\\\\tresoritdrive_0123abcd.drive.tresorit.com\\Tresorit Drive(0000-1111)")).toBe(true);
+  expect(isTresoritDrive("\\\\fileserver\\matters")).toBe(false);
+  expect(isTresoritDrive("\\\\fileserver\\drive.tresorit.com")).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")("Tresorit Drive's links are the tresors synced to this computer, wherever their folders are", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "synced-tresors-")));
+  try {
+    const drive = join(root, "T"), elsewhere = join(root, "Akten", "Mandate");
+    await mkdir(join(drive, "Archiv"), { recursive: true });
+    await mkdir(elsewhere, { recursive: true });
+    await symlink(elsewhere, join(drive, "Mandate"));
+    await symlink(join(root, "Fehlt"), join(drive, "Weg"));
+    // On a Mac the link is named like the tresor with a space added, beside its online folder.
+    const mac = join(root, "Tresorit-Kanzlei"), synced = join(root, "Akten", "Gutachten");
+    await mkdir(join(mac, "Gutachten"), { recursive: true });
+    await mkdir(synced, { recursive: true });
+    await symlink(synced, join(mac, "Gutachten "));
+    expect(await syncedTresors([drive, "\\\\tresoritdrive_ab12.drive.tresorit.com\\Tresorit Drive(AB-12)", mac])).toEqual([
+      { name: "Tresorit", root: elsewhere, partial: true, path: "Mandate" },
+      { name: "Tresorit", root: synced, partial: true, path: "Gutachten" },
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

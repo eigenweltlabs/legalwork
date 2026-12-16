@@ -6,10 +6,12 @@ Use this map when you know what you want to do but not where to start. The assis
 
 | Screen | What it is for | Guide |
 | --- | --- | --- |
-| Welcome | First-run account, folder, audio and integration setup | [Getting started](getting-started.md) |
+| Welcome | First-run account, folder, audio and integration setup, and the choice of what is in the sidebar | [Getting started](getting-started.md) |
 | Save logins for the in-app browser | Save your own logins for legal research websites so you and your agent can use them | [Research databases](integrations.md#research-databases) |
 | Mini-bar > New | Start a chat in the main window or mini-bar, or create a document, task or project | [Assistant](assistant.md#mini-bar-search-and-act-from-any-app) |
 | Mini-bar > Stopwatch | Start or stop the shared timer, optionally assign a matter and note, then review time in the app | [Stopwatch](assistant.md#stopwatch-and-time-tracking) |
+| Help above Settings | Open a blank chat in your last project or reach the support person on duty when signed in | [Get support in chat](troubleshooting.md#get-support-in-chat) |
+| Model dial in the message box | Choose a difficulty level or pick a model and its thinking level for this chat | [Model picker](models-fusion.md#choose-a-model-in-the-message-box) |
 | Home / New Chat | Start an assistant conversation, attach inputs and choose a model | [Chats](workspaces-chats.md) |
 | Chat and document tabs, View > Select Tab | Continue work, switch tabs with Cmd/Ctrl+1–9, respond to approvals, inspect files and use the terminal | [Chats](workspaces-chats.md), [Files](files-documents.md) |
 | Shield icon in the top-right of a chat | Choose the chat's sandbox and network settings, restore inheritance or retry a status check | [Sandboxing](settings-privacy.md#sandboxing) |
@@ -27,6 +29,9 @@ Use this map when you know what you want to do but not where to start. The assis
 | Create project > Template | Choose which quick actions and project details are available | [Projects](projects-sharing.md) |
 | Project Home / Create project > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
 | Project Files | Local files and linked storage, with import and document panels | [Files](files-documents.md), [Storage](connected-storage.md) |
+| Files | Browse connected storage, share LegalStorage folders, see a file's versions and restore from Trash | [Files page](files-documents.md#the-files-page), [LegalStorage](files-documents.md#legalstorage) |
+| Files > Add | Open Integrations, with a prompt to connect new drives or sync folders if detected | [Add file storage](files-documents.md#add-file-storage), [Connected storage](connected-storage.md) |
+| Files > … or right-click | Disconnect personal storage or remove optional team storage from this workspace | [Disconnect storage](files-documents.md#disconnect-storage) |
 | Project Chats | Conversations belonging to one project | [Chats](workspaces-chats.md) |
 | Tasks / Inbox and Project Tasks | Work with an owner, status, due date and attachments | [Tasks](tasks-intake.md) |
 | Calendar and Project Calendar | See tasks, deadlines and connected events; scroll through weeks and read event details | [Calendar](calendar.md) |
@@ -34,6 +39,8 @@ Use this map when you know what you want to do but not where to start. The assis
 | Workflows | Maintain workflows, review prompt sets and skills | [Workflows](skills-workflows.md) |
 | Project Tabular Review | Ask the same questions across documents and inspect cited answers | [Tabular Review](reviews.md) |
 | Project Dashboards and dashboard files | Save previews, copy to projects or wikis, rename, export and reopen dashboards | [Dashboards](dashboards.md) |
+| App library (grid icon at the end of the navigation rail): Firm App Store, Installed, LegalWork | Browse the apps your firm publishes, the apps installed on this computer and LegalWork's own apps; open them, add them to the sidebar, publish, republish or remove them | [Apps](apps.md) |
+| An app as a page or as a project tab (workspace tab bar > + > Your apps); a preview with Save to App library | Work in an app the assistant built for you, with your Back Office records | [Apps](apps.md) |
 | Wiki, Settings > Agent access, source file tabs | Maintain reusable knowledge; control agent approval; open source documents in separate viewer tabs | [Wiki](wiki.md) |
 | Wiki: Legal Research / Rechtliche Recherche, starter picker, area and jurisdiction indexes | Create a research wiki automatically or through Add wiki; automatically prepare legal findings and sources; review drafts or allow background filing | [Legal research knowledge base](wiki.md#your-legal-research-knowledge-base) |
 | Recorder / Recordings | Capture audio, import recordings and inspect transcripts | [Audio](audio.md) |

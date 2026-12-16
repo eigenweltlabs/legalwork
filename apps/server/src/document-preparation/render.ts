@@ -1,15 +1,17 @@
-import { createCanvas, loadImage, DOMMatrix, Path2D } from "@napi-rs/canvas";
-import { pdfAsset } from "./pdf-assets.js";
+import type { Canvas } from "@napi-rs/canvas";
+import { nativeCanvas, pdfAsset } from "./lazy-assets.js";
 import type { OcrContent, OcrPage } from "../ocr/types.js";
 import { pdfQuoteRegions } from "./highlights.js";
 import { ApiError } from "../errors.js";
 
 export type RenderedPage = { image: OcrPage; nativeText: string; highlights?: OcrContent["regions"][number]["box"][] };
 export type RenderedDocument = { pageCount: number; page: (number: number, signal: AbortSignal, quote?: string) => Promise<RenderedPage>; close: () => Promise<void> };
-class CanvasFactory {
-  create(width: number, height: number) { const canvas = createCanvas(width, height); return { canvas, context: canvas.getContext("2d") }; }
-  reset(target: { canvas: ReturnType<typeof createCanvas> }, width: number, height: number) { target.canvas.width = width; target.canvas.height = height; }
-  destroy(target: { canvas: ReturnType<typeof createCanvas> }) { target.canvas.width = 0; target.canvas.height = 0; }
+function canvasFactory({ createCanvas }: Awaited<ReturnType<typeof nativeCanvas>>) {
+  return class CanvasFactory {
+    create(width: number, height: number) { const canvas = createCanvas(width, height); return { canvas, context: canvas.getContext("2d") }; }
+    reset(target: { canvas: Canvas }, width: number, height: number) { target.canvas.width = width; target.canvas.height = height; }
+    destroy(target: { canvas: Canvas }) { target.canvas.width = 0; target.canvas.height = 0; }
+  };
 }
 class BinaryDataFactory {
   async fetch({ kind, filename }: { kind: string; filename: string }) {
@@ -22,6 +24,7 @@ class BinaryDataFactory {
 let renderer: Promise<typeof import("pdfjs-dist/legacy/build/pdf.mjs")> | undefined;
 function loadRenderer() {
   renderer ??= (async () => {
+    const { DOMMatrix, Path2D } = await nativeCanvas();
     if (!Reflect.has(globalThis, "DOMMatrix")) Reflect.set(globalThis, "DOMMatrix", DOMMatrix);
     if (!Reflect.has(globalThis, "Path2D")) Reflect.set(globalThis, "Path2D", Path2D);
     // Static module paths let Bun embed the worker instead of loading a sibling file.
@@ -34,6 +37,7 @@ const MAX_PIXELS = 16_000_000;
 
 /** Render at 144 dpi, bounded per page. PDF.js applies the page's crop and rotation. */
 export async function openDocument(bytes: Uint8Array, kind: "pdf" | "image"): Promise<RenderedDocument> {
+  const canvasModule = await nativeCanvas(), { createCanvas, loadImage } = canvasModule;
   if (kind === "image") {
     const source = await loadImage(Buffer.from(bytes));
     if (!source.width || !source.height || source.width * source.height > 40_000_000) throw new Error("Image exceeds 40 million pixels.");
@@ -53,7 +57,7 @@ export async function openDocument(bytes: Uint8Array, kind: "pdf" | "image"): Pr
   const { getDocument } = await loadRenderer();
   const loading = getDocument({
     data: new Uint8Array(bytes), useSystemFonts: true, verbosity: 0, stopAtErrors: true,
-    CanvasFactory, BinaryDataFactory, useWorkerFetch: false,
+    CanvasFactory: canvasFactory(canvasModule), BinaryDataFactory, useWorkerFetch: false,
   });
   let pdf;
   try { pdf = await loading.promise; } catch (error) { await loading.destroy(); throw error; }

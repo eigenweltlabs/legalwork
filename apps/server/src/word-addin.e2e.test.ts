@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { connect, type ClientHttp2Session } from "node:http2";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startServer } from "./server.js";
+import { serve } from "./serve-node.js";
+import { loopbackPortCandidates } from "./loopback-ports.js";
 import { buildWordAddinManifest, loadOfficeConnectionToken, WORD_ADDIN_MANIFEST_IDS } from "./word-addin.js";
 import { WORD_ADDIN_SHELL_VERSION } from "./word-addin-shell.js";
 import type { ServerConfig, WordAddinConfig } from "./types.js";
@@ -245,6 +248,36 @@ describe("word add-in hosting", () => {
     expect(doubleEncoded.status).toBe(404);
   });
 
+  test("serves files shared with the app renderer from app-dist, and only those", async () => {
+    const root = await createTempRoot();
+    const dist = await createDistBundle(root);
+    const appDist = join(root, "app-dist");
+    await mkdir(join(appDist, "assets"), { recursive: true });
+    await writeFile(join(appDist, "assets", "chunk-shared.js"), "export const shared = 1;");
+    await writeFile(join(appDist, "assets", "app-only.js"), "export const appOnly = 1;");
+    await writeFile(join(dist, "app-dist-shared.json"), JSON.stringify({ version: 1, files: ["assets/chunk-shared.js", "../secret.txt"] }));
+    const { baseUrl } = await startTestServer(
+      baseConfig(root, {
+        enabled: true,
+        port: 45999,
+        distPath: dist,
+        certPath: join(root, "missing.crt"),
+        keyPath: join(root, "missing.key"),
+      }),
+    );
+
+    const shared = await fetch(`${baseUrl}/word-addin/assets/chunk-shared.js`);
+    expect(shared.status).toBe(200);
+    expect(shared.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(await shared.text()).toBe("export const shared = 1;");
+    // The add-in's own files still come from its bundle.
+    expect(await (await fetch(`${baseUrl}/word-addin/assets/taskpane-abc123.js`)).text()).toBe("console.log('legalwork word addin');");
+    // Not listed: never served from the app renderer.
+    expect((await fetch(`${baseUrl}/word-addin/assets/app-only.js`)).status).toBe(404);
+    // A listed path that escapes app-dist is still refused.
+    expect((await fetch(`${baseUrl}/word-addin/..%2Fsecret.txt`)).status).toBe(404);
+  });
+
   test("serves a manifest pointing at the HTTPS add-in origin", async () => {
     const root = await createTempRoot();
     const dist = await createDistBundle(root);
@@ -330,4 +363,85 @@ describe("buildWordAddinManifest", () => {
     const ids = Object.values(WORD_ADDIN_MANIFEST_IDS);
     expect(new Set(ids).size).toBe(ids.length);
   });
+});
+
+describe("word add-in listener port", () => {
+  test("moves along the user's own port sequence when another user's LegalWork holds the port", async () => {
+    const root = await createTempRoot();
+    const certPath = join(root, "localhost.crt"), keyPath = join(root, "localhost.key");
+    const generated = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"]);
+    expect(generated.exitCode).toBe(0);
+    // Stands in for the first user's add-in listener on the shared loopback.
+    const other = await serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("another user's LegalWork") });
+    stops.push(() => other.stop());
+
+    const config = baseConfig(root, { enabled: true, port: other.port, certPath, keyPath, distPath: await createDistBundle(root) });
+    const { server } = await startTestServer(config);
+
+    const candidates = loopbackPortCandidates("officeAddin", { current: other.port });
+    expect(server.wordAddinPort).not.toBe(other.port);
+    expect(candidates.slice(1)).toContain(server.wordAddinPort!);
+    expect(config.wordAddin?.port).toBe(server.wordAddinPort!);
+    const bootstrap = await fetch(`https://localhost:${server.wordAddinPort}/word-addin/bootstrap`, { tls: { rejectUnauthorized: false } });
+    expect((await bootstrap.json()).wordAddinPort).toBe(server.wordAddinPort!);
+  }, 15000);
+
+  test("turns on and off in the running server without a restart", async () => {
+    const root = await createTempRoot();
+    const certPath = join(root, "localhost.crt"), keyPath = join(root, "localhost.key");
+    expect(Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"]).exitCode).toBe(0);
+    const config = baseConfig(root);
+    const { server, baseUrl } = await startTestServer(config);
+    expect(server.wordAddinPort).toBeNull();
+    const wordAddin = { enabled: true, port: loopbackPortCandidates("officeAddin")[0]!, certPath, keyPath, distPath: await createDistBundle(root) };
+    const port = await server.setWordAddin(wordAddin);
+    expect(port).toBe(config.wordAddin!.port);
+    const bootstrap = await fetch(`https://localhost:${port}/word-addin/bootstrap`, { tls: { rejectUnauthorized: false } });
+    expect((await bootstrap.json()).wordAddinPort).toBe(port!);
+    const launch = await loadOfficeConnectionToken(keyPath);
+    const session = await fetch(`${baseUrl}/word-addin/session`, { method: "POST", headers: { Origin: baseUrl, "X-Legalwork-Office-Launch": launch } });
+    expect(session.status).toBe(200);
+
+    expect(await server.setWordAddin({ ...wordAddin, enabled: false })).toBeNull();
+    await expect(fetch(`https://localhost:${port}/word-addin/bootstrap`, { tls: { rejectUnauthorized: false } })).rejects.toThrow();
+    expect((await fetch(`${baseUrl}/word-addin/session`, { method: "POST", headers: { Origin: baseUrl, "X-Legalwork-Office-Launch": launch } })).status).toBe(404);
+    expect((await fetch(`${baseUrl}/health`)).status).toBe(200);
+  }, 15000);
+
+  test("the pane's connection is HTTP/2 and its credential and origin checks are unchanged", async () => {
+    const root = await createTempRoot();
+    const certPath = join(root, "localhost.crt"), keyPath = join(root, "localhost.key");
+    const generated = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"]);
+    expect(generated.exitCode).toBe(0);
+    const config = baseConfig(root, { enabled: true, port: 0, certPath, keyPath, distPath: await createDistBundle(root) });
+    const launch = await loadOfficeConnectionToken(keyPath);
+    const { server } = await startTestServer(config);
+    const origin = `https://localhost:${server.wordAddinPort}`;
+    const session: ClientHttp2Session = connect(origin, { rejectUnauthorized: false });
+    stops.push(() => { session.destroy(); });
+    const h2 = (path: string, headers: Record<string, string>, method = "GET") => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const stream = session.request({ ":path": path, ":method": method, ...headers });
+      let status = 0, body = "";
+      stream.setEncoding("utf8");
+      stream.on("response", (received) => { status = Number(received[":status"]); });
+      stream.on("data", (chunk: string) => { body += chunk; });
+      stream.on("end", () => resolve({ status, body }));
+      stream.on("error", reject);
+      stream.end();
+    });
+
+    const paired = await h2("/word-addin/session", { origin, "x-legalwork-office-launch": launch }, "POST");
+    expect(paired.status).toBe(200);
+    expect(session.alpnProtocol).toBe("h2");
+    const { token } = JSON.parse(paired.body);
+    // Same origin-bound credential as over HTTP/1.1.
+    const http1 = await fetch(`${origin}/word-addin/session`, { method: "POST", headers: { Origin: origin, "X-Legalwork-Office-Launch": launch }, tls: { rejectUnauthorized: false } });
+    expect((await http1.json()).token).toBe(token);
+    expect((await h2("/whoami", { authorization: `Bearer ${token}`, origin })).status).toBe(200);
+    // Foreign origins, a foreign authority and a missing credential stay refused.
+    expect((await h2("/word-addin/session", { origin: "https://evil.example", "x-legalwork-office-launch": launch }, "POST")).status).toBe(403);
+    expect((await h2("/whoami", { ":authority": "evil.example", authorization: `Bearer ${token}` })).status).toBe(403);
+    expect((await h2("/whoami", { authorization: `Bearer ${token}`, origin: "https://evil.example" })).status).toBe(403);
+    expect((await h2("/word-addin/session", { origin }, "POST")).status).toBe(401);
+  }, 15000);
 });

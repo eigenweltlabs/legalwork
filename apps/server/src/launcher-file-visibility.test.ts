@@ -24,7 +24,7 @@ test("cached project and added-folder search omit deleted files, deleted folders
     await index.ensure(`folder:${folder.id}`, path, true);
     await rm(join(path, "Removed.txt"));
     await rm(join(path, "Removed folder"), { recursive: true });
-    const content: LauncherSearchDeps["fileContentSearch"] = async () => ({ items: ["Keep.txt", "Removed.txt"].map(id => ({ kind: "files", id, workspaceId: "project", title: id, excerpt: "needle", updatedAt: 1, sources: [{ path: id, hash: "h", page: null, source: "native", quote: "needle" }] })) });
+    const content: LauncherSearchDeps["fileContentSearch"] = async () => ({ unprepared: 2, items: ["Keep.txt", "Removed.txt"].map(id => ({ kind: "files", id, workspaceId: "project", title: id, excerpt: "needle", updatedAt: 1, sources: [{ path: id, hash: "h", page: null, source: "native", quote: "needle" }] })) });
     const workspace = { id: "project", name: "Matter", path, preset: "starter", workspaceType: "local" } satisfies Awaited<ReturnType<LauncherSearchDeps["workspaces"]>>["workspaces"][number];
     const deps: LauncherSearchDeps = { workspaces: async () => ({ workspaces: [workspace], unavailable: [] }), projectName: item => item.name, tasks: async () => [], recordings: null, fileIndex: index, sessionSearch: async () => ({ items: [] }), fileContentSearch: content };
     for (const query of ["", "needle"]) {
@@ -35,6 +35,9 @@ test("cached project and added-folder search omit deleted files, deleted folders
       expect(extra.items.map(item => item.path)).toEqual(["Keep.txt"]);
       expect(project.sources[0].count).toBe(1);
       expect(extra.sources[0].count).toBe(1);
+      if (input.content) {
+        for (const result of [project, extra]) expect(result.sources[0]).toMatchObject({ coverage: "partial", unprepared: 2 });
+      }
     }
     expect(index.search("project", "Removed").length).toBeGreaterThan(0);
     expect(await readFile(join(path, "Keep.txt"), "utf8")).toBe("Keep this untouched");

@@ -5,6 +5,7 @@ import { viewSaveSource, recordViewSaveSource } from "../views/save-source.js";
 import { registerWikiProjectRoutes } from "./wiki-projects.js";
 import { registerWikiSuggestionRoutes } from "./wiki-suggestions.js";
 import { z } from "zod";
+import { MAX_WIKI_FOLDERS, wikiFolderInputSchema } from "../wiki/folders.js";
 import { legalResearchCountries } from "../native-shared-values.js";
 import { ViewSaveInputSchema, WikiDataQuerySchema } from "../views/schema.js";
 import { ViewRepository } from "../views/repository.js";
@@ -51,6 +52,7 @@ const createSchema = z.object({
 }).strict();
 const updateSchema = z.object({
   name: z.string().trim().min(1).max(200).optional(), allowInProjects: z.boolean().optional(), requireAgentApproval: z.boolean().optional(), projectWorkspaceIds: z.array(z.string().min(1).max(200)).max(1000).nullable().optional(),
+  folders: z.array(wikiFolderInputSchema).max(MAX_WIKI_FOLDERS).optional(),
 }).strict();
 const writeSchema = z.object({ path: z.string().min(1), content: z.string(), baseRevision: z.string().max(100).nullable().optional() });
 const deleteSchema = z.object({ path: z.string().min(1), baseRevision: z.string().min(1).max(100) });
@@ -243,7 +245,7 @@ export function registerWikiRoutes(options: Options): WikiStore {
     const items: WikiVault[] = [];
     for (const wiki of await store.list()) if (visible(ctx, wiki)) {
       try { await options.ensureWikiReadable?.(ctx, wiki); } catch { continue; }
-      try { items.push(await vault(ctx, await store.snapshot(wiki.id))); }
+      try { items.push(await vault(ctx, await store.listedSnapshot(wiki.id))); }
       catch (error) {
         // A disconnected local folder must not hide the other wikis or prevent reconnecting it.
         const status = options.getSyncStatus ? await options.getSyncStatus(wiki.id) : { state: "error", lastSyncedAt: null, error: error instanceof Error ? error.message : "Wiki folder unavailable.", conflicts: [] };

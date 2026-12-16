@@ -5,6 +5,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { openuiLicenseNotices } from "./scripts/openui-license-notices";
+import { appRuntimePlugin } from "./scripts/app-runtime-plugin";
 
 /**
  * Build config for the Word add-in task pane bundle.
@@ -39,6 +40,7 @@ export default defineConfig({
   },
   plugins: [
     openuiLicenseNotices(),
+    appRuntimePlugin(),
     tailwindcss(),
     react({
       babel: {

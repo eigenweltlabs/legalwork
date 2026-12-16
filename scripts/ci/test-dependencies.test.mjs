@@ -7,7 +7,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { testDependencies } from './test-dependencies.mjs';
 import { engineTestSelection } from './run-engine-tests.mjs';
-import { mergePlan } from './merge-plan.mjs';
+import { mergePlan, packageReach, portableJobs } from './merge-plan.mjs';
+import { affectedTests } from './affected-tests.mjs';
 import { contractTests, engineTestContracts } from './engine-test-contracts.mjs';
 
 const fixtureContracts = [{inputs: /apps\/server\/src\/(watcher|server)\.ts$/, tests: /(?:aliases|connector)\.integration\.test\.ts$/}];
@@ -49,6 +50,30 @@ test('portable imports resolve without installations and native contracts select
   assert.ok(selection.realTests.includes('apps/server/src/url-loaded.integration.test.ts'), 'An imported engine helper declares the native requirement');
   assert.ok(!selection.realTests.includes('apps/server/src/unrelated.test.ts'));
   assert.deepEqual(mergePlan(['apps/server/src/watcher.ts'], { engineDepsChanged: false, ...selection }).focused, expected);
+}));
+
+test('a kit file selects what imports or loads it, never a same-named file of an app', () => fixture(({ root, put }) => {
+  put('packages/app-kit/package.json', JSON.stringify({ name: '@legalwork/app-kit', exports: { '.': './src/index.ts' } }));
+  put('packages/app-kit/src/index.ts', 'export { catalog } from "./catalog.js";');
+  put('packages/app-kit/src/catalog.ts', 'export const catalog = [];');
+  put('packages/app-kit/src/store.ts', 'export const store = {};');
+  put('packages/app-kit/src/store.test.ts', 'import { store } from "./store.js";');
+  put('apps/server/src/schema.ts', 'export { catalog } from "@legalwork/app-kit";');
+  put('apps/server/src/schema.test.ts', 'import { catalog } from "./schema.js";');
+  // A server test that reads a store.ts of its own.
+  put('apps/server/src/store.ts', 'export const own = true;');
+  put('apps/server/src/store.test.ts', 'import { readFile } from "node:fs/promises"; await readFile(new URL("./store.ts", import.meta.url));');
+  const graph = testDependencies('server', { root });
+  assert.equal(graph.reaches('packages/app-kit/src/catalog.ts', 'apps/server/'), true);
+  assert.equal(graph.reaches('packages/app-kit/src/store.ts', 'apps/server/'), false);
+  assert.equal(graph.reaches('packages/app-kit/src/store.test.ts', 'apps/server/'), false);
+  assert.equal(graph.reaches('packages/app-kit/src/removed.ts', 'apps/server/'), true, 'A deleted kit file reaches everything');
+  const selected = changed => affectedTests('server', changed, root)?.map(file => path.relative(root, file)) ?? null;
+  assert.deepEqual(selected(['packages/app-kit/src/catalog.ts', 'packages/app-kit/src/store.ts']), ['apps/server/src/schema.test.ts']);
+  assert.equal(selected(['packages/app-kit/src/removed.ts']), null, 'A deleted kit file runs the whole suite');
+  const reach = packageReach(['packages/app-kit/src/store.ts'], { root });
+  assert.deepEqual(portableJobs(['packages/app-kit/src/store.ts'], reach), ['app-kit']);
+  assert.deepEqual(portableJobs(['packages/app-kit/src/catalog.ts'], reach), ['app-kit', 'server']);
 }));
 
 test('literal plugin and fixture URLs participate in the same input graph', () => fixture(({ root }) => {

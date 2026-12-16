@@ -3,11 +3,10 @@ import type { StorageInput } from "@legalwork/types/file-storage";
 import { oauthProvider } from "./oauth/providers.js";
 import { tokenBindings } from "./oauth/session.js";
 import { ApiError } from "../errors.js";
-import { azureAdapter, gcsAdapter, s3Adapter } from "./object-storage.js";
-import { smbAdapter } from "./smb.js";
-import { ftpAdapter, sftpAdapter, webdavAdapter } from "./file-servers.js";
 import { objectPrefix, providerError, type StorageAdapter } from "./common.js";
 
+// Provider SDKs (S3, Azure, Google Cloud, WebDAV, SFTP, FTP, SMB: about 600 modules)
+// load when a connection is first used, not with the server.
 export const adapterBindings = new WeakMap<StorageInput, () => Promise<StorageAdapter>>();
 
 export async function withStorage<T>(
@@ -29,26 +28,29 @@ export async function withStorage<T>(
         break;
       }
       case "smb":
-        adapter = await smbAdapter(input);
+        adapter = await (await import("./smb.js")).smbAdapter(input);
         break;
       case "s3":
-        adapter = s3Adapter(input);
+        adapter = (await import("./object-storage.js")).s3Adapter(input);
         break;
       case "azure":
-        adapter = azureAdapter(input);
+        adapter = (await import("./object-storage.js")).azureAdapter(input);
         break;
       case "gcs":
-        adapter = gcsAdapter(input);
+        adapter = (await import("./object-storage.js")).gcsAdapter(input);
         break;
       case "webdav":
-        adapter = webdavAdapter(input);
+        adapter = (await import("./file-servers.js")).webdavAdapter(input);
         break;
       case "sftp":
-        adapter = await sftpAdapter(input);
+        adapter = await (await import("./file-servers.js")).sftpAdapter(input);
         break;
       case "ftp":
-        adapter = await ftpAdapter(input);
+        adapter = await (await import("./file-servers.js")).ftpAdapter(input);
         break;
+      case "drive":
+        // Bound to its folder on this computer where the connection is looked up (drive-connections.ts).
+        throw new ApiError(404, "storage_not_found", "This drive is not available on this computer.");
     }
     const scope = projectFolderScopes.get(input);
     return await operation(scope ? await scopedFolderAdapter(adapter, scope) : adapter);

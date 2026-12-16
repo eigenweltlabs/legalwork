@@ -105,6 +105,14 @@ export async function applyFirmReleaseChannel(channel: ReleaseChannel): Promise<
 }
 
 export const BACKGROUND_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1_000;
+
+/** Network failures arrive as raw Chromium or Node codes (net::ERR_INTERNET_DISCONNECTED, ENOTFOUND, …). */
+const NO_CONNECTION = /net::ERR_|\bE(NOTFOUND|AI_AGAIN|CONNREFUSED|CONNRESET|TIMEDOUT|HOSTUNREACH|NETUNREACH|ACCES)\b|fetch failed|unreachable|timed? ?out|socket hang up/i;
+
+/** An update error the user can read: a missing connection is said in words, anything else stays as reported. */
+export function readableUpdateError(reason: string): string {
+  return NO_CONNECTION.test(reason) ? t("updater.no_connection") : reason;
+}
 let backgroundUpdateCheckPending = false;
 let lastBackgroundCheckAt = 0;
 
@@ -231,7 +239,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     try {
       const result = await bridge.download();
       if (!result?.ok) {
-        setUpdateStatus({ state: "error", message: result?.reason ?? t("updater.download_failed") });
+        setUpdateStatus({ state: "error", message: result?.reason ? readableUpdateError(result.reason) : t("updater.download_failed") });
         return;
       }
       setUpdateStatus((current) => ({
@@ -274,7 +282,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         return;
       }
       if (result.reason) {
-        setUpdateStatus({ state: "error", message: result.reason });
+        setUpdateStatus({ state: "error", message: readableUpdateError(result.reason) });
         return;
       }
 
@@ -304,7 +312,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         await downloadUpdate(checkedReleaseChannel);
       }
     } catch (error) {
-      setUpdateStatus({ state: "error", message: describeError(error) });
+      setUpdateStatus({ state: "error", message: readableUpdateError(describeError(error)) });
     }
   }, [desktopConfig, downloadUpdate, onReleaseChannelChange, releaseChannel, setError, updateAutoDownload]);
 

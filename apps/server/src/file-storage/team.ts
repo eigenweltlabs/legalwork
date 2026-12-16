@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ApiError } from "../errors.js";
-import { eigenweltConnectionPlatformUrl } from "../eigenwelt-endpoints.js";
+import { eigenweltDataTarget } from "../eigenwelt-endpoints.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import type { ServerConfig } from "../types.js";
@@ -26,6 +26,7 @@ const snapshotSchema = z.object({
     )
     .max(100),
 });
+type Feed = z.infer<typeof snapshotSchema>;
 type Identity = { platformURL: string; orgId: string; userId: string; token: string };
 type Member = Pick<Identity, "orgId" | "userId">;
 type DisplayRoot = { root: StorageRoot; ownerOnly: boolean };
@@ -48,9 +49,12 @@ export function teamStorageId(id: string) {
 /** Team credentials live only in this process, never in file-storage.json or
  * renderer responses. Authorization is renewed on a bounded 30-second lease.
  * Failures discard the lease; personal connections continue independently.
+ * The firm's feed is the same for every project: one request with the
+ * member's token serves all of them for the lease.
  */
 export class TeamStorage {
   private cache = new Map<string, { identity: Identity; at: number; snapshot: Snapshot }>();
+  private shared: { identity: Identity; at: number; feed: Promise<{ at: number; data: Feed }> } | null = null;
   // Names only: never retain usable credentials after a failed authorization lease.
   private display = new Map<string, { identity: Member; roots: DisplayRoot[] }>();
   private configured = new Map<string, Member>();
@@ -78,8 +82,10 @@ export class TeamStorage {
   }
   private async storedIdentity(): Promise<Identity | null> {
     const connection = await readEigenweltConnection(this.config);
-    return connection.platformToken && connection.account?.orgId
-      ? { platformURL: eigenweltConnectionPlatformUrl(connection), token: connection.platformToken, orgId: connection.account.orgId, userId: connection.account.userId } : null;
+    // Team storage settings are firm data: at the firm's own data service when it has one.
+    const target = eigenweltDataTarget(connection);
+    return target && connection.account?.orgId
+      ? { platformURL: target.url, token: target.token, orgId: connection.account.orgId, userId: connection.account.userId } : null;
   }
   private clear(workspaceId: string) {
     this.cache.delete(workspaceId);
@@ -94,6 +100,7 @@ export class TeamStorage {
   }
   invalidate(workspaceId: string) {
     this.cache.delete(workspaceId);
+    this.shared = null;
     this.pending.delete(workspaceId);
     this.generations.set(workspaceId, (this.generations.get(workspaceId) ?? 0) + 1);
   }
@@ -103,12 +110,6 @@ export class TeamStorage {
       throw new ApiError(401, "storage_team_sign_in", "Sign in with your firm to manage team connections.");
     return this.fetch(identity, method, suffix, body);
   }
-  async accessToken(workspaceId: string, storageId: string, version: number, forceRefresh: boolean) {
-    const response = await this.request(workspaceId, "POST", `/${teamStorageId(storageId)}/token`, { version, forceRefresh });
-    const parsed = z.object({ accessToken: z.string().min(1) }).safeParse(response);
-    if (!parsed.success) throw new ApiError(502, "storage_team_unavailable", "The team account response was invalid.");
-    return parsed.data.accessToken;
-  }
   private async fetch(identity: Identity, method: string, suffix: string, body?: unknown): Promise<unknown> {
     let response: Response;
     const signal = AbortSignal.timeout(15_000);
@@ -116,7 +117,9 @@ export class TeamStorage {
       response = await fetch(`${identity.platformURL}/api/storage-connections${suffix}`, {
         method,
         redirect: "error",
-        headers: { Authorization: `Bearer ${identity.token}`, "Content-Type": "application/json", "X-LegalWork-Storage-Capabilities": "native-cloud-sharing-v1" },
+        headers: { Authorization: `Bearer ${identity.token}`, "Content-Type": "application/json", "X-LegalWork-Storage-Capabilities": "native-cloud-sharing-v1",
+          // A header of its own: older firm servers compare the one above as a whole. Without it, drive connections are left out of the feed.
+          "X-LegalWork-Storage-Drive-Connections": "v1" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal,
       });
@@ -147,6 +150,35 @@ export class TeamStorage {
       throw new TeamStorageError(502, "storage_team_unavailable", "The team connection response was invalid.", signal.aborted ? "timeout" : "invalid_json");
     }
   }
+  /**
+   * The feed for this member and token, asked once per lease, not once per
+   * project: projects that ask together, or within the lease, share the
+   * answer. A failed request is shared only by those waiting for it.
+   */
+  private feed(identity: Identity): Promise<{ at: number; data: Feed }> {
+    const shared = this.shared;
+    if (
+      shared && sameMember(shared.identity, identity) && shared.identity.platformURL === identity.platformURL &&
+      shared.identity.token === identity.token && Date.now() - shared.at < SYNC_MS
+    )
+      return shared.feed;
+    const at = Date.now();
+    const feed = this.fetch(identity, "GET", "/sync").then((body) => {
+      const parsed = snapshotSchema.safeParse(body);
+      if (
+        !parsed.success ||
+        parsed.data.orgId !== identity.orgId ||
+        parsed.data.connections.some(item => item.input.secrets.nangoConnectionId !== undefined || item.input.secrets.nangoOwnerId !== undefined) ||
+        new Set(parsed.data.connections.map((item) => item.id)).size !== parsed.data.connections.length
+      )
+        throw new TeamStorageError(502, "storage_team_unavailable", "The team connection response was invalid.", "invalid_feed");
+      return { at, data: parsed.data };
+    });
+    const entry = { identity, at, feed };
+    this.shared = entry;
+    feed.catch(() => { if (this.shared === entry) this.shared = null; });
+    return feed;
+  }
   async list(workspaceId: string, force = false): Promise<Snapshot> {
     if (force) this.invalidate(workspaceId);
     const running = this.pending.get(workspaceId);
@@ -165,6 +197,7 @@ export class TeamStorage {
       if (generation !== (this.generations.get(workspaceId) ?? 0)) return empty();
       if (!identity) {
         this.clear(workspaceId);
+        this.shared = null;
         return empty();
       }
       if (!sameMember(this.configured.get(workspaceId), identity)) this.configured.delete(workspaceId);
@@ -178,20 +211,14 @@ export class TeamStorage {
       )
         return cached.snapshot;
       this.cache.delete(workspaceId);
-      const parsed = snapshotSchema.safeParse(await this.fetch(identity, "GET", "/sync"));
-      if (
-        !parsed.success ||
-        parsed.data.orgId !== identity.orgId ||
-        parsed.data.connections.some(item => item.input.secrets.nangoConnectionId !== undefined || item.input.secrets.nangoOwnerId !== undefined) ||
-        new Set(parsed.data.connections.map((item) => item.id)).size !== parsed.data.connections.length
-      )
-        throw new TeamStorageError(502, "storage_team_unavailable", "The team connection response was invalid.", "invalid_feed");
+      const feed = await this.feed(identity);
       const installations = await this.installations.list();
       const current = await this.identity();
       if (generation !== (this.generations.get(workspaceId) ?? 0))
         return empty();
       if (!current || !sameMember(current, identity)) {
         this.clear(workspaceId);
+        this.shared = null;
         this.diagnostic(workspaceId, "member_changed");
         return empty();
       }
@@ -201,8 +228,8 @@ export class TeamStorage {
         throw new ApiError(503, "storage_team_unavailable", "Team authorization changed while syncing. Try again.");
       }
       const snapshot: Snapshot = {
-        status: { connected: true, canManage: parsed.data.canManage },
-        connections: parsed.data.connections.map((item) => ({
+        status: { connected: true, canManage: feed.data.canManage },
+        connections: feed.data.connections.map((item) => ({
           ...item.input,
           id: `team:${item.id}`,
           workspaceId,
@@ -233,10 +260,11 @@ export class TeamStorage {
             root: { id: item.id, name: item.name, kind: item.config.kind, writable: false,
               ...(item.config.kind === "oauth" ? { provider: item.config.provider } : {}),
             },
-            ownerOnly: isCloudStorage(item.config) && item.config.sharingMode !== "team",
+            ownerOnly: isCloudStorage(item.config),
           })),
       });
-      this.cache.set(workspaceId, { identity, snapshot, at: Date.now() });
+      // The lease runs from when the firm was asked, not from when this project read the answer.
+      this.cache.set(workspaceId, { identity, snapshot, at: feed.at });
       return snapshot;
     } catch (error) {
       if (generation !== (this.generations.get(workspaceId) ?? 0)) return empty();
@@ -245,6 +273,7 @@ export class TeamStorage {
       if (generation !== (this.generations.get(workspaceId) ?? 0)) return empty();
       if (!current || !sameMember(current, identity)) {
         this.clear(workspaceId);
+        this.shared = null;
         this.diagnostic(workspaceId, "member_changed", error);
         return empty();
       }

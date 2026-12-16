@@ -78,6 +78,11 @@ function missing(): never {
   );
 }
 
+/** Where a project's notes are: a layout 2 project keeps them in its own folder, not in a connected one. */
+async function notesRoot(workspace: WorkspaceInfo) {
+  return (await readProjectDetails(workspace.path).catch(() => null))?.layout === 2 ? workspace.path : workspaceContentPath(workspace);
+}
+
 /** Both the requested path and its real destination must stay within the project. */
 async function projectPath(root: string, path: string) {
   if (
@@ -245,7 +250,7 @@ export async function listProjectContents(
           };
         } else if (kind === "files" || kind === "notes") {
           page = await fileSection(
-            workspaceContentPath(workspace),
+            kind === "notes" ? await notesRoot(workspace) : workspaceContentPath(workspace),
             kind,
             query.path,
             query.limit,
@@ -410,7 +415,7 @@ export async function readProjectContent(
         "Use the document tools to read this file; its project-relative path is the listed id.",
       );
     }
-    const path = await projectPath(workspaceContentPath(workspace), query.id);
+    const path = await projectPath(query.kind === "notes" ? await notesRoot(workspace) : workspaceContentPath(workspace), query.id);
     if ((await stat(path)).size > 2_000_000)
       throw new ApiError(
         413,

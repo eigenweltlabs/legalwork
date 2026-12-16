@@ -1,5 +1,6 @@
 import type { ProjectRemote } from "@legalwork/types/workspace";
-import { projectFieldSchema, projectRemoteSchema } from "./project-schema.js";
+import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from "./platform-answer-timeout.js";
+import { projectFieldSchema, projectRemoteSchema, remoteFolderSchema } from "./project-schema.js";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open } from "node:fs/promises";
@@ -37,7 +38,7 @@ const scopeSchema = z.object({
 
 const fieldSchema = projectFieldSchema;
 
-const projectSchema = z.object({
+export const remoteProjectSchema = z.object({
   id: z.string().uuid(),
   name: z.string(),
   ownerUserId: z.string(),
@@ -49,18 +50,24 @@ const projectSchema = z.object({
   // Absent on older services; null on projects that have not shared instructions yet.
   personalizationPrompt: z.string().max(MAX_CUSTOM_INSTRUCTIONS_LENGTH).nullable().optional(),
   remote: projectRemoteSchema.nullable().optional(),
+  /** 2: a record with folder connections, its notes and reviews as items (docs/projects-and-legal-storage.md). */
+  layout: z.literal(2).nullable().optional(),
+  // Absent on older services: the caller's role on it, and everyone's.
+  permission: z.enum(["viewer", "editor", "manager"]).optional(),
+  orgRole: z.enum(["viewer", "editor", "manager"]).optional(),
+  members: z.array(z.object({ userId: z.string(), role: z.enum(["viewer", "editor", "manager"]) })).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
-export type RemoteProject = z.infer<typeof projectSchema>;
+export type RemoteProject = z.infer<typeof remoteProjectSchema>;
 
 const projectPageSchema = z.object({
-  projects: z.array(projectSchema),
+  projects: z.array(remoteProjectSchema),
   nextCursor: z.string().nullable(),
   hidden: z.array(z.string()).optional(),
 });
 
-const fileSchema = z.object({
+export const fileSchema = z.object({
   path: z.string(),
   sha256: z.string(),
   size: z.number(),
@@ -71,7 +78,7 @@ const fileSchema = z.object({
 export type RemoteProjectFile = z.infer<typeof fileSchema>;
 
 /** A 2xx body of the wrong shape came from the wrong responder: fail, never read it as empty. */
-function parsed<T>(schema: z.ZodType<T>, json: unknown): T {
+export function parsed<T>(schema: z.ZodType<T>, json: unknown): T {
   const result = schema.safeParse(json);
   if (!result.success) {
     throw new ApiError(502, "intake_bad_response", "The Eigenwelt service sent a response LegalWork could not read.");
@@ -104,12 +111,13 @@ export type RemoteProjectCreate = {
   scope: z.infer<typeof scopeSchema>;
   access: "org" | "members";
   memberIds: string[];
+  layout?: 2;
 };
 
 export async function createRemoteProject(client: IntakeClient, input: RemoteProjectCreate): Promise<RemoteProject> {
   // Older platform versions require this retired field. Never transmit a summary.
   const json = await intakeRequest(client, "POST", "/api/projects", { ...input, ...(input.remote ? { remote: { ...input.remote, context: "" } } : {}) });
-  return parsed(z.object({ project: projectSchema }), json).project;
+  return parsed(z.object({ project: remoteProjectSchema }), json).project;
 }
 
 export type RemoteProjectPatch = {
@@ -121,6 +129,9 @@ export type RemoteProjectPatch = {
   changedAt?: string;
   access?: "org" | "members";
   memberIds?: string[];
+  /** Who has access with which role, and the firm's role: a manager's, as for a folder. */
+  members?: { userId: string; role: "viewer" | "editor" | "manager" }[];
+  orgRole?: "viewer" | "editor" | "manager";
   scope?: z.infer<typeof scopeSchema>;
 };
 
@@ -130,7 +141,7 @@ export async function patchRemoteProject(
   patch: RemoteProjectPatch,
 ): Promise<{ project: RemoteProject | null; applied: string[] }> {
   const json = await intakeRequest(client, "PATCH", base(projectId), { ...patch, ...(patch.remote ? { remote: { ...patch.remote, context: "" } } : {}) });
-  return parsed(z.object({ project: projectSchema.nullable(), applied: z.array(z.string()) }), json);
+  return parsed(z.object({ project: remoteProjectSchema.nullable(), applied: z.array(z.string()) }), json);
 }
 
 /** The owner stops syncing the project; already stopped is fine. */
@@ -203,7 +214,7 @@ export async function listRemoteProjectChanges(client: IntakeClient, projectId: 
 async function storageFetch(url: string, init: RequestInit): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(url, { ...init, redirect: "error" });
+    response = await fetchAnswerWithin(url, { ...init, redirect: "error" }, init.body === undefined ? PLATFORM_ANSWER_MS : PLATFORM_UPLOAD_ANSWER_MS);
   } catch {
     throw new ApiError(502, "project_storage_unreachable", "Could not reach the firm's file storage.");
   }
@@ -392,4 +403,75 @@ export async function deleteRemoteProjectFile(
     if (conflictReason(error) === null) throw error;
     throw new ApiError(409, "storage_conflict", "The file changed on the firm's side since it was last synced.");
   }
+}
+
+// --- Layout 2: folder connections and items ----------------------------------------
+
+const remoteConnectionSchema = z.object({
+  id: z.string().uuid(),
+  position: z.number().int(),
+  kind: z.enum(["legal-storage", "cloud"]),
+  name: z.string(),
+  folderId: z.string().uuid().nullable().optional(),
+  remote: remoteFolderSchema.nullable().optional(),
+});
+/** A folder connection the project shares with its people. */
+export type RemoteProjectConnection = z.infer<typeof remoteConnectionSchema>;
+
+export async function listRemoteProjectConnections(client: IntakeClient, projectId: string): Promise<RemoteProjectConnection[]> {
+  return parsed(z.object({ folders: z.array(remoteConnectionSchema) }), await intakeRequest(client, "GET", `${base(projectId)}/folders`)).folders;
+}
+
+export async function putRemoteProjectConnection(client: IntakeClient, projectId: string, connection: RemoteProjectConnection): Promise<void> {
+  const { id, position, kind, name, folderId, remote } = connection;
+  await intakeRequest(client, "PUT", `${base(projectId)}/folders/${encodeURIComponent(id)}`, kind === "cloud" ? { kind, position, name, remote } : { kind, position, name, folderId });
+}
+
+export async function deleteRemoteProjectConnection(client: IntakeClient, projectId: string, id: string): Promise<void> {
+  await intakeRequest(client, "DELETE", `${base(projectId)}/folders/${encodeURIComponent(id)}`);
+}
+
+const itemSchema = z.object({
+  kind: z.enum(["note", "review"]),
+  key: z.string(),
+  /** Null once deleted. */
+  body: z.string().nullable(),
+  sha256: z.string().nullable(),
+  seq: z.number().int(),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable(),
+});
+/** A note (Markdown, keyed by its file name) or Tabular Review file (keyed by its path under `reviews/`). */
+export type RemoteProjectItem = z.infer<typeof itemSchema>;
+export type ProjectItemKind = RemoteProjectItem["kind"];
+
+/** The project's live notes and reviews, all pages. */
+/**
+ * What changed in the project's notes and reviews after change `since` (all
+ * live ones from 0), all pages in change order, and the number to ask from
+ * next. `reset`: the firm is behind `since` (an older backup); all of it came.
+ */
+export async function listRemoteProjectItems(client: IntakeClient, projectId: string, since = 0): Promise<{ items: RemoteProjectItem[]; seq: number; reset: boolean }> {
+  const pageSchema = z.object({ items: z.array(itemSchema), seq: z.number().int(), more: z.boolean().optional(), reset: z.boolean().optional() });
+  const items: RemoteProjectItem[] = [];
+  let reset = false;
+  for (let more = true; more;) {
+    const page = parsed(pageSchema, await intakeRequest(client, "GET", `${base(projectId)}/items?since=${since}`));
+    items.push(...page.items);
+    reset ||= page.reset === true;
+    more = page.more === true && page.seq > since;
+    since = page.seq;
+  }
+  return { items, seq: since, reset };
+}
+
+/** Writes an item; `ifSha256` names the body it replaces (null: only when there is none). A stale one is a 409. */
+export async function putRemoteProjectItem(client: IntakeClient, projectId: string, item: { kind: ProjectItemKind; key: string; body: string; ifSha256: string | null }): Promise<void> {
+  const { ifSha256, ...body } = item;
+  await intakeRequest(client, "PUT", `${base(projectId)}/items`, ifSha256 === null ? body : { ...body, ifSha256 });
+}
+
+export async function deleteRemoteProjectItem(client: IntakeClient, projectId: string, kind: ProjectItemKind, key: string, ifSha256: string): Promise<void> {
+  const query = new URLSearchParams({ kind, key, ifSha256 });
+  await intakeRequest(client, "DELETE", `${base(projectId)}/items?${query}`);
 }

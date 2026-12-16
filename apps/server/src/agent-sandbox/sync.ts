@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { readEigenweltConnection, type EigenweltConnection } from "../eigenwelt-connection-store.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
-import { eigenweltConnectionPlatformUrl } from "../eigenwelt-endpoints.js";
+import { eigenweltDataTarget } from "../eigenwelt-endpoints.js";
 import { readRuntimeOpencodeConfig, writeRuntimeOpencodeConfig } from "../runtime-opencode-config-store.js";
 import type { ServerConfig } from "../types.js";
 import { sandboxSettingsSchema, type SandboxSettings } from "./settings-schema.js";
@@ -11,10 +11,18 @@ import { announceSyncChange } from "../app-sync-events.js";
 export type SandboxSyncStatus = "local" | "syncing" | "synced" | "pending" | "conflict";
 const rounds = new WeakMap<ServerConfig, Promise<void>>();
 const statuses = new WeakMap<ServerConfig, SandboxSyncStatus>();
+const announced = new WeakMap<ServerConfig, SandboxSyncStatus>();
+const quietRounds = new WeakSet<ServerConfig>();
 export const sandboxSyncStatus = (config: ServerConfig) => statuses.get(config) ?? "local";
 function setSandboxSyncStatus(config: ServerConfig, status: SandboxSyncStatus): void {
   if (sandboxSyncStatus(config) === status) return;
   statuses.set(config, status);
+  // A timed round that ends where it started (pending -> syncing -> pending
+  // every 30 s while the platform refuses) is no change for the windows: it
+  // announces only where it ends, and only when that differs from what they
+  // last heard. Rounds started by a change announce every step.
+  if (quietRounds.has(config) && (status === "syncing" || announced.get(config) === status)) return;
+  announced.set(config, status);
   announceSyncChange(config, "sandbox");
 }
 export function sandboxAccount(connection: EigenweltConnection): string | null {
@@ -27,9 +35,10 @@ export async function saveSandboxDefault(config: ServerConfig, settings: Sandbox
 }
 const snapshotSchema = z.object({ revision: z.number().int().nonnegative(), sandbox: sandboxSettingsSchema });
 /** Network waits never block a local settings change. Apply only if the local edit has not changed. */
-export async function syncSandboxSettings(config: ServerConfig, request: typeof fetch = fetch): Promise<void> {
+export async function syncSandboxSettings(config: ServerConfig, request: typeof fetch = fetch, options: { quiet?: boolean } = {}): Promise<void> {
   const existing = rounds.get(config);
   if (existing) return existing;
+  if (options.quiet) quietRounds.add(config);
   const round = (async () => {
     try {
       await ensureFreshPlatformToken(config);
@@ -39,8 +48,11 @@ export async function syncSandboxSettings(config: ServerConfig, request: typeof 
       setSandboxSyncStatus(config, "syncing");
       const row = await readRuntimeOpencodeConfig(config, SANDBOX_DEFAULT_ID, { failOnInvalid: true });
       const state = row.sandboxSync?.account === account ? row.sandboxSync : undefined;
-      const url = `${eigenweltConnectionPlatformUrl(connection)}/api/desktop/settings`;
-      const headers = { Authorization: `Bearer ${connection.platformToken}`, "Content-Type": "application/json" };
+      // At the firm's own data service when it has one, otherwise the platform.
+      const target = eigenweltDataTarget(connection);
+      if (!target) { setSandboxSyncStatus(config, "local"); return; }
+      const url = `${target.url}/api/desktop/settings`;
+      const headers = { Authorization: `Bearer ${target.token}`, "Content-Type": "application/json" };
       let response = await request(url, { headers, signal: AbortSignal.timeout(10000) });
       if (!response.ok) throw new Error("Settings sync unavailable");
       let snapshot = snapshotSchema.parse(await response.json());
@@ -76,19 +88,19 @@ export async function syncSandboxSettings(config: ServerConfig, request: typeof 
         setSandboxSyncStatus(config, conflict ? "conflict" : "synced");
       });
     } catch { setSandboxSyncStatus(config, "pending"); }
-  })().finally(() => { rounds.delete(config); });
+  })().finally(() => { rounds.delete(config); quietRounds.delete(config); });
   rounds.set(config, round);
   await round;
 }
 export function startSandboxSettingsSync(config: ServerConfig): () => void {
   let stopped = false, running = false, pending = false;
-  const run = () => {
+  const run = (quiet = false) => {
     if (stopped || config.readOnly) return;
     if (running) { pending = true; return; }
     running = true;
-    void syncSandboxSettings(config).finally(() => { running = false; if (pending) { pending = false; run(); } });
+    void syncSandboxSettings(config, fetch, { quiet }).finally(() => { running = false; if (pending) { pending = false; run(); } });
   };
-  const timer = setInterval(run, 30000);
+  const timer = setInterval(() => run(true), 30000);
   timer.unref?.();
   const unsubscribe = onSandboxSettingsChange(async (source, id) => { if (source === config && id === SANDBOX_DEFAULT_ID) run(); });
   run();

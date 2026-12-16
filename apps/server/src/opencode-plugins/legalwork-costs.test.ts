@@ -48,6 +48,34 @@ test("captures gateway identifiers and numeric usage while preserving streamed b
   } finally { await runtime.close(); }
 });
 
+test("tags each gateway request with its kind for the gateway's spend logs, keeping the body and earlier tags", async () => {
+  const { runtime, directory } = await setup();
+  try {
+    for (const kind of ["primary", "title", "compaction", "generate"]) {
+      const input = { ...event(), kind }; await runtime.hook("session", "http.request", input);
+      expect(input.request.headers.get("x-litellm-tags")).toBe(`legalwork-kind-${kind}`);
+      expect(input.request.headers.get("authorization")).toBe("Bearer private-secret");
+      expect(await input.request.text()).toBe('{"messages":[{"content":"private-prompt"}]}');
+    }
+    const tagged = event(); tagged.request.headers.set("x-litellm-tags", "earlier");
+    await runtime.hook("session", "http.request", tagged);
+    expect(tagged.request.headers.get("x-litellm-tags")).toBe("earlier,legalwork-kind-primary");
+    // The cost record still finds the request it tagged.
+    const output = { ...tagged, response: Response.json({ id: "gen-tagged", usage: { cost: 0.0042 } }) };
+    await runtime.hook("session", "http.response", output);
+    await output.response.json();
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if ((await readGatewayCostRequests(directory, "ses_sample")).some(record => record.completedAt)) break;
+      await Bun.sleep(10);
+    }
+    expect(await readGatewayCostRequests(directory, "ses_sample")).toMatchObject([{ responseId: "gen-tagged", costEur: 0.0042 }]);
+    for (const input of [event("other"), event("eigenwelt", "https://other.example/v1/chat/completions")]) {
+      await runtime.hook("session", "http.request", input);
+      expect(input.request.headers.get("x-litellm-tags")).toBeNull();
+    }
+  } finally { await runtime.close(); }
+});
+
 test("ignores other providers and wrong origins", async () => {
   const { runtime, directory } = await setup();
   try {
@@ -106,5 +134,54 @@ test("captures the returned cost without a gateway receipt header", async () => 
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({ responseId: "gen-without-receipt", costEur: 0.0123 });
     expect(records[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/);
+  } finally { await runtime.close(); }
+});
+
+test("Stop cancels the gateway request at once and still closes the cost record", async () => {
+  const { runtime, directory } = await setup();
+  try {
+    const input = event(); await runtime.hook("session", "http.request", input);
+    let upstreamCancelled: number | undefined;
+    let produced = 0;
+    const encoder = new TextEncoder();
+    const output = { ...input, response: new Response(new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        // A long answer: the model would keep streaming for a long time.
+        await Bun.sleep(5);
+        produced++;
+        controller.enqueue(encoder.encode(`data: {"id":"gen-stop","choices":[{"delta":{"content":"part ${produced}"}}]}\n\n`));
+      },
+      cancel() { upstreamCancelled = Date.now(); },
+    }), { headers: { "content-type": "text/event-stream", "x-litellm-call-id": id } }) };
+    await runtime.hook("session", "http.response", output);
+    const reader = output.response.body?.getReader();
+    if (!reader) throw new Error("Missing model response");
+    await reader.read(); await reader.read();
+    const stoppedAt = Date.now();
+    await reader.cancel("stop");
+    expect(upstreamCancelled).toBeDefined();
+    expect((upstreamCancelled ?? Infinity) - stoppedAt).toBeLessThan(100);
+    // At most the one pull already in flight completes; nothing is read after that.
+    await Bun.sleep(20);
+    const producedAfterStop = produced;
+    await Bun.sleep(80);
+    expect(produced).toBe(producedAfterStop);
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if ((await readGatewayCostRequests(directory, "ses_sample"))[0]?.completedAt) break;
+      await Bun.sleep(10);
+    }
+    expect((await readGatewayCostRequests(directory, "ses_sample"))[0]).toMatchObject({ requestId: id, responseId: "gen-stop", completedAt: expect.any(Number) });
+  } finally { await runtime.close(); }
+});
+
+test("an aborted model request ends the forwarded body with the same error", async () => {
+  const { runtime } = await setup();
+  try {
+    const input = event(); await runtime.hook("session", "http.request", input);
+    const output = { ...input, response: new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.error(new Error("aborted")); },
+    }), { headers: { "content-type": "text/event-stream", "x-litellm-call-id": id } }) };
+    await runtime.hook("session", "http.response", output);
+    await expect(output.response.text()).rejects.toThrow("aborted");
   } finally { await runtime.close(); }
 });

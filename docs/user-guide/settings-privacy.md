@@ -15,7 +15,7 @@ Open **Settings** using the gear at the bottom left, directly above your account
 | Personalisation | Custom instruction additions, response personality and deletion of legacy local memories. |
 | Notifications | Task arrivals, due/overdue reminders, notification scope and system/badge delivery. |
 | Tool Permissions | Which tool actions may proceed automatically or require approval, across workspaces. |
-| Customization | App language, task suggestions and display of reasoning. Appearance, project defaults, branding and new-window choices depend on the build. |
+| Customization | App language, task suggestions, follow-up suggestions and display of reasoning. Appearance, project defaults, branding and new-window choices depend on the build. |
 | Secrets | Browser passwords and environment variables for services and integrations. |
 | Privacy | Usage analytics and online model-catalog updates. |
 | Updates | Version/channel, update checks, download and install/restart controls. |
@@ -45,6 +45,10 @@ Firm policies can supply models, connectors or settings and can lock individual 
 
 If your firm allows a provider that uses your own API key or sign-in, complete that connection in **Settings > AI Providers** before using its models. Being added by your administrator does not connect you. If your firm supplies the key, its models become available when that key is available; ask your administrator if it is missing.
 
+## Web Search permissions
+
+Open **Settings > Tool Permissions > Web Search** and choose **Allow**, **Ask first** or **Never allow**. This existing permission covers managed web searches, page reads and web downloads. **Ask first** requests approval before sending a request; **Never allow** removes the managed search and page-read tools from the agent. Your firm can enforce a minimum under **Policies > Tool Permissions > Web Search** on the Model API platform. Stricter saved member settings still apply. Models, browser tools and commands keep their separate permissions.
+
 ## Access and secrets
 
 Authorizing a folder allows the worker to access that location under its rules. Tool Permissions governs actions, not OS microphone, Accessibility or Screen Recording grants. Remote worker roles and provider permissions can impose additional restrictions. An approval in one layer does not override the others.
@@ -57,7 +61,7 @@ Other permission requests also offer **Allow for this chat**. The approval stays
 
 Existing chat-specific permissions remain limited to their original chat after an engine upgrade. Project permissions remain with their original project. If LegalWork reports that saved settings are missing or damaged, it pauses affected operations instead of resetting permissions. Restore the original LegalWork profile from a backup or contact support; deleting the saved settings is not a repair.
 
-With **Sandboxing** off, commands follow your configured tool, chat and firm permissions without an additional computer-access prompt. In **Settings > Tool Permissions**, use **Ask before running computer commands** to choose whether commands require approval. With sandboxing off, a command can read and change files anywhere your computer account can access; turn on **Sandboxing** in **Settings > Tool Permissions** to confine commands to shared folders. Explicit access denials still apply. A shell approval remembers the exact command, not every command in the displayed project folder. Expand **Details** to review the command. For protected network requests, remembered approval applies to the exact request: changing its destination, headers or contents requires another approval. macOS or Windows can still deny access independently of LegalWork's approval.
+With **Sandboxing** off, commands follow your configured tool, chat and firm permissions without an additional computer-access prompt. In **Settings > Tool Permissions**, use **Ask before running computer commands** to choose whether commands require approval. With sandboxing off, a command can read and change files anywhere your computer account can access; turn on **Sandboxing** in **Settings > Tool Permissions** to confine commands to shared folders. Commands can also reach the internet while sandboxing is off; the **Web Search** permission does not apply to them. To limit their network access, turn on **Sandboxing** and use **Sandbox network traffic**. Explicit access denials still apply. A shell approval remembers the exact command, not every command in the displayed project folder. Expand **Details** to review the command. For protected network requests, remembered approval applies to the exact request: changing its destination, headers or contents requires another approval. macOS or Windows can still deny access independently of LegalWork's approval.
 
 Enter API keys and passwords in the relevant connection/Secrets form. Local connection credentials belong to this LegalWork installation; team-managed connections have their own access rules. Do not expose secrets in screenshots, chat examples or diagnostic reports. Changing environment/configuration can require an engine reload; wait for active work or use the app's offered controls.
 
@@ -131,13 +135,13 @@ In the usage details, **Input tokens** is **New input** plus **Reused input**. N
 
 ## App updates
 
-Under **Settings > Updates**, automatic checks run at startup and periodically while the app is visible. They can check again after you return to a long-running app. Turning automatic checks off stops these periodic checks. A download in progress or an update ready to install is left alone. Website outages fall back to GitHub for the same selected release.
+Under **Settings > Updates**, automatic checks run at startup and periodically while the app is visible. They can check again after you return to a long-running app. Turning automatic checks off stops these periodic checks. A download in progress or an update ready to install is left alone. While you are signed in, the check asks your Eigenwelt account which release your channel offers; signed out, or when that answer is unavailable, it reads LegalWork's release list on GitHub. Website outages fall back to GitHub for the same selected release. On Windows, **Download** fetches only the parts of the installer that changed since your installed version; if that is not possible, it fetches the whole installer. Either way the installer's publisher signature is checked before it can be installed. Without an internet connection the check shows "Can’t reach the update server. Check your internet connection and try again."
 
 To support gradual updates, the updater creates a random installation ID at the first update check and stores it locally. It uses this ID to keep your installation in a consistent rollout group. The ID is included in requests to the update feed, together with the selected update channel and app version.
 
 ## Privacy and data flow
 
-Workspace files and local processing remain on the selected worker, but provider requests and connector actions can transmit task data to the chosen service. Local transcription runs on-device; cloud transcription and Voice Mode transmit audio to their selected services. Shared projects, wiki sharing and published calendar feeds also copy the chosen data to the firm's service. Ordinary connected storage is not automatically ingested into a knowledge index.
+Workspace files and local processing remain on the selected worker, but provider requests and connector actions can transmit task data to the chosen service. Cloud OCR, the default OCR model while your firm offers it, sends each scanned page as a single-page PDF to the provider your firm's platform names, in its region; Settings shows the provider and region. See [Models and OCR](models-fusion.md#cloud-ocr-through-your-eigenwelt-subscription). Local transcription runs on-device; cloud transcription and Voice Mode transmit audio to their selected services. Shared projects, wiki sharing and published calendar feeds also copy the chosen data to the firm's service. Ordinary connected storage is not automatically ingested into a knowledge index.
 
 Official builds can send content-free usage telemetry when enabled. **Settings > Privacy** controls the analytics preference; development builds do not send it. Where offered, online model-catalog updates control refreshing provider/model metadata, not downloading a local transcription model. These settings are separate from network access needed for a provider or connector. App-hiding controls live under Recorder > Meetings. They affect visibility, not provider data handling.
 

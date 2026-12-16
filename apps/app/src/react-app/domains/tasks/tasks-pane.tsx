@@ -111,6 +111,7 @@ import {
 } from "./tasks-queries";
 
 const HOME_PAGE_SIZE = 6;
+const HOME_TASK_STATUSES = ["open", "in_progress"] as const satisfies readonly TaskStatusValue[];
 
 export type TasksPaneProps = {
   /** A bounded Home list that opens the full task viewer in a modal. */
@@ -190,8 +191,9 @@ export function TasksPane(props: TasksPaneProps) {
   }, [openTask, setView, setSelectedTaskId]);
 
   const query = useMemo<TaskQuery>(() => {
-    // Home always shows this project's tasks, independently of the full page's filters.
-    if (props.embedded) return { projectId: props.projectId, sort: "updated", order: "desc" };
+    // Home always shows this project's open work, independently of the full
+    // page's filters. Finished tasks stay on the Tasks page.
+    if (props.embedded) return { projectId: props.projectId, statuses: [...HOME_TASK_STATUSES], sort: "updated", order: "desc" };
     const resolvedAssignees = [...new Set(assignees
       .map((assignee) => assignee === ASSIGNEE_ME ? access.accountUserId : assignee)
       .filter((assignee): assignee is string => Boolean(assignee)))];

@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 
 import { sanitizeLegalworkTemplateConfig } from "./blueprint-sessions.js";
 import { buildCommandContent } from "./commands.js";
-import { CORE_OPENCODE_FILES } from "./core-skills.js";
+import { CORE_OPENCODE_PATHS } from "./core-skills-index.js";
 import { ApiError } from "./errors.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import { readJsoncFile } from "./jsonc.js";
@@ -60,11 +60,11 @@ const CORE_SKILL_NAMES = new Set<string>();
 const CORE_COMMAND_NAMES = new Set<string>();
 const CORE_PORTABLE_FILE_PATHS = new Set<string>();
 
-for (const file of CORE_OPENCODE_FILES) {
-  CORE_PORTABLE_FILE_PATHS.add(file.path);
-  const skillMatch = /^\.opencode\/skills\/([^/]+)\/SKILL\.md$/.exec(file.path);
+for (const path of CORE_OPENCODE_PATHS) {
+  CORE_PORTABLE_FILE_PATHS.add(path);
+  const skillMatch = /^\.opencode\/skills\/([^/]+)\/SKILL\.md$/.exec(path);
   if (skillMatch?.[1]) CORE_SKILL_NAMES.add(skillMatch[1]);
-  const commandMatch = /^\.opencode\/commands\/([^/]+)\.md$/.exec(file.path);
+  const commandMatch = /^\.opencode\/commands\/([^/]+)\.md$/.exec(path);
   if (commandMatch?.[1]) CORE_COMMAND_NAMES.add(commandMatch[1]);
 }
 

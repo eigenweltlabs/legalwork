@@ -32,6 +32,12 @@ export function workdayStreams(windowId: string, workspace: string | null, resou
 }
 
 /** A renderer observes its own focus. Busy sessions are independent of the selected project. */
+/** Samples held while the window is hidden are sent when it is shown, or once the oldest is 15 minutes old. */
+export function sendHeld(held: { start: number }[], now: number, hidden: boolean): boolean {
+  if (!hidden) return true;
+  return held.length > 0 && now - Math.min(...held.map(row => row.start)) >= 15 * 60_000;
+}
+
 export function useWorkdayActivity(
   client: LegalworkServerClient | null | undefined,
   profileId: string | null,
@@ -66,18 +72,25 @@ export function useWorkdayActivity(
       return workdayStreams(windowId, latest.current.workspace, openWorkdaySurfaces(), latest.current.agents,
         focused, focused && Date.now() - lastInput < 90_000);
     };
+    // While the window is hidden, samples are kept here and sent together when it is shown
+    // again (or after 15 minutes), so a hidden window sends nothing for minutes at a time.
+    let held: Sample[] = [];
+    const send = (rows: Sample[]) => {
+      for (let i = 0; i < rows.length; i += 16) void client.observeActivity(profileId, rows.slice(i, i + 16)).catch(refreshProfile);
+    };
+    const release = () => { const rows = held; held = []; if (rows.length) send(rows); };
     const sample = () => {
       const now = Date.now(),
         start = last;
       const observed = previous;
       last = now;
       previous = streams();
-      // A sleeping host cannot attest elapsed time while suspended.
-      if (now <= start || now - start > 90_000 || !observed.length) return;
-      for (let i = 0; i < observed.length; i += 16) {
-        void client.observeActivity(profileId, observed.slice(i, i + 16).map(row => ({ ...row, start, end: now })))
-          .catch(refreshProfile);
-      }
+      const hidden = document.visibilityState === "hidden";
+      // A sleeping host cannot attest elapsed time while suspended. A hidden window's timer is
+      // throttled and can come back after more than 90 s: what it held still waits for the window.
+      if (now <= start || now - start > 90_000 || !observed.length) { if (sendHeld(held, now, hidden)) release(); return; }
+      held.push(...observed.map(row => ({ ...row, start, end: now })));
+      if (sendHeld(held, now, hidden)) release();
     };
     // React layouts may replace a pane and its chat together in one commit.
     const layoutChange = () => queueMicrotask(() => {
@@ -95,11 +108,14 @@ export function useWorkdayActivity(
       sample();
     };
     previous = streams();
-    const timer = window.setInterval(sample, 30_000);
+    // Every 60 s (the server joins samples up to 90 s apart); focus, blur, input after a pause, layout
+    // and visibility changes sample at once.
+    const timer = window.setInterval(sample, 60_000);
+    const leave = () => { sample(); release(); };
     window.addEventListener("focus", focus);
     window.addEventListener("blur", sample);
     document.addEventListener("visibilitychange", sample);
-    window.addEventListener("pagehide", sample);
+    window.addEventListener("pagehide", leave);
     for (const name of ["pointerdown", "pointermove", "keydown", "wheel"])
       window.addEventListener(name, input, { passive: true });
     return () => {
@@ -110,7 +126,8 @@ export function useWorkdayActivity(
       window.removeEventListener("focus", focus);
       window.removeEventListener("blur", sample);
       document.removeEventListener("visibilitychange", sample);
-      window.removeEventListener("pagehide", sample);
+      window.removeEventListener("pagehide", leave);
+      release();
       for (const name of ["pointerdown", "pointermove", "keydown", "wheel"])
         window.removeEventListener(name, input);
     };

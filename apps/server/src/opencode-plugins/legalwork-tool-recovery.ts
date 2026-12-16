@@ -11,13 +11,18 @@ export default Plugin.define({ id: "legalwork.tool-recovery", async setup(ctx) {
   const executing = new Map<string, Set<string>>();
   const recovery = toolProgressGuard(async (sessionID, reason, messageID) => { pending.set(sessionID, { reason, messageID }); });
   await ctx.session.hook("prompt", event => { recovery.reset(event.sessionID); pending.delete(event.sessionID); executing.delete(event.sessionID); });
+  // Code Mode hides nested tools from the model-facing catalog. Read the
+  // registered definitions so nested failures get the same guidance. The
+  // definitions are only needed to explain a failed call, so they are read
+  // when a call fails, not before every model request (the full list is about
+  // half a megabyte and its schemas are compiled on read).
+  const loadDefinition = async (toolID: string) => {
+    const tool = (await ctx.tool.list()).find(item => item.id === toolID);
+    if (!tool) return;
+    const schema = z.record(z.string(), z.unknown()).safeParse(tool.input);
+    await recovery.definition({ toolID: tool.id }, { description: tool.description, ...(schema.success ? { jsonSchema: schema.data } : {}) });
+  };
   await ctx.session.hook("context", async event => {
-    // Code Mode hides nested tools from the model-facing catalog. Read the
-    // registered definitions so nested failures get the same guidance.
-    for (const tool of await ctx.tool.list()) {
-      const schema = z.record(z.string(), z.unknown()).safeParse(tool.input);
-      await recovery.definition({ toolID: tool.id }, { description: tool.description, ...(schema.success ? { jsonSchema: schema.data } : {}) });
-    }
     // Saved guidance replays unchanged. Observe its admission without rewriting
     // earlier model-facing history after progress, resets or a service restart.
     if (!recovery.guidance(event.sessionID)) return;
@@ -47,6 +52,7 @@ export default Plugin.define({ id: "legalwork.tool-recovery", async setup(ctx) {
     // A completed outer execute may contain a failed child. Its wrapper is not
     // successful progress, and child text/metadata may be discarded by Code Mode.
     if (event.tool !== "execute" || event.status !== "completed") {
+      if (event.status === "error") await loadDefinition(event.tool).catch(() => {});
       await recovery.observe({ id: event.id, sessionID: event.sessionID, messageID: event.messageID, tool: event.tool,
         input: event.input, ...(event.status === "error" ? { error: event.error.message } : {}) });
     }

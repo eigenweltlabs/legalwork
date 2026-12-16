@@ -29,6 +29,8 @@ const cases = [
   { tool: "view_create", kind: "view", output: preview },
   { tool: "legalwork_assistant_share_file", kind: "assistant-file", output: { ok: true, file: { path: "reports/briefing.md", title: "Morning briefing", size: 100, source: { workspaceId: "matter", workspaceRoot: "/fixture/matter", projectName: "Matter" } } } },
   { tool: "legalwork_assistant_delegate", kind: "delegation", output: { ok: true, delegation: { workspaceId: "matter", sessionId: "child", projectName: "Matter", title: "Review agreement", scope: "Review for provider", status: "started" } } },
+  { tool: "legalwork_app_register", kind: "app-build", output: { ok: true, saved: false, app: { id: "deadline-tracker", name: "Deadline tracker", version: "1.0.0", url: "legalwork://app/apps/deadline-tracker" }, issues: [], log: "Apps/deadline-tracker/.legalwork/preview.log", note: "Checked." } },
+  { tool: "legalwork_app_copy", kind: "app-build", output: { ok: true, app: { id: "deadline-tracker", name: "Deadline tracker" }, path: "Apps/deadline-tracker", files: 3, replaced: false, note: "Copied." } },
   { tool: "legalwork_assistant_set_name", kind: "assistant-name", output: { ok: true, showAvatarPicker: true, onboarding: { needed: true, greetingUnread: false, step: "avatar", sessionId: "chat", name: "Maya", icon: "cat", agentNamed: true } } },
 ];
 const session: SessionInfo = { id: "chat", projectID: "project", location: { directory: "/fixture" }, cost: 0, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, time: { created: 1, updated: 2 } };
@@ -217,4 +219,11 @@ test("live completion replaces the execute placeholder with the returned widget 
     const parts = getReactQueryClient().getQueryData<UIMessage[]>(transcriptKey(input.workspaceId, session.id))?.[0]?.parts ?? [];
     expect(getAssistantRenderGroups(parts, false).map(group => group.kind)).toEqual(["email-draft", "calendar-event-draft"]);
   } finally { release(); dispose(); }
+});
+
+test("an app registration that was not accepted still has its card, which says so; other failures have none", async () => {
+  const { chatToolResult } = await import("@legalwork/types/chat-tool-results");
+  const refused = { ok: false, app: null, issues: [{ severity: "error", code: "compile_error", message: "src/App.tsx does not compile." }], note: "Not accepted." };
+  expect(chatToolResult("legalwork_app_register", { path: "Apps/x" }, refused)).toMatchObject({ ok: false, app: null });
+  expect(chatToolResult("legalwork_app_copy", { id: "x" }, { ok: false, app: { id: "x", name: "X" }, path: "Apps/x" })).toBeUndefined();
 });

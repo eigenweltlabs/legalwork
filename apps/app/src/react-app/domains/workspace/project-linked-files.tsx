@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { scopesOf } from "@legalwork/types/sync-events";
+import { onSyncPoke, refetchWhileShown } from "@/react-app/kernel/sync-events";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2, Pencil, Unlink } from "lucide-react";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -14,6 +16,7 @@ import { useFilePins, changePinnedPaths } from "../session/panel/file-pins";
 import { useRequestPanelTab } from "../session/panel/panel-tab-destination";
 import { projectFileTab } from "./project-file-tab";
 import { useProjectFiles } from "./project-file-context";
+import { useFilesRefreshInterval } from "./files-refresh";
 
 export function ProjectLinkedFiles({ client, workspaceId, projectId, folder, query, active }: { client: LegalworkServerClient; workspaceId: string; projectId: string; folder: string; query: string; active: boolean }) {
   const requestPanelTab = useRequestPanelTab({ kind: "workspace", workspaceId: projectId });
@@ -25,7 +28,18 @@ export function ProjectLinkedFiles({ client, workspaceId, projectId, folder, que
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const key = ["project-file-links", client.baseUrl, workspaceId];
-  const links = useQuery({ queryKey: key, queryFn: () => client.projectFileLinks(workspaceId), enabled: active, refetchInterval: active ? 2000 : false });
+  // Links change only through the API: re-read after own changes and when the server announces a change of this project
+  // (without the sync events: the files fallback interval).
+  const refreshInterval = useFilesRefreshInterval(client.baseUrl, active);
+  const links = useQuery({ queryKey: key, queryFn: () => client.projectFileLinks(workspaceId), enabled: active, refetchInterval: refreshInterval });
+  useEffect(() => {
+    if (!active) return;
+    return onSyncPoke(poke => {
+      const files = scopesOf(poke, "files");
+      if (poke.resync || poke.projects || (files !== null && (files.length === 0 || files.some(scope => scope.workspaceId === workspaceId && scope.path === undefined))))
+        void cache.invalidateQueries({ queryKey: ["project-file-links", client.baseUrl, workspaceId], refetchType: refetchWhileShown() });
+    });
+  }, [active, cache, client.baseUrl, workspaceId]);
   const pinned = (link: ProjectFileLink) => pins.some(pin => pin.workspaceId === workspaceId && pin.source === "project-link" && pin.path === link.id);
   const visible = (links.data?.links ?? []).filter(link => query.trim() ? `${link.name} ${access?.projects.find(p => p.projectId === link.source.projectId)?.name ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) : link.folder === folder || pinned(link)).sort((a,b) => Number(pinned(b)) - Number(pinned(a)) || a.name.localeCompare(b.name));
   const remove = async (link: ProjectFileLink) => {
@@ -43,7 +57,7 @@ export function ProjectLinkedFiles({ client, workspaceId, projectId, folder, que
   if (!visible.length) return null;
   return <section className="mb-3 border-b border-border/60 pb-3" aria-label={t("project_files.linked_files")}>
     <h3 className="px-2 py-2 text-xs font-medium text-muted-foreground">{t("project_files.linked_files")}</h3>
-    {visible.map(link => <FileEntryActions key={link.id} name={link.name} source={link.source} onOpen={() => requestPanelTab(projectFileTab(link.source))} pin={{ workspaceId, source: "project-link", path: link.id, name: link.name }} actions={[
+    {visible.map(link => <FileEntryActions key={link.id} name={link.name} source={link.source} pin={{ workspaceId, source: "project-link", path: link.id, name: link.name }} actions={[
       { label: t("project_files.rename_link"), icon: <Pencil />, onClick: () => { setName(link.name); setRenaming(link); setError(""); } },
       { label: t("project_files.remove_link"), icon: <Unlink />, onClick: () => void remove(link) },
     ]}><button className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-muted/50" draggable onDragStart={event => writeProjectFileDrag(event.dataTransfer, link.source, projectId)} onClick={() => requestPanelTab(projectFileTab(link.source))} title={link.source.path}>

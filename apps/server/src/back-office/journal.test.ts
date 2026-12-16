@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { BackOfficeStore } from "./store.js";
+import { authenticateBackOfficeJournalInSlices } from "./journal.js";
 import { openSqlite } from "../runtime-db.js";
 import {
   openBackOfficeAuditStorage,
@@ -202,7 +203,7 @@ test("an altered active-stream scope is detected independently of current busine
   expect(() => store.journal.verify()).toThrow("active-stream identity differs");
 });
 
-test("cached verification avoids rescanning a growing journal and invalidates after another connection writes", async () => {
+test("cached verification ignores other stores' writes and extends over new entries only", async () => {
   const root = await mkdtemp(join(tmpdir(), "legalwork-audit-cache-scale-"));
   directories.push(root);
   const path = join(root, "runtime.sqlite");
@@ -213,25 +214,72 @@ test("cached verification avoids rescanning a growing journal and invalidates af
     person = store.saveRecord("local", owner, { id: person.id, objectId: person.objectId, revision: person.revision, values: { name: `Revision ${index}` } });
   store.setSync("local", false);
   store.checkIntegrity();
-  const all = store.db.all;
-  let historyScans = 0;
+  const all = store.db.all, get = store.db.get;
+  let historyScans = 0, extensions = 0, stateReads = 0;
   const observed = spyOn(store.db, "all").mockImplementation((sql, params) => {
-    if (sql.startsWith("SELECT * FROM bo_journal_entries")) historyScans++;
+    if (sql === "SELECT * FROM bo_journal_entries WHERE stream_id=? ORDER BY sequence") historyScans++;
+    if (sql.startsWith("SELECT * FROM bo_journal_entries WHERE stream_id=? AND sequence>?")) extensions++;
     return all(sql, params);
+  });
+  const nonces = spyOn(store.db, "get").mockImplementation((sql, params) => {
+    if (sql.startsWith("SELECT sealed FROM bo_journal_state_nonces")) stateReads++;
+    return get(sql, params);
   });
   try {
     for (let index = 0; index < 100; index++) store.checkIntegrity();
-    expect(historyScans).toBe(0);
+    expect(historyScans + extensions + stateReads).toBe(0);
+    // Tasks, calendar and time capture write the same file through their own connections.
     const external = await openSqlite(path);
-    try { external.run("UPDATE bo_sync SET last_error='External metadata write' WHERE scope='local'"); }
-    finally { external.close(); }
-    expect(store.checkIntegrity().locallyVerified).toBe(true);
-    expect(historyScans).toBeGreaterThan(0);
-    const rescanned = historyScans;
-    for (let index = 0; index < 100; index++) store.checkIntegrity();
-    expect(historyScans).toBe(rescanned);
-    expect(store.raw("local", person.id)?.revision).toBe(151);
-  } finally { observed.mockRestore(); }
+    try {
+      for (let index = 0; index < 20; index++) {
+        external.run("UPDATE bo_sync SET last_error=? WHERE scope='local'", [`External metadata write ${index}`]);
+        expect(store.checkIntegrity().locallyVerified).toBe(true);
+      }
+    } finally { external.close(); }
+    expect(historyScans + extensions + stateReads).toBe(0);
+    // A Back Office write is admitted by extending the verified head: no full history scan,
+    // only the changed entity's state (one nonce) is read.
+    person = store.saveRecord("local", owner, { id: person.id, objectId: person.objectId, revision: person.revision, values: { name: "Extended" } });
+    expect(historyScans).toBe(0);
+    expect(extensions).toBeGreaterThan(0);
+    expect(stateReads).toBeLessThanOrEqual(3);
+    expect(store.raw("local", person.id)?.revision).toBe(152);
+    expect(() => store.journal.verify(true)).not.toThrow();
+  } finally { observed.mockRestore(); nonces.mockRestore(); }
+});
+
+test("a business row changed without its entry is detected without a schema change", async () => {
+  const { store, person } = await fixture();
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+  // Bypass with the guards in place: open an audit context, change the row, drop the captured change.
+  store.db.run("INSERT INTO bo_journal_context VALUES(1,'{}','forged')");
+  store.db.run("UPDATE bo_records SET data=? WHERE id=?", [JSON.stringify({ ...person, values: { name: "Forged" } }), person.id]);
+  store.db.run("DELETE FROM bo_journal_pending");
+  store.db.run("DELETE FROM bo_journal_context");
+  expect(() => store.checkIntegrity()).toThrow("differ from their recorded history");
+});
+
+test("a forged row change hidden behind a legitimate write is detected", async () => {
+  const { store, person } = await fixture();
+  const other = store.saveRecord("local", owner, { objectId: "people", revision: 0, values: { name: "Other" } });
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+  store.db.run("INSERT INTO bo_journal_context VALUES(1,'{}','forged')");
+  store.db.run("UPDATE bo_records SET data=? WHERE id=?", [JSON.stringify({ ...person, values: { name: "Forged" } }), person.id]);
+  store.db.run("DELETE FROM bo_journal_pending");
+  store.db.run("DELETE FROM bo_journal_context");
+  // The next legitimate change of another record must not admit the forged one.
+  expect(() => store.saveRecord("local", owner, { id: other.id, objectId: "people", revision: other.revision, values: { name: "Other 2" } })).toThrow();
+  expect(() => store.checkIntegrity()).toThrow("differ from their recorded history");
+});
+
+test("a rewritten verified tail entry fails the incremental extension", async () => {
+  const { store } = await fixture();
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+  const guard = String(store.db.get("SELECT sql FROM sqlite_master WHERE name='bo_journal_entries_no_update'")!.sql);
+  store.db.exec("DROP TRIGGER bo_journal_entries_no_update");
+  store.db.run("UPDATE bo_journal_entries SET event_id=? WHERE rowid=(SELECT max(rowid) FROM bo_journal_entries)", [randomUUID()]);
+  store.db.exec(guard);
+  expect(() => store.checkIntegrity()).toThrow("row identity differs from its signed proof");
 });
 
 test("an audit-write failure rolls back both business data and queued proposals", async () => {
@@ -674,4 +722,56 @@ test("sync verification authenticates cached ciphertext again after an independe
   store.db.run("UPDATE bo_journal_entries SET sealed='{}' WHERE rowid=(SELECT max(rowid) FROM bo_journal_entries)");
   store.db.exec(guard);
   expect(() => store.checkIntegrity()).toThrow();
+});
+
+async function persistedJournal(records: number) {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-audit-slices-"));
+  directories.push(root);
+  const path = join(root, "runtime.sqlite"), directory = join(root, "audit");
+  const store = new BackOfficeStore(await openSqlite(path), await openBackOfficeAuditStorage(directory, false));
+  for (let index = 0; index < records; index++)
+    store.saveRecord("local", owner, { objectId: "people", revision: 0, values: { name: `PERF-${index}` } });
+  store.close();
+  return { db: await openSqlite(path), storage: await openBackOfficeAuditStorage(directory, true) };
+}
+
+test("journal entries are authenticated in slices that let other work run, and the store still verifies in full", async () => {
+  const { db, storage } = await persistedJournal(60);
+  let ticks = 0, running = true;
+  const tick = () => { ticks++; if (running) setImmediate(tick); };
+  setImmediate(tick);
+  await authenticateBackOfficeJournalInSlices(db, storage, 0);
+  running = false;
+  expect(ticks).toBeGreaterThan(10);
+  const store = new BackOfficeStore(db, storage);
+  stores.push(store);
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
+});
+
+test("an entry changed after it was authenticated in slices is rejected when the store opens", async () => {
+  const { db, storage } = await persistedJournal(3);
+  await authenticateBackOfficeJournalInSlices(db, storage);
+  const guard = String(db.get("SELECT sql FROM sqlite_schema WHERE name='bo_journal_entries_no_update'")?.sql);
+  db.exec("DROP TRIGGER bo_journal_entries_no_update");
+  db.run("UPDATE bo_journal_entries SET sealed='{}' WHERE rowid=(SELECT max(rowid) FROM bo_journal_entries)");
+  db.exec(guard);
+  try {
+    expect(() => new BackOfficeStore(db, storage)).toThrow();
+  } finally {
+    db.close();
+  }
+});
+
+test("a tampered entry stops the sliced pass without accepting it, and the store reports it", async () => {
+  const { db, storage } = await persistedJournal(3);
+  const guard = String(db.get("SELECT sql FROM sqlite_schema WHERE name='bo_journal_entries_no_update'")?.sql);
+  db.exec("DROP TRIGGER bo_journal_entries_no_update");
+  db.run("UPDATE bo_journal_entries SET sealed='{}' WHERE rowid=(SELECT min(rowid) FROM bo_journal_entries)");
+  db.exec(guard);
+  await authenticateBackOfficeJournalInSlices(db, storage);
+  try {
+    expect(() => new BackOfficeStore(db, storage)).toThrow();
+  } finally {
+    db.close();
+  }
 });

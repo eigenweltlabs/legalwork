@@ -19,10 +19,14 @@ const home = (path: string) => path === "~" || path === "$HOME" ? homedir()
 
 /** Folder grants belong to LegalWork projects, not the engine's possibly wider
  * Git project. Evaluation runs for late-loaded helpers too. Native agent/firm
- * denials remain authoritative; remembered approvals enter these same settings. */
-export async function registerManagedFolderPermissions(ctx: Plugin.Context, read: () => Promise<ManagedEngineSettings | undefined>) {
+ * denials remain authoritative; remembered approvals enter these same settings.
+ * `closed` gives the reason while the project's agents are missing: the engine's
+ * stock agents allow far more than a LegalWork project does, so nothing is allowed. */
+export async function registerManagedFolderPermissions(ctx: Plugin.Context, read: () => Promise<ManagedEngineSettings | undefined>, closed?: () => string | undefined) {
   return ctx.permission.hook("evaluate", async event => {
     if (event.effect === "deny") return;
+    const reason = closed?.();
+    if (reason) { event.effect = "deny"; event.message = reason; return; }
     const settings = await read();
     if (!settings) { event.effect = "deny"; event.message = "This project has no LegalWork permissions."; return; }
     const lineage = await chatApprovalLineage(event.sessionID, id => ctx.session.get({ sessionID: id }));

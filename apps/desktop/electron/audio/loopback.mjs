@@ -14,6 +14,7 @@
  * rest of the app keeps default screen-share behavior.
  */
 
+import { appendFeatures } from "../chromium-features.mjs";
 import { macOsAtLeast } from "./mac-version.mjs";
 
 const FEATURE_SWITCH = "enable-features";
@@ -36,14 +37,7 @@ export function appendLoopbackFeatureFlags(app) {
   } else if (process.platform === "linux") {
     flags.push("PulseaudioLoopbackForScreenShare");
   }
-  if (flags.length === 0) return;
-
-  const existing = app.commandLine.getSwitchValue(FEATURE_SWITCH);
-  if (app.commandLine.hasSwitch(FEATURE_SWITCH)) {
-    app.commandLine.removeSwitch(FEATURE_SWITCH);
-  }
-  const merged = [existing, ...flags].filter(Boolean).join(",");
-  app.commandLine.appendSwitch(FEATURE_SWITCH, merged);
+  appendFeatures(app, FEATURE_SWITCH, flags);
 }
 
 /**

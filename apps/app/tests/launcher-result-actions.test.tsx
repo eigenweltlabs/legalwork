@@ -2,12 +2,19 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { LauncherSearchResult } from "@legalwork/types/launcher";
 import { primaryResultAction, launcherActionSelection, resultActionMenu, supportsQuickActionOutput } from "../src/react-app/launcher/action-catalog";
-import { LauncherActionMenu, LauncherResultList, launcherExtraActions } from "../src/react-app/launcher/launcher-results";
+import { LauncherActionMenu, LauncherResultList, coverageLabel, launcherExtraActions } from "../src/react-app/launcher/launcher-results";
 import { assistantAvatarImages } from "../src/react-app/domains/session/sidebar/assistant-avatar-assets";
 import { resultKey } from "../src/react-app/launcher/launcher-search-session";
 
 const file: LauncherSearchResult = { id: "contract.pdf", kind: "files", workspaceId: "project", sourceId: "local:project", title: "Contract", path: "contract.pdf", fileType: "pdf", updatedAt: 0, score: 1, match: "recent", actions: ["open", "attach", "compare", "pin", "copy-path"] };
 const noop = () => {};
+
+test("launcher keeps the count of documents searched by name across projects and folders", () => {
+  expect(coverageLabel([
+    { id: "files:p", kind: "files", workspaceId: "p", label: "Project", coverage: "partial", count: 1, unprepared: 2 },
+    { id: "folder:f", kind: "files", workspaceId: null, label: "Folder", coverage: "partial", count: 0, unprepared: 3 },
+  ])).toBe("5 documents by name only");
+});
 
 test("legacy document/open output policies are rejected instead of silently sending a display-only action", () => {
   expect(supportsQuickActionOutput("preview")).toBe(true);

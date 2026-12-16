@@ -119,7 +119,7 @@ export async function dropboxAdapter(config: OAuthConfig, token: AccessToken): P
 }
 export const dropboxProvider: OAuthProvider = {
   id: "dropbox", name: "Dropbox", rootHint: "Folder path, for example /Matters. Leave empty for your Dropbox.",
-  clientId: process.env.LEGALWORK_STORAGE_DROPBOX_CLIENT_ID ?? "rk0s21ffqpizdbg", port: 53687,
+  clientId: process.env.LEGALWORK_STORAGE_DROPBOX_CLIENT_ID ?? "rk0s21ffqpizdbg", callbackPool: "dropboxSignIn",
   authorizeUrl: "https://www.dropbox.com/oauth2/authorize", tokenUrl: "https://api.dropboxapi.com/oauth2/token",
   authorizeParams: { token_access_type: "offline" },
   scopes: (readOnly) => ["account_info.read", "files.metadata.read", "files.content.read", ...readOnly ? [] : ["files.content.write"]],

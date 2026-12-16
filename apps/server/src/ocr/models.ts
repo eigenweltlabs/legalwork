@@ -55,8 +55,12 @@ export async function downloadModelAsset(asset: Asset, path: string, signal: Abo
   }
 }
 
-// Avoid hashing large assets on every settings poll; recheck whenever a file's metadata changes.
+// Avoid hashing large assets on every settings poll and every launch; recheck
+// whenever a file's identity or metadata changes. A verified result is kept in
+// a receipt next to the file, so a restart does not re-read 150 MB of models.
 const checkedAssets = new Map<string, { signature: string; ready: boolean }>();
+const VerifiedReceipt = z.object({ sha256: z.string(), signature: z.string() });
+const receiptPath = (path: string) => `${path}.verified.json`;
 export async function assetReady(path: string, asset: Asset, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted();
   try {
@@ -65,9 +69,14 @@ export async function assetReady(path: string, asset: Asset, signal?: AbortSigna
     const signature = `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
     const checked = checkedAssets.get(path);
     if (checked?.signature === signature) return checked.ready;
-    const digest = createHash("sha256");
-    for await (const chunk of createReadStream(path)) { signal?.throwIfAborted(); digest.update(chunk); }
-    const ready = digest.digest("hex") === asset.sha256;
+    const receipt = VerifiedReceipt.safeParse(JSON.parse(await readFile(receiptPath(path), "utf8").catch(() => "null")));
+    let ready = receipt.success && receipt.data.sha256 === asset.sha256 && receipt.data.signature === signature;
+    if (!ready) {
+      const digest = createHash("sha256");
+      for await (const chunk of createReadStream(path)) { signal?.throwIfAborted(); digest.update(chunk); }
+      ready = digest.digest("hex") === asset.sha256;
+      if (ready) await writeFile(receiptPath(path), JSON.stringify({ sha256: asset.sha256, signature }), { mode: 0o600 }).catch(() => undefined);
+    }
     if (checkedAssets.size >= 32) checkedAssets.clear();
     checkedAssets.set(path, { signature, ready });
     return ready;

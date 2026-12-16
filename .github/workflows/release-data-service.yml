@@ -1,0 +1,153 @@
+# Releases a firm's own data service (docs/data-service.md): the image firms run on
+# their infrastructure and the updater next to it, with build provenance they can check:
+#   gh attestation verify oci://ghcr.io/eigenweltlabs/legalwork-data:<version> -R eigenweltlabs/legalwork
+# and release.json: the manifest Eigenwelt's release key signed (version, image digest,
+# oldest supported version from data-service/self-hosted/minimum-version). Firms' updaters
+# run nothing else. Eigenwelt registers it in each region to offer the update
+# (data-service/RELEASING.md).
+#
+# Only commits on dev are released, and each version once: a tag ruleset keeps
+# data-service-v* tags from being moved or deleted, and the workflow stops when the
+# version's images already exist. Images are pushed by digest only; they get the
+# version's tag after a reviewer approved the release and it was signed. The release
+# key is a secret of the GitHub environment data-service-release, which requires
+# that approval and allows only data-service-v* tags: no other workflow or branch
+# can read it.
+name: Release data service
+
+on:
+  push:
+    tags: ["data-service-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/eigenweltlabs/legalwork-data
+      UPDATER_IMAGE: ghcr.io/eigenweltlabs/legalwork-data-updater
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      digest: ${{ steps.push.outputs.digest }}
+      updater-digest: ${{ steps.updater.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: Only a commit on dev
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/dev
+      - name: Version
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#data-service-v}"
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::$GITHUB_REF_NAME is not data-service-v<major>.<minor>.<patch>"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Only a version not released yet
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for image in "$IMAGE" "$UPDATER_IMAGE"; do
+            if docker buildx imagetools inspect "$image:$VERSION" > /dev/null 2>&1; then
+              echo "::error::$image:$VERSION exists already. Release a new version instead."
+              exit 1
+            fi
+          done
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: data-service
+          file: data-service/self-hosted/Dockerfile
+          build-args: VERSION=${{ steps.version.outputs.version }}
+          # By digest only: the version's tag comes after the release is signed.
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Build and push the updater
+        id: updater
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: data-service
+          file: data-service/updater/Dockerfile
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            RELEASE_BUILD=1
+          outputs: type=image,name=${{ env.UPDATER_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.UPDATER_IMAGE }}
+          subject-digest: ${{ steps.updater.outputs.digest }}
+          push-to-registry: true
+
+  sign:
+    needs: image
+    runs-on: ubuntu-latest
+    environment: data-service-release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Sign the release
+        env:
+          DATA_SERVICE_RELEASE_SIGNING_KEY: ${{ secrets.DATA_SERVICE_RELEASE_SIGNING_KEY }}
+          VERSION: ${{ needs.image.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: node data-service/updater/scripts/release-key.mjs sign "$VERSION" "ghcr.io/eigenweltlabs/legalwork-data@$DIGEST" "$(tr -d '[:space:]' < data-service/self-hosted/minimum-version)" > release.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: data-service-release-${{ needs.image.outputs.version }}
+          path: release.json
+
+  tag:
+    needs: [image, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/eigenweltlabs/legalwork-data
+      UPDATER_IMAGE: ghcr.io/eigenweltlabs/legalwork-data-updater
+      VERSION: ${{ needs.image.outputs.version }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+      UPDATER_DIGEST: ${{ needs.image.outputs.updater-digest }}
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the signed images with their version
+        run: |
+          for image in "$IMAGE" "$UPDATER_IMAGE"; do
+            if docker buildx imagetools inspect "$image:$VERSION" > /dev/null 2>&1; then
+              echo "::error::$image:$VERSION exists already. Release a new version instead."
+              exit 1
+            fi
+          done
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          docker buildx imagetools create --tag "$UPDATER_IMAGE:$VERSION" "$UPDATER_IMAGE@$UPDATER_DIGEST"
+      - name: Digests for the release notes
+        run: |
+          {
+            echo "Firms set these in Compose's .env:"
+            echo
+            echo "    DATA_SERVICE_IMAGE=$IMAGE@$DIGEST"
+            echo "    UPDATER_IMAGE=$UPDATER_IMAGE@$UPDATER_DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"

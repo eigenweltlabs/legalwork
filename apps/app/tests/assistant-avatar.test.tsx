@@ -16,7 +16,7 @@ test("animated avatars provide a still-image source for reduced motion", () => {
   expect(idle).not.toContain("cat-thinking.webp");
 });
 
-test("sidebar animals stay static while the default and legacy dot use the iOS flower during activity", () => {
+test("sidebar animals stay static while the flower and the circles stay still during activity", () => {
   const sidebar = renderToStaticMarkup(<AssistantAvatar icon="cat" />);
   expect(sidebar).not.toContain("thinking.webp");
   expect(sidebar).not.toContain("<picture");
@@ -26,7 +26,10 @@ test("sidebar animals stay static while the default and legacy dot use the iOS f
   expect(flower).not.toContain("<picture");
   expect(flower).not.toContain("scale-125");
   expect(renderToStaticMarkup(<AssistantAvatar />)).toBe(flower);
-  expect(renderToStaticMarkup(<AssistantAvatar icon="dot" motion="thinking" />)).toBe(flower);
+  const circles = renderToStaticMarkup(<AssistantAvatar icon="dot" motion="thinking" />);
+  expect(circles).toContain("circles.svg");
+  expect(circles).not.toContain("<picture");
+  expect(circles).not.toContain("scale-125");
 });
 
 test("the Assistant tab shows the selected avatar in Settings", () => {
@@ -34,16 +37,17 @@ test("the Assistant tab shows the selected avatar in Settings", () => {
   expect(renderToStaticMarkup(<SettingsTabIcon tab="assistant" />)).toContain("flower.png");
 });
 
-test("the picker offers one flower first and preserves legacy profile names and animal choices", () => {
+test("the picker offers the flower, then the circles, and preserves legacy profile names and animal choices", () => {
   expect(DEFAULT_ASSISTANT_PROFILE).toEqual({ name: null, icon: "flower" });
-  expect(AssistantAvatarIconSchema.options).toHaveLength(10);
+  expect(AssistantAvatarIconSchema.options).toHaveLength(11);
   expect(AssistantAvatarIconSchema.options[0]).toBe("flower");
-  expect(AssistantAvatarIconSchema.safeParse("dot").success).toBe(false);
+  expect(AssistantAvatarIconSchema.options[1]).toBe("dot");
   expect(AssistantProfileSchema.parse({ name: "Johannes", icon: "dot" })).toEqual({ name: "Johannes", icon: "dot" });
-  const selectedLegacy = renderToStaticMarkup(<AssistantAvatarPicker compact selected="dot" onSelect={() => {}} />);
-  expect(selectedLegacy).toBe(renderToStaticMarkup(<AssistantAvatarPicker compact selected="flower" onSelect={() => {}} />));
-  expect(selectedLegacy).toContain('aria-label="LegalWork flower"');
-  expect(selectedLegacy).not.toContain("Concentric circles");
+  const selectedCircles = renderToStaticMarkup(<AssistantAvatarPicker compact selected="dot" onSelect={() => {}} />);
+  expect(selectedCircles).toMatch(/aria-label="Concentric circles"[^>]*aria-pressed="true"/);
+  expect(selectedCircles).toMatch(/aria-label="LegalWork flower"[^>]*aria-pressed="false"/);
+  const selectedLegacy = renderToStaticMarkup(<AssistantAvatarPicker compact selected="panda" onSelect={() => {}} />);
+  expect(selectedLegacy).toBe(renderToStaticMarkup(<AssistantAvatarPicker compact selected="bear" onSelect={() => {}} />));
   const animal = renderToStaticMarkup(<AssistantAvatar icon="bird" />);
   expect(animal).toContain("bird.png");
   expect(animal).not.toContain("flower.png");

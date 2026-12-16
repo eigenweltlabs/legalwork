@@ -43,7 +43,13 @@ async function runFixture(injectTimestamp: boolean) {
   const ui = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
     const snapshot = { ok: true, route: `/workspace/matter/session/${activeSession}`, activeSurface: surface ? { id: `${activeSession}:file:${surface}`, kind: "document", format: "docx", sessionId: activeSession, workspaceId: "matter", name: surface, path: surface, editable: true } : null, actions: [] };
     if (new URL(request.url).pathname === "/execute") {
-      const action = z.object({ actionId: z.literal("documents.list"), args: z.object({ sessionId: z.string() }) }).parse(await request.json());
+      const action = z.discriminatedUnion("actionId", [
+        z.object({ actionId: z.literal("documents.list"), args: z.object({ sessionId: z.string() }) }),
+        // What the apps reminder asks the window (apps.open_list in app-agent.tsx): the apps running beside the chat.
+        z.object({ actionId: z.literal("apps.open_list"), args: z.object({ workspaceId: z.string() }) }),
+      ]).parse(await request.json());
+      // An app opens beside the chat together with the document, while a tool runs.
+      if (action.actionId === "apps.open_list") return Response.json({ ok: true, result: { apps: surface && action.args.workspaceId === workspace.id ? [{ id: "deadline-tracker", name: "Deadline tracker", version: "1.0.0", preview: false }] : [] } });
       return Response.json({ ok: true, result: { ...snapshot, activeSurface: action.args.sessionId === activeSession ? snapshot.activeSurface : null } });
     }
     return Response.json(snapshot);

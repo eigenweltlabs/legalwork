@@ -44,6 +44,10 @@ function segmentId(value: string) {
   if (decoded.toString("base64url") !== encoded || decoded.length > 1000) throw new ApiError(400, "invalid_storage_path", "Invalid file identity.");
   return decoded.toString();
 }
+/** A native drive path as people read it, folder by folder: names without the provider identity each one carries. */
+export function nativeDisplayPath(path: string): string[] {
+  return path.split("/").filter(Boolean).map((segment) => segment.replace(/^~lw~[A-Za-z0-9_-]+~/, ""));
+}
 /** The provider identity stays in the remote path, never in a local working-copy filename. */
 export function nativeFilename(path: string) {
   const name = storagePath(path, false).split("/").at(-1)!;

@@ -9,9 +9,10 @@ import type { ServerConfig } from "../types.js";
 import { WIKI_CHUNK_BYTES } from "./team-client.js";
 
 const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
-type Remote = { orgId: string; deleted: boolean; record: WikiTeamRecord; files: Map<string, { data: Buffer; contentType: string; updatedByUserId: string; updatedAt: string }> };
+// Like the platform: every write or removal takes the wiki's next change number; `resetSeq` makes machines list everything again.
+type Remote = { orgId: string; deleted: boolean; record: WikiTeamRecord; files: Map<string, { data: Buffer; contentType: string; updatedByUserId: string; updatedAt: string }>; seq: number; resetSeq: number; fileSeqs: Map<string, number>; removals: Array<{ path: string; seq: number }> };
 type Blob = { size: number; chunks: Map<number, Buffer>; confirmed: Set<number> };
-type Control = { failure: number; capability: boolean; unknownCreate: boolean; unknownDelete: boolean; corruptDownload: boolean; malformedFiles: boolean; repeatedCursor: boolean; beforeCommit: ((wikiId: string, path: string) => Promise<void>) | null; beforeDownload: (() => Promise<void>) | null };
+type Control = { failure: number; capability: boolean; unknownCreate: boolean; unknownDelete: boolean; corruptDownload: boolean; malformedFiles: boolean; repeatedCursor: boolean; ignoreSince: boolean; beforeCommit: ((wikiId: string, path: string) => Promise<void>) | null; beforeDownload: (() => Promise<void>) | null; dataset: string | null };
 const createSchema = z.object({ id: z.string().uuid(), name: z.string(), access: z.enum(["org", "members"]), memberIds: z.array(z.string()) });
 const patchSchema = z.object({ name: z.string().optional(), access: z.enum(["org", "members"]).optional(), memberIds: z.array(z.string()).optional() });
 const commitSchema = z.object({ path: z.string(), sha256: z.string(), size: z.number(), contentType: z.string(), ifMatch: z.string().nullable() });
@@ -25,12 +26,12 @@ export async function wikiTeamFixture() {
   const wikis = new Map<string, Remote>(), blobs = new Map<string, Blob>();
   const identities = new Map<string, { userId: string; orgId: string }>();
   const revoked = new Set<string>();
-  const requests: Array<{ method: string; path: string; authorization: string | null }> = [];
-  const control: Control = { failure: 0, capability: true, unknownCreate: false, unknownDelete: false, corruptDownload: false, malformedFiles: false, repeatedCursor: false, beforeCommit: null, beforeDownload: null };
+  const requests: Array<{ method: string; path: string; query: string; authorization: string | null }> = [];
+  const control: Control = { failure: 0, capability: true, unknownCreate: false, unknownDelete: false, corruptDownload: false, malformedFiles: false, repeatedCursor: false, ignoreSince: false, beforeCommit: null, beforeDownload: null, dataset: null };
   const json = (value: unknown, status = 200) => Response.json(value, { status });
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request): Promise<Response> {
     const url = new URL(request.url), path = url.pathname;
-    requests.push({ method: request.method, path, authorization: request.headers.get("authorization") });
+    requests.push({ method: request.method, path, query: url.search, authorization: request.headers.get("authorization") });
     const signed = path.match(/^\/signed\/([^/]+)\/([a-f0-9]+)\/(\d+)$/);
     if (signed) {
       const [, id, hash, rawIndex] = signed;
@@ -45,6 +46,7 @@ export async function wikiTeamFixture() {
     const token = request.headers.get("authorization")?.replace(/^Bearer /, "");
     const identity = token ? identities.get(token) : undefined;
     if (!identity) return json({ code: "unauthorized" }, 401);
+    if (path === "/api/sync/dataset") return control.dataset ? json({ datasetId: control.dataset }) : json({ code: "not_found" }, 404);
     // Desktop hosts discover projects independently of wiki sharing.
     if (path === "/api/projects" && request.method === "GET") {
       return json({ projects: [], nextCursor: null, hidden: [] });
@@ -60,7 +62,7 @@ export async function wikiTeamFixture() {
         const previous = wikis.get(input.id);
         if (previous?.deleted || (previous && (previous.orgId !== identity.orgId || previous.record.ownerUserId !== identity.userId))) return json({}, 409);
         const record: WikiTeamRecord = previous?.record ?? { ...input, ownerUserId: identity.userId, role: "owner", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-        wikis.set(input.id, previous ?? { orgId: identity.orgId, deleted: false, record, files: new Map() });
+        wikis.set(input.id, previous ?? { orgId: identity.orgId, deleted: false, record, files: new Map(), seq: 0, resetSeq: 0, fileSeqs: new Map(), removals: [] });
         if (control.unknownCreate) { control.unknownCreate = false; return json({}, 503); }
         return json({ wiki: record });
       }
@@ -83,11 +85,18 @@ export async function wikiTeamFixture() {
     }
     const metadata = (filePath: string, file: { data: Buffer; contentType: string; updatedByUserId: string; updatedAt: string }) => ({ path: filePath, sha256: digest(file.data), size: file.data.byteLength, contentType: file.contentType, updatedByUserId: file.updatedByUserId, updatedAt: file.updatedAt });
     if (suffix === "/files") {
-      if (request.method === "GET") return json({ files: control.malformedFiles ? [{ path: "../escape.md", size: 1 }] : [...wiki.files].map(([name, file]) => metadata(name, file)), nextCursor: null, seq: wiki.files.size });
+      const since = url.searchParams.get("since");
+      if (request.method === "GET" && since !== null && !control.ignoreSince) {
+        const from = Number(since);
+        if (from < wiki.resetSeq || from > wiki.seq) return json({ reset: true, files: [], removed: [], seq: wiki.seq, more: false });
+        return json({ reset: false, files: [...wiki.files].filter(([name]) => (wiki.fileSeqs.get(name) ?? 0) > from).map(([name, file]) => metadata(name, file)),
+          removed: wiki.removals.filter(item => item.seq > from).map(item => ({ path: item.path })), seq: wiki.seq, more: false });
+      }
+      if (request.method === "GET") return json({ files: control.malformedFiles ? [{ path: "../escape.md", size: 1 }] : [...wiki.files].map(([name, file]) => metadata(name, file)), nextCursor: null, seq: wiki.seq });
       if (request.method === "DELETE") {
         const name = url.searchParams.get("path") ?? "", file = wiki.files.get(name);
         if (!file || digest(file.data) !== url.searchParams.get("ifMatch")) return json({ reason: "changed" }, 409);
-        wiki.files.delete(name); return new Response(null, { status: 204 });
+        wiki.files.delete(name); wiki.fileSeqs.delete(name); wiki.removals.push({ path: name, seq: ++wiki.seq }); return new Response(null, { status: 204 });
       }
       if (request.method === "POST") {
         const input = commitSchema.parse(await request.json());
@@ -99,7 +108,9 @@ export async function wikiTeamFixture() {
         if (!blob || blob.size !== input.size || blob.confirmed.size !== count) return json({ reason: "incomplete" }, 409);
         const data = Buffer.concat([...blob.chunks.entries()].sort(([a], [b]) => a - b).map(([, bytes]) => bytes));
         const file = { data, contentType: input.contentType, updatedByUserId: identity.userId, updatedAt: new Date().toISOString() };
-        wiki.files.set(input.path, file); return json({ file: metadata(input.path, file) });
+        wiki.files.set(input.path, file); wiki.fileSeqs.set(input.path, ++wiki.seq);
+        wiki.removals = wiki.removals.filter(item => item.path.toLowerCase() !== input.path.toLowerCase());
+        return json({ file: metadata(input.path, file) });
       }
     }
     if (suffix === "/files/content") {
@@ -126,7 +137,7 @@ export async function wikiTeamFixture() {
     const config: ServerConfig = { host: "127.0.0.1", port: 0, token: "client", hostToken: "host", configPath: join(directory, "server.json"), approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: ["*"], workspaces: [], authorizedRoots: [], readOnly: false, startedAt: Date.now(), tokenSource: "cli", hostTokenSource: "cli", logFormat: "pretty", logRequests: false };
     const token = `token-${copyIndex}`;
     identities.set(token, { userId, orgId });
-    await writeEigenweltConnection(config, { account: { userId, userName: userId, userEmail: `${userId}@example.test`, orgId, orgName: orgId }, platformToken: token, platformURL: server.url.origin });
+    await writeEigenweltConnection(config, { account: { userId, userName: userId, userEmail: `${userId}@example.test`, orgId, orgName: orgId }, platformToken: token, platformURL: server.url.origin, dataAccess: { url: server.url.origin, token, expiresAt: Date.now() + 3_600_000 } });
     return { directory, config, token, userId, orgId };
   }
   return { root, wikis, blobs, identities, revoked, requests, control, account, origin: server.url.origin,

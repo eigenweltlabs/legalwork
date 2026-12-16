@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { join } from "node:path";
 import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProject, projectHome, recoverLocalProject, workspaceContentPath } from "../project-storage.js";
 import { prepareManagedCoreLibrary } from "../managed-core-library.js";
 import { validateProjectReferences, projectReferenceOptions } from "../back-office/project-references.js";
 import type { registerProjectFolderRoutes } from "./project-folders.js";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { canonicalFilePath, withFileWriteLock } from "../file-write-lock.js";
 import { recordAudit } from "../audit.js";
@@ -13,14 +14,19 @@ import { projectRecordReferenceSchema, withProjectMatters } from "../project-sch
 import { ApiError } from "../errors.js";
 import { inheritWorkspaceOpencodeConnection } from "../opencode-connection.js";
 import type { ProjectField } from "@legalwork/types/workspace";
+import { projectFolderInputSchema } from "../project-schema.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { commitRegisteredEngineProjects } from "../project-engine-registration.js";
+import { forgetCloudFolderAnswers } from "../cloud-folder.js";
 import { ensureDir, exists, shortId } from "../utils.js";
 import { ensureWorkspaceFiles } from "../workspace-init.js";
 import { workspaceIdForPath } from "../workspaces.js";
 import { addRoute, type RequestContext, type Route } from "./registry.js";
 import { initializeProjectFields, parseProjectFields, createDefaultProjectFolder, defaultProjectRoot, readProjectDetails, updateProjectDetails, updateProjectFieldValues } from "../project-store.js";
 import { WikiStore } from "../wiki/store.js";
+import { createProjectConnections } from "../project-connections.js";
+import { migrateLegacyProject } from "../project-legacy-migration.js";
+import { recordProject } from "../project-sync.js";
 import { revokeWikiProjectEverywhere } from "../wiki/project-access.js";
 import { assertProjectFolderIndependent } from "../wiki/workspace-safety.js";
 
@@ -30,6 +36,8 @@ type ParseOptionalBoolean = (value: string | null, name: string) => boolean | un
 
 interface RegisterWorkspaceRoutesOptions {
   projectFolders?: ReturnType<typeof registerProjectFolderRoutes>;
+  /** Further folders on this computer, connected with the agent's access to them. */
+  connectProjectFolders?: (ctx: RequestContext, workspace: WorkspaceInfo, paths: string[]) => Promise<unknown>;
   routes: Route[];
   config: ServerConfig;
   onWorkspacesChanged: () => void;
@@ -142,6 +150,8 @@ export async function registerLocalProject(
 ): Promise<{ workspace: WorkspaceInfo; persisted: boolean }> {
   if (config.projectStorageMigrating) throw new ApiError(503, "project_storage_migrating", "Project storage is being upgraded. Retry when startup finishes.");
   const workspacePath = await canonicalFilePath(resolve(input.folderPath));
+  // A newly chosen or re-added folder may sit under a sync root set up since the last check.
+  forgetCloudFolderAnswers();
   await assertProjectFolderIndependent(workspacePath, await new WikiStore(config).list({ registrationsOnly: true }));
   await ensureDir(workspacePath);
   await prepareManagedCoreLibrary(config);
@@ -159,7 +169,7 @@ export async function registerLocalProject(
   };
   if (existing?.contentPath) workspace = { ...workspace, path: existing.path, contentPath: existing.contentPath, previousPath: existing.previousPath };
   else if (config.projectsDirectory) workspace = await recoverLocalProject(config, workspace) ?? await prepareLocalProject(config, workspace);
-  await ensureWorkspaceFiles(workspace.path, input.preset);
+  await ensureWorkspaceFiles(workspace.path, input.preset, { managedHome: Boolean(workspace.contentPath) });
   if (input.projectFields) await initializeProjectFields(workspace.path, input.projectFields);
   const previous = config.workspaces.find(entry => entry.id === workspace.id);
   if (previous && (previous.workspaceType !== workspace.workspaceType || (previous.directory || previous.path) !== workspace.path)) revokeWikiProjectEverywhere(config, workspace.id);
@@ -182,6 +192,39 @@ export async function createLocalProjectFolder(config: ServerConfig, name: strin
   return { folderPath, id };
 }
 
+/**
+ * Moves a project to another folder, once: only while its folder is the one
+ * LegalWork made for it and still holds no files, as a shared project's copy
+ * does until it finds the project's shared folder. Its own data stays where
+ * it is. Undefined when the project cannot move.
+ */
+export async function moveLocalProjectFolder(config: ServerConfig, workspace: WorkspaceInfo, folderPath: string): Promise<WorkspaceInfo | undefined> {
+  const current = workspace.contentPath;
+  const target = await canonicalFilePath(resolve(folderPath));
+  if (!current || resolve(dirname(current)) !== resolve(workspace.path) || workspace.previousPath) return undefined;
+  if ((await readdir(current).catch(() => [])).some((name) => !name.startsWith("."))) return undefined;
+  if (config.workspaces.some((entry) => resolve(workspaceContentPath(entry)) === target)) return undefined;
+  await assertProjectFolderIndependent(target, await new WikiStore(config).list({ registrationsOnly: true }));
+  const moved: WorkspaceInfo = { ...workspace, contentPath: target };
+  config.workspaces = config.workspaces.map((entry) => entry.id === workspace.id ? moved : entry);
+  await commitRegisteredEngineProjects(config, () => persistServerWorkspaceState(config, [moved]), moved);
+  // Only an empty folder goes; anything left in it stays.
+  await rmdir(current).catch(() => undefined);
+  return moved;
+}
+
+/**
+ * A project whose content path is now another folder (a layout 2 project's
+ * main folder changed): registered with it. Its own data stays where it is.
+ */
+export async function relocateLocalProject(config: ServerConfig, workspace: WorkspaceInfo, folderPath: string): Promise<WorkspaceInfo> {
+  const moved: WorkspaceInfo = { ...workspace, contentPath: await canonicalFilePath(resolve(folderPath)) };
+  await assertProjectFolderIndependent(moved.contentPath ?? folderPath, await new WikiStore(config).list({ registrationsOnly: true }));
+  config.workspaces = config.workspaces.map((entry) => entry.id === workspace.id ? moved : entry);
+  await commitRegisteredEngineProjects(config, () => persistServerWorkspaceState(config, [moved]), moved);
+  return moved;
+}
+
 /** Change a workspace's display name and persist the registry; false when there is no such workspace. */
 export async function renameRegisteredWorkspace(config: ServerConfig, id: string, displayName: string | undefined): Promise<boolean> {
   if (!config.workspaces.some((entry) => entry.id === id)) return false;
@@ -193,17 +236,19 @@ export async function renameRegisteredWorkspace(config: ServerConfig, id: string
 }
 
 /** Take a workspace out of the registry (its folder stays) and persist it. */
-export async function unregisterWorkspace(config: ServerConfig, workspace: WorkspaceInfo): Promise<{ deleted: boolean; persisted: boolean }> {
-  const before = config.workspaces.length;
-  revokeWikiProjectEverywhere(config, workspace.id);
-  config.workspaces = config.workspaces.filter((entry) => entry.id !== workspace.id);
-  const deleted = before !== config.workspaces.length;
-  if (deleted && workspace.workspaceType === "local") {
-    // Only remove exact matches; authorizedRoots can contain broader entries.
-    config.authorizedRoots = config.authorizedRoots.filter((root) => resolve(root) !== resolve(workspace.path));
-  }
+export const unregisterWorkspace = (config: ServerConfig, workspace: WorkspaceInfo) => unregisterWorkspaces(config, [workspace]);
+
+/** Take workspaces out of the registry (their folders stay): one write, one engine update. */
+export async function unregisterWorkspaces(config: ServerConfig, workspaces: WorkspaceInfo[]): Promise<{ deleted: boolean; persisted: boolean }> {
+  const registered = workspaces.filter((workspace) => config.workspaces.some((entry) => entry.id === workspace.id));
+  for (const workspace of workspaces) revokeWikiProjectEverywhere(config, workspace.id);
+  config.workspaces = config.workspaces.filter((entry) => !workspaces.some((workspace) => workspace.id === entry.id));
+  if (registered.length > 0) forgetCloudFolderAnswers();
+  // Only remove exact matches; authorizedRoots can contain broader entries.
+  const roots = registered.filter((workspace) => workspace.workspaceType === "local").map((workspace) => resolve(workspace.path));
+  if (roots.length > 0) config.authorizedRoots = config.authorizedRoots.filter((root) => !roots.includes(resolve(root)));
   const persisted = await commitRegisteredEngineProjects(config, () => persistServerWorkspaceState(config));
-  return { deleted, persisted };
+  return { deleted: registered.length > 0, persisted };
 }
 
 export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions): void {
@@ -320,7 +365,13 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       body.folderMode = "default";
       body.preset = "starter";
     }
+    // Layout 2: a record with folder connections (docs/projects-and-legal-storage.md). A folder chosen as the project becomes its main connection below.
+    const layoutTwo = body.folders !== undefined || body.folderMode === "default";
+    const folderInputs = z.array(projectFolderInputSchema).max(30).optional().safeParse(body.folders);
+    if (!folderInputs.success) throw new ApiError(400, "invalid_project_folders", "Choose up to 30 folders for the project.");
+    if (body.folders !== undefined) body.folderMode = "default";
     const preparedFolders = await options.projectFolders?.prepare(body.remoteFolders, ctx);
+    const localFolders = z.array(z.string().min(1).max(4096)).max(30).optional().parse(body.localFolders) ?? [];
     if (body.fromRemoteFolder && !preparedFolders?.length) throw new ApiError(400, "project_folder_required", "Select a remote folder first.");
     if (body.projectFields !== undefined && body.templateId !== undefined)
       throw new ApiError(400, "invalid_project_template", "Choose either a template or explicit fields.");
@@ -334,7 +385,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     await validateProjectReferences(config, [], projectFields);
     let folderPath = typeof body.folderPath === "string" ? body.folderPath.trim() : "";
     const initializeFromFolders = body.initializeFromFolders === true || body.fromRemoteFolder === true;
-    if (initializeFromFolders && !folderPath && !preparedFolders?.length)
+    if (initializeFromFolders && !folderPath && !preparedFolders?.length && !folderInputs.data?.length)
       throw new ApiError(400, "project_folder_required", "Choose a local or remote folder with existing project files first.");
     const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : basename(folderPath || "Workspace");
     const preset = typeof body.preset === "string" && body.preset.trim() ? body.preset.trim() : "starter";
@@ -359,9 +410,32 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       throw new ApiError(400, "invalid_payload", "folderPath is required");
     }
 
-    const { workspace, persisted } = await registerLocalProject(config, { folderPath, id: newProjectId, name, preset, projectFields });
+    const registeredBefore = new Set(config.workspaces.map((entry) => entry.id));
+    let { workspace, persisted } = await registerLocalProject(config, { folderPath, id: newProjectId, name, preset, projectFields });
+    if (layoutTwo) {
+      const cloud = options.projectFolders?.reference;
+      workspace = await createProjectConnections(config, workspace, folderInputs.data ?? [], cloud && ((target, connectionId, path) => cloud(target, connectionId, path, ctx)))
+        .catch(async (error: unknown) => {
+          await unregisterWorkspace(config, workspace);
+          if (newProjectId) await rm(projectHome(config, newProjectId), { recursive: true, force: true });
+          throw error;
+        });
+      // At the firm from the start, private to its owner: its notes and reviews live there too.
+      await recordProject(config, workspace);
+    }
     if (preparedFolders?.length || initializeFromFolders)
       await options.projectFolders?.attach(workspace, preparedFolders ?? [], initializeFromFolders);
+    if (localFolders.length) await options.connectProjectFolders?.(ctx, workspace, localFolders);
+    // No new project keeps the legacy layout: a folder chosen as the project is its main folder connection, with
+    // what an older app kept for it there. One the firm knows already (its data says so) stays as the firm has it.
+    if (!layoutTwo) {
+      const created = !registeredBefore.has(workspace.id);
+      const moved = await migrateLegacyProject(config, workspace, { created });
+      if (moved) {
+        workspace = moved;
+        await recordProject(config, workspace);
+      }
+    }
     onWorkspacesChanged();
 
     await recordAudit(workspace.path, {

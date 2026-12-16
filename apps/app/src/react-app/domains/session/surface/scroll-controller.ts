@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type RefObject, type UIEventHandler } from "react";
 
 import { getSessionScrollState, useSessionScrollStore, type SessionScrollState } from "./scroll-store";
+import { revealTranscriptMessage, TRANSCRIPT_TAIL_ATTRIBUTE, VIRTUAL_TRANSCRIPT_ATTRIBUTE } from "@/components/chat/virtual-transcript";
 
 function readScrollState(sessionId: string | null): SessionScrollState {
   return getSessionScrollState(useSessionScrollStore.getState().sessions, sessionId);
@@ -46,12 +47,23 @@ function messageIdForElement(element: HTMLElement) {
 }
 
 function latestMessageElement(container: HTMLElement) {
-  const messageEls = container.querySelectorAll("[data-message-id]");
+  // A virtual transcript renders only nearby rows: its latest message exists
+  // only while the last row is mounted.
+  const scope = container.querySelector(`[${VIRTUAL_TRANSCRIPT_ATTRIBUTE}]`) ? container.querySelector(`[${TRANSCRIPT_TAIL_ATTRIBUTE}]`) : container;
+  if (!scope) return null;
+  const messageEls = scope.querySelectorAll("[data-message-id]");
   for (let index = messageEls.length - 1; index >= 0; index -= 1) {
     const element = messageEls.item(index);
     if (element instanceof HTMLElement) return element;
   }
   return null;
+}
+
+function highlightMessage(target: HTMLElement) {
+  target.animate(
+    [{ backgroundColor: "var(--amber-4)", offset: 0 }, { backgroundColor: "var(--amber-4)", offset: 0.8 }, { backgroundColor: "transparent" }],
+    { duration: 2400, easing: "ease-out" },
+  );
 }
 
 function messageElementById(container: HTMLElement, messageId: string) {
@@ -95,6 +107,8 @@ export function useSessionScrollController(
   const observedViewportHeightRef = useRef(0);
   const lastGestureAtRef = useRef(0);
   const previousSessionIdRef = useRef<string | null>(null);
+  const settleFrameRef = useRef<number | undefined>(undefined);
+  const measureFrameRef = useRef<number | undefined>(undefined);
 
   const hasScrollGesture = useCallback(
     () => Date.now() - lastGestureAtRef.current < SCROLL_GESTURE_WINDOW_MS,
@@ -104,11 +118,13 @@ export function useSessionScrollController(
   const updateOverflowAnchor = useCallback(() => {
     const container = options.containerRef.current;
     if (!container) return;
-    container.style.overflowAnchor = isStickyBottom(selectedSessionId) ? "none" : "auto";
+    const next = isStickyBottom(selectedSessionId) ? "none" : "auto";
+    // Runs on every scroll-store change; an unchanged write still costs a style pass.
+    if (container.style.overflowAnchor !== next) container.style.overflowAnchor = next;
   }, [options.containerRef, selectedSessionId]);
 
   const markScrollGesture = useCallback(
-    (target?: EventTarget | null) => {
+    (target?: EventTarget | null, wheelDeltaY?: number) => {
       const container = options.containerRef.current;
       if (!container) return;
 
@@ -116,9 +132,11 @@ export function useSessionScrollController(
       const nested = el?.closest("[data-scrollable]");
       if (nested && nested !== container) return;
 
-      lastGestureAtRef.current = Date.now();
+      // Downward momentum at the end must not suppress the last streamed
+      // update. There may be no further resize or scroll event to retry it.
+      lastGestureAtRef.current = wheelDeltaY !== undefined && wheelDeltaY > 0 && isStickyBottom(selectedSessionId) ? 0 : Date.now();
     },
-    [options.containerRef],
+    [options.containerRef, selectedSessionId],
   );
 
   const clearProgrammaticScrollReset = useCallback(() => {
@@ -178,10 +196,15 @@ export function useSessionScrollController(
       // we only settle once.
       container.scrollTop = container.scrollHeight;
       lastKnownScrollTopRef.current = container.scrollTop;
+      // One settle chain at a time: streaming re-pins on every update, and
+      // overlapping chains multiplied the layout reads per frame.
+      if (settleFrameRef.current !== undefined) window.cancelAnimationFrame(settleFrameRef.current);
       let settleFramesLeft = 3;
       const settle = () => {
+        settleFrameRef.current = undefined;
         const next = options.containerRef.current;
-        if (!next) {
+        // An upward gesture can arrive between any two settle frames.
+        if (!next || !programmaticScrollRef.current || !isStickyBottom(selectedSessionId) || hasScrollGesture()) {
           programmaticScrollRef.current = false;
           return;
         }
@@ -189,15 +212,15 @@ export function useSessionScrollController(
         lastKnownScrollTopRef.current = next.scrollTop;
         settleFramesLeft -= 1;
         if (settleFramesLeft > 0) {
-          window.requestAnimationFrame(settle);
+          settleFrameRef.current = window.requestAnimationFrame(settle);
           return;
         }
         refreshTopClippedMessage();
         releaseProgrammaticScrollSoon();
       };
-      window.requestAnimationFrame(settle);
+      settleFrameRef.current = window.requestAnimationFrame(settle);
     },
-    [options.containerRef, options.emptyWelcome, refreshTopClippedMessage, releaseProgrammaticScrollSoon, selectedSessionId, setStickyBottom],
+    [hasScrollGesture, options.containerRef, options.emptyWelcome, refreshTopClippedMessage, releaseProgrammaticScrollSoon, selectedSessionId, setStickyBottom],
   );
 
   const saveScrollPosition = useCallback(
@@ -302,17 +325,33 @@ export function useSessionScrollController(
     [scrollToBottom],
   );
 
+  // The user's own message: a view at the end follows it and its answer. A
+  // reader scrolled up keeps the place and the loaded history; "Jump to
+  // latest" stays and leads to the new message.
+  const followOwnSend = useCallback(() => {
+    if (isStickyBottom(selectedSessionId)) scrollToBottom("auto");
+  }, [scrollToBottom, selectedSessionId]);
+
   const jumpToMessage = useCallback((messageId: string, behavior: ScrollBehavior = "auto", highlight = false) => {
     const container = options.containerRef.current;
     if (!container) return false;
     const target = messageElementById(container, messageId);
-    if (!target) return false;
+    if (!target) {
+      // Not rendered yet in a virtual transcript: bring its row into range,
+      // then align the message itself once it is mounted.
+      if (!revealTranscriptMessage(container, messageId)) return false;
+      setManualScroll(selectedSessionId, container.scrollTop, messageId);
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+        const next = options.containerRef.current;
+        const mounted = next ? messageElementById(next, messageId) : null;
+        mounted?.scrollIntoView({ behavior: "auto", block: "start" });
+        if (mounted && highlight) highlightMessage(mounted);
+      }));
+      return true;
+    }
     setManualScroll(selectedSessionId, container.scrollTop, messageId);
     target.scrollIntoView({ behavior, block: "start" });
-    if (highlight) target.animate(
-      [{ backgroundColor: "var(--amber-4)", offset: 0 }, { backgroundColor: "var(--amber-4)", offset: 0.8 }, { backgroundColor: "transparent" }],
-      { duration: 2400, easing: "ease-out" },
-    );
+    if (highlight) highlightMessage(target);
     return true;
   }, [options.containerRef, selectedSessionId, setManualScroll]);
 
@@ -320,6 +359,30 @@ export function useSessionScrollController(
     const messageId = readScrollState(selectedSessionId).topClippedMessageId;
     if (messageId) jumpToMessage(messageId, behavior);
   }, [selectedSessionId, jumpToMessage]);
+
+  // Convergence invariant: while following and untouched, every message
+  // update must end with the transcript at the bottom. This catches
+  // growth the ResizeObserver's re-anchor missed because the engine
+  // (WKWebView) finished layout after the pin had already settled.
+  // Measured once per frame, in the frame's own layout: reading geometry
+  // right after each React commit forced a synchronous layout per streamed
+  // update.
+  const measure = useCallback(() => {
+    measureFrameRef.current = undefined;
+    refreshTopClippedMessage();
+    const container = options.containerRef.current;
+    if (!container) return;
+    if (isStickyBottom(selectedSessionId) && !hasScrollGesture() && !isExactlyAtBottom(container)) {
+      scrollToBottom("auto");
+    }
+  }, [hasScrollGesture, options.containerRef, refreshTopClippedMessage, scrollToBottom, selectedSessionId]);
+  const measureRef = useRef(measure);
+  measureRef.current = measure;
+
+  const scheduleMeasure = useCallback(() => {
+    if (measureFrameRef.current !== undefined) return;
+    measureFrameRef.current = window.requestAnimationFrame(() => measureRef.current());
+  }, []);
 
   useEffect(() => {
     updateOverflowAnchor();
@@ -361,7 +424,7 @@ export function useSessionScrollController(
         return;
       }
 
-      refreshTopClippedMessage();
+      scheduleMeasure();
     });
 
     observer.observe(content);
@@ -369,7 +432,7 @@ export function useSessionScrollController(
     // changing transcript content height. Keep following those changes too.
     observer.observe(container);
     return () => observer.disconnect();
-  }, [hasScrollGesture, options.containerRef, options.contentRef, refreshTopClippedMessage, scrollToBottom, selectedSessionId]);
+  }, [hasScrollGesture, options.containerRef, options.contentRef, scheduleMeasure, scrollToBottom, selectedSessionId]);
 
   useEffect(() => {
     if (selectedSessionId === previousSessionIdRef.current) return;
@@ -408,23 +471,16 @@ export function useSessionScrollController(
 
   useEffect(() => {
     void options.renderedMessages;
-    // Convergence invariant: while following and untouched, every message
-    // update must end with the transcript at the bottom. This catches
-    // growth the ResizeObserver's re-anchor missed because the engine
-    // (WKWebView) finished layout after the pin had already settled.
-    queueMicrotask(() => {
-      refreshTopClippedMessage();
-      const container = options.containerRef.current;
-      if (!container) return;
-      if (isStickyBottom(selectedSessionId) && !hasScrollGesture() && !isExactlyAtBottom(container)) {
-        scrollToBottom("auto");
-      }
-    });
-  }, [hasScrollGesture, options.containerRef, options.renderedMessages, refreshTopClippedMessage, scrollToBottom, selectedSessionId]);
+    scheduleMeasure();
+  }, [options.renderedMessages, scheduleMeasure]);
 
   useEffect(() => {
     return () => {
       clearProgrammaticScrollReset();
+      if (settleFrameRef.current !== undefined) window.cancelAnimationFrame(settleFrameRef.current);
+      if (measureFrameRef.current !== undefined) window.cancelAnimationFrame(measureFrameRef.current);
+      settleFrameRef.current = undefined;
+      measureFrameRef.current = undefined;
     };
   }, [clearProgrammaticScrollReset]);
 
@@ -433,6 +489,7 @@ export function useSessionScrollController(
     markScrollGesture,
     scrollToBottom,
     jumpToLatest,
+    followOwnSend,
     jumpToStartOfMessage,
     jumpToMessage,
   };

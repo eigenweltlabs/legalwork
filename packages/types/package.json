@@ -33,6 +33,8 @@
     },
     "./office-editor": "./src/office-editor.ts",
     "./file-storage": "./src/file-storage.ts",
+    "./legal-storage": "./src/legal-storage.ts",
+    "./model-routing": "./src/model-routing.ts",
     "./model-limits": "./src/model-limits.ts",
     "./native-model-display": "./src/native-model-display.ts",
     "./usage-control": "./src/usage-control.ts",
@@ -47,6 +49,7 @@
     "./search": "./src/search.ts",
     "./launcher": "./src/launcher.ts",
     "./sync-events": "./src/sync-events.ts",
+    "./client-requests": "./src/client-requests.ts",
     "./calendar": "./src/calendar.ts",
     "./calendar-event-draft": "./src/calendar-event-draft.ts",
     "./email-draft": "./src/email-draft.ts",
@@ -83,7 +86,8 @@
     "./timesheet-invoice-draft": "./src/timesheet-invoice-draft.ts",
     "./timesheet-core": "./src/timesheet-core.ts",
     "./timesheet": "./src/timesheet.ts",
-    "./back-office": "./src/back-office.ts"
+    "./back-office": "./src/back-office.ts",
+    "./apps": "./src/apps.ts"
   },
   "files": [
     "src",

@@ -499,8 +499,10 @@ test("selected-folder project preserves files, persists metadata and rejects sta
   const id = list.activeId;
   expect(list.workspaces[0].path).toBe(selected);
   const endpoint = `${base}/workspace/${id}/project`;
-  expect(await (await fetch(endpoint, { headers })).json()).toEqual({ version: 1, revision: 1, fields: [] });
-  const payload = { revision: 1, fields: [{ id: "client", label: "Client", type: "text", value: "Acme" }] };
+  // A record with folder connections: the folder chosen is its main folder.
+  const record = await (await fetch(endpoint, { headers })).json();
+  expect(record).toMatchObject({ version: 1, layout: 2, fields: [], folders: [{ kind: "local", name: "Matter Alpha", path: selected, shared: false }] });
+  const payload = { revision: record.revision, fields: [{ id: "client", label: "Client", type: "text", value: "Acme" }] };
   const saved = await fetch(endpoint, { method: "PATCH", headers: { Authorization: "Bearer owt_test_token", "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   expect(saved.status).toBe(200);
   expect((await (await fetch(endpoint, { headers })).json()).fields[0].value).toBe("Acme");

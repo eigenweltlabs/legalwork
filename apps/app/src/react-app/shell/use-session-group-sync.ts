@@ -15,6 +15,9 @@ import { startRequestPolling } from "@/app/lib/request-poller";
 import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import type { RouteWorkspace } from "./route-workspaces";
 
+/** While the server announces "groups" changes, a lost announcement is repaired after 5 minutes. */
+const LIVE_RECONCILE_MS = 5 * 60_000;
+
 const MIGRATION_PREFIX = "legalwork.sessionGroups.migrated.v2";
 
 type UseSessionGroupSyncInput = {
@@ -199,7 +202,7 @@ export function useSessionGroupSync(input: UseSessionGroupSyncInput): void {
         }));
         const failed = results.find(result => result.status === "rejected");
         if (failed?.status === "rejected") throw failed.reason;
-      }, { intervalMs: () => syncRef.current.live && syncRef.current.metadata && syncRef.current.baseUrl === endpoint.client.baseUrl ? 30_000 : 3000 });
+      }, { intervalMs: () => syncRef.current.live && syncRef.current.metadata && syncRef.current.baseUrl === endpoint.client.baseUrl ? LIVE_RECONCILE_MS : 3000 });
       pollers.current.push(poller);
       const unsubscribe = onSyncPoke(poke => {
         if (syncRef.current.baseUrl === endpoint.client.baseUrl && (poke.groups || poke.resync)) poller.wake();

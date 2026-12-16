@@ -53,16 +53,16 @@ test('Linux unit workers keep registered OAuth callback ports out of ephemeral a
   assert.equal(condition(reserve.if, changeScope(null), { os: 'macOS' }), false);
   assert.equal(condition(reserve.if, changeScope(['apps/app/src/components/ui/button.tsx'])), false);
   assert.ok(steps.indexOf(reserve) < steps.findIndex(step => step.name === 'Install dependencies'));
-  const source = readFileSync(new URL('../../apps/server/src/eigenwelt-auth.ts', import.meta.url), 'utf8');
-  const ports = JSON.parse(source.match(/EIGENWELT_LOOPBACK_PORTS = (\[[\d, ]+\])/)[1]);
-  assert.deepEqual(ports, [43117, 43118, 43119], 'Update the reserved range when the registered redirect ports change');
+  const source = readFileSync(new URL('../../apps/server/src/loopback-ports.ts', import.meta.url), 'utf8');
+  const [, first, last] = source.match(/LOOPBACK_CALLBACK_RANGE = \{ first: (\d+), last: (\d+) \}/);
+  assert.deepEqual([first, last], ['47000', '48999'], 'Update the reserved range when the sign-in callback range changes');
   const directory = mkdtempSync(path.join(tmpdir(), 'ci-callback-reservation-'));
   try {
     for (const existing of ['', '30000-30005,45000']) {
       writeFileSync(path.join(directory, 'cat'), '#!/bin/sh\nprintf "%s" "$EXISTING_RESERVED_PORTS"\n', { mode: 0o755 });
       writeFileSync(path.join(directory, 'sudo'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
       const result = execFileSync('bash', ['-eu', '-c', reserve.run], { encoding: 'utf8', env: { ...process.env, PATH: directory + path.delimiter + process.env.PATH, EXISTING_RESERVED_PORTS: existing } });
-      assert.equal(result, `sysctl\n-w\nnet.ipv4.ip_local_reserved_ports=${existing ? existing + ',' : ''}43117-43119\n`);
+      assert.equal(result, `sysctl\n-w\nnet.ipv4.ip_local_reserved_ports=${existing ? existing + ',' : ''}47000-48999\n`);
     }
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

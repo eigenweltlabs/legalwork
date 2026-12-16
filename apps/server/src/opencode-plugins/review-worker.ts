@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { REVIEW_SUBMIT_TOOL } from "../reviews/worker-identity.js";
-import { isNativeReviewWorker } from "./native-review-worker.js";
+import { isNativeReviewWorker, registerModelContext } from "./native-review-worker.js";
 import { nativeTool } from "./native-tool.js";
 import { serverUrl, workspaceToolHeaders, type OpenCodeContext } from "./office-plugin-shared.js";
 
@@ -35,7 +35,7 @@ export async function registerReviewWorker(ctx: Plugin.Context): Promise<() => v
     });
     editor.add({ ...tool, options: { permission: REVIEW_SUBMIT_TOOL, codemode: false }, execute: (input, call) => executionID.run(call.id, () => tool.execute(input, call)) });
   });
-  await ctx.session.hook("context", async event => {
+  await registerModelContext(ctx, async event => {
     if (!await isNativeReviewWorker(ctx, event.sessionID, event.agent)) { delete event.tools[REVIEW_SUBMIT_TOOL]; return; }
     const session = await ctx.session.get({ sessionID: event.sessionID });
     const contract = z.object({ id: z.string(), schema: z.json(), instructions: z.string() }).parse(await request({ sessionID: event.sessionID, directory: session.location.directory }, "contract"));

@@ -2,6 +2,7 @@ import { WikiGraphPropertyFilters } from "./wiki-graph-property-filters";
 import { graphPropertyFields } from "./wiki-graph-properties";
 import { lazy, Suspense, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { Search, SlidersHorizontal, X } from "lucide-react";
 import type { WikiGraphData, WikiPage } from "@legalwork/types/wiki";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -41,7 +42,8 @@ function WikiGraphWorkspace(props: Props & { storageKey: string }) {
       try { return applyWikiGraphResponse(previous, response); }
       catch { return applyWikiGraphResponse(undefined, await props.client.wikiGraph(props.wikiId)); }
     },
-    refetchInterval: 5_000,
+    // The wiki pane re-reads the graph when the server announces a change of this wiki.
+    refetchInterval: () => useSyncEventsLive.getState().live ? false : 5_000,
     retry: false,
     // Large graph arrays are already reconciled by revision, do not deep-walk them on every unchanged poll.
     structuralSharing: false,

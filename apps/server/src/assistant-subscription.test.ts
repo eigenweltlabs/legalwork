@@ -27,6 +27,7 @@ test("Assistant routes gate work but leave saved history and stop controls reach
   expect(assistantRouteRequiresSubscription("PATCH", "/assistant/conversations/conv_project")).toBe(false);
   expect(assistantRouteRequiresSubscription("POST", "/assistant/conversations")).toBe(true);
   expect(assistantRouteRequiresSubscription("POST", "/assistant/session-control")).toBe(false);
-  for (const path of ["/assistant", "/assistant/history", "/assistant/settings", "/assistant/activity", "/assistant/conversations", "/assistant/conversations/current", "/assistant/attention", "/assistant/conversations/conv_project/attention", "/assistant/conversation-for-session/session", "/assistant/submissions/request", "/assistant/submissions/request/output", "/assistant/projects", "/assistant/tasks", "/assistant/sessions/search", "/launcher/search", "/workspaces"])
+  expect(assistantRouteRequiresSubscription("POST", "/assistant/workspace")).toBe(false);
+  for (const path of ["/assistant", "/assistant/history", "/assistant/settings", "/assistant/settings/context", "/assistant/activity", "/assistant/conversations", "/assistant/conversations/current", "/assistant/attention", "/assistant/conversations/conv_project/attention", "/assistant/conversation-for-session/session", "/assistant/submissions/request", "/assistant/submissions/request/output", "/assistant/projects", "/assistant/tasks", "/assistant/sessions/search", "/launcher/search", "/workspaces"])
     expect(assistantRouteRequiresSubscription("GET", path)).toBe(false);
 });

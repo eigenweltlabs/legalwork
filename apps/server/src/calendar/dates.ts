@@ -7,17 +7,55 @@ export function dayDate(day: string): Date {
     throw new ApiError(400, "invalid_calendar_date", "Use a valid calendar date.");
   return date;
 }
+// Calendar expansion asks for the same few shifted days for every entry; remember recent answers.
+const shiftedDays = new Map<string, string>();
 export function addDays(day: string, count: number): string {
-  const date = dayDate(day); date.setUTCDate(date.getUTCDate() + count); return dayOf(date);
+  const key = `${day}|${count}`, known = shiftedDays.get(key);
+  if (known) return known;
+  const date = dayDate(day); date.setUTCDate(date.getUTCDate() + count);
+  if (shiftedDays.size >= 5000) shiftedDays.clear();
+  shiftedDays.set(key, dayOf(date)); return dayOf(date);
 }
 export function weekday(day: string): number { return dayDate(day).getUTCDay(); }
-export function zoneValid(zone: string): boolean {
-  try { new Intl.DateTimeFormat("en", { timeZone: zone }).format(); return true; } catch { return false; }
+// Creating an Intl.DateTimeFormat costs far more than formatting with it, and
+// recurring series format every occurrence: keep one formatter per zone.
+const wallClocks = new Map<string, Intl.DateTimeFormat | null>();
+function wallClock(zone: string): Intl.DateTimeFormat | null {
+  let format = wallClocks.get(zone);
+  if (format === undefined) {
+    try { format = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }); }
+    catch { format = null; }
+    // Zone names come from imported calendars: do not let odd input grow the cache without bound.
+    if (wallClocks.size >= 1000) wallClocks.clear();
+    wallClocks.set(zone, format);
+  }
+  return format;
 }
+export function zoneValid(zone: string): boolean { return wallClock(zone) !== null; }
+// Expansion converts the same occurrence instants on every request and every claim.
+const wallTimes = new Map<string, string>();
 function localAt(instant: number, zone: string): string {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(instant);
-  const part = (name: string) => parts.find(p => p.type === name)?.value;
-  return `${part("year")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}:${part("second")}`;
+  const key = `${zone}|${instant}`, known = wallTimes.get(key);
+  if (known !== undefined) return known;
+  const value = formatWallTime(instant, zone);
+  if (wallTimes.size >= 50000) wallTimes.clear();
+  wallTimes.set(key, value); return value;
+}
+function formatWallTime(instant: number, zone: string): string {
+  const format = wallClock(zone);
+  if (!format) throw new RangeError(`Invalid time zone specified: ${zone}`);
+  let year = "", month = "", day = "", hour = "", minute = "", second = "";
+  for (const part of format.formatToParts(instant)) {
+    switch (part.type) {
+      case "year": year = part.value; break;
+      case "month": month = part.value; break;
+      case "day": day = part.value; break;
+      case "hour": hour = part.value; break;
+      case "minute": minute = part.value; break;
+      case "second": second = part.value; break;
+    }
+  }
+  return `${year}-${month}-${day}T${hour}:${minute}:${second}`;
 }
 /** Reject gaps and folds; an explicit ISO offset resolves an ambiguous wall time. */
 export function zonedInstant(value: string, zone: string): string {

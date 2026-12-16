@@ -8,6 +8,8 @@ import { StorageOAuth, tokenBindings } from "./session.js";
 import { oauthProviders, type OAuthProvider } from "./providers.js";
 import { OAuthVault } from "./vault.js";
 import { storageInputSchema } from "../schema.js";
+import { createServer } from "node:net";
+import { listenOnLoopback, loopbackPortCandidates } from "../../loopback-ports.js";
 
 const directories: string[] = [];
 afterEach(async () => { for (const path of directories.splice(0)) await rm(path, { recursive: true, force: true }); });
@@ -128,4 +130,20 @@ test("disconnect waits for an in-flight refresh and prevents grant resurrection"
     expect(await oauth.vault.get(key)).toBeUndefined();
     await expect(tokenBindings.get(input)!()).rejects.toThrow("Sign in");
   } finally { release.resolve(); await oauth.disconnect(key); tokenServer.stop(true); oauthProviders.splice(oauthProviders.indexOf(provider), 1); }
+});
+test("on a shared computer a sign-in moves past registered ports other people hold", async () => {
+  const provider: OAuthProvider = { id: "test-registered-ports", name: "Test", rootHint: "", clientId: "public", authorizeUrl: "https://example.com/authorize", tokenUrl: "http://localhost:9/token", scopes: () => [], callbackPool: "dropboxSignIn", adapter: () => { throw new Error("unused"); } };
+  oauthProviders.push(provider);
+  const ports = loopbackPortCandidates("dropboxSignIn");
+  const others = createServer();
+  await listenOnLoopback(others, [ports[0]!]);
+  const oauth = new StorageOAuth(await setup());
+  const input = storageInputSchema.parse({ name: "Test", config: { kind: "oauth", provider: provider.id } });
+  const key = oauth.key("workspace", "connection", input);
+  try {
+    const start = await oauth.start(key, input, async () => true);
+    expect(new URL(start.authUrl).searchParams.get("redirect_uri")).toBe(`http://localhost:${ports[1]}/callback`);
+  } finally {
+    oauth.cancel(key); others.close(); oauthProviders.splice(oauthProviders.indexOf(provider), 1);
+  }
 });

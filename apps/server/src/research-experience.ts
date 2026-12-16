@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { CORE_OPENCODE_FILES } from "./core-skills.js";
+import { coreSkillContents } from "./core-skills-lazy.js";
 import { browserPasswords } from "./browser-passwords.js";
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -27,7 +27,7 @@ export async function researchExperienceOwner(config: ServerConfig, workspace: s
 
 /** The built-in skill owns per-website notes without installing a site skill. */
 export async function researchWebsiteExperienceOwner(config: ServerConfig, workspace: string, skill: Package, connectionId: string, websiteUrl: string) {
-  const source = CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legal-research/SKILL.md");
+  const source = (await coreSkillContents()).CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legal-research/SKILL.md");
   if (!source || skill.name !== "legal-research" || await canonicalFilePath(resolve(workspace, source.path)) !== resolve(skill.directory, "SKILL.md")
     || await readFile(resolve(skill.directory, "SKILL.md"), "utf8") !== source.content) return undefined;
   const connection = (await browserPasswords(config).list()).find(item => item.id === connectionId);

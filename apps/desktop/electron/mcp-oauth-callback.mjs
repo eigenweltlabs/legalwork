@@ -1,8 +1,6 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 
-export const MCP_OAUTH_REDIRECT_URI = "http://127.0.0.1:19876/mcp/oauth/callback";
-
 /** Release listeners when React can no longer clean up its own attempt. */
 export function watchMcpOAuthOwner(contents, broker) {
   const owner = contents.id;
@@ -14,8 +12,11 @@ export function watchMcpOAuthOwner(contents, broker) {
   });
 }
 
+/** The engine names the callback of each sign-in; there is no fixed default,
+ * because loopback ports are shared by every user on a terminal server. */
 function callbackAddress(value) {
-  const url = new URL(value || MCP_OAUTH_REDIRECT_URI);
+  if (!value) throw new Error("The OAuth callback address is missing.");
+  const url = new URL(value);
   if (
     url.protocol !== "http:" ||
     !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||

@@ -4,7 +4,6 @@ import type { Result } from "@opencode/plugin/promise/tool";
 import { constants } from "node:fs";
 import { open, realpath, type FileHandle } from "node:fs/promises";
 import { resolve } from "node:path";
-import { PDFDocument } from "pdf-lib";
 import { ApiError } from "../errors.js";
 import { nativeToolContext } from "./native-tool.js";
 import { pdfReadOptions, pdfFileResult, PDF_MAX_BYTES, PDF_IN_MEMORY_MAX_BYTES, PDF_ATTACHMENT_MAX_BYTES, PDF_READING_RECOVERY } from "../pdf-read-schema.js";
@@ -34,6 +33,8 @@ const nativeMediaLimit = z.object({
 async function attachPdf(file: Attachment, pages: number[] | undefined, signal: AbortSignal | undefined): Promise<PdfResult> {
   signal?.throwIfAborted();
   let bytes: Uint8Array = new Uint8Array(Buffer.from(file.url.slice("data:application/pdf;base64,".length), "base64"));
+  // Loaded on first use: pdf-lib is the largest library of the plugin bundle and only PDF attachments need it.
+  const { PDFDocument } = await import("pdf-lib");
   const source = await PDFDocument.load(bytes);
   const pageCount = source.getPageCount();
   if (pageCount > 1000) throw new ApiError(400, "pdf_page_count", "PDFs must contain at most 1000 pages. Split the source into smaller PDFs before reading.");

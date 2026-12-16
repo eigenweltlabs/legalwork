@@ -1,0 +1,156 @@
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { access, constants, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { projectReferenceDirectory } from "../back-office/project-references.js";
+import { startServer } from "../server.js";
+import type { ServerConfig } from "../types.js";
+import * as client from "./client.js";
+import { syncMirrors } from "./mirrors.js";
+import { fakeLegalStorage } from "./testing.js";
+
+const variables = ["LEGALWORK_DATA_DIR", "LEGALWORK_TOKEN_STORE", "LEGALWORK_STORAGE_STORE", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] as const;
+const prior = Object.fromEntries(variables.map((name) => [name, process.env[name]]));
+const dms = fakeLegalStorage();
+let root = "";
+let server = "";
+let config: ServerConfig;
+let stop: () => unknown = () => undefined;
+
+beforeAll(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-legal-storage-")));
+  for (const name of variables) process.env[name] = join(root, name);
+  const home = join(root, "home");
+  await mkdir(home, { recursive: true });
+  config = {
+    host: "127.0.0.1", port: 0, configPath: join(root, "server.json"), token: "ls-client", hostToken: "ls-host",
+    approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: ["*"], projectsDirectory: join(root, "data", "Projects"),
+    workspaces: [{ id: "ws_home", name: "Home", path: home, preset: "starter", workspaceType: "local" }],
+    authorizedRoots: [home], readOnly: false, startedAt: Date.now(), tokenSource: "cli", hostTokenSource: "cli", logFormat: "pretty", logRequests: false,
+  };
+  spyOn(client, "legalStorage").mockImplementation(async () => dms);
+  const started = await startServer(config);
+  stop = () => started.stop();
+  server = `http://127.0.0.1:${started.port}`;
+});
+
+afterAll(async () => {
+  await stop();
+  await rm(root, { recursive: true, force: true });
+  for (const name of variables) {
+    if (prior[name] === undefined) delete process.env[name];
+    else process.env[name] = prior[name];
+  }
+});
+
+const headers = { authorization: "Bearer ls-client", "x-legalwork-host-token": "ls-host", "content-type": "application/json" };
+const firm = `${server}/workspace/ws_home/storage/firm`;
+const url = (path: string) => `${server}/workspace/ws_home/storage/firm${path}`;
+const send = async (method: string, path: string, body?: unknown) => {
+  const response = await fetch(url(path), { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) : null };
+};
+type Entry = { path: string; name: string; kind: string; id?: string; version?: string; link?: { recordId: string; name: string } };
+
+test("the Files page's Legal storage is the firm's DMS: files, versions, trash, sharing and links", async () => {
+  expect(firm).toContain("/storage/firm");
+  const roots = await (await fetch(`${server}/workspace/ws_home/storage/roots`, { headers })).json();
+  expect(roots.roots.filter((item: { kind: string }) => ["firm", "projects"].includes(item.kind))).toEqual([{ id: "firm", name: "LegalStorage", kind: "firm", writable: true }]);
+
+  expect((await send("POST", "/folders", { path: "Clients" })).status).toBe(201);
+  expect((await send("POST", "/folders", { path: "Clients/Acme" })).status).toBe(201);
+  const uploaded = await fetch(url(`/content?${new URLSearchParams({ path: "Clients/Acme/Letter.txt" })}`), { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: "Dear Sir" });
+  expect(uploaded.status).toBe(201);
+  const listed: Entry[] = (await send("GET", `/children?${new URLSearchParams({ path: "Clients/Acme" })}`)).body.entries;
+  const acmeId = [...dms.folders.values()].find((folder) => folder.name === "Acme")?.id ?? "";
+  expect(listed).toEqual([expect.objectContaining({ path: "Clients/Acme/Letter.txt", kind: "file", id: [...dms.files.values()][0]?.id })]);
+
+  // Opened as a working copy, saved back as a new revision.
+  const copy = (await send("POST", "/checkout", { path: "Clients/Acme/Letter.txt" })).body;
+  expect(copy.version).toBe(listed[0]?.version);
+  // The app opens it by its full path; the agent's tools use the one inside the project.
+  expect(copy.absolutePath).toBe(await realpath(join(config.workspaces[0]!.path, copy.localPath)));
+  await writeFile(join(config.workspaces[0]!.path, copy.localPath), "Dear Madam");
+  const saved = await send("POST", "/from-workspace", { path: "Clients/Acme/Letter.txt", localPath: copy.localPath, version: copy.version, mode: "replace" });
+  expect(saved.status).toBe(200);
+  expect(dms.content(acmeId, "Letter.txt")).toBe("Dear Madam");
+  expect((await send("POST", "/from-workspace", { path: "Clients/Acme/Letter.txt", localPath: copy.localPath, version: copy.version, mode: "replace" })).status).toBe(409);
+
+  const versions = await send("GET", `/versions?${new URLSearchParams({ path: "Clients/Acme/Letter.txt" })}`);
+  expect(versions.body.revisions.map((revision: { number: number }) => revision.number)).toEqual([1, 2]);
+  const opened = await send("POST", "/versions/open", { path: "Clients/Acme/Letter.txt", revision: 1 });
+  expect(await readFile(opened.body.localPath, "utf8")).toBe("Dear Sir");
+  await expect(access(opened.body.localPath, constants.W_OK)).rejects.toThrow();
+  expect((await send("POST", "/versions/restore", { path: "Clients/Acme/Letter.txt", revision: 1 })).body.revision).toMatchObject({ number: 3, restoredFrom: 1 });
+  expect(dms.content(acmeId, "Letter.txt")).toBe("Dear Sir");
+
+  // Deleted: in the firm's trash, and back.
+  expect((await send("DELETE", `/file?${new URLSearchParams({ path: "Clients/Acme/Letter.txt" })}`)).status).toBe(200);
+  const trash = await send("GET", "/trash");
+  expect(trash.body.items).toEqual([expect.objectContaining({ kind: "file", name: "Letter.txt", path: ["Clients", "Acme"] })]);
+  expect((await send("POST", "/trash/restore", { kind: "file", id: trash.body.items[0].id })).status).toBe(200);
+  expect(dms.content(acmeId, "Letter.txt")).toBe("Dear Sir");
+
+  // Shared at the firm; what the dialog shows comes back.
+  expect((await send("GET", `/folder-sharing?${new URLSearchParams({ path: "Clients" })}`)).body).toMatchObject({ state: "ready", folder: { name: "Clients", access: "members" }, inherited: [] });
+  const shared = await send("PUT", "/folder-sharing", { path: "Clients", access: "org", orgRole: "viewer", members: [] });
+  expect(shared.body).toMatchObject({ state: "ready", folder: { access: "org", orgRole: "viewer", shared: true } });
+  expect((await send("GET", `/children?${new URLSearchParams({ path: "Clients/Acme" })}`)).body.entries[0]).toMatchObject({ shared: true });
+  // A manager who shares a colleague's folder away from themselves has nothing more to see of it.
+  dms.addFolder({ parentId: null, name: "Ben's", ownerUserId: "user-ben", permission: "manager" });
+  expect((await send("PUT", "/folder-sharing", { path: "Ben's", access: "members", orgRole: "editor", members: [{ userId: "user-ben", role: "manager" }] })).body).toEqual({ state: "not_synced" });
+
+  // Linked to a matter at the firm, shown with its name.
+  const { store, scope, actor, directoryId } = await projectReferenceDirectory(config);
+  const matter = store.saveRecord(scope, actor, { objectId: "matters", revision: 0, values: { name: "Acme v. Beta" } });
+  expect((await send("PUT", "/folder-link", { path: "Clients/Acme", record: { directoryId, objectId: "matters", recordId: matter.id } })).status).toBe(200);
+  expect(dms.folders.get(acmeId)?.record).toEqual({ kind: "matter", id: matter.id });
+  const linked: Entry = (await send("GET", `/children?${new URLSearchParams({ path: "Clients" })}`)).body.entries[0];
+  expect(linked.link).toMatchObject({ recordId: matter.id, name: "Acme v. Beta" });
+}, 60_000);
+
+test("a folder's activity: its managers see who did what, each item by its path there, a page at a time", async () => {
+  const matters = dms.addFolder({ parentId: null, name: "Matters" });
+  const court = dms.addFolder({ parentId: matters, name: "Court" });
+  const claim = dms.put(court, "Claim.docx", "Claim");
+  const entry = (id: string, action: string, target: { folderId: string; fileId?: string; revision?: number }, details: Record<string, unknown> = {}) =>
+    dms.audits.push({ id, at: `2026-12-0${id}T10:00:00Z`, userId: "user-me", action, folderId: target.folderId, fileId: target.fileId ?? null, revision: target.revision ?? null, details });
+  entry("1", "folder.create", { folderId: court }, { name: "Court" });
+  entry("2", "file.upload", { folderId: court, fileId: claim.id, revision: 1 }, { name: "Claim.docx" });
+  entry("3", "file.download", { folderId: court, fileId: claim.id, revision: 1 });
+
+  const first = await send("GET", `/activity?${new URLSearchParams({ path: "Matters" })}`);
+  expect(first.status).toBe(200);
+  expect(first.body.entries.map((item: { action: string; item: string | null }) => [item.action, item.item])).toEqual([["file.download", "Court/Claim.docx"], ["file.upload", "Court/Claim.docx"]]);
+  const next = await send("GET", `/activity?${new URLSearchParams({ path: "Matters", cursor: first.body.nextCursor })}`);
+  expect(next.body).toMatchObject({ entries: [{ action: "folder.create", item: "Court" }], nextCursor: null });
+
+  // Not a manager: told so.
+  dms.addFolder({ parentId: null, name: "Shared with me", ownerUserId: "user-ben", permission: "editor" });
+  const refused = await send("GET", `/activity?${new URLSearchParams({ path: "Shared with me" })}`);
+  expect(refused.status).toBe(403);
+  expect(refused.body).toMatchObject({ code: "legal_storage_activity_managers" });
+});
+
+test("a file opened in its own app is its folder's synced file here: saving it there makes a new version", async () => {
+  expect((await send("POST", "/folders", { path: "Opened" })).status).toBe(201);
+  expect((await send("POST", "/folders", { path: "Opened/Beta" })).status).toBe(201);
+  await fetch(url(`/content?${new URLSearchParams({ path: "Opened/Beta/Brief.txt" })}`), { method: "POST", headers: { ...headers, "content-type": "text/plain" }, body: "Draft one" });
+  const betaId = [...dms.folders.values()].find((folder) => folder.name === "Beta")?.id ?? "";
+  const opened = await send("POST", "/open-local", { path: "Opened/Beta/Brief.txt" });
+  expect(opened).toMatchObject({ status: 200, body: { readOnly: false } });
+  expect(await readFile(opened.body.localPath, "utf8")).toBe("Draft one");
+
+  await writeFile(opened.body.localPath, "Draft two");
+  // Saved and settled (the sync leaves a file being written alone for a moment).
+  await utimes(opened.body.localPath, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  await syncMirrors(config, [betaId]);
+  expect(dms.content(betaId, "Brief.txt")).toBe("Draft two");
+  const versions = await send("GET", `/versions?${new URLSearchParams({ path: "Opened/Beta/Brief.txt" })}`);
+  expect(versions.body.revisions.map((revision: { number: number }) => revision.number)).toEqual([1, 2]);
+  // Opened again: the same file, with what was saved.
+  expect((await send("POST", "/open-local", { path: "Opened/Beta/Brief.txt" })).body.localPath).toBe(opened.body.localPath);
+  expect((await send("POST", "/open-local", { path: "Opened/Beta/Missing.txt" })).status).toBe(404);
+});

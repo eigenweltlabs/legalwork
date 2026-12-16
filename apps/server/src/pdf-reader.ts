@@ -1,13 +1,33 @@
 import { createHash } from "node:crypto";
+import { backgroundWork } from "./background-work/scheduler.js";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
-import { extractPdfText, openDocument } from "./document-preparation/render.js";
+import { extractPdfText, openDocument, type RenderedDocument } from "./document-preparation/render.js";
 import { ApiError } from "./errors.js";
 import type { OcrManager } from "./ocr/manager.js";
+import { onePagePdf, parsePdf } from "./ocr/pdf-pages.js";
 import type { OcrService } from "./ocr/service.js";
+import { OCR_MAX_DOCUMENT_BYTES, type OcrPage } from "./ocr/types.js";
 import { PDF_MAX_BYTES, PDF_IN_MEMORY_MAX_BYTES, PDF_ATTACHMENT_MAX_BYTES, pdfReadOptions, type PdfTextResult } from "./pdf-read-schema.js";
 import { PdfFile } from "./pdf-file.js";
 import type { z } from "zod";
+
+type PageSplit = (page: number, maxBytes: number | undefined, signal: AbortSignal) => Promise<OcrPage | undefined>;
+
+/** Pages for OCR: rendered images, or each page as a PDF of its own for an engine that reads those. A page that cannot be
+ * copied (an encrypted or damaged file) or whose PDF is larger than the engine reads (a high-resolution scan) is rendered,
+ * and the engine reads that image. Nothing renders until needed. */
+function ocrPages(render: () => Promise<RenderedDocument>, split?: PageSplit, maxBytes?: number) {
+  let rendered: Promise<RenderedDocument> | undefined;
+  return {
+    async page(number: number, signal: AbortSignal): Promise<OcrPage> {
+      const copied = await split?.(number, maxBytes, signal).catch(() => { signal.throwIfAborted(); return undefined; });
+      if (copied) return copied;
+      return (await (await (rendered ??= render())).page(number, signal)).image;
+    },
+    async close() { await (await rendered?.catch(() => undefined))?.close(); },
+  };
+}
 
 /** Reading uses the configured OCR engine, without review layout analysis or implicit retries. */
 export class PdfReader {
@@ -15,7 +35,7 @@ export class PdfReader {
   private readonly cache = new Map<string, string>();
   private readonly failures = new Map<string, { error: string; until: number }>();
   private cacheBytes = 0;
-  constructor(private readonly ocr: Pick<OcrManager, "serviceSnapshot">) {}
+  constructor(private readonly ocr: Pick<OcrManager, "serviceSnapshot">, private readonly open = openDocument) {}
 
   private remember(key: string, text: string) {
     const size = Buffer.byteLength(text);
@@ -35,7 +55,11 @@ export class PdfReader {
       throw new ApiError(400, "pdf_input", "Provide a readable PDF. PDFs of 64 MiB or more must use the streamed file reader (maximum 1 GiB).");
     const source_hash = createHash("sha256").update(bytes).digest("hex");
     const native = await extractPdfText(bytes, signal, options.pages);
-    return this.recognize(source_hash, native, () => openDocument(bytes, "pdf"), options, signal);
+    let source: ReturnType<typeof parsePdf> | undefined;
+    return this.recognize(source_hash, native, () => this.open(bytes, "pdf"), async (page, maxBytes) => {
+      const document = await (source ??= parsePdf(bytes, native.pageCount));
+      return document && onePagePdf(document, page, maxBytes);
+    }, options, signal);
   }
 
   async readFile(path: string, options: z.infer<typeof pdfReadOptions>, signal: AbortSignal, sourceHash?: string) {
@@ -67,58 +91,88 @@ export class PdfReader {
         extraction: "native", complete: true, pages: [], visual } satisfies PdfTextResult & { visual: typeof visual };
       if (!pdf) return await this.read(await handle.readFile({ signal }), options, signal);
       const native = await pdf.text(selected!, signal), document = pdf;
-      const result = await this.recognize(sourceHash, native, async () => document.renderer(), options, signal);
+      const result = await this.recognize(sourceHash, native, async () => document.renderer(), async (page, maxBytes, signal) => {
+        // PDFium copies the page out of the streamed file; pdf-lib then keeps only what the page draws.
+        const single = document.pagePdf(page, OCR_MAX_DOCUMENT_BYTES, signal);
+        const parsed = single && await parsePdf(single, 1);
+        return parsed ? onePagePdf(parsed, page, maxBytes, 0) : undefined;
+      }, options, signal);
       return { ...result, visual };
     } finally { try { pdf?.close(); } finally { await handle.close(); } }
   }
 
   private async recognize(source_hash: string, native: Awaited<ReturnType<typeof extractPdfText>>,
-    render: () => ReturnType<typeof openDocument>, options: z.infer<typeof pdfReadOptions>, signal: AbortSignal): Promise<PdfTextResult> {
+    render: () => Promise<RenderedDocument>, split: PageSplit, options: z.infer<typeof pdfReadOptions>, signal: AbortSignal): Promise<PdfTextResult> {
     const pages: PdfTextResult["pages"] = native.pages.map(page => ({ ...page, embedded_text_chars: page.text.trim().length, extraction: "native" }));
     const required = options.ocr === true ? pages : [];
     if (options.ocr === true && options.text === true) for (const page of required) page.native_text = page.text;
     if (!required.length) return { source_hash, page_count: native.pageCount, extraction: "native", complete: pages.every(page => page.embedded_text_chars > 0), pages };
     if (required.length > 100) throw new ApiError(400, "pdf_ocr_pages", "OCR was not started: at most 100 pages can be recognized per call. Select fewer source pages with pages, or use text=true without ocr for embedded text. offset/limit only paginate returned text and do not reduce OCR work.");
-    // Serialize OCR across reads. A cancelled request must not release the slot
-    // while an earlier operation still owns the model process.
-    const operation = this.pending.catch(() => undefined).then(async () => {
+    // Serialize OCR across reads; pages of one read can overlap on remote engines.
+    // A cancelled request must not release the slot while an earlier operation
+    // still owns the model process, so every started page drains first.
+    // A read is awaited by its caller (an agent's tool in a chat turn): a background-work job that starts at once and
+    // holds other heavy work back until it is done.
+    const operation = this.pending.catch(() => undefined).then(() => backgroundWork().run({ kind: "ocr", origin: "interactive", label: "Read PDF", signal }, async job => {
+      job.progress(0, required.length);
       signal.throwIfAborted();
       let service: OcrService | undefined;
-      let document: Awaited<ReturnType<typeof openDocument>> | undefined;
+      let document: ReturnType<typeof ocrPages> | undefined;
       try {
         const snapshot = await this.ocr.serviceSnapshot();
-        service = snapshot.service;
+        const current = service = snapshot.service;
+        const engine = current.listEngines().find(item => item.id === current.defaultEngineId);
+        const pending: typeof required = [];
+        let completed = 0;
         for (const page of required) {
           signal.throwIfAborted();
           const key = `${source_hash}:${snapshot.fingerprint}:${page.page}`;
           const cached = this.cache.get(key);
-          if (cached !== undefined) { page.text = cached; page.extraction = "ocr"; continue; }
+          if (cached !== undefined) { page.text = cached; page.extraction = "ocr"; job.progress(++completed); continue; }
           const failed = this.failures.get(key);
           if (failed && failed.until > Date.now()) {
             page.error = `${failed.error} OCR was not repeated for this unchanged page and configuration. Resolve the problem or wait one minute before retrying.`;
             continue;
           }
           this.failures.delete(key);
-          try {
-            document ??= await render();
-            const rendered = await document.page(page.page, signal);
-            const result = await service.extract({ sourceId: source_hash, pages: [rendered.image], languages: [], signal });
-            const recognized = result.pages[0];
-            if (!recognized?.text.trim() || recognized.truncated) throw new Error(recognized?.truncated ? "OCR output was truncated." : "OCR returned no readable text.");
-            page.text = recognized.text; page.extraction = "ocr";
-            this.remember(key, page.text);
-          } catch (error) {
-            signal.throwIfAborted();
-            page.error = error instanceof Error ? error.message : "Could not recognize this page.";
-            if (this.failures.size >= 1000) this.failures.delete(this.failures.keys().next().value!);
-            this.failures.set(key, { error: page.error, until: Date.now() + 60000 });
-          }
+          pending.push(page);
+        }
+        if (pending.length) {
+          // An engine that reads PDF pages gets each page as it is; nothing is rendered for it.
+          const opened = document = ocrPages(render, engine?.input === "pdf" ? split : undefined, engine?.pdfMaxBytes);
+          let next = 0;
+          const worker = async () => {
+            while (next < pending.length) {
+              signal.throwIfAborted();
+              const page = pending[next++];
+              const key = `${source_hash}:${snapshot.fingerprint}:${page.page}`;
+              try {
+                const image = await opened.page(page.page, signal);
+                const result = await current.extract({ sourceId: source_hash, pages: [image], languages: [], signal });
+                const recognized = result.pages[0];
+                if (!recognized?.text.trim() || recognized.truncated) throw new Error(recognized?.truncated ? "OCR output was truncated." : "OCR returned no readable text.");
+                page.text = recognized.text; page.extraction = "ocr";
+                this.remember(key, page.text);
+                job.progress(++completed);
+              } catch (error) {
+                signal.throwIfAborted();
+                page.error = error instanceof Error ? error.message : "Could not recognize this page.";
+                if (this.failures.size >= 1000) this.failures.delete(this.failures.keys().next().value!);
+                this.failures.set(key, { error: page.error, until: Date.now() + 60000 });
+              }
+            }
+          };
+          // Remote engines read several pages at once; one extra prepared page waits at the engine's own gate.
+          // Local models read one page at a time to bound memory.
+          const workers = engine?.execution === "remote" ? Math.max(1, engine.concurrentPages ?? 1) + 1 : 1;
+          await Promise.allSettled(Array.from({ length: Math.min(workers, pending.length) }, worker));
+          signal.throwIfAborted();
         }
       } catch (error) {
         signal.throwIfAborted();
         for (const page of required) page.error ??= error instanceof Error ? error.message : "OCR is unavailable. Check Settings → AI Providers.";
       } finally { try { await document?.close(); } finally { service?.close(); } }
-    });
+    }));
     this.pending = operation;
     await operation;
     signal.throwIfAborted();

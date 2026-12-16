@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { sendPinned } from "./raw-http-hop.js";
 import { publicAddress, type OutboundRequest } from "./network.js";
 import type { RawHttpInput, RawHttpOutput } from "./raw-http-schema.js";
 export { rawHttpInputSchema, rawHttpOutputSchema, rawHttpToolName, type RawHttpInput, type RawHttpOutput } from "./raw-http-schema.js";
@@ -15,7 +14,9 @@ export type RawHttpNetwork = {
 
 const bodyHeaders = ["content-encoding", "content-language", "content-location", "content-type", "content-length"];
 const credentials = ["authorization", "proxy-authorization", "cookie", "cookie2"];
-const defaultNetwork: RawHttpNetwork = { resolve: hostname => lookup(hostname, { all: true }), send: sendPinned };
+// The pinned HTTP client (undici, about 110 modules) loads with the first request.
+const defaultNetwork: RawHttpNetwork = { resolve: hostname => lookup(hostname, { all: true }),
+  send: async (request, address, signal, addresses) => (await import("./raw-http-hop.js")).sendPinned(request, address, signal, addresses) };
 
 /** Request/Headers supply Fetch validation and normalization, without the page broker's caps. */
 export function prepareRawHttpRequest(input: RawHttpInput): RawHttpRequest {

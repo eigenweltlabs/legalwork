@@ -1,36 +1,75 @@
 import type { UIMessage } from "ai";
 
+const isStreamedText = (part: UIMessage["parts"][number]): part is Extract<UIMessage["parts"][number], { type: "text" | "reasoning" }> =>
+  part.type === "text" || part.type === "reasoning";
+
+/** Index of the `occurrence`-th part of `type` in `parts`, or -1. */
+function nthPartOfType(parts: UIMessage["parts"], type: "text" | "reasoning", occurrence: number) {
+  let seen = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    if (parts[index]!.type !== type) continue;
+    if (seen === occurrence) return index;
+    seen += 1;
+  }
+  return -1;
+}
+
+/**
+ * Text and reasoning parts are matched by kind and order (the first live text
+ * part to the first snapshot text part, and so on), not by array position: a
+ * snapshot read while the answer is still being written can hold a different
+ * set of parts than the live stream (for example only the empty reasoning part
+ * at position 0 while the live message already streams its text at position 0).
+ * Matching by position then kept the snapshot's empty part and dropped the
+ * live text until the turn ended and the snapshot was read again, so a new
+ * chat showed the whole answer at once. Live text and reasoning without a
+ * counterpart in the snapshot are kept; other parts follow the snapshot, and
+ * live ones beyond its length are appended as before.
+ */
 function mergeMessageParts(snapshotMessage: UIMessage, cachedMessage: UIMessage) {
-  const parts = snapshotMessage.parts.map((part, index) => {
-    const cachedPart = cachedMessage.parts[index];
-    if (!cachedPart) return part;
-
-    if (
-      (part.type === "text" || part.type === "reasoning") &&
-      cachedPart.type === part.type &&
-      cachedPart.text.length > part.text.length
-    ) {
-      return { ...part, text: cachedPart.text };
+  const used = new Set<number>();
+  const occurrences = { text: 0, reasoning: 0 };
+  const parts = snapshotMessage.parts.map((part) => {
+    if (!isStreamedText(part)) return part;
+    const cachedIndex = nthPartOfType(cachedMessage.parts, part.type, occurrences[part.type]++);
+    if (cachedIndex === -1) return part;
+    used.add(cachedIndex);
+    const cachedPart = cachedMessage.parts[cachedIndex]!;
+    if (!isStreamedText(cachedPart)) return part;
+    // A snapshot's part is always marked done. While the live part is still
+    // streaming and at least as long, keep its text and state: the stream
+    // keeps writing into it, and a part marked done takes no more deltas.
+    const streaming = cachedPart.state === "streaming" && cachedPart.text.length >= part.text.length;
+    if (streaming || cachedPart.text.length > part.text.length) {
+      return { ...part, text: cachedPart.text, ...(cachedPart.state ? { state: cachedPart.state } : {}) };
     }
-
     return part;
   });
 
-  if (cachedMessage.parts.length > snapshotMessage.parts.length) {
-    parts.push(...cachedMessage.parts.slice(snapshotMessage.parts.length));
-  }
+  cachedMessage.parts.forEach((cachedPart, index) => {
+    if (used.has(index)) return;
+    if (isStreamedText(cachedPart) || index >= snapshotMessage.parts.length) parts.push(cachedPart);
+  });
 
   return parts;
 }
 
+// The same pair is merged again on every streamed update. Returning the same
+// object keeps memoised rows from re-rendering when neither side changed.
+const mergedPairs = new WeakMap<UIMessage, { cached: UIMessage; merged: UIMessage }>();
+
 function mergeSnapshotMessageWithCached(snapshotMessage: UIMessage, cachedMessage: UIMessage): UIMessage {
+  const previous = mergedPairs.get(snapshotMessage);
+  if (previous?.cached === cachedMessage) return previous.merged;
   const metadata = snapshotMessage.metadata ?? cachedMessage.metadata;
 
-  return {
+  const merged = {
     ...snapshotMessage,
     ...(metadata === undefined ? {} : { metadata }),
     parts: mergeMessageParts(snapshotMessage, cachedMessage),
   };
+  mergedPairs.set(snapshotMessage, { cached: cachedMessage, merged });
+  return merged;
 }
 
 function messageCreated(message: UIMessage) {

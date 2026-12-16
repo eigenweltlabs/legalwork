@@ -55,7 +55,7 @@ export type FileSyncOptions = {
   signal?: AbortSignal;
   root: string;
   stateRoot?: string;
-  remote: StorageAdapter;
+  remote: Pick<StorageAdapter, "listFiles" | "download" | "upload" | "deleteFile">;
   base: FileBaseStore;
   /** Whether a project-relative path is part of what this project syncs. */
   includes: (path: string) => boolean;
@@ -75,6 +75,51 @@ export type FileSyncOptions = {
   now?: () => Date;
   /** False when folder policy blocks this file scan. */
   enabled?: boolean;
+  /**
+   * The remote's batch protocol, when it has one: a round's uploads and
+   * deletions then go to it together (see project-sync-v2.ts) instead of one
+   * file at a time through `remote`.
+   */
+  batch?: BatchRemote | null;
+  /** The folder's files as change tracking keeps them (project-local-tree.ts); without it the folder is walked. */
+  localFiles?: () => Promise<Iterable<LocalEntry>>;
+  /** The sha256 of a file (from a cache, in a worker); without it read here. */
+  hash?: (file: LocalEntry) => Promise<string>;
+  /** Told of every file this round writes, moves or removes here, as it is afterwards (null: gone). */
+  onWrite?: (path: string, after: { size: number; mtimeMs: number } | null) => void;
+  /** Only the folder's own files, not its subfolders' (a folder of Legal storage: each subfolder syncs on its own). */
+  shallow?: boolean;
+};
+
+/** A file of the project folder: project-relative path (`/`, NFC), where it is, size and modification time. */
+export type LocalEntry = { path: string; abs: string; size: number; mtimeMs: number };
+
+/** One upload of a batch: the file as it was read, and the version it replaces (null: none). */
+export type BatchPut = {
+  key: string;
+  path: string;
+  abs: string;
+  sha256: string;
+  size: number;
+  mtimeMs: number;
+  contentType: string;
+  ifMatch: string | null;
+};
+export type BatchDelete = { key: string; path: string; ifMatch: string };
+/**
+ * What became of one file of a batch: synced (the remote holds this content
+ * now), deleted, a conflict (the remote moved on: settled by the next
+ * reconcile, as a refused write is), to be tried again in the next round, or
+ * refused for good.
+ */
+export type BatchOutcome =
+  | { status: "synced" }
+  | { status: "deleted" }
+  | { status: "conflict" }
+  | { status: "retry"; detail: string }
+  | { status: "rejected"; tooLarge: boolean; detail: string };
+export type BatchRemote = {
+  apply(puts: BatchPut[], deletes: BatchDelete[]): Promise<Map<string, BatchOutcome>>;
 };
 
 export type FileSyncConflict = { path: string; copyPath: string };
@@ -95,6 +140,8 @@ export type FileSyncResult = {
   stale: boolean;
   /** Local changes still not uploaded (held, skipped, still being written, stale). */
   pending: number;
+  /** Files still being written, or to be sent again: a round soon takes them. */
+  waiting: boolean;
 };
 
 /**
@@ -118,7 +165,7 @@ export function syncExcluded(name: string): boolean {
  */
 export function safeRemotePath(path: string): boolean {
   if (!path || /[\\:\x00-\x1f\x7f]/.test(path) || path.startsWith("/")) return false;
-  return path.split("/").every((part) => part.length > 0 && !syncExcluded(part));
+  return path.split("/").every((part) => part.length > 0 && part.length <= 255 && !syncExcluded(part));
 }
 
 /** Files are told apart without case, as the platform and two of the three desktop systems do. */
@@ -126,40 +173,83 @@ export function fileKey(path: string): string {
   return path.toLowerCase();
 }
 
-type LocalFile = { path: string; abs: string; size: number; mtimeMs: number };
+type LocalFile = LocalEntry;
 
-const MAX_LOCAL_FILES = 50_000;
+export const MAX_LOCAL_FILES = 50_000;
+/** Files hashed at once (in workers, when the caller hashes there). */
+const HASH_CONCURRENCY = 4;
+/**
+ * Downloads at once. Each costs a request the platform counts against its
+ * per-user `transfer` limit (1,200 a minute per server instance): six at a
+ * time stay below it.
+ */
+const DOWNLOAD_CONCURRENCY = 6;
+/** What a document is sent as; the platform keeps it with the file. */
+const CONTENT_TYPE = "application/octet-stream";
 
-async function scanLocal(root: string, includes: (path: string) => boolean) {
+/** Run `work` on every item, at most `limit` at once; the first failure stops it after the running ones end. */
+export async function eachLimited<T>(items: T[], limit: number, work: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const failures: unknown[] = [];
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (failures.length === 0 && next < items.length) {
+      const item = items[next++];
+      try {
+        await work(item);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+  }));
+  if (failures.length > 0) throw failures[0];
+}
+
+/**
+ * Every file below `folder` (project-relative to `root`), without what is
+ * never synced (`syncExcluded`) and without following links: a link out of
+ * the folder must not sync what it points at.
+ */
+export async function walkLocal(root: string, folder = root, accept: (path: string) => boolean = () => true, shallow = false): Promise<LocalEntry[]> {
+  const entries: LocalEntry[] = [];
+  const folders = [folder];
+  while (folders.length > 0) {
+    const current = folders.pop() ?? folder;
+    for (const item of await readdir(current, { withFileTypes: true })) {
+      if (syncExcluded(item.name)) continue;
+      const abs = join(current, item.name);
+      if (item.isDirectory() && !shallow) folders.push(abs);
+      if (!item.isFile()) continue;
+      const path = relative(root, abs).split(sep).join("/").normalize("NFC");
+      if (!accept(path)) continue;
+      const info = await stat(abs);
+      entries.push({ path, abs, size: info.size, mtimeMs: info.mtimeMs });
+      if (entries.length > MAX_LOCAL_FILES) {
+        throw new ApiError(413, "project_too_many_files", `A synced project holds at most ${MAX_LOCAL_FILES} files.`);
+      }
+    }
+  }
+  return entries;
+}
+
+function scanLocal(entries: Iterable<LocalEntry>, includes: (path: string) => boolean) {
   const files = new Map<string, LocalFile>();
   const clashes: string[] = [];
   const unsyncable: string[] = [];
-  const folders = [root];
-  while (folders.length > 0) {
-    const folder = folders.pop() ?? root;
-    for (const item of await readdir(folder, { withFileTypes: true })) {
-      if (syncExcluded(item.name)) continue;
-      const abs = join(folder, item.name);
-      // Links are never followed: a link out of the folder must not sync what it points at.
-      if (item.isDirectory()) folders.push(abs);
-      if (!item.isFile()) continue;
-      const path = relative(root, abs).split(sep).join("/").normalize("NFC");
-      if (!includes(path)) continue;
-      // A name another system cannot hold (a colon, say) stays here, and says so.
-      if (!safeRemotePath(path)) {
-        unsyncable.push(path);
-        continue;
-      }
-      const key = fileKey(path);
-      if (files.has(key)) {
-        clashes.push(path);
-        continue;
-      }
-      const info = await stat(abs);
-      files.set(key, { path, abs, size: info.size, mtimeMs: info.mtimeMs });
-      if (files.size > MAX_LOCAL_FILES) {
-        throw new ApiError(413, "project_too_many_files", `A synced project holds at most ${MAX_LOCAL_FILES} files.`);
-      }
+  for (const { path, abs, size, mtimeMs } of entries) {
+    if (!includes(path)) continue;
+    // A name another system cannot hold (a colon, say) stays here, and says so.
+    if (!safeRemotePath(path)) {
+      unsyncable.push(path);
+      continue;
+    }
+    const key = fileKey(path);
+    if (files.has(key)) {
+      clashes.push(path);
+      continue;
+    }
+    files.set(key, { path, abs, size, mtimeMs });
+    if (files.size > MAX_LOCAL_FILES) {
+      throw new ApiError(413, "project_too_many_files", `A synced project holds at most ${MAX_LOCAL_FILES} files.`);
     }
   }
   return { files, clashes, unsyncable };
@@ -234,8 +324,10 @@ async function pruneTrash(root: string, at: Date): Promise<void> {
 /** Only failures of this one file are skipped; anything else stops the round. */
 function fileLevel(error: unknown): boolean {
   if (!(error instanceof ApiError)) return true;
-  return error.status === 404 || error.status === 409 || error.status === 413 || error.status === 400;
+  return error.status === 404 || error.status === 409 || error.status === 413 || error.status === 400 || error.status === 403;
 }
+
+const refused = (error: unknown) => error instanceof ApiError && error.status === 403;
 
 function isStale(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 409 || error.status === 404);
@@ -260,6 +352,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     heldDeletions: 0,
     stale: false,
     pending: 0,
+    waiting: false,
   };
 
   if (options.enabled === false) return result;
@@ -270,7 +363,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
   // One folder per round, so nothing moved to the trash replaces an earlier copy.
   const trashDir = join(stateRoot, ".legalwork", "sync-trash", now().toISOString().replace(/[:.]/g, "-"));
 
-  const { files: local, clashes, unsyncable } = await scanLocal(root, includes);
+  const { files: local, clashes, unsyncable } = scanLocal(options.localFiles ? await options.localFiles() : await walkLocal(root, root, includes, options.shallow), includes);
   for (const path of clashes) result.skipped.push({ path, reason: "name_clash" });
   for (const path of unsyncable) result.skipped.push({ path, reason: "failed", detail: "unsupported file name" });
 
@@ -307,6 +400,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
   const localVersion = new Map<string, string>();
   const busy = new Set<string>();
   const settledBefore = now().getTime() - settleMs;
+  const toHash: [string, LocalFile][] = [];
   for (const [key, file] of local) {
     const known = bases.get(key);
     if (known && known.size === file.size && known.mtimeMs === file.mtimeMs) {
@@ -315,15 +409,22 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     }
     if (file.mtimeMs > settledBefore) {
       busy.add(key);
+      result.waiting = true;
       continue;
     }
+    toHash.push([key, file]);
+  }
+  const hash = options.hash ?? ((file: LocalFile) => hashFile(file.abs));
+  await eachLimited(toHash, HASH_CONCURRENCY, async ([key, file]) => {
+    options.signal?.throwIfAborted();
     try {
-      localVersion.set(key, await hashFile(file.abs));
+      localVersion.set(key, await hash(file));
     } catch (error) {
+      options.signal?.throwIfAborted();
       busy.add(key);
       result.skipped.push({ path: file.path, reason: "failed", detail: messageOf(error) });
     }
-  }
+  });
 
   const keys = new Set([...local.keys(), ...remoteFiles.keys(), ...bases.keys()]);
   const plan: { key: string; action: Action; localSha: string | null }[] = [];
@@ -338,12 +439,32 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     if (action !== "none") plan.push({ key, action, localSha });
   }
 
-  const deletions = plan.filter((step) => step.action === "delete-remote").length;
+  // A file moved here is a deletion and an upload of the same content: a rename, not a loss.
+  const uploadedContent = new Set(plan.flatMap((step) => (step.action === "upload" && step.localSha ? [step.localSha] : [])));
+  const deletions = plan.filter((step) => step.action === "delete-remote" && !uploadedContent.has(bases.get(step.key)?.sha256 ?? "")).length;
   const holdDeletions = !options.allowDeletions && deletions > Math.max(10, Math.floor(bases.size / 2));
   if (holdDeletions) result.heldDeletions = deletions;
 
   const takenPaths = new Set([...local.keys(), ...remoteFiles.keys()]);
   const extraUploads: string[] = [];
+  const written = (path: string, after: { size: number; mtimeMs: number } | null) => options.onWrite?.(path, after);
+
+  // A file moved at the firm arrives as a removal and a new path with the same
+  // content: the file here moves along instead of being fetched again.
+  const movedFrom = new Map<string, string>();
+  const unchangedHere = new Map<string, string>();
+  for (const step of plan) {
+    const file = local.get(step.key);
+    if (step.action === "delete-local" && file && step.localSha) unchangedHere.set(step.localSha, step.key);
+  }
+  for (const step of plan) {
+    const version = remoteFiles.get(step.key)?.version;
+    const from = version === undefined ? undefined : unchangedHere.get(version);
+    if (step.action !== "download" || local.has(step.key) || from === undefined) continue;
+    movedFrom.set(step.key, from);
+    unchangedHere.delete(version ?? "");
+  }
+  const movedAway = new Set(movedFrom.values());
 
   /** Keep what both sides now agree a text says, if it is one that is merged. */
   const rememberText = async (key: string, path: string, abs: string, sha256: string): Promise<void> => {
@@ -380,6 +501,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
       await writeFile(temporary, merged, "utf8");
       await moveFileAcrossVolumes(temporary, file.abs);
       const placed = await stat(file.abs);
+      written(file.path, placed);
       const sha256 = createHash("sha256").update(merged).digest("hex");
       await remote.upload(file.path, file.abs, "application/octet-stream", { version: remoteFile.version });
       base.put(key, { path: file.path, sha256, size: placed.size, mtimeMs: placed.mtimeMs });
@@ -400,8 +522,9 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     const temporary = join(workDir, randomUUID());
     try {
       const received = await remote.download(remoteFile.path, temporary);
-      if (received.sha256 !== remoteFile.version) {
-        // It changed between the listing and the download: next reconcile.
+      // The listed version, by its hash, or as the remote names what it listed (a provider's eTag whose hash
+      // only this download tells): else it changed between the listing and the download, next reconcile.
+      if (received.sha256 !== remoteFile.version && received.version !== remoteFile.version) {
         result.stale = true;
         return;
       }
@@ -415,8 +538,9 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
       await mkdir(dirname(target), { recursive: true });
       await moveFileAcrossVolumes(temporary, target);
       const placed = await stat(target);
-      base.put(key, { path: targetPath, sha256: remoteFile.version, size: placed.size, mtimeMs: placed.mtimeMs });
-      await rememberText(key, targetPath, target, remoteFile.version);
+      written(targetPath, placed);
+      base.put(key, { path: targetPath, sha256: received.sha256, size: placed.size, mtimeMs: placed.mtimeMs });
+      await rememberText(key, targetPath, target, received.sha256);
       result.downloaded += 1;
     } finally {
       await rm(temporary, { force: true });
@@ -435,91 +559,220 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
     }
   };
 
-  for (const { key, action, localSha } of plan) {
-    options.signal?.throwIfAborted();
+  /** A file moved at the firm, moved here: only the file this round read, and only onto nothing. */
+  const moveHere = async (key: string, from: string): Promise<void> => {
+    const source = local.get(from);
+    const remoteFile = remoteFiles.get(key);
+    if (!source || !remoteFile) return;
+    const target = join(root, ...remoteFile.path.split("/"));
+    const current = await stat(source.abs).catch(() => null);
+    if (!current || current.size !== source.size || current.mtimeMs !== source.mtimeMs || (await stat(target).catch(() => null)) !== null) {
+      result.stale = true;
+      return;
+    }
+    await mkdir(dirname(target), { recursive: true });
+    await moveFileAcrossVolumes(source.abs, target);
+    await removeEmptyFolders(source.abs);
+    const placed = await stat(target);
+    written(source.path, null);
+    written(remoteFile.path, placed);
+    base.drop(from);
+    base.put(key, { path: remoteFile.path, sha256: remoteFile.version, size: placed.size, mtimeMs: placed.mtimeMs });
+    await rememberText(key, remoteFile.path, target, remoteFile.version);
+    result.downloaded += 1;
+    result.removedLocal += 1;
+  };
+
+  // With a batch protocol, uploads and remote deletions are collected and go together after the loop.
+  const batchPuts: BatchPut[] = [];
+  const batchDeletes: BatchDelete[] = [];
+  type Step = (typeof plan)[number];
+  const pathOf = (key: string) => local.get(key)?.path ?? remoteFiles.get(key)?.path ?? bases.get(key)?.path ?? key;
+
+  const run = async ({ key, action, localSha }: Step): Promise<void> => {
     const file = local.get(key) ?? null;
     const remoteFile = remoteFiles.get(key) ?? null;
     const known = bases.get(key) ?? null;
-    const path = file?.path ?? remoteFile?.path ?? known?.path ?? key;
-    try {
-      switch (action) {
-        case "adopt":
-          if (file && localSha) {
-            base.put(key, { path: file.path, sha256: localSha, size: file.size, mtimeMs: file.mtimeMs });
-            await rememberText(key, file.path, file.abs, localSha);
-          }
-          break;
-        case "forget":
-          base.drop(key);
-          break;
-        case "upload": {
-          if (!file || !localSha) break;
-          if (file.size > maxFileBytes) {
-            result.skipped.push({ path, reason: "too_large" });
-            result.pending += 1;
-            break;
-          }
-          const version = remoteFile?.version;
-          await remote.upload(file.path, file.abs, "application/octet-stream", version === undefined ? { createOnly: true } : { version });
+    const path = pathOf(key);
+    switch (action) {
+      case "adopt":
+        if (file && localSha) {
           base.put(key, { path: file.path, sha256: localSha, size: file.size, mtimeMs: file.mtimeMs });
           await rememberText(key, file.path, file.abs, localSha);
-          result.uploaded += 1;
+        }
+        break;
+      case "forget":
+        base.drop(key);
+        break;
+      case "upload": {
+        if (!file || !localSha) break;
+        if (file.size > maxFileBytes) {
+          result.skipped.push({ path, reason: "too_large" });
+          result.pending += 1;
           break;
         }
-        case "download":
-          await placeDownload(key, file?.path ?? path, file);
-          break;
-        case "delete-remote":
-          if (holdDeletions || !known) {
-            result.pending += 1;
-            break;
-          }
-          if (!remote.deleteFile) throw new ApiError(400, "storage_delete_unsupported", "This storage cannot delete files.");
-          await remote.deleteFile(known.path, { version: known.sha256 });
-          base.drop(key);
-          result.removedRemote += 1;
-          break;
-        case "delete-local": {
-          if (!file) break;
-          const trashed = join(trashDir, ...file.path.split("/"));
-          await mkdir(dirname(trashed), { recursive: true });
-          await moveFileAcrossVolumes(file.abs, trashed);
-          await removeEmptyFolders(file.abs);
-          base.drop(key);
-          result.removedLocal += 1;
+        const version = remoteFile?.version;
+        if (options.batch) {
+          batchPuts.push({ key, path: file.path, abs: file.abs, sha256: localSha, size: file.size, mtimeMs: file.mtimeMs, contentType: CONTENT_TYPE, ifMatch: version ?? null });
           break;
         }
-        case "conflict": {
-          if (!file || !remoteFile) break;
-          if (await mergeBoth(key, file, remoteFile)) break;
-          const copyPath = conflictCopyPath(file.path, label, now(), (candidate) => takenPaths.has(fileKey(candidate)));
-          takenPaths.add(fileKey(copyPath));
-          await moveFileAcrossVolumes(file.abs, join(root, ...copyPath.split("/")));
-          await placeDownload(key, file.path, null);
-          result.conflicts.push({ path: file.path, copyPath });
-          extraUploads.push(copyPath);
-          break;
-        }
-        case "none":
-          break;
+        await remote.upload(file.path, file.abs, CONTENT_TYPE, version === undefined ? { createOnly: true } : { version });
+        base.put(key, { path: file.path, sha256: localSha, size: file.size, mtimeMs: file.mtimeMs });
+        await rememberText(key, file.path, file.abs, localSha);
+        result.uploaded += 1;
+        break;
       }
+      case "download": {
+        const from = movedFrom.get(key);
+        if (from !== undefined) await moveHere(key, from);
+        else await placeDownload(key, file?.path ?? path, file);
+        break;
+      }
+      case "delete-remote":
+        if (holdDeletions || !known) {
+          result.pending += 1;
+          break;
+        }
+        if (options.batch) {
+          batchDeletes.push({ key, path: known.path, ifMatch: known.sha256 });
+          break;
+        }
+        if (!remote.deleteFile) throw new ApiError(400, "storage_delete_unsupported", "This storage cannot delete files.");
+        await remote.deleteFile(known.path, { version: known.sha256 });
+        base.drop(key);
+        result.removedRemote += 1;
+        break;
+      case "delete-local": {
+        if (!file || movedAway.has(key)) break;
+        const trashed = join(trashDir, ...file.path.split("/"));
+        await mkdir(dirname(trashed), { recursive: true });
+        await moveFileAcrossVolumes(file.abs, trashed);
+        written(file.path, null);
+        await removeEmptyFolders(file.abs);
+        base.drop(key);
+        result.removedLocal += 1;
+        break;
+      }
+      case "conflict": {
+        if (!file || !remoteFile) break;
+        if (await mergeBoth(key, file, remoteFile)) break;
+        const copyPath = conflictCopyPath(file.path, label, now(), (candidate) => takenPaths.has(fileKey(candidate)));
+        takenPaths.add(fileKey(copyPath));
+        const copyAbs = join(root, ...copyPath.split("/"));
+        await moveFileAcrossVolumes(file.abs, copyAbs);
+        written(copyPath, await stat(copyAbs).catch(() => null));
+        written(file.path, null);
+        await placeDownload(key, file.path, null);
+        result.conflicts.push({ path: file.path, copyPath });
+        extraUploads.push(copyPath);
+        break;
+      }
+      case "none":
+        break;
+    }
+  };
+
+  /** The remote said it is busy (429): the files still to send or fetch wait for a round a little later. */
+  let throttled = false;
+  const transfers = new Set<Action>(["upload", "download", "delete-remote", "conflict"]);
+  /** One step of the plan: a failure of this file alone is noted, anything else stops the round. */
+  const attempt = async (step: Step): Promise<void> => {
+    options.signal?.throwIfAborted();
+    if (throttled && transfers.has(step.action)) {
+      result.pending += 1;
+      return;
+    }
+    try {
+      await run(step);
     } catch (error) {
       options.signal?.throwIfAborted();
+      if (error instanceof ApiError && error.status === 429) {
+        throttled = true;
+        result.waiting = true;
+        result.pending += 1;
+        return;
+      }
       if (!fileLevel(error)) throw error;
+      // Not this user's to change there: the remote version comes back, and an edit made here stays beside it.
+      const file = local.get(step.key), remoteFile = remoteFiles.get(step.key);
+      if (refused(error) && remoteFile && (step.action === "upload" || step.action === "delete-remote")) {
+        try {
+          if (file) {
+            const copyPath = conflictCopyPath(file.path, label, now(), (candidate) => takenPaths.has(fileKey(candidate)));
+            takenPaths.add(fileKey(copyPath));
+            const copyAbs = join(root, ...copyPath.split("/"));
+            await moveFileAcrossVolumes(file.abs, copyAbs);
+            written(copyPath, await stat(copyAbs).catch(() => null));
+            written(file.path, null);
+            result.conflicts.push({ path: file.path, copyPath });
+          }
+          base.drop(step.key);
+          await placeDownload(step.key, remoteFile.path, null);
+          return;
+        } catch (again) {
+          if (!fileLevel(again)) throw again;
+        }
+      }
       if (isStale(error)) result.stale = true;
-      else result.skipped.push({ path, reason: error instanceof ApiError && error.status === 413 ? "too_large" : "failed", detail: messageOf(error) });
-      if (action === "upload" || action === "delete-remote" || action === "conflict") result.pending += 1;
+      else result.skipped.push({ path: pathOf(step.key), reason: error instanceof ApiError && error.status === 413 ? "too_large" : "failed", detail: messageOf(error) });
+      if (step.action === "upload" || step.action === "delete-remote" || step.action === "conflict") result.pending += 1;
     }
+  };
+
+  /** What the batch did with each file: as a write of the first version would have ended. */
+  const settleBatch = async (puts: BatchPut[], deletes: BatchDelete[], outcomes: Map<string, BatchOutcome>): Promise<void> => {
+    const refused = (path: string, outcome: BatchOutcome | undefined) => {
+      result.pending += 1;
+      if (outcome?.status === "conflict") result.stale = true;
+      else if (outcome?.status === "rejected") result.skipped.push({ path, reason: outcome.tooLarge ? "too_large" : "failed", detail: outcome.detail });
+      else result.waiting = true;
+    };
+    for (const put of puts) {
+      const outcome = outcomes.get(put.key);
+      if (outcome?.status !== "synced") {
+        refused(put.path, outcome);
+        continue;
+      }
+      base.put(put.key, { path: put.path, sha256: put.sha256, size: put.size, mtimeMs: put.mtimeMs });
+      await rememberText(put.key, put.path, put.abs, put.sha256);
+      result.uploaded += 1;
+    }
+    for (const entry of deletes) {
+      const outcome = outcomes.get(entry.key);
+      if (outcome?.status !== "deleted") {
+        refused(entry.path, outcome);
+        continue;
+      }
+      base.drop(entry.key);
+      result.removedRemote += 1;
+    }
+  };
+
+  // Downloads run side by side; everything else in order.
+  const downloads: Step[] = [];
+  for (const step of plan) {
+    if (step.action === "download" && !movedFrom.has(step.key)) downloads.push(step);
+    else await attempt(step);
+  }
+  await eachLimited(downloads, DOWNLOAD_CONCURRENCY, attempt);
+  if (options.batch && (batchPuts.length > 0 || batchDeletes.length > 0)) {
+    options.signal?.throwIfAborted();
+    await settleBatch(batchPuts, batchDeletes, await options.batch.apply(batchPuts, batchDeletes));
   }
 
   // This computer's side of each conflict, as a new file under its own name.
+  const copies: BatchPut[] = [];
   for (const copyPath of extraUploads) {
     options.signal?.throwIfAborted();
     const abs = join(root, ...copyPath.split("/"));
     try {
       const info = await stat(abs);
-      const sha256 = await hashFile(abs);
-      await remote.upload(copyPath, abs, "application/octet-stream", { createOnly: true });
+      const sha256 = await hash({ path: copyPath, abs, size: info.size, mtimeMs: info.mtimeMs });
+      if (options.batch) {
+        copies.push({ key: fileKey(copyPath), path: copyPath, abs, sha256, size: info.size, mtimeMs: info.mtimeMs, contentType: CONTENT_TYPE, ifMatch: null });
+        continue;
+      }
+      await remote.upload(copyPath, abs, CONTENT_TYPE, { createOnly: true });
       base.put(fileKey(copyPath), { path: copyPath, sha256, size: info.size, mtimeMs: info.mtimeMs });
       result.uploaded += 1;
     } catch (error) {
@@ -528,6 +781,7 @@ export async function syncProjectFiles(options: FileSyncOptions): Promise<FileSy
       if (isStale(error)) result.stale = true;
     }
   }
+  if (options.batch && copies.length > 0) await settleBatch(copies, [], await options.batch.apply(copies, []));
 
   await rm(workDir, { recursive: true, force: true });
   return result;

@@ -1,0 +1,1191 @@
+/** The data service on its own database, against a stand-in for Eigenwelt's
+ * data plane: connecting with its own key, signed calls, the poll (directory, revocations, handed-over tasks,
+ * workflows), the firm-data routes with data tokens, CORS, several replicas,
+ * and the move of a hosted firm's data. */
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { sql } from "drizzle-orm";
+import { DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
+import { db } from "@teameigenweltlabs/data-service-core/db/client";
+import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
+import { newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back-office/audit-integrity";
+import { ConnectTokenMissingError, ensureConnected, followState, resetConnectingForTest } from "../eigenwelt/connect";
+import { resetHeldBackForTest } from "../eigenwelt/directory";
+import { pollOnce, resetPollingForTest, startPolling } from "../eigenwelt/poll";
+import { loadIdentity, requireIdentity } from "../eigenwelt/identity";
+import { tryLead } from "../database/leader";
+import { moveFirmData } from "../eigenwelt/move";
+import { ownerTransaction } from "../database/owner";
+import { handle, requestUrl, setStarted } from "../http/server";
+import { loadServiceState, requireServiceState, setServiceStateForTest, updateServiceState } from "../eigenwelt/state";
+import { resetTokens } from "../auth/data-tokens";
+import { resetUpdatesForTest } from "../updates/updater-api";
+import type { DmsAuditEntry, DmsFile, DmsFolder, DmsListing, DmsTrashItem } from "@teameigenweltlabs/data-service-core/dms/wire";
+import { resetIntakeRateLimits } from "@teameigenweltlabs/data-service-core/http/errors";
+import { removeMemberFromFirmData } from "@teameigenweltlabs/data-service-core/api";
+
+// No object storage, as a data service without one runs; a test that needs one turns this on.
+const storage = vi.hoisted(() => ({ on: false, hangs: false, objects: new Map<string, Buffer>() }));
+vi.mock("@teameigenweltlabs/data-service-core/storage/object-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@teameigenweltlabs/data-service-core/storage/object-store")>();
+  const memory = {
+    put: async (key: string, bytes: Buffer) => { storage.objects.set(key, Buffer.from(bytes)); },
+    get: async (key: string) => storage.objects.get(key) ?? null,
+    size: (key: string) => storage.hangs ? new Promise<never>(() => {}) : Promise.resolve(storage.objects.get(key)?.byteLength ?? null),
+  };
+  return { ...actual, objectStore: () => (storage.on ? memory : actual.objectStore()) };
+});
+
+const orgId = `org_${randomUUID()}`;
+const otherOrg = `org_${randomUUID()}`;
+const admin = "user_admin";
+const member = "user_member";
+const inbox = randomUUID();
+/** The connect token a firm admin created, as the data service names it. */
+const CONNECT_TOKEN = "lwdc_test_connect_token";
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+
+type Plane = {
+  url: string;
+  moveRequired: boolean;
+  status: "moving" | "active" | "disabled";
+  /** The key Eigenwelt knows this data service by, once a firm admin approved it, and the approval it names in its calls. */
+  knownKey: string | null;
+  connectionId: string | null;
+  /** The enrollment waiting for approval: its id and key. */
+  enrolled: { id: string; publicKey: string } | null;
+  /** A fingerprint the enrollment answer names instead of the key's own, as one changed on the way would. */
+  answerFingerprint?: string;
+  /** Whether a firm admin approves when the data service asks; false keeps it pending, "expired" lets the code run out. */
+  approve: boolean | "expired";
+  enrollCalls: number;
+  /** What each enrollment said this data service holds. */
+  holds: (string | null)[];
+  revocations: { userId: string; revokedBefore: string }[];
+  handover: HandoverItem[];
+  files: Map<string, Buffer>;
+  acknowledged: string[];
+  workflows: unknown;
+  exports: Record<string, Record<string, unknown>[]>;
+  /** Tables an older Eigenwelt does not have yet: it refuses them. */
+  olderTables?: string[];
+  /** The move keys the export requests carried; secrets are sealed to them, or to `sealTo`. */
+  moveKeys: string[];
+  sealTo?: string;
+  objects: Map<string, Buffer>;
+  /** What the poll sends instead of the usual directory, and the issuer an approval names instead of the plane's own. */
+  directory?: DataDirectory;
+  issuer?: string;
+  /** The calendar links reported, one entry per report. */
+  calendarFeeds: unknown[];
+  /** What the poll answers about updates, and the status reports it got. */
+  update?: DataUpdateAnswer;
+  reports: Record<string, unknown>[];
+};
+let plane: Plane;
+let server: Server;
+
+/**
+ * As Eigenwelt checks it: a token signed with `publicKey` for exactly this request, with its
+ * key's thumbprint as `kid`. Answers its claims, or null.
+ */
+async function signedBy(publicKey: string, method: string, url: URL, authorization: string | undefined): Promise<JWTPayload | null> {
+  const token = authorization?.match(/^DataService (\S+)$/)?.[1];
+  if (!token) return null;
+  try {
+    const jwk = { kty: "OKP", crv: "Ed25519", x: publicKey };
+    if (decodeProtectedHeader(token).kid !== await calculateJwkThumbprint(jwk, "sha256")) return null;
+    const { payload } = await jwtVerify(token, await importJWK(jwk, "EdDSA"), { typ: DATA_REQUEST_TOKEN_TYPE, audience: DATA_PLANE_AUDIENCE, maxTokenAge: 120 });
+    return payload.htm === method && payload.htu === `${url.pathname}${url.search}` ? payload : null;
+  } catch {
+    return null;
+  }
+}
+
+const directory = (): DataDirectory => ({
+  firm: { orgId, name: "Kanzlei Elf", plan: { entitled: true, features: ["admin_hub", "org_policies", "settings_presets"], adminDashboard: true }, desktopVisibility: "everyone" },
+  users: [{ userId: admin, name: "Ada Admin", email: "ada@firm.test" }, { userId: member, name: "Max Member", email: "max@firm.test" }],
+  members: [{ userId: admin, role: "org:admin" }, { userId: member, role: "org:member" }],
+  taskSources: [{ endpointId: inbox, name: "Mandate inbox", visibility: "everyone", initialStatus: "open", maxAttachmentBytes: 25_000_000, maxSubmissionBytes: 30_000_000 }],
+});
+
+async function token(sub: string, overrides: Partial<DataTokenClaims> = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({ org: orgId, orgName: "Kanzlei Elf", role: sub === admin ? "org:admin" : "org:member", via: "desktop",
+    plan: directory().firm.plan, ...overrides })
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" })
+    .setIssuer(plane.url).setAudience("eigenwelt-data").setSubject(sub)
+    .setIssuedAt(overrides.iat ?? now).setExpirationTime(now + 900).setJti(randomUUID())
+    .sign(privateKey);
+}
+
+const call = async (method: string, path: string, bearer?: string, body?: unknown, headers: Record<string, string> = {}) =>
+  handle(new Request(`http://data.firm.test${path}`, {
+    method,
+    headers: { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }));
+
+function startPlane(): Promise<void> {
+  server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", async () => {
+      const url = new URL(req.url ?? "/", plane.url);
+      const send = (status: number, body?: unknown, raw?: Buffer) => {
+        res.statusCode = status;
+        if (raw) { res.end(raw); return; }
+        if (body === undefined) { res.end(); return; }
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(body));
+      };
+      if (url.pathname === "/api/data-plane/jwks") return send(200, { keys: [{ ...(await exportJWK(publicKey)), kid: "test", alg: "EdDSA" }] });
+      const method = req.method ?? "GET";
+      if (url.pathname === "/api/data-plane/enroll") {
+        const text = Buffer.concat(chunks).toString();
+        const body = JSON.parse(text);
+        if (!(await signedBy(body.publicKey, method, url, req.headers.authorization))) return send(401, { code: "unauthorized" });
+        // Signed for this very body, as Eigenwelt requires.
+        if (decodeJwt(String(req.headers.authorization).replace(/^DataService /, "")).bh !== await dataRequestBodyHash(text)) return send(401, { code: "unauthorized" });
+        // Only with the connect token a firm admin created.
+        if (body.connectToken !== CONNECT_TOKEN) return send(403, { code: "connect_token_invalid" });
+        plane.enrollCalls += 1;
+        plane.holds.push(body.holdsOrgId);
+        plane.enrolled = { id: randomUUID(), publicKey: body.publicKey };
+        const keyId = await calculateJwkThumbprint({ kty: "OKP", crv: "Ed25519", x: body.publicKey }, "sha256");
+        return send(201, { id: plane.enrolled.id, userCode: "BDKM-QTWZ", fingerprint: plane.answerFingerprint ?? dataServiceFingerprint(keyId), expiresAt: new Date(Date.now() + 900_000).toISOString(), interval: 5 });
+      }
+      const asked = url.pathname.match(/^\/api\/data-plane\/enroll\/([^/]+)$/);
+      if (asked) {
+        if (!plane.enrolled || asked[1] !== plane.enrolled.id || !(await signedBy(plane.enrolled.publicKey, method, url, req.headers.authorization))) return send(401, { code: "unauthorized" });
+        if (plane.approve === "expired") return send(410, { code: "enrollment_expired" });
+        if (!plane.approve) return send(200, { status: "pending" });
+        plane.knownKey = plane.enrolled.publicKey;
+        plane.connectionId = plane.enrolled.id;
+        if (plane.status === "disabled") plane.status = "active";
+        return send(200, { status: "approved", connection: { orgId, orgName: "Kanzlei Elf", issuer: plane.issuer ?? plane.url, jwksURL: `${plane.url}/api/data-plane/jwks`, platformOrigin: "http://platform.test", moveRequired: plane.moveRequired, connectionId: plane.enrolled.id } });
+      }
+      if (!plane.knownKey) return send(401, { code: "data_service_unknown" });
+      const claims = await signedBy(plane.knownKey, method, url, req.headers.authorization);
+      if (!claims) return send(401, { code: "unauthorized" });
+      if (plane.status === "disabled") return send(403, { code: "data_service_disabled" });
+      // Only the approval it is connected under is served.
+      if (claims.cid !== plane.connectionId) return send(403, { code: "data_service_replaced" });
+      if (url.pathname === "/api/data-plane/state") {
+        const sent = plane.directory ?? directory();
+        const directoryHash = createHash("sha256").update(JSON.stringify(sent)).digest("hex");
+        plane.reports.push(JSON.parse(Buffer.concat(chunks).toString()));
+        return send(200, { status: plane.status, directory: sent, directoryHash, revocations: plane.revocations, handover: plane.handover, ...(plane.update ? { update: plane.update } : {}) });
+      }
+      const file = url.pathname.match(/^\/api\/data-plane\/handover\/([^/]+)\/files\/(\d+)$/);
+      if (file) return send(200, undefined, plane.files.get(`${file[1]}:${file[2]}`));
+      const ack = url.pathname.match(/^\/api\/data-plane\/handover\/([^/]+)\/ack$/);
+      if (ack) { plane.acknowledged.push(ack[1]); plane.handover = plane.handover.filter((item) => item.id !== ack[1]); return send(204); }
+      if (url.pathname === "/api/data-plane/workflows") { plane.workflows = JSON.parse(Buffer.concat(chunks).toString()); return send(204); }
+      if (url.pathname === "/api/data-plane/calendar-feeds") { plane.calendarFeeds.push(JSON.parse(Buffer.concat(chunks).toString())); return send(204); }
+      if (url.pathname === "/api/data-plane/export") {
+        const table = url.searchParams.get("table") ?? "";
+        if (plane.olderTables?.includes(table)) return send(400, { code: "invalid_request" });
+        const moveKey = String(req.headers["x-data-move-key"] ?? "");
+        // The key in the header is the one the signed token names.
+        if (claims.mk !== moveKeyDigest(moveKey)) return send(400, { code: "move_key_mismatch" });
+        plane.moveKeys.push(moveKey);
+        // As Eigenwelt does: a secret leaves only sealed to the data service's move key.
+        const rows = (plane.exports[table] ?? []).map((row) => {
+          const { [MOVED_SECRET]: secret, ...rest } = row;
+          return typeof secret === "string" ? sealForMove(table, rest, secret, plane.sealTo ?? moveKey) : row;
+        });
+        return send(200, { table: url.searchParams.get("table"), rows, objectKeys: rows.flatMap((row) => (typeof row.object_key === "string" ? [row.object_key] : [])), nextOffset: null });
+      }
+      if (url.pathname === "/api/data-plane/export/object") {
+        const object = plane.objects.get(url.searchParams.get("key") ?? "");
+        return object ? send(200, undefined, object) : send(404, { code: "not_found" });
+      }
+      if (url.pathname === "/api/data-plane/activate") { plane.status = "active"; return send(204); }
+      send(404, { code: "not_found" });
+    });
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => {
+    const address = server.address();
+    plane.url = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
+    vi.stubEnv("DATA_SERVICE_PLATFORM_URL", plane.url);
+    resolve();
+  }));
+}
+
+/** A data service that was never connected: empty firm data, directory, state and key. */
+async function reset() {
+  await ownerTransaction(async (client) => {
+    const tables = (await client.query<{ tablename: string }>("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'data_service_migrations'")).rows;
+    await client.query(`TRUNCATE ${tables.map((t) => `public."${t.tablename}"`).join(", ")} CASCADE`);
+  });
+  setServiceStateForTest(null);
+  resetTokens();
+  resetConnectingForTest();
+  resetPollingForTest();
+  resetHeldBackForTest();
+  await loadIdentity();
+}
+
+beforeAll(async () => {
+  plane = { url: "", moveRequired: false, status: "active", knownKey: null, connectionId: null, enrolled: null, approve: true, enrollCalls: 0, holds: [], revocations: [], handover: [], files: new Map(), acknowledged: [], workflows: null, exports: {}, moveKeys: [], sealTo: undefined, objects: new Map(), calendarFeeds: [], reports: [] };
+  vi.stubEnv("BACK_OFFICE_AUDIT_PRIVATE_KEY", newBackOfficeAuditKey().privateKey);
+  vi.stubEnv("DATA_SERVICE_CONNECT_TOKEN", CONNECT_TOKEN);
+  setStarted();
+  await startPlane();
+});
+afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
+beforeEach(async () => {
+  await reset();
+  Object.assign(plane, { olderTables: undefined, moveRequired: false, status: "active", knownKey: null, connectionId: null, enrolled: null, approve: true, enrollCalls: 0, holds: [], revocations: [], handover: [], acknowledged: [], workflows: null, exports: {}, moveKeys: [], sealTo: undefined, directory: undefined, issuer: undefined, calendarFeeds: [], update: undefined, reports: [] });
+  resetUpdatesForTest();
+  plane.objects.clear();
+  Object.assign(storage, { on: false, hangs: false, objects: new Map() });
+});
+
+describe("a firm's own data service", () => {
+  it("asks to be connected only with the connect token a firm admin created", async () => {
+    vi.stubEnv("DATA_SERVICE_CONNECT_TOKEN", "");
+    await expect(ensureConnected()).rejects.toBeInstanceOf(ConnectTokenMissingError);
+    vi.stubEnv("DATA_SERVICE_CONNECT_TOKEN", "lwdc_someone_else");
+    await expect(ensureConnected()).rejects.toMatchObject({ code: "connect_token_invalid" });
+    expect(plane.enrollCalls).toBe(0);
+    vi.stubEnv("DATA_SERVICE_CONNECT_TOKEN", CONNECT_TOKEN);
+  });
+
+  it("asks to be connected, logs its code, and serves nothing until a firm admin approves", async () => {
+    plane.approve = false;
+    const logged = vi.spyOn(console, "log");
+    expect(await ensureConnected()).toBeNull();
+    expect((await call("GET", "/api/intake/tasks", await token(admin))).status).toBe(503);
+    expect(await (await call("GET", "/health")).json()).toMatchObject({ ok: true, connected: false, status: "waiting_for_approval" });
+    // Its code and fingerprint go to the log, for the operators to give the firm's admin.
+    expect(logged.mock.calls.map(([line]) => JSON.parse(String(line))).find((line) => line.event === "data_service_connect_code"))
+      .toMatchObject({ code: "BDKM-QTWZ", fingerprint: requireIdentity().fingerprint });
+    logged.mockRestore();
+    // An answer naming another key (one enrolled in its place on the way) connects nothing.
+    plane.answerFingerprint = "0000 0000 0000 0000 0000 0000";
+    resetConnectingForTest();
+    await expect(ensureConnected()).rejects.toThrow(/another key/);
+    plane.answerFingerprint = undefined;
+    resetConnectingForTest();
+    expect(await ensureConnected()).toBeNull();
+    plane.enrollCalls -= 2;
+    plane.holds.splice(-2);
+    // While the code is valid it asks whether it was approved, without a new code.
+    expect(await ensureConnected()).toBeNull();
+    expect(plane.enrollCalls).toBe(1);
+    // A code nobody approved in time: the next call asks for a new one.
+    plane.approve = "expired";
+    await expect(ensureConnected()).rejects.toMatchObject({ status: 410, code: "enrollment_expired" });
+    plane.approve = true;
+    expect((await ensureConnected())?.orgId).toBe(orgId);
+    expect(plane.enrollCalls).toBe(2);
+    // Empty until then, so Eigenwelt can tell it from a data service that holds a firm's data.
+    expect(plane.holds).toEqual([null, null]);
+    expect(await (await call("GET", "/health")).json()).toMatchObject({ connected: true, status: "active" });
+  });
+
+  it("follows the directory, files handed-over tasks and serves the firm's data to its members only", async () => {
+    await ensureConnected();
+    const taskId = randomUUID();
+    plane.handover = [{
+      id: taskId,
+      payload: {
+        task: { id: taskId, orgId, endpointId: inbox, submissionId: null, title: "Rückruf Mandant", description: "Bitte zurückrufen", dueDate: null,
+          status: "open", priority: 2, assigneeUserId: member, assignmentNote: null, workflowHubItemId: null, workflowVersion: null },
+        submission: null,
+      },
+      files: [{ idx: 0, filename: "brief.pdf", contentType: "application/pdf", size: 6 }],
+    }];
+    plane.files.set(`${taskId}:0`, Buffer.from("%PDF-1"));
+    await pollOnce();
+    expect(plane.acknowledged).toEqual([taskId]);
+    expect(plane.workflows).toEqual({ workflows: [] });
+    // A second poll with the same task (a lost acknowledgement) files nothing twice.
+    plane.handover = [];
+
+    const memberToken = await token(member);
+    const tasks = await call("GET", "/api/intake/tasks", memberToken);
+    expect(tasks.status).toBe(200);
+    const listed = (await tasks.json()).tasks;
+    expect(listed).toEqual([expect.objectContaining({ id: taskId, title: "Rückruf Mandant", assigneeName: "Max Member", endpointName: "Mandate inbox",
+      attachments: [expect.objectContaining({ filename: "brief.pdf", size: 6 })] })]);
+
+    const created = await call("POST", "/api/intake/tasks", memberToken, { title: "Akte anlegen" });
+    expect(created.status, await created.clone().text()).toBe(201);
+
+    // Back Office starts its own signed history here.
+    const backOffice = await call("GET", "/api/back-office", memberToken);
+    expect(backOffice.status, await backOffice.clone().text()).toBe(200);
+
+    // Browser-only and desktop-only routes keep their rules.
+    expect((await call("GET", "/api/org-policy", await token(admin))).status).toBe(401);
+    const policy = await call("GET", "/api/org-policy", await token(admin, { via: "browser" }));
+    expect(policy.status, await policy.clone().text()).toBe(200);
+    expect((await call("GET", "/api/org-policy", await token(member, { via: "browser" }))).status).toBe(403);
+    expect((await call("GET", "/api/desktop/policy", await token(admin, { via: "browser" }))).status).toBe(401);
+    expect((await call("GET", "/api/desktop/policy", memberToken)).status).toBe(200);
+    expect((await call("GET", "/api/hub/listing?kind=skill", await token(admin, { via: "browser" }))).status).toBe(200);
+
+    // Tokens for another firm, unsigned ones, and none at all.
+    expect((await call("GET", "/api/intake/tasks", await token(admin, { org: otherOrg }))).status).toBe(401);
+    expect((await call("GET", "/api/intake/tasks", `${memberToken.slice(0, -4)}AAAA`)).status).toBe(401);
+    expect((await call("GET", "/api/intake/tasks")).status).toBe(401);
+
+    // A removed member's tokens stop working with the next poll.
+    plane.revocations = [{ userId: member, revokedBefore: new Date(Date.now() + 1000).toISOString() }];
+    await pollOnce();
+    expect((await call("GET", "/api/intake/tasks", memberToken)).status).toBe(401);
+    expect((await call("GET", "/api/intake/tasks", await token(admin))).status).toBe(200);
+  });
+
+  it("stops serving once disconnected, and connects again with its key and its data once approved", async () => {
+    await ensureConnected();
+    await pollOnce();
+    const memberToken = await token(member);
+    expect((await call("POST", "/api/intake/tasks", memberToken, { title: "Bleibt hier" })).status).toBe(201);
+    // LegalWork tells this copy of the firm's data by the ID made with its database.
+    const dataset = (await (await call("GET", "/api/sync/dataset", memberToken)).json()).datasetId;
+    expect(dataset).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+
+    plane.status = "disabled";
+    const statuses: string[] = [];
+    const stop = startPolling((status) => { statuses.push(status); });
+    await vi.waitFor(() => expect(statuses).toContain("disabled"));
+    stop();
+    expect(requireServiceState().status).toBe("disabled");
+    // Nothing is served from then on, though tokens issued before have not run out.
+    const refused = await call("GET", "/api/intake/tasks", memberToken);
+    expect([refused.status, (await refused.json()).code]).toEqual([503, "data_service_disconnected"]);
+    // It asks to be connected again, with the same key, and waits for a firm admin.
+    plane.approve = false;
+    const key = requireIdentity().keyId;
+    expect(await ensureConnected()).toBeNull();
+    expect(requireServiceState().status).toBe("disabled");
+    // An admin approves it again: it names the firm whose data it holds.
+    plane.approve = true;
+    expect(await ensureConnected()).toMatchObject({ orgId, status: "active" });
+    expect(plane.holds.at(-1)).toBe(orgId);
+    expect(requireIdentity().keyId).toBe(key);
+
+    // Disconnected once more, it asks again, and an admin approves before it asks whether. The approval is a
+    // new connection: a poll under the old one is refused, and it collects the approval without a new code.
+    plane.status = "disabled";
+    await updateServiceState({ status: "disabled" });
+    plane.approve = false;
+    expect(await ensureConnected()).toBeNull();
+    const before = requireServiceState().connectionId;
+    const asks = plane.enrollCalls;
+    Object.assign(plane, { status: "active", approve: true, connectionId: plane.enrolled?.id });
+    await expect(pollOnce()).rejects.toMatchObject({ code: "data_service_replaced" });
+    expect(await ensureConnected()).toMatchObject({ orgId, status: "active" });
+    expect(plane.enrollCalls).toBe(asks);
+    expect(requireServiceState().connectionId).toBe(plane.connectionId);
+    expect(plane.connectionId).not.toBe(before);
+    await pollOnce();
+    const tasks = await call("GET", "/api/intake/tasks", memberToken);
+    expect((await tasks.json()).tasks).toEqual([expect.objectContaining({ title: "Bleibt hier" })]);
+    // Approved again, the same database is the same copy: nothing for LegalWork to put back.
+    expect((await (await call("GET", "/api/sync/dataset", memberToken)).json()).datasetId).toBe(dataset);
+    expect((await loadServiceState())?.datasetId).toBe(dataset);
+
+    // Another copy of its database is approved under the same key (an old host after a move, the other way round): this one stops serving.
+    plane.connectionId = randomUUID();
+    const replaced: string[] = [];
+    const stopReplaced = startPolling((status) => { replaced.push(status); });
+    await vi.waitFor(() => expect(replaced).toContain("disabled"));
+    stopReplaced();
+    const gone = await call("GET", "/api/intake/tasks", memberToken);
+    expect([gone.status, (await gone.json()).code]).toEqual([503, "data_service_disconnected"]);
+    plane.connectionId = requireServiceState().connectionId;
+    await updateServiceState({ status: "active" });
+
+    // An operator's reset makes Eigenwelt forget its key before it heard it was disconnected: it stops and asks to be connected.
+    plane.knownKey = null;
+    plane.approve = false;
+    expect(requireServiceState().status).toBe("active");
+    const asking: string[] = [];
+    const stopAsking = startPolling((status) => { asking.push(status); });
+    await vi.waitFor(() => expect(asking).toContain("disabled"));
+    stopAsking();
+  });
+
+  it("checks its storage by reading .health, which it writes only when it is missing", async () => {
+    storage.on = true;
+    await ensureConnected();
+    await pollOnce();
+    const written = storage.objects.get(".health");
+    expect(written).toBeDefined();
+    expect(plane.reports.at(-1)).toMatchObject({ storage: true });
+    await pollOnce();
+    expect(storage.objects.get(".health")).toBe(written);
+    expect(plane.reports.at(-1)).toMatchObject({ storage: true });
+  });
+
+  it("polls all the same when its storage does not answer, and reports it down", async () => {
+    storage.on = true;
+    await ensureConnected();
+    storage.hangs = true;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let polled: Promise<unknown>;
+    try {
+      polled = pollOnce();
+      await vi.advanceTimersByTimeAsync(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await polled;
+    expect(plane.reports.at(-1)).toMatchObject({ database: true, storage: false });
+  });
+
+  it("trusts data tokens only from the platform it was configured with", async () => {
+    // An answer on the way that names another issuer (a proxy, a wrong platform): it does not connect.
+    plane.issuer = "https://elsewhere.test";
+    await expect(ensureConnected()).rejects.toThrow("check DATA_SERVICE_PLATFORM_URL");
+    expect(await followState()).toBeNull();
+  });
+
+  it("tells Eigenwelt which calendar links it has, so calendar apps asking there are sent on", async () => {
+    await ensureConnected();
+    await pollOnce();
+    expect(plane.calendarFeeds).toEqual([{ feeds: [] }]);
+    const hash = createHash("sha256").update(randomUUID()).digest("hex");
+    await withServiceDatabase("test", async () => await db.execute(sql`INSERT INTO calendar_feeds (hash, org_id, user_id) VALUES (${hash}, ${orgId}, ${member})`));
+    await pollOnce();
+    await pollOnce();
+    // Only when they changed, and only the hash and the member.
+    expect(plane.calendarFeeds).toEqual([{ feeds: [] }, { feeds: [{ hash, userId: member }] }]);
+  });
+
+  it("tells its updater which release to run, passes on what it did, and pauses below the oldest supported version", async () => {
+    const updaterToken = "u".repeat(40);
+    // No token configured: there is no updater route.
+    expect((await call("GET", "/updater/target", updaterToken)).status).toBe(404);
+    vi.stubEnv("DATA_SERVICE_UPDATER_TOKEN", updaterToken);
+    resetUpdatesForTest("1.0.0");
+    const release = { manifest: JSON.stringify({ version: "1.1.0" }), signature: "s".repeat(86) };
+    plane.update = { latest: release, target: release, minimum: "1.0.0" };
+    await ensureConnected();
+    await pollOnce();
+
+    // Only with its token.
+    expect((await call("GET", "/updater/target")).status).toBe(401);
+    expect((await call("GET", "/updater/target", "x".repeat(40))).status).toBe(401);
+    expect(await (await call("GET", "/updater/target", updaterToken)).json()).toEqual({ running: "1.0.0", target: release, latest: release, minimum: "1.0.0", floor: null });
+
+    // What it reports goes to Eigenwelt with the next poll; nothing malformed does.
+    expect((await call("POST", "/updater/status", updaterToken, { state: "nonsense" })).status).toBe(400);
+    const status = { state: "pulling", version: "1.1.0", message: null, at: new Date().toISOString(), floor: "1.0.0" };
+    expect((await call("POST", "/updater/status", updaterToken, status)).status).toBe(204);
+    await pollOnce();
+    expect(plane.reports.at(-1)).toMatchObject({ updater: status });
+
+    // Another replica, which does not poll, answers the updater alike, and what the updater tells it is passed on.
+    resetUpdatesForTest("1.0.0");
+    // With the floor the updater reported, which this database keeps for its next start.
+    expect(await (await call("GET", "/updater/target", updaterToken)).json()).toEqual({ running: "1.0.0", target: release, latest: release, minimum: "1.0.0", floor: "1.0.0" });
+    const told = { state: "checking", version: "1.1.0", message: null, at: new Date().toISOString() };
+    expect((await call("POST", "/updater/status", updaterToken, told)).status).toBe(204);
+    resetUpdatesForTest("1.0.0");
+    await pollOnce();
+    expect(plane.reports.at(-1)).toMatchObject({ updater: told });
+
+    // A path that names another host is a path here, as the proxy in front read it.
+    expect(requestUrl("//elsewhere/updater/target", "http://data.firm.test").href).toBe("http://data.firm.test/elsewhere/updater/target");
+    expect(requestUrl("http://elsewhere/updater/target", "http://data.firm.test").href).toBe("http://data.firm.test/");
+
+    // Below the oldest supported version, members are told to update; health and the updater still answer.
+    const memberToken = await token(member);
+    expect((await call("GET", "/api/intake/tasks", memberToken)).status).toBe(200);
+    plane.update = { latest: release, target: null, minimum: "1.1.0" };
+    await pollOnce();
+    const paused = await call("GET", "/api/intake/tasks", memberToken);
+    expect(paused.status).toBe(503);
+    expect(paused.headers.get("Retry-After")).toBe("300");
+    expect(await paused.json()).toEqual({ code: "data_service_outdated", message: "This data service runs version 1.0.0; Eigenwelt supports 1.1.0 or newer. A firm admin updates it on the Data service page." });
+    expect((await call("GET", "/health")).status).toBe(200);
+    expect((await call("GET", "/updater/target", updaterToken)).status).toBe(200);
+
+    // A platform from before updates says nothing about them: nothing is paused.
+    plane.update = undefined;
+    await pollOnce();
+    expect((await call("GET", "/api/intake/tasks", memberToken)).status).toBe(200);
+  });
+
+  it("completes a handed-over task whose files were not all stored", async () => {
+    await ensureConnected();
+    await pollOnce();
+    const taskId = randomUUID();
+    const item: HandoverItem = {
+      id: taskId,
+      payload: {
+        task: { id: taskId, orgId, endpointId: inbox, submissionId: null, title: "Vollmacht prüfen", description: "", dueDate: null,
+          status: "open", priority: 2, assigneeUserId: member, assignmentNote: null, workflowHubItemId: null, workflowVersion: null },
+        submission: null,
+      },
+      files: [{ idx: 0, filename: "vollmacht.pdf", contentType: "application/pdf", size: 6 }, { idx: 1, filename: "anlage.pdf", contentType: "application/pdf", size: 5 }],
+    };
+    plane.files.set(`${taskId}:0`, Buffer.from("%PDF-1"));
+    plane.files.set(`${taskId}:1`, Buffer.from("%PDF2"));
+    plane.handover = [item];
+    await pollOnce();
+    // Storage failed after the task and its first file were filed, before the acknowledgement.
+    await ownerTransaction((client) => client.query("DELETE FROM intake_attachments WHERE task_id = $1 AND filename = 'anlage.pdf'", [taskId]));
+    plane.handover = [item];
+    await pollOnce();
+    expect(plane.acknowledged).toEqual([taskId, taskId]);
+    const tasks = await call("GET", "/api/intake/tasks", await token(member));
+    const filed = (await tasks.json()).tasks.find((task: { id: string }) => task.id === taskId);
+    expect(filed.attachments.map((attachment: { filename: string }) => attachment.filename).sort()).toEqual(["anlage.pdf", "vollmacht.pdf"]);
+  });
+
+  it("holds back a directory that drops most of the firm at once, until Eigenwelt keeps sending it", async () => {
+    await ensureConnected();
+    const full = directory();
+    for (const name of ["Bea", "Carl", "Dora"]) {
+      full.users.push({ userId: `user_${name.toLowerCase()}`, name, email: `${name.toLowerCase()}@firm.test` });
+      full.members.push({ userId: `user_${name.toLowerCase()}`, role: "org:member" });
+    }
+    plane.directory = full;
+    await pollOnce();
+    const members = async () => (await withServiceDatabase("test", async () => await db.execute<{ user_id: string }>(
+      sql`SELECT user_id FROM data_dir_members WHERE org_id = ${orgId} ORDER BY user_id`))).rows.map((row) => row.user_id);
+    expect(await members()).toHaveLength(5);
+    const appliedHash = requireServiceState().directoryHash;
+
+    // Four of five gone at once: a glitch upstream rather than a decision. Nobody loses access yet,
+    // and it keeps the old hash, so Eigenwelt sends the directory again.
+    plane.directory = { ...full, members: [full.members[0]] };
+    await pollOnce();
+    expect(await members()).toHaveLength(5);
+    expect(requireServiceState().directoryHash).toBe(appliedHash);
+    await pollOnce();
+    expect(await members()).toHaveLength(5);
+
+    // Still the same half an hour later: a real change.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 31 * 60 * 1000);
+    try {
+      await pollOnce();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(await members()).toEqual([admin]);
+    expect(requireServiceState().directoryHash).not.toBe(appliedHash);
+  });
+
+  it("ends LegalWork's open sync stream once disconnected, so it connects again and catches up", async () => {
+    await ensureConnected();
+    await pollOnce();
+    const memberToken = await token(member);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const stream = await call("GET", "/api/sync/events", memberToken);
+      expect(stream.status).toBe(200);
+      if (!stream.body) throw new Error("expected a stream");
+      const reader = stream.body.getReader();
+      const decoder = new TextDecoder();
+      let text = "";
+      while (!text.includes("resync")) text += decoder.decode((await reader.read()).value);
+
+      await updateServiceState({ status: "disabled" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      let ended = false;
+      for (let chunk = await reader.read(); ; chunk = await reader.read()) {
+        if (chunk.done) { ended = true; break; }
+      }
+      expect(ended).toBe(true);
+      // Connecting again is refused until the firm connects this service again.
+      const again = await call("GET", "/api/sync/events", memberToken);
+      expect([again.status, (await again.json()).code]).toEqual([503, "data_service_disconnected"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers the platform's pages across origins and nobody else's", async () => {
+    await ensureConnected();
+    const preflight = await call("OPTIONS", "/api/hub/listing", undefined, undefined, { origin: "http://platform.test" });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("http://platform.test");
+    const foreign = await call("GET", "/api/hub/listing?kind=skill", await token(admin, { via: "browser" }), undefined, { origin: "https://evil.test" });
+    expect(foreign.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  it("names, in the signed Back Office history, the member and the app or agent a change came through", async () => {
+    await ensureConnected();
+    await pollOnce();
+    const memberToken = await token(member);
+    const directory = await call("GET", "/api/back-office", memberToken);
+    expect(directory.status, await directory.clone().text()).toBe(200);
+    const { model, cursor } = await directory.json();
+    const now = new Date().toISOString();
+    const record = (name: string) => ({ id: randomUUID(), objectId: "clients", values: { name }, revision: 0, schemaRevision: model.revision,
+      access: "org", members: [], ownerId: member, createdAt: now, updatedAt: now, archivedAt: null });
+    const change = (data: ReturnType<typeof record>, agentId?: string) => ({ id: randomUUID(), kind: "record", baseRevision: 0, schemaRevision: model.revision, data, ...(agentId ? { agentId } : {}) });
+    const viaApp = record("Mandant über die App"), viaAgent = record("Mandant über den Agenten"), own = record("Mandant selbst");
+    const synced = await call("POST", "/api/back-office", memberToken, { protocol: 1, cursor,
+      changes: [change(viaApp, "app:fristen-rechner"), change(viaAgent, "back-office"), change(own)] });
+    expect(synced.status, await synced.clone().text()).toBe(200);
+    expect((await synced.json()).conflicts).toEqual([]);
+
+    const author = async (id: string) => {
+      const history = await call("GET", `/api/back-office/history?type=record&id=${id}`, memberToken);
+      expect(history.status, await history.clone().text()).toBe(200);
+      return (await history.json()).items.map((item: { actor: { id: string; kind: string; agentId: string | null } }) => item.actor);
+    };
+    expect(await author(viaApp.id)).toEqual([expect.objectContaining({ id: member, kind: "agent", agentId: "app:fristen-rechner" })]);
+    expect(await author(viaAgent.id)).toEqual([expect.objectContaining({ id: member, kind: "agent", agentId: "back-office" })]);
+    expect(await author(own.id)).toEqual([expect.objectContaining({ id: member, kind: "user", agentId: null })]);
+
+    // Only LegalWork's own agents and apps are named: anything else is refused, and nothing is written.
+    const refused = await call("POST", "/api/back-office", memberToken, { protocol: 1, cursor, changes: [change(record("Unbekannt"), "Robert'); DROP")] });
+    expect(refused.status).toBe(400);
+  });
+
+  it("keeps the apps LegalWork shares, lists them only to who asks for apps, and refuses what is none", async () => {
+    await ensureConnected();
+    await pollOnce();
+    const memberToken = await token(member);
+    const file = (path: string, content: string) => ({ path, contentBase64: Buffer.from(content).toString("base64") });
+    const app = { files: [
+      file("app.json", JSON.stringify({ id: "fristen-rechner", name: "Fristenrechner", version: "1.0.0", runtime: 1 })),
+      file("icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"/>"),
+      file("src/App.tsx", "export default function App() { return null; }\n"),
+      file("src/skeleton-loader.tsx", "export const SkeletonLoader = () => null;\n"),
+    ] };
+    const share = (name: string, payload: unknown) => call("POST", "/api/hub", memberToken, { kind: "app", name, description: "Fristen berechnen", payload });
+
+    const shared = await share("fristen-rechner", app);
+    expect(shared.status, await shared.clone().text()).toBe(200);
+    const { id } = await shared.json();
+    // Shared again by its author: the same item, a version on.
+    expect(await (await share("fristen-rechner", app)).json()).toEqual({ id, version: 2 });
+    const skill = await call("POST", "/api/hub", memberToken, { kind: "skill", name: "nda-review", payload: { files: [file("SKILL.md", "# NDA")] } });
+    expect(skill.status, await skill.clone().text()).toBe(200);
+
+    // Listed to who asks for apps; never among what `?all=1` hands a LegalWork from before apps.
+    expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([expect.objectContaining({
+      id, kind: "app", name: "fristen-rechner", description: "Fristen berechnen", version: 2, installation: "optional", pinned: false,
+      createdByUserId: member, createdByName: "Max Member", hasSecret: false,
+    })]);
+    expect((await (await call("GET", "/api/hub?all=1", memberToken)).json()).items).toEqual([expect.objectContaining({ kind: "skill", name: "nda-review" })]);
+    // A kind this version does not know, as `app` is to one from before apps: LegalWork tells by this answer.
+    const unknown = await call("GET", "/api/hub?kind=widget", memberToken);
+    expect([unknown.status, await unknown.text()]).toEqual([400, "invalid kind"]);
+    // A colleague's LegalWork installs it from its files.
+    expect(await (await call("GET", `/api/hub/${id}`, await token(admin))).json()).toMatchObject({ id, kind: "app", name: "fristen-rechner", version: 2, payload: app });
+
+    // What is not an app's files, has no manifest, or goes by another name than its manifest's id.
+    const refused = async (name: string, payload: unknown) => {
+      const answer = await share(name, payload);
+      return [answer.status, (await answer.json()).error];
+    };
+    expect(await refused("fristen-rechner", { files: [...app.files, file("../outside.ts", "")] })).toEqual([400, "invalid_payload"]);
+    expect(await refused("fristen-rechner", { files: app.files.slice(1) })).toEqual([400, "invalid_app_manifest"]);
+    expect(await refused("anderer-name", app)).toEqual([400, "app_id_mismatch"]);
+    // A secret-shaped field is refused as in every share.
+    const leaking = await share("fristen-rechner", { ...app, apiKey: "0123456789" });
+    expect([leaking.status, await leaking.text()]).toEqual([400, "payload contains a secret-shaped field ($.apiKey); strip secrets before sharing"]);
+
+    // On the platform an admin sees and pins it, but neither adds an app nor decides who gets one.
+    const adminToken = await token(admin, { via: "browser" });
+    expect((await (await call("GET", "/api/hub/listing?kind=app", adminToken)).json()).items).toEqual([expect.objectContaining({ id, name: "fristen-rechner", sharerName: "Max Member" })]);
+    expect(await (await call("PATCH", `/api/hub/${id}`, adminToken, { pinned: true })).json()).toEqual({ ok: true, pinned: true });
+    const decided = await call("PATCH", `/api/hub/${id}`, adminToken, { installation: "automatic" });
+    expect([decided.status, await decided.json()]).toEqual([400, { error: "invalid_kind" }]);
+    const added = await call("POST", "/api/hub", adminToken, { kind: "app", name: "fristen-rechner", payload: app, installation: "automatic" });
+    expect([added.status, await added.json()]).toEqual([400, { error: "invalid_kind" }]);
+
+    // The keys its author shares with it ride apart from its files, sealed, and colleagues' LegalWork reads them.
+    const keys = JSON.stringify({ v: 1, secrets: { PEP_API_KEY: { value: "pk_live_4f9a1c7e2b8d", hosts: ["api.pep-check.example"] } } });
+    const keyed = await call("POST", "/api/hub", memberToken, { kind: "app", name: "fristen-rechner", description: "Fristen berechnen", payload: app, secret: { value: keys, allow: "all" } });
+    expect(keyed.status, await keyed.clone().text()).toBe(200);
+    expect((await (await call("GET", "/api/hub?kind=app", await token(admin))).json()).items).toEqual([expect.objectContaining({ id, hasSecret: true, canAccessSecret: true })]);
+    expect(await (await call("GET", `/api/hub/${id}/secret`, await token(admin))).json()).toEqual({ secret: keys });
+    const sealed = await withServiceDatabase("test", async () => await db.execute<{ ciphertext: string }>(sql`SELECT ciphertext FROM hub_secrets WHERE hub_item_id = ${id}`));
+    expect(sealed.rows[0]?.ciphertext).not.toContain("pk_live_4f9a1c7e2b8d");
+    expect(JSON.stringify(await (await call("GET", `/api/hub/${id}`, await token(admin))).json())).not.toContain("pk_live_4f9a1c7e2b8d");
+    // Only its author changes or takes back the keys.
+    expect((await call("DELETE", `/api/hub/${id}/secret`, await token(admin))).status).toBe(403);
+    expect((await call("POST", `/api/hub/${id}/secret`, memberToken, { secret: keys.replace("pk_live_4f9a1c7e2b8d", "pk_live_rotated_0001"), allow: "all" })).status).toBe(200);
+    expect(await (await call("GET", `/api/hub/${id}/secret`, await token(admin))).json()).toEqual({ secret: keys.replace("pk_live_4f9a1c7e2b8d", "pk_live_rotated_0001") });
+    expect((await call("DELETE", `/api/hub/${id}/secret`, memberToken)).status).toBe(200);
+    expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([expect.objectContaining({ id, hasSecret: false })]);
+    // Published again with none ticked: a key shared before is taken off.
+    await call("POST", `/api/hub/${id}/secret`, memberToken, { secret: keys, allow: "all" });
+    expect((await share("fristen-rechner", app)).status).toBe(200);
+    expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([expect.objectContaining({ id, hasSecret: true })]);
+    expect((await call("POST", "/api/hub", memberToken, { kind: "app", name: "fristen-rechner", payload: app, secret: null })).status).toBe(200);
+    expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([expect.objectContaining({ id, hasSecret: false })]);
+
+    // Its author takes it back.
+    expect((await call("DELETE", `/api/hub/${id}`, memberToken)).status).toBe(200);
+    expect((await (await call("GET", "/api/hub?kind=app", memberToken)).json()).items).toEqual([]);
+  });
+
+  it("lets one replica at a time talk to Eigenwelt, and the others serve what it stored", async () => {
+    const first = await tryLead(() => {});
+    expect(first).not.toBeNull();
+    expect(await tryLead(() => {})).toBeNull();
+    await first?.release();
+    let lost: (error: Error) => void = () => {};
+    const lostLock = new Promise<Error>((resolve) => { lost = resolve; });
+    const second = await tryLead((error) => lost(error));
+    expect(second).not.toBeNull();
+
+    // The leading replica connects and polls; a replica that only follows takes up the connection and the revocations.
+    await ensureConnected();
+    const issuedEarlier = Math.floor(Date.now() / 1000) - 60;
+    plane.revocations = [{ userId: member, revokedBefore: new Date().toISOString() }];
+    await pollOnce();
+    setServiceStateForTest(null);
+    resetTokens();
+    expect((await call("GET", "/api/intake/tasks", await token(admin))).status).toBe(503);
+    expect((await followState())?.status).toBe("active");
+    expect((await call("GET", "/api/intake/tasks", await token(admin))).status).toBe(200);
+    expect((await call("GET", "/api/intake/tasks", await token(member, { iat: issuedEarlier }))).status).toBe(401);
+
+    // A leader whose lock went is told so, and the lock is free for another replica.
+    // Only this test database's lock holders: other databases on the server are not ours.
+    await ownerTransaction((client) => client.query(`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory'
+      AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND pid <> pg_backend_pid()`));
+    expect(await lostLock).toBeInstanceOf(Error);
+    const third = await tryLead(() => {});
+    expect(third).not.toBeNull();
+    await third?.release();
+  });
+
+  it("copies a hosted firm's data before it serves, then activates", async () => {
+    Object.assign(plane, { moveRequired: true, status: "moving" });
+    const itemId = randomUUID();
+    plane.exports.hub_items = [{
+      id: itemId, org_id: orgId, kind: "skill", name: "nda-review", description: "NDA prüfen", created_by_user_id: admin, payload: "{}",
+      version: 3, pinned: false, installation: "optional", created_at: "2026-11-01T09:00:00", updated_at: "2026-11-02T10:00:00",
+    }];
+    // The platform sends the item's key sealed to this run's move key; this service seals it with its own key ring.
+    plane.exports.hub_secrets = [{
+      id: randomUUID(), org_id: orgId, hub_item_id: itemId, [MOVED_SECRET]: "sk-firm-key", allow: '"all"',
+      created_by_user_id: admin, created_at: "2026-11-01T09:00:00", updated_at: "2026-11-02T10:00:00",
+    }];
+    const state = await ensureConnected();
+    expect(state?.status).toBe("moving");
+    expect((await call("GET", "/api/hub/listing?kind=skill", await token(admin, { via: "browser" }))).status).toBe(503);
+    await pollOnce();
+    await moveFirmData({ settleMs: 0 });
+    expect(plane.status).toBe("active");
+    expect(requireServiceState().status).toBe("active");
+    const listing = await call("GET", "/api/hub/listing?kind=skill", await token(admin, { via: "browser" }));
+    expect(listing.status).toBe(200);
+    expect((await listing.json()).items).toEqual([expect.objectContaining({ id: itemId, name: "nda-review", version: 3, sharerName: "Ada Admin" })]);
+    const secret = await call("GET", `/api/hub/${itemId}/secret`, await token(admin, { via: "browser" }));
+    expect(secret.status).toBe(200);
+    expect(await secret.json()).toEqual({ secret: "sk-firm-key" });
+    const stored = await withServiceDatabase("test", async () => await db.execute<{ ciphertext: string }>(sql`SELECT ciphertext FROM hub_secrets WHERE hub_item_id = ${itemId}`));
+    expect(stored.rows[0]?.ciphertext).not.toContain("sk-firm-key");
+    // One key for the whole run, sent with every page.
+    expect(new Set(plane.moveKeys).size).toBe(1);
+    expect(isMoveKey(plane.moveKeys[0])).toBe(true);
+  });
+
+  it("copies from an older Eigenwelt: columns and tables it does not have yet stay at their defaults", async () => {
+    Object.assign(plane, { moveRequired: true, status: "moving", olderTables: ["dms_folders", "project_folders", "project_items"] });
+    const projectId = randomUUID();
+    // Eigenwelt's version before folders and LegalStorage: no org_role, item_seq or layout.
+    plane.exports.projects = [{
+      id: projectId, org_id: orgId, owner_user_id: admin, name: "Akte Elf", fields: [], scope: {}, access: "members", field_times: {},
+      deleted_at: null, created_at: "2026-11-01T09:00:00", updated_at: "2026-11-02T10:00:00", file_seq: 0, listing_reset_seq: 0,
+      remote_config: null, personalization_prompt: null, kind: "project",
+    }];
+    await ensureConnected();
+    await pollOnce();
+    await moveFirmData({ settleMs: 0 });
+    expect(plane.status).toBe("active");
+    const stored = await withServiceDatabase("test", async () => await db.execute<{ name: string; org_role: string; item_seq: string }>(sql`SELECT name, org_role, item_seq FROM projects WHERE id = ${projectId}`));
+    expect(stored.rows).toEqual([{ name: "Akte Elf", org_role: "editor", item_seq: "0" }]);
+  });
+
+  it("does not copy a secret sealed to another key, and keeps moving", async () => {
+    Object.assign(plane, { moveRequired: true, status: "moving", sealTo: createMoveKey().publicKey });
+    plane.exports.hub_secrets = [{
+      id: randomUUID(), org_id: orgId, hub_item_id: randomUUID(), [MOVED_SECRET]: "sk-firm-key", allow: '"all"',
+      created_by_user_id: admin, created_at: "2026-11-01T09:00:00", updated_at: "2026-11-02T10:00:00",
+    }];
+    await ensureConnected();
+    await expect(moveFirmData({ settleMs: 0 })).rejects.toThrow("sealed to another key or for another row");
+    expect(requireServiceState().status).toBe("moving");
+  });
+
+  it("does not copy a secret the platform sent sealed", async () => {
+    Object.assign(plane, { moveRequired: true, status: "moving" });
+    plane.exports.hub_secrets = [{
+      id: randomUUID(), org_id: orgId, hub_item_id: randomUUID(), ciphertext: "c2VhbGVk", iv: "aXY=", auth_tag: "dGFn", key_version: 1,
+      allow: '"all"', created_by_user_id: admin, created_at: "2026-11-01T09:00:00", updated_at: "2026-11-02T10:00:00",
+    }];
+    await ensureConnected();
+    await expect(moveFirmData({ settleMs: 0 })).rejects.toThrow("without its secret");
+    expect(requireServiceState().status).toBe("moving");
+  });
+
+  it("copies the Back Office history and the files Eigenwelt still has", async () => {
+    Object.assign(plane, { moveRequired: true, status: "moving" });
+    storage.on = true;
+    const operationId = randomUUID();
+    plane.exports.back_office_audit = [{
+      id: 7, org_id: orgId, user_id: admin, operation_id: operationId, data: { action: "record.update" }, created_at: "2026-11-02T10:00:00Z",
+    }];
+    const kept = `back-office/${orgId}/${randomUUID()}`;
+    const gone = `back-office/${orgId}/${randomUUID()}`;
+    const file = (key: string) => ({
+      org_id: orgId, id: randomUUID(), record_id: randomUUID(), object_id: "mandate", field_id: "documents", data: {}, object_key: key,
+      created_by: admin, uploaded_at: "2026-11-02T10:00:00", created_at: "2026-11-02T10:00:00",
+    });
+    plane.exports.back_office_files = [file(kept), file(gone)];
+    plane.objects.set(kept, Buffer.from("%PDF-1"));
+    await ensureConnected();
+    await pollOnce();
+    // A file gone at Eigenwelt too does not stop the copy.
+    await moveFirmData({ settleMs: 0 });
+    expect(requireServiceState().status).toBe("active");
+    expect(storage.objects.get(kept)?.toString()).toBe("%PDF-1");
+    expect(storage.objects.has(gone)).toBe(false);
+    const audit = await withServiceDatabase("test", async () => await db.execute<{ id: string; operation_id: string }>(
+      sql`SELECT id, operation_id FROM back_office_audit WHERE org_id = ${orgId}`));
+    expect(audit.rows).toEqual([{ id: "7", operation_id: operationId }]);
+    // Only the copy could write the history, for its page: the service still cannot.
+    await expect(withServiceDatabase("test", async () => await db.execute(sql`INSERT INTO back_office_audit (org_id, user_id, operation_id, data)
+      VALUES (${orgId}, ${admin}, ${randomUUID()}, '{}'::jsonb)`))).rejects.toThrow();
+  });
+});
+
+describe("Legal storage and projects at the firm", () => {
+  const scope = { documents: true, notes: true, tasks: false, recordings: false, metadata: true };
+  const read = async <T = Record<string, unknown>>(response: Response): Promise<T> => response.json();
+  const ok = async <T = Record<string, unknown>>(response: Response, status = 200): Promise<T> => {
+    expect(response.status, await response.clone().text()).toBe(status);
+    return response.json();
+  };
+  const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+  const names = (list: { name: string }[]) => list.map((item) => item.name);
+  const folder = async (bearer: string, name: string, parentId: string | null = null) =>
+    (await ok<{ folder: DmsFolder }>(await call("POST", "/api/dms/folders", bearer, { name, parentId }), 201)).folder.id;
+  const listing = async (bearer: string, parent?: string) => ok<DmsListing>(await call("GET", `/api/dms/folders${parent ? `?parent=${parent}` : ""}`, bearer));
+  const putFile = (bearer: string, folderId: string, name: string, bytes: Buffer, extra: Record<string, string> = {}) =>
+    call("POST", "/api/dms/files", bearer, { folderId, name, sha256: sha(bytes), size: bytes.length, ...extra });
+
+  /** Uploads one chunk's worth of bytes as the caller, over the links the firm hands out. */
+  async function upload(bearer: string, bytes: Buffer, hash = sha(bytes)): Promise<void> {
+    for (let round = 0; round < 3; round++) {
+      const { uploads } = await ok<{ uploads: { index: number; url: string }[] }>(await call("POST", `/api/dms/blobs/${hash}`, bearer, { size: bytes.length }));
+      if (uploads.length === 0) return;
+      for (const { index, url } of uploads) {
+        expect((await fetch(url, { method: "PUT", body: new Blob([new Uint8Array(bytes)]) })).ok).toBe(true);
+        expect((await call("POST", `/api/dms/blobs/${hash}/${index}`, bearer, { size: bytes.length })).status).toBe(204);
+      }
+    }
+  }
+  async function addFile(bearer: string, folderId: string, name: string, bytes: Buffer, extra: Record<string, string> = {}): Promise<DmsFile> {
+    await upload(bearer, bytes);
+    return (await ok<{ file: DmsFile }>(await putFile(bearer, folderId, name, bytes, extra), 201)).file;
+  }
+  async function download(bearer: string, fileId: string, revision?: number): Promise<string> {
+    const { links } = await ok<{ links: string[] }>(await call("GET", `/api/dms/files/${fileId}/content${revision ? `?revision=${revision}` : ""}`, bearer));
+    return Buffer.concat(await Promise.all(links.map(async (url) => Buffer.from(await (await fetch(url)).arrayBuffer())))).toString();
+  }
+
+  beforeEach(async () => {
+    await ensureConnected();
+    await pollOnce();
+    resetIntakeRateLimits();
+  });
+
+  it("names: one live name per folder across folders and files, at the top per owner; moves never into themselves", async () => {
+    const owner = await token(admin), colleague = await token(member);
+    const clients = randomUUID();
+    expect((await call("POST", "/api/dms/folders", owner, { id: clients, name: "Clients", parentId: null })).status).toBe(201);
+    // The same id again is the same folder.
+    expect((await call("POST", "/api/dms/folders", owner, { id: clients, name: "Clients", parentId: null })).status).toBe(200);
+    const acme = await folder(owner, "Acme", clients), claims = await folder(owner, "Claims", acme);
+    expect(await listing(owner)).toEqual({ path: [], files: [], folders: [expect.objectContaining({ id: clients, parentId: null, permission: "manager", shared: false, members: [] })] });
+    expect(await listing(owner, acme)).toMatchObject({ folder: { id: acme }, path: [{ id: clients, limited: false }, { id: acme, name: "Acme", limited: false }], folders: [{ id: claims }], files: [] });
+
+    // Case and Unicode form aside, a name is taken by a folder or a file alike.
+    expect((await call("POST", "/api/dms/folders", owner, { name: "ACME", parentId: clients })).status).toBe(409);
+    const menu = await addFile(owner, clients, "Café.txt", Buffer.from("menu"));
+    expect(await read(await call("POST", "/api/dms/folders", owner, { name: "Café.TXT", parentId: clients }))).toMatchObject({ code: "conflict", file: { id: menu.id } });
+    expect((await putFile(owner, clients, "acme", Buffer.from("menu"))).status).toBe(409);
+    expect((await call("PATCH", `/api/dms/folders/${claims}`, owner, { name: "café.txt", parentId: clients })).status).toBe(409);
+    expect((await call("POST", "/api/dms/folders", owner, { name: "a/b", parentId: clients })).status).toBe(400);
+    // At the top, per owner: nobody's private names collide with another's.
+    expect((await call("POST", "/api/dms/folders", owner, { name: "clients", parentId: null })).status).toBe(409);
+    expect((await call("POST", "/api/dms/folders", colleague, { name: "Clients", parentId: null })).status).toBe(201);
+
+    expect(await ok(await call("PATCH", `/api/dms/folders/${acme}`, owner, { name: "Acme Ltd" }))).toMatchObject({ folder: { id: acme, name: "Acme Ltd" } });
+    expect(await ok(await call("PATCH", `/api/dms/folders/${claims}`, owner, { parentId: clients }))).toMatchObject({ folder: { parentId: clients } });
+    expect((await call("PATCH", `/api/dms/folders/${clients}`, owner, { parentId: clients })).status).toBe(400);
+    await ok(await call("PATCH", `/api/dms/folders/${claims}`, owner, { parentId: acme }));
+    expect((await call("PATCH", `/api/dms/folders/${clients}`, owner, { parentId: claims })).status).toBe(400);
+    expect(await listing(owner, clients)).toMatchObject({ folders: [{ name: "Acme Ltd" }], files: [{ name: "Café.txt" }] });
+  });
+
+  it("shares a folder with what is in it; above what is shared, folders are name only", async () => {
+    const owner = await token(admin), colleague = await token(member);
+    const clients = await folder(owner, "Clients"), acme = await folder(owner, "Acme", clients);
+    const claims = await folder(owner, "Claims", acme), other = await folder(owner, "Other", clients);
+    await addFile(owner, acme, "secret.txt", Buffer.from("secret"));
+    expect((await listing(colleague)).folders).toEqual([]);
+
+    // Shared deep in: the folders above come by name and place only, and lead only there.
+    expect(await ok(await call("PUT", `/api/dms/folders/${claims}/sharing`, owner, { access: "members", orgRole: "editor", members: [{ userId: member, role: "editor" }] })))
+      .toMatchObject({ folder: { shared: true, members: [{ userId: member, role: "editor" }] } });
+    expect((await listing(colleague)).folders).toEqual([{ id: clients, parentId: null, name: "Clients", permission: "limited" }]);
+    expect(await listing(colleague, clients)).toEqual({
+      folder: { id: clients, parentId: null, name: "Clients", permission: "limited" }, path: [{ id: clients, name: "Clients", limited: true }],
+      folders: [{ id: acme, parentId: clients, name: "Acme", permission: "limited" }], files: [],
+    });
+    expect(await listing(colleague, acme)).toMatchObject({ folders: [{ id: claims, permission: "editor", shared: true }], files: [] });
+    expect((await listing(colleague, claims)).path).toEqual([{ id: clients, name: "Clients", limited: true }, { id: acme, name: "Acme", limited: true }, { id: claims, name: "Claims", limited: false }]);
+    expect((await call("GET", `/api/dms/folders/${acme}`, colleague)).status).toBe(404);
+    expect((await call("GET", `/api/dms/folders?parent=${other}`, colleague)).status).toBe(404);
+    expect((await call("POST", "/api/dms/folders", colleague, { name: "Mine", parentId: acme })).status).toBe(404);
+    // Inside, the colleague edits, and what they make there grants them no more: only a folder at the top is its owner's to manage.
+    const drafts = await folder(colleague, "Drafts", claims);
+    expect(await ok(await call("GET", `/api/dms/folders/${drafts}`, owner)))
+      .toMatchObject({ folder: { ownerUserId: member, permission: "manager", shared: true }, inherited: [{ id: claims, members: [{ userId: member }] }, { id: acme, ownerUserId: admin }, { id: clients }] });
+    expect(await ok(await call("GET", `/api/dms/folders/${drafts}`, colleague))).toMatchObject({ folder: { permission: "editor" } });
+    expect((await call("PUT", `/api/dms/folders/${drafts}/sharing`, colleague, { access: "org", orgRole: "manager", members: [] })).status).toBe(403);
+    expect((await call("GET", `/api/dms/folders/${drafts}/audit`, colleague)).status).toBe(403);
+    // Of the folders above that the colleague may not open, their names only.
+    expect((await ok<{ inherited: unknown[] }>(await call("GET", `/api/dms/folders/${claims}`, colleague))).inherited)
+      .toEqual([{ id: acme, name: "Acme" }, { id: clients, name: "Clients" }]);
+    expect(await ok(await call("POST", `/api/dms/folders/${claims}/access`, colleague, { userIds: [admin, member, "user_stranger"] })))
+      .toEqual({ access: [{ userId: admin, role: "manager" }, { userId: member, role: "editor" }, { userId: "user_stranger", role: null }] });
+
+    // Shared from the top to read: everything in it opens; a better role deeper in stays.
+    await ok(await call("PUT", `/api/dms/folders/${clients}/sharing`, owner, { access: "members", orgRole: "editor", members: [{ userId: member, role: "viewer" }] }));
+    expect(await listing(colleague, clients)).toMatchObject({ folder: { permission: "viewer" }, folders: [{ id: acme, permission: "viewer" }, { id: other, permission: "viewer" }] });
+    expect(await listing(colleague, acme)).toMatchObject({ folders: [{ id: claims, permission: "editor" }], files: [{ name: "secret.txt" }] });
+    // Viewers write nothing.
+    expect((await call("POST", "/api/dms/folders", colleague, { name: "Mine", parentId: other })).status).toBe(403);
+    expect((await call("PATCH", `/api/dms/folders/${other}`, colleague, { name: "Mine" })).status).toBe(403);
+    expect((await putFile(colleague, other, "x.txt", Buffer.from("x"))).status).toBe(403);
+    expect((await call("DELETE", `/api/dms/folders/${other}`, colleague)).status).toBe(403);
+    expect((await call("PUT", `/api/dms/folders/${clients}/sharing`, colleague, { access: "org", orgRole: "editor", members: [] })).status).toBe(403);
+    expect((await call("PATCH", `/api/dms/folders/${claims}`, colleague, { record: { kind: "matter", id: "m-1" } })).status).toBe(403);
+    // Only its owner moves a folder to the top, theirs.
+    expect((await call("PATCH", `/api/dms/folders/${claims}`, colleague, { parentId: null })).status).toBe(403);
+
+    // A manager by membership still does not rename a folder at the top: its name sits among its owner's own.
+    await ok(await call("PUT", `/api/dms/folders/${clients}/sharing`, owner, { access: "members", orgRole: "editor", members: [{ userId: member, role: "manager" }] }));
+    await folder(owner, "Private");
+    expect((await call("PATCH", `/api/dms/folders/${clients}`, colleague, { name: "Private" })).status).toBe(403);
+    expect((await call("PATCH", `/api/dms/folders/${clients}`, colleague, { name: "Clients 2" })).status).toBe(403);
+
+    // Open to the whole firm, and taken away again: back to name only.
+    await ok(await call("PUT", `/api/dms/folders/${clients}/sharing`, owner, { access: "members", orgRole: "editor", members: [] }));
+    await ok(await call("PUT", `/api/dms/folders/${other}/sharing`, owner, { access: "org", orgRole: "viewer", members: [] }));
+    expect(await listing(colleague, clients)).toMatchObject({ folder: { permission: "limited" }, folders: [{ id: acme, permission: "limited" }, { id: other, permission: "viewer", shared: true }] });
+    expect(await ok(await call("PATCH", `/api/dms/folders/${clients}`, owner, { record: { kind: "client", id: "c-1" } }))).toMatchObject({ folder: { record: { kind: "client", id: "c-1" } } });
+
+    // Someone who leaves the firm is taken off its folders.
+    await withServiceDatabase("test", () => removeMemberFromFirmData(orgId, member));
+    expect(await ok(await call("GET", `/api/dms/folders/${claims}`, owner))).toMatchObject({ folder: { members: [] } });
+  });
+
+  it("keeps every revision of a file, restores one as a new revision, and writes only over what the writer saw", async () => {
+    const owner = await token(admin);
+    const matter = await folder(owner, "Matter");
+    const v1 = Buffer.from("first draft"), v2 = Buffer.from("second draft");
+    const file = await addFile(owner, matter, "Brief.txt", v1, { contentType: "text/plain" });
+    expect(file).toMatchObject({ folderId: matter, name: "Brief.txt", revision: 1, sha256: sha(v1), size: v1.length, contentType: "text/plain", updatedByUserId: admin });
+    // Without the content it replaces, only new files; a stale one is refused with the file as it stands.
+    await upload(owner, v2);
+    expect(await read(await putFile(owner, matter, "brief.txt", v2))).toMatchObject({ code: "conflict", file: { id: file.id, revision: 1 } });
+    expect((await putFile(owner, matter, "Brief.txt", v2, { ifSha256: sha(v2) })).status).toBe(409);
+    expect(await ok(await putFile(owner, matter, "Brief.txt", v2, { ifSha256: sha(v1) }))).toMatchObject({ file: { id: file.id, revision: 2, sha256: sha(v2), contentType: "text/plain" } });
+    expect(await ok(await putFile(owner, matter, "Brief.txt", v2, { ifSha256: sha(v2) }))).toMatchObject({ file: { revision: 2 } });
+
+    expect(await ok(await call("POST", `/api/dms/files/${file.id}/revisions/1/restore`, owner)))
+      .toMatchObject({ file: { revision: 3, sha256: sha(v1) }, revision: { number: 3, restoredFrom: 1, createdByUserId: admin } });
+    expect(await ok(await call("GET", `/api/dms/files/${file.id}`, owner))).toMatchObject({
+      file: { revision: 3 }, path: [{ id: matter, name: "Matter", limited: false }],
+      revisions: [{ number: 3, restoredFrom: 1 }, { number: 2, sha256: sha(v2) }, { number: 1, sha256: sha(v1) }],
+    });
+    expect(await download(owner, file.id)).toBe("first draft");
+    expect(await download(owner, file.id, 2)).toBe("second draft");
+    expect((await call("GET", `/api/dms/files/${file.id}/content?revision=9`, owner)).status).toBe(404);
+
+    // An empty file has no chunks.
+    const empty = await addFile(owner, matter, "empty.txt", Buffer.alloc(0));
+    expect(await ok(await call("GET", `/api/dms/files/${empty.id}/content`, owner))).toEqual({ size: 0, sha256: sha(""), links: [] });
+
+    // Rename and move; the tree has everything below, by path.
+    const sub = await folder(owner, "Sub", matter);
+    expect(await ok(await call("PATCH", `/api/dms/files/${empty.id}`, owner, { name: "Empty.md", folderId: sub }))).toMatchObject({ file: { name: "Empty.md", folderId: sub } });
+    expect((await call("PATCH", `/api/dms/files/${file.id}`, owner, { name: "sub" })).status).toBe(409);
+    expect(await ok(await call("GET", `/api/dms/folders/${matter}/tree`, owner))).toEqual({
+      folders: [{ id: sub, path: "Sub" }],
+      files: [
+        { id: file.id, path: "Brief.txt", revision: 3, sha256: sha(v1), size: v1.length, updatedAt: expect.any(String) },
+        { id: empty.id, path: "Sub/Empty.md", revision: 1, sha256: sha(""), size: 0, updatedAt: expect.any(String) },
+      ],
+    });
+    // A delete names the content it removes, too.
+    expect((await call("DELETE", `/api/dms/files/${file.id}?ifSha256=${sha(v2)}`, owner)).status).toBe(409);
+    await ok(await call("DELETE", `/api/dms/files/${file.id}?ifSha256=${sha(v1)}`, owner));
+    expect((await call("GET", `/api/dms/files/${file.id}`, owner)).status).toBe(404);
+  });
+
+  it("keeps what is deleted in trash, a folder with what was in it, and restores it under its id", async () => {
+    const owner = await token(admin), colleague = await token(member);
+    const matter = await folder(owner, "Matter"), sub = await folder(owner, "Sub", matter);
+    const inside = await addFile(owner, sub, "a.txt", Buffer.from("a"));
+    const loose = await addFile(owner, matter, "b.txt", Buffer.from("b"));
+    await ok(await call("DELETE", `/api/dms/files/${loose.id}`, owner));
+    await ok(await call("DELETE", `/api/dms/folders/${sub}`, owner));
+    await ok(await call("DELETE", `/api/dms/folders/${sub}`, owner));
+    expect(await listing(owner, matter)).toMatchObject({ folders: [], files: [] });
+    expect((await ok<{ items: DmsTrashItem[] }>(await call("GET", "/api/dms/trash", owner))).items).toEqual([
+      { kind: "folder", id: sub, name: "Sub", path: ["Matter"], deletedAt: expect.any(String), deletedByUserId: admin },
+      { kind: "file", id: loose.id, name: "b.txt", path: ["Matter"], deletedAt: expect.any(String), deletedByUserId: admin },
+    ]);
+    expect((await ok<{ items: DmsTrashItem[] }>(await call("GET", "/api/dms/trash", colleague))).items).toEqual([]);
+    // What went with a folder comes back with it, not by itself.
+    expect(await read(await call("POST", `/api/dms/files/${inside.id}/restore`, owner))).toMatchObject({ code: "conflict", folder: { id: sub, name: "Sub" } });
+    // A name taken meanwhile is numbered.
+    await folder(owner, "Sub", matter);
+    await addFile(owner, matter, "b.txt", Buffer.from("b2"));
+    expect(await ok(await call("POST", `/api/dms/folders/${sub}/restore`, owner))).toMatchObject({ folder: { id: sub, name: "Sub (2)" } });
+    expect(await ok(await call("POST", `/api/dms/files/${loose.id}/restore`, owner))).toMatchObject({ file: { id: loose.id, name: "b (2).txt" } });
+    expect(names((await listing(owner, sub)).files)).toEqual(["a.txt"]);
+    expect((await ok<{ items: DmsTrashItem[] }>(await call("GET", "/api/dms/trash", owner))).items).toEqual([]);
+  });
+
+  it("opens a content only to who uploaded it or may read it, and checks it against its hash", async () => {
+    const owner = await token(admin), colleague = await token(member);
+    const secret = Buffer.from("the settlement figure");
+    await addFile(owner, await folder(owner, "Vault"), "figure.txt", secret);
+    // Knowing the hash is not enough: the colleague uploads the content themselves.
+    const mine = await folder(colleague, "Mine");
+    const links = await ok<{ uploads: { index: number; url: string }[] }>(await call("POST", `/api/dms/blobs/${sha(secret)}`, colleague, { size: secret.length }));
+    expect(links.uploads.map((link) => link.index)).toEqual([0]);
+    expect(await read(await putFile(colleague, mine, "figure.txt", secret))).toMatchObject({ code: "conflict", reason: "missing", missing: [0] });
+    // Other bytes under that hash are refused; the same bytes count.
+    expect((await fetch(links.uploads[0].url, { method: "PUT", body: "x".repeat(secret.length) })).ok).toBe(true);
+    expect((await call("POST", `/api/dms/blobs/${sha(secret)}/0`, colleague, { size: secret.length })).status).toBe(422);
+    await upload(colleague, secret);
+    expect((await putFile(colleague, mine, "figure.txt", secret)).status).toBe(201);
+
+    // A size that is not the content's proves nothing and takes nothing away from who uploaded it.
+    const draft = Buffer.from("an unfiled draft");
+    await upload(owner, draft);
+    expect((await call("POST", "/api/dms/files", colleague, { folderId: mine, name: "draft.txt", sha256: sha(draft), size: 0 })).status).toBe(422);
+    expect((await putFile(owner, mine, "draft.txt", draft)).status).toBe(404);
+    expect(await ok(await putFile(owner, (await listing(owner)).folders[0].id, "draft.txt", draft), 201)).toMatchObject({ file: { sha256: sha(draft) } });
+    // A content the firm verified keeps its chunks.
+    await expect(ownerTransaction((client) => client.query("UPDATE dms_chunks SET object_key = 'elsewhere' WHERE sha256 = $1", [sha(secret)]))).rejects.toThrow(/keeps its chunks/);
+    await expect(ownerTransaction((client) => client.query("DELETE FROM dms_chunks WHERE sha256 = $1", [sha(secret)]))).rejects.toThrow(/keeps its chunks/);
+
+    // Whoever may read a revision with the content need not upload it.
+    const memo = Buffer.from("shared memo");
+    const team = await folder(owner, "Team");
+    await addFile(owner, team, "memo.txt", memo);
+    await ok(await call("PUT", `/api/dms/folders/${team}/sharing`, owner, { access: "members", orgRole: "editor", members: [{ userId: member, role: "viewer" }] }));
+    expect((await ok<{ uploads: unknown[] }>(await call("POST", `/api/dms/blobs/${sha(memo)}`, colleague, { size: memo.length }))).uploads).toEqual([]);
+    expect((await putFile(colleague, mine, "memo.txt", memo)).status).toBe(201);
+
+    // The first revision of a content has the firm hash it: other bytes are refused, and go.
+    const claimed = sha("something else");
+    await upload(owner, Buffer.from("not that"), claimed);
+    expect((await call("POST", "/api/dms/files", owner, { folderId: team, name: "lie.txt", sha256: claimed, size: 8 })).status).toBe(422);
+    expect((await ok<{ uploads: unknown[] }>(await call("POST", `/api/dms/blobs/${claimed}`, owner, { size: 8 }))).uploads).toHaveLength(1);
+  });
+
+  it("audits every change and download for managers; revisions and audit are append only", async () => {
+    const owner = await token(admin), colleague = await token(member);
+    const matter = await folder(owner, "Matter");
+    const file = await addFile(owner, matter, "a.txt", Buffer.from("a"));
+    await download(owner, file.id);
+    await ok(await call("PATCH", `/api/dms/files/${file.id}`, owner, { name: "b.txt" }));
+    await ok(await call("PUT", `/api/dms/folders/${matter}/sharing`, owner, { access: "members", orgRole: "editor", members: [{ userId: member, role: "editor" }] }));
+    await download(colleague, file.id);
+    expect((await call("GET", `/api/dms/folders/${matter}/audit`, colleague)).status).toBe(403);
+    const { entries, nextCursor } = await ok<{ entries: DmsAuditEntry[]; nextCursor: string | null }>(await call("GET", `/api/dms/folders/${matter}/audit`, owner));
+    expect(entries.map((entry) => [entry.action, entry.userId])).toEqual([
+      ["file.download", member], ["folder.share", admin], ["file.rename", admin], ["file.download", admin], ["file.upload", admin], ["folder.create", admin],
+    ]);
+    expect(nextCursor).toBeNull();
+    await expect(ownerTransaction((client) => client.query("UPDATE dms_audit SET action = 'nothing'"))).rejects.toThrow(/append-only/);
+    await expect(ownerTransaction((client) => client.query("DELETE FROM dms_revisions"))).rejects.toThrow(/append-only/);
+    await expect(ownerTransaction((client) => client.query("UPDATE dms_revisions SET size = 0"))).rejects.toThrow(/append-only/);
+    // Nothing points into another firm's Legal storage.
+    await expect(ownerTransaction((client) => client.query(`INSERT INTO dms_files (id, org_id, folder_id, name, current_revision)
+      VALUES ($1, $2, $3, 'x.txt', 1)`, [randomUUID(), otherOrg, matter]))).rejects.toThrow(/foreign key/);
+    await expect(ownerTransaction((client) => client.query(`INSERT INTO dms_folder_members (folder_id, org_id, user_id, role)
+      VALUES ($1, $2, 'user_other', 'manager')`, [matter, otherOrg]))).rejects.toThrow(/foreign key/);
+  });
+
+  it("keeps a project's notes and reviews by change number, writing only over what the writer saw", async () => {
+    const owner = await token(admin), colleague = await token(member);
+    const project = randomUUID();
+    await ok(await call("POST", "/api/projects", owner, { id: project, name: "Claim", scope, access: "members", members: [{ userId: member, role: "viewer" }] }), 201);
+    const items = `/api/projects/${project}/items`;
+    const note = { kind: "note", key: "Call notes-1a2b3c4d.md" };
+    expect(await ok(await call("PUT", items, owner, { ...note, body: "hello" }), 201))
+      .toMatchObject({ item: { ...note, body: "hello", sha256: sha("hello"), seq: 1, updatedByUserId: admin, deletedAt: null } });
+    expect((await call("PUT", items, owner, { ...note, body: "hello" })).status).toBe(200);
+    expect(await read(await call("PUT", items, owner, { ...note, body: "other" }))).toMatchObject({ code: "conflict", item: { seq: 1 } });
+    expect(await ok(await call("PUT", items, owner, { ...note, body: "hello again", ifSha256: sha("hello") }))).toMatchObject({ item: { seq: 2 } });
+    // Reviews are larger than other requests may be.
+    const review = { kind: "review", key: `${randomUUID()}.json` };
+    await ok(await call("PUT", items, owner, { ...review, body: JSON.stringify({ rows: "x".repeat(200_000) }) }), 201);
+    expect((await call("PUT", items, owner, { kind: "review", key: "notes.md", body: "" })).status).toBe(400);
+    expect((await call("PUT", items, owner, { kind: "note", key: ".hidden.md", body: "" })).status).toBe(400);
+    expect((await call("PUT", items, owner, { kind: "note", key: "Notes/call.md", body: "" })).status).toBe(400);
+    // Viewers read.
+    expect((await call("PUT", items, colleague, { ...note, body: "mine", ifSha256: sha("hello again") })).status).toBe(403);
+    expect(await ok(await call("GET", items, colleague))).toMatchObject({ items: [{ key: note.key, seq: 2 }, { key: review.key, seq: 3 }], seq: 3, more: false });
+    // Deleted: a tombstone, at the next change.
+    const key = encodeURIComponent(note.key);
+    expect((await call("DELETE", `${items}?kind=note&key=${key}&ifSha256=${sha("hello")}`, owner)).status).toBe(409);
+    await ok(await call("DELETE", `${items}?kind=note&key=${key}&ifSha256=${sha("hello again")}`, owner));
+    expect(await ok(await call("GET", `${items}?since=3`, colleague)))
+      .toEqual({ items: [expect.objectContaining({ key: note.key, body: null, sha256: null, seq: 4, deletedAt: expect.any(String) })], seq: 4, more: false });
+    expect((await ok<{ items: unknown[] }>(await call("GET", items, colleague))).items).toHaveLength(1);
+    expect(await ok(await call("GET", `${items}?since=99`, colleague))).toMatchObject({ reset: true, seq: 4 });
+  });
+
+  it("keeps the folders a project shares, in order; projects sit in no folder", async () => {
+    const owner = await token(admin), colleague = await token(member);
+    const project = randomUUID();
+    expect(await ok(await call("POST", "/api/projects", owner, { id: project, name: "Claim", scope, access: "members", layout: 2, members: [{ userId: member, role: "viewer" }] }), 201))
+      .toMatchObject({ project: { layout: 2 } });
+    const main = randomUUID(), cloud = randomUUID(), storageFolder = await folder(owner, "Claim folder");
+    const remote = { id: randomUUID(), connectionId: "conn-1", connectionName: "SharePoint", connectionFingerprint: "f".repeat(64), folder: { path: "/Clients/Acme", name: "Acme" } };
+    expect(await ok(await call("PUT", `/api/projects/${project}/folders/${cloud}`, owner, { position: 1, kind: "cloud", name: "Acme", remote })))
+      .toMatchObject({ folder: { id: cloud, kind: "cloud", remote, folderId: null } });
+    expect((await call("PUT", `/api/projects/${project}/folders/${main}`, owner, { position: 0, kind: "legal-storage", name: "Claim" })).status).toBe(400);
+    // A Legal storage folder the caller may open, under its own name.
+    const theirs = await folder(colleague, "Theirs");
+    expect((await call("PUT", `/api/projects/${project}/folders/${main}`, owner, { position: 0, kind: "legal-storage", folderId: theirs })).status).toBe(404);
+    expect(await ok(await call("PUT", `/api/projects/${project}/folders/${main}`, owner, { position: 0, kind: "legal-storage", name: "Claim", folderId: storageFolder })))
+      .toMatchObject({ folder: { name: "Claim folder", folderId: storageFolder } });
+    expect((await call("PUT", `/api/projects/${project}/folders/${main}`, colleague, { position: 0, kind: "legal-storage", name: "Mine", folderId: storageFolder })).status).toBe(403);
+    expect((await ok<{ folders: { id: string }[] }>(await call("GET", `/api/projects/${project}/folders`, colleague))).folders.map((entry) => entry.id)).toEqual([main, cloud]);
+    await ok(await call("DELETE", `/api/projects/${project}/folders/${cloud}`, owner));
+    expect(await ok(await call("GET", `/api/projects/${project}/folders`, owner))).toEqual({
+      folders: [{ id: main, position: 0, kind: "legal-storage", name: "Claim folder", folderId: storageFolder, remote: null, addedByUserId: admin, updatedAt: expect.any(String) }],
+    });
+    // Its layout is what it was made with.
+    await ok(await call("PATCH", `/api/projects/${project}`, owner, { name: "Claim 2", layout: null }));
+    expect(await ok(await call("GET", `/api/projects/${project}`, colleague)))
+      .toMatchObject({ project: { id: project, layout: 2, permission: "viewer", members: [{ userId: member, role: "viewer" }] } });
+    // A folder to put it in is no longer something a project has.
+    const placed = await ok<{ project: Record<string, unknown> }>(await call("POST", "/api/projects", owner, { id: randomUUID(), name: "Elsewhere", scope, access: "members", parentId: storageFolder }), 201);
+    expect(placed.project).not.toHaveProperty("parentId");
+  });
+});

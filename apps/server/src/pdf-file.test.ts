@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PDFDocument } from "pdf-lib";
+import { decodePDFRawStream, PDFDocument, PDFRawStream } from "pdf-lib";
 import { PdfReader } from "./pdf-reader.js";
 import { PDF_MAX_BYTES, PDF_IN_MEMORY_MAX_BYTES } from "./pdf-read-schema.js";
 import { PdfFile } from "./pdf-file.js";
@@ -54,6 +54,31 @@ test("1 GiB PDFs use disk-backed text, selected visual pages and OCR with bounde
     const recognized = await reader.readFile(path, { pages: [2], ocr: true }, signal);
     expect(recognized.complete).toBe(true); expect(recognized.pages[0]?.text).toBe("Recognized large-source page");
     expect(calls).toBe(1);
+    // An engine that reads PDF pages gets the page copied out of the streamed file, without the 1 GiB attachment.
+    const pages: Uint8Array[] = [];
+    const pdfReader = new PdfReader({ async serviceSnapshot() {
+      return { fingerprint: "pdf", service: new OcrService([{
+        info: { id: "cloud", label: "Cloud", model: "cloud", execution: "remote", regions: false, languages: null, warnings: [], input: "pdf" },
+        async recognize(page) { expect(page.mimeType).toBe("application/pdf"); pages.push(page.data); return { text: "Recognized PDF page", regions: [], truncated: false }; },
+      }], "cloud") };
+    } });
+    expect((await pdfReader.readFile(path, { pages: [1], ocr: true }, signal)).pages[0]?.text).toBe("Recognized PDF page");
+    expect(pages[0]!.byteLength).toBeLessThan(64 * 1024);
+    const split = await PDFDocument.load(pages[0]!);
+    expect(split.getPageCount()).toBe(1);
+    const content = split.getPage(0).node.Contents();
+    expect(content instanceof PDFRawStream && Buffer.from(decodePDFRawStream(content).decode()).toString()).toContain("Large source contract marker");
+    // A page whose PDF is larger than the engine reads is rendered from the streamed file instead.
+    const rendered: string[] = [];
+    const smallReader = new PdfReader({ async serviceSnapshot() {
+      return { fingerprint: "pdf-small", service: new OcrService([{
+        info: { id: "cloud", label: "Cloud", model: "cloud", execution: "remote", regions: false, languages: null, warnings: [], input: "pdf", pdfMaxBytes: 64 },
+        async recognize(page) { rendered.push(page.mimeType); return { text: "Recognized rendered page", regions: [], truncated: false }; },
+      }], "cloud") };
+    } });
+    const fallback = await smallReader.readFile(path, { pages: [1], ocr: true }, signal);
+    expect(fallback).toMatchObject({ complete: true, pages: [{ text: "Recognized rendered page" }] });
+    expect(rendered).toEqual(["image/png"]);
     const measured = spawnSync(process.execPath, ["-e", `
       import { readFileSync } from "node:fs";
       import { PdfReader } from ${JSON.stringify(new URL("./pdf-reader.ts", import.meta.url).href)};

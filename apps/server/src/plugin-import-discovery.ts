@@ -1,13 +1,12 @@
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { parse as toml } from "smol-toml";
 import type { PluginImportCandidate, PluginImportProvider } from "@legalwork/types/plugin-import";
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 async function read(path: string): Promise<Record<string, unknown>> {
   const info = await lstat(path).catch(() => null);
   if (!info?.isFile() || info.isSymbolicLink() || info.size > 1024 * 1024) return {};
-  try { const value: unknown = path.endsWith(".toml") ? toml(await readFile(path, "utf8")) : JSON.parse(await readFile(path, "utf8")); return object(value) ? value : {}; } catch { return {}; }
+  try { const value: unknown = path.endsWith(".toml") ? (await import("smol-toml")).parse(await readFile(path, "utf8")) : JSON.parse(await readFile(path, "utf8")); return object(value) ? value : {}; } catch { return {}; }
 }
 
 /** Distinguish available cache/catalog entries from actual installed state. */

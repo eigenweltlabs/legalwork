@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 
-import { createAppUrlMatcher, guardIpcMain, isAllowedPreviewNavigation } from "./app-url.mjs";
+import { allowsPreviewNavigation, createAppUrlMatcher, guardIpcMain, isAllowedPreviewNavigation } from "./app-url.mjs";
 import { BROWSER_PRELOAD_CHANNELS } from "./browser-panel.mjs";
 
 const macRoot = "/Applications/LegalWork.app/Contents/Resources/app-dist";
@@ -160,4 +160,13 @@ test("browser preload requests reach panel validation without exposing account s
     ipc.listeners.get(channel)(otherEvent);
   }
   assert.deepEqual(calls, ["legalwork:autofill:suggest", "legalwork:autofill:dismiss"]);
+});
+
+test("a navigation of a frame that is already gone is refused, not an error", () => {
+  // Electron throws from these getters once the render frame was disposed.
+  const disposed = () => { throw new Error("Render frame was disposed before WebFrameMain could be accessed"); };
+  const event = { url: "http://localhost:5173/#berechnung", isMainFrame: false, get frame() { return disposed(); }, get initiator() { return disposed(); } };
+  assert.throws(() => isAllowedPreviewNavigation(event));
+  assert.equal(allowsPreviewNavigation(event), false);
+  assert.equal(allowsPreviewNavigation({ url: "about:srcdoc", isMainFrame: false, get frame() { return disposed(); } }), true);
 });

@@ -1,4 +1,5 @@
 import type { DesktopActivitySample } from "@legalwork/types/time-capture";
+import type { SupportTicketConfirmation } from "@legalwork/types/desktop-ipc";
 import { openOfficeBrowserWindow } from "@/word-addin/office";
 import { nativeDeepLinkEvent } from "./deep-link-bridge";
 import { fetchDesktopText } from "./desktop-text-fetch";
@@ -16,10 +17,6 @@ export type {
   WorkspaceLegalworkConfig,
   AppBuildInfo,
   DesktopBootstrapConfig,
-  OrchestratorDetachedHost,
-  SandboxDoctorResult,
-  LegalworkDockerCleanupResult,
-  SandboxDebugProbeResult,
   ExecResult,
   LocalSkillCard,
   LocalSkillContent,
@@ -48,6 +45,13 @@ export type BrowserProxyState = {
   proxy: { rules: string; authenticated: boolean } | null;
 };
 
+/**
+ * The local server process as main reports it (apps/desktop/electron/server-process-host.mjs):
+ * `stopped` is true only when the supervisor gave up restarting it, never while it restarts,
+ * and never in in-process mode.
+ */
+export type ServerProcessStatus = { stopped: boolean };
+
 // ---------------------------------------------------------------------------
 // Electron bridge surface
 // ---------------------------------------------------------------------------
@@ -59,17 +63,25 @@ declare global {
         command: C,
         ...args: DesktopCommandArgs<C>
       ) => Promise<DesktopCommandResult<C>>;
+      onSupportTicketConfirmation?: (callback: (confirmation: SupportTicketConfirmation | null) => void) => () => void;
+      serverProcess?: {
+        status?: () => Promise<ServerProcessStatus>;
+        onStatus?: (callback: (status: ServerProcessStatus) => void) => () => void;
+      };
       files?: {
         copyIntoProject?: (workspaceId: string, files: File[], folder?: string) => Promise<import("@legalwork/types/desktop-ipc").WorkspaceCopyFilesResult>;
       };
       shell?: {
         openExternal?: (url: string) => Promise<void>;
+        openSupportPhone?: (phone: string) => Promise<void>;
         relaunch?: () => Promise<void>;
       };
       system?: {
         workdayDesktopStatus?: () => Promise<Pick<DesktopActivitySample, "platform" | "permission">>;
         requestWorkdayDesktopPermission?: () => Promise<Pick<DesktopActivitySample, "platform" | "permission">>;
         sampleWorkdayDesktopActivity?: () => Promise<DesktopActivitySample>;
+        /** Keep this window unthrottled while hidden (background work runs); false lets it be throttled again. */
+        keepRunningInBackground?: (keep: boolean) => Promise<boolean>;
         getArchitectureInfo?: () => Promise<{
           appArch: string;
           appArchLabel: string;
@@ -321,6 +333,12 @@ export async function openDesktopUrl(url: string): Promise<void> {
   }
 }
 
+export async function openSupportPhone(phone: string): Promise<void> {
+  const openPhone = window.__LEGALWORK_ELECTRON__?.shell?.openSupportPhone;
+  if (openPhone) await openPhone(phone);
+  else window.location.href = `tel:${phone}`;
+}
+
 export async function openDesktopPath(target: string): Promise<void> {
   const result = await invokeElectronHelper("__openPath", target);
   if (typeof result === "string" && result.trim()) {
@@ -422,11 +440,6 @@ const {
   getDesktopBootstrapConfig,
   setDesktopBootstrapConfig,
   nukeLegalworkAndOpencodeConfigAndExit,
-  orchestratorStartDetached,
-  sandboxDoctor,
-  sandboxStop,
-  sandboxCleanupLegalworkContainers,
-  sandboxDebugProbe,
   legalworkServerInfo,
   legalworkServerRestart,
   runtimeBootstrap,
@@ -493,6 +506,9 @@ const {
   audioImportStart,
   audioImportSource,
   audioImportFinish,
+  audioImportStop,
+  audioTranscriptionResume,
+  audioRecordingAudioRead,
   audioLoopbackEnable,
   audioLoopbackDisable,
   audioOverlaySetVisible,
@@ -568,11 +584,6 @@ export {
   getDesktopBootstrapConfig,
   setDesktopBootstrapConfig,
   nukeLegalworkAndOpencodeConfigAndExit,
-  orchestratorStartDetached,
-  sandboxDoctor,
-  sandboxStop,
-  sandboxCleanupLegalworkContainers,
-  sandboxDebugProbe,
   legalworkServerInfo,
   legalworkServerRestart,
   runtimeBootstrap,
@@ -639,6 +650,9 @@ export {
   audioImportStart,
   audioImportSource,
   audioImportFinish,
+  audioImportStop,
+  audioTranscriptionResume,
+  audioRecordingAudioRead,
   audioLoopbackEnable,
   audioLoopbackDisable,
   audioOverlaySetVisible,

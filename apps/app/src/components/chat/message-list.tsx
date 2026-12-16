@@ -7,6 +7,8 @@ import { WikiSuggestionCard, useWikiSuggestions } from "@/react-app/domains/wiki
 import { useProjectFiles } from "@/react-app/domains/workspace/project-file-context";
 import { copyMessageWithAttachments } from "@/react-app/domains/session/surface/composer/attachment-clipboard";
 import { ViewToolCard } from "@/react-app/domains/views/view-tool-card";
+import { AppBuildCard } from "@/react-app/domains/apps/app-build-card";
+import { APP_BUILD_TOOLS } from "@/react-app/domains/apps/app-build-part";
 import { useViewGenerations } from "@/react-app/domains/views/use-view-generations";
 import { useRequestOpenTask } from "@/react-app/domains/session/panel/panel-tab-destination";
 import { AssistantFileCard, AssistantLinkedFileCards, AssistantSharedFileCard, AssistantTypingBubble } from "./assistant-chat-cards";
@@ -25,6 +27,7 @@ import { PendingStatus } from "./pending-status";
 import { JevSearchCard } from "./review/jev-search-card";
 import { ReviewToolCard, ReviewToolGroup } from "./review/review-card";
 import { SubagentToolRows } from "./subagent-tool-row";
+import { VirtualTranscript } from "./virtual-transcript";
 "use memo";
 
 
@@ -59,6 +62,8 @@ import {
 import { eigenweltBillingUrl } from "@/react-app/domains/connections/eigenwelt-entitlements"
 import { eigenweltPremiumPlatformUrl } from "@/react-app/domains/recorder/model-tiers"
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types"
+import { ChatErrorCard, RetryStatusCard } from "./chat-error-card"
+import { sessionErrorInfo, sessionErrorStates, type ChatErrorCardState, type ChatErrorInfo } from "@/react-app/domains/session/sync/chat-error"
 import { ApplyPatchTool } from "@/components/tools/apply-patch"
 import { BashTool } from "@/components/tools/bash"
 import { EditTool } from "@/components/tools/edit"
@@ -144,8 +149,9 @@ import { assistantMessageSender } from "@/react-app/domains/session/sync/assista
 import { PromptCostRow } from "./cost-indicator";
 import { useSessionCosts } from "@/react-app/domains/session/surface/session-costs";
 
-function MessageTimestamp({ message, className }: { message: UIMessage; className?: string }) {
-  const created = getMessageCreated(message)
+// Memoised on the time value: every row re-rendered and re-formatted its
+// timestamp on each streamed update.
+const MessageTimestamp = React.memo(function MessageTimestamp({ created, className }: { created: number | null; className?: string }) {
   if (created === null) return null
 
   return (
@@ -159,7 +165,7 @@ function MessageTimestamp({ message, className }: { message: UIMessage; classNam
       {formatMessageTimestamp(created)}
     </span>
   )
-}
+})
 
 interface ToolMessageProps {
   part: ToolUIPart | DynamicToolUIPart
@@ -195,6 +201,7 @@ class ToolMessage extends React.Component<ToolMessageProps, { failed: boolean }>
 
 const ToolMessageInner = ({ part }: ToolMessageProps) => {
   if (part.type === "dynamic-tool" && ["view_create", "view_update", "view_read"].includes(part.toolName)) return <ViewToolCard part={part} />;
+  if (part.type === "dynamic-tool" && APP_BUILD_TOOLS.includes(part.toolName)) return <AppBuildCard part={part} />;
   if (isBashToolPart(part)) {
     return <BashTool part={part} />
   }
@@ -283,9 +290,7 @@ function isSessionErrorMessage(message: UIMessage) {
   return message.id.startsWith(SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX)
 }
 
-function retryDelaySeconds(status: RetryStatus) {
-  return Math.max(0, Math.round((status.next - Date.now()) / 1000))
-}
+const SessionErrorStatesContext = React.createContext<{ states: Map<string, ChatErrorCardState>; idle: boolean }>({ states: new Map(), idle: true })
 
 interface FileMessageProps {
   part: FileUIPart
@@ -483,6 +488,7 @@ const AssistantMessage = React.memo(
             if (group.kind === "calculation") return <CalculationToolCard key={group.part.toolCallId} part={group.part} />;
             if (group.kind === "wiki-suggestion") return <WikiSuggestionCard key={group.part.toolCallId} part={group.part} />;
             if (group.kind === "view") return <ViewToolCard key={group.part.toolCallId} part={group.part} />;
+            if (group.kind === "app-build") return <AppBuildCard key={group.part.toolCallId} part={group.part} />;
 
             if (group.kind === "file") {
               return (
@@ -696,7 +702,7 @@ const UserMessage = React.memo(
                     assistantChat && "pointer-events-none absolute right-0 -bottom-4 z-10 group-hover:pointer-events-auto focus-within:pointer-events-auto"
                   )}
                 >
-                  <MessageTimestamp message={message} className="mr-1.5" />
+                  <MessageTimestamp created={getMessageCreated(message)} className="mr-1.5" />
                   <CopyMessageButton messages={[message]} />
                   {messageText && !localOutgoing && (assistantChat || !isStreaming) ? (
                     <MessageAction tooltip={t("message_list.edit_message")}>
@@ -784,7 +790,7 @@ const MessageComponent = React.memo(
           "stopped" in metadata.opencode && metadata.opencode.stopped === true) {
         return <Message className="text-sm text-muted-foreground">{getMessagesText([message]) || t("chat.stopped")}</Message>;
       }
-      return <ErrorMessage error={getMessagesText([message]) || t("session.failed")} messageId={message.id} />
+      return <ErrorMessage error={getMessagesText([message]) || t("session.failed")} messageId={message.id} info={sessionErrorInfo(message)} />
     }
 
     if (isEmptyMessage(message) && !isStreaming) return null
@@ -826,27 +832,24 @@ const LoadingMessage = React.memo(({ activeTool }: { activeTool?: ToolUIPart | D
 LoadingMessage.displayName = "LoadingMessage"
 
 interface ErrorMessageProps {
-  error: string | null
+  error: string
   messageId?: string
+  info?: ChatErrorInfo
   scope?: "web-search"
 }
 
-function ErrorMessage({ error, messageId, scope }: ErrorMessageProps) {
+function ErrorMessage({ error, messageId, info, scope }: ErrorMessageProps) {
   const eigenweltPlan = React.useContext(EigenweltBudgetPlanContext)
   const renderUsageLimit = React.useContext(UsageLimitRendererContext)
-  const recovery = error ? renderUsageLimit?.(error, messageId, scope) : null
+  const { states, idle } = React.useContext(SessionErrorStatesContext)
+  const recovery = renderUsageLimit?.(error, messageId, scope)
   if (recovery) return <Message className="not-prose w-full">{recovery}</Message>
   if (isEigenweltBudgetExceededErrorText(error)) {
     return <BudgetExceededMessage plan={eigenweltPlan} />
   }
   return (
     <Message className="not-prose flex w-full min-w-0 flex-col items-start gap-2">
-      <div className="group flex w-full flex-col items-start gap-0">
-        <div className="text-foreground flex min-w-0 flex-1 flex-row items-start gap-2 rounded-lg border-2 border-red-300 bg-red-300/20 px-2 py-1">
-          <AlertTriangle size={16} className="mt-0.5 shrink-0 text-destructive" />
-          <p className="whitespace-pre-wrap text-destructive">{error}</p>
-        </div>
-      </div>
+      <ChatErrorCard text={error} info={info} state={messageId ? states.get(messageId) ?? "latest" : undefined} idle={idle} />
     </Message>
   )
 }
@@ -886,65 +889,6 @@ function BudgetExceededMessage({ plan }: { plan: EigenweltBudgetPlan }) {
   )
 }
 
-interface RetryMessageProps {
-  status: RetryStatus
-}
-
-function RetryActionButton(props: { link: string; label: string }) {
-  return (
-    <Button
-      variant="outline"
-      size="sm"
-      className="h-7 border-amber-500/70 bg-amber-50 text-xs text-amber-950 hover:bg-amber-100"
-      onClick={() => void openDesktopUrl(props.link)}
-    >
-      {props.label}
-    </Button>
-  )
-}
-
-const RetryMessage = React.memo(({ status }: RetryMessageProps) => {
-  const [seconds, setSeconds] = React.useState(() => retryDelaySeconds(status))
-
-  React.useEffect(() => {
-    const update = () => setSeconds(retryDelaySeconds(status))
-    update()
-    const timer = window.setInterval(update, 1000)
-    return () => window.clearInterval(timer)
-  }, [status])
-
-  const info = seconds > 0
-    ? t("session.retrying_in", { seconds, attempt: status.attempt })
-    : t("session.retrying", { attempt: status.attempt })
-  const action = status.action
-
-  return (
-    <Message className="not-prose flex w-full min-w-0 flex-col items-start gap-2">
-      <div className="group flex w-full flex-col items-start gap-0">
-        <div className="text-foreground flex min-w-0 flex-1 flex-col gap-2 rounded-lg border-2 border-amber-300 bg-amber-300/20 px-3 py-2">
-          <div className="flex items-start gap-2">
-            <LoaderCircle size={16} className="mt-0.5 shrink-0 animate-spin text-amber-700" />
-            <div className="min-w-0 space-y-1">
-              <p className="whitespace-pre-wrap text-sm font-medium text-amber-900">{status.message}</p>
-              <p className="text-xs text-amber-800">{info}</p>
-            </div>
-          </div>
-          {action ? (
-            <div className="ml-6 space-y-1 border-t border-amber-400/60 pt-2">
-              <p className="text-xs font-medium text-amber-950">{action.title}</p>
-              <p className="text-xs text-amber-900">{action.message}</p>
-              {action.link ? (
-                <RetryActionButton link={action.link} label={action.label} />
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      </div>
-    </Message>
-  )
-})
-
-RetryMessage.displayName = "RetryMessage"
 
 const isMessageEmptyGroup = (messages: UIMessageWithIndex[]) =>
   messages.every(message => isEmptyMessage(message.message));
@@ -973,14 +917,24 @@ const EMPTY_MESSAGES: UIMessage[] = []
 
 interface AssistantMessageGroupProps {
   items: UIMessageWithIndex[]
-  messages: UIMessage[]
+  /** Index of the transcript's last message; -1 for groups that cannot hold it. */
+  lastMessageIndex: number
+  /** The user message this turn answers. */
+  promptId?: string
   isStreaming: boolean
   showTyping?: boolean
 }
 
-function MessageGroup({
+function sameGroupItems(a: UIMessageWithIndex[], b: UIMessageWithIndex[]) {
+  return a.length === b.length && a.every((item, index) => item.message === b[index]?.message && item.index === b[index]?.index)
+}
+
+// Groups are rebuilt on every transcript update; only a group whose messages
+// changed re-renders, so a streamed token touches the live turn alone.
+const MessageGroup = React.memo(function MessageGroup({
   items,
-  messages,
+  lastMessageIndex,
+  promptId,
   isStreaming,
   showTyping = false,
 }: AssistantMessageGroupProps) {
@@ -989,7 +943,7 @@ function MessageGroup({
   const displayItems = React.useMemo(() => groupAssistantToolRuns(items, showThinking), [items, showThinking])
   const searchLimit = webSearchUsageLimitError(items.flatMap(item => item.message.parts));
   const lastItem = items[items.length - 1]
-  const isLiveGroup = isStreaming && lastItem?.index === messages.length - 1
+  const isLiveGroup = isStreaming && lastItem?.index === lastMessageIndex
   // Every document this turn's LegalMemory calls returned, read from the tool
   // results rather than from anything the model wrote.
   const legalMemoryDocuments = React.useMemo(
@@ -1017,7 +971,7 @@ function MessageGroup({
   const hasText = renderableItems.some((item) => item.message.parts.some((part) => part.type === "text" && part.text.trim()))
 
   const renderItem = (item: UIMessageWithIndex, groupIndex: number) => {
-    const isLastMessage = item.index === messages.length - 1
+    const isLastMessage = item.index === lastMessageIndex
 
     return (
       <div key={item.message.id}>
@@ -1054,7 +1008,7 @@ function MessageGroup({
       </div> : null}
       {(hasText || showCosts) && !showTyping && (assistantChat || !isLiveGroup) && (
         <PromptCostRow messageIds={items.map(item => item.message.id)}
-          promptId={messages.slice(0, items[0]?.index ?? 0).findLast(message => message.role === "user")?.id} busy={isLiveGroup}
+          promptId={promptId} busy={isLiveGroup}
           className={cn(
           "flex min-w-0 flex-wrap items-center gap-2 transition-opacity duration-150",
           !showCosts && "opacity-0 group-hover/message-group:opacity-100 focus-within:opacity-100",
@@ -1091,16 +1045,18 @@ function MessageGroup({
               </>
             ) : null}
           </MessageActions>}
-          <MessageTimestamp message={lastItem.message} />
+          <MessageTimestamp created={getMessageCreated(lastItem.message)} />
           {/* <MessageSources messages={items.map((item) => item.message)} /> */}
         </PromptCostRow>
       )}
       </div>
   )
-}
+}, (previous, next) => previous.lastMessageIndex === next.lastMessageIndex && previous.promptId === next.promptId &&
+  previous.isStreaming === next.isStreaming && previous.showTyping === next.showTyping && sameGroupItems(previous.items, next.items))
 
 interface SessionMessageListProps {
   showWelcome?: boolean
+  welcomeVariant?: "support"
   renderUsageLimit?: UsageLimitRenderer
 
   eigenweltPlan?: EigenweltBudgetPlan
@@ -1109,6 +1065,8 @@ interface SessionMessageListProps {
   /** Active text generation, computed before complete-bubble buffering. */
   assistantTyping?: boolean
   retryStatus?: RetryStatus | null
+  /** The transcript's scroll container. When given, only rows near the viewport are rendered. */
+  scrollRef?: React.RefObject<HTMLDivElement | null>
 }
 
 type PlainTextMessageListProps = {
@@ -1132,16 +1090,32 @@ export function MessageList(props: SessionMessageListProps | PlainTextMessageLis
   return <SessionMessageList {...props} />;
 }
 
-function SessionMessageList({ showWelcome = true, eigenweltPlan = null, messages: rawMessages, status, assistantTyping, retryStatus, renderUsageLimit }: SessionMessageListProps) {
-  const { assistantChat, showThinking } = useMessageList();
+type MessageListItem = ReturnType<typeof groupMessages>[number]
+const itemMessages = (item: MessageListItem) => isMessageGroup(item) ? item.messages.map(entry => entry.message) : [item.message]
+const itemKey = (item: MessageListItem) => (isMessageGroup(item) ? item.messages[0]?.message.id : item.message.id) ?? "empty-assistant-group"
+const itemMessageIds = (item: MessageListItem) => itemMessages(item).map(message => message.id)
+const estimateItemSize = (item: MessageListItem) => isMessageGroup(item) ? 320 : 96
+
+function SessionMessageList({ showWelcome = true, welcomeVariant, eigenweltPlan = null, messages: rawMessages, status, assistantTyping, retryStatus, renderUsageLimit, scrollRef }: SessionMessageListProps) {
+  const { assistantChat, showThinking, sessionId } = useMessageList();
   const messages = React.useMemo(() => assistantChat ? assistantChatMessages(rawMessages) : rawMessages, [assistantChat, rawMessages]);
   const reactions = React.useMemo(() => assistantChat ? assistantReactions(rawMessages) : new Map<string, string>(), [assistantChat, rawMessages]);
   useViewGenerations(messages, status);
   useWikiSuggestions(messages, status !== "ready");
   const isStreaming = status === "streaming" || status === "retrying"
   const items = React.useMemo(() => groupMessages(messages, status), [messages, status]);
+  const promptIds = React.useMemo(() => {
+    const ids = new Map<(typeof items)[number], string>()
+    let prompt: string | undefined
+    for (const item of items) {
+      if (!isMessageGroup(item)) { if (item.message.role === "user") prompt = item.message.id; continue }
+      if (prompt) ids.set(item, prompt)
+    }
+    return ids
+  }, [items]);
   const error = useSessionErrorMessage();
   const hasSessionErrorMessage = React.useMemo(() => messages.some(isSessionErrorMessage), [messages])
+  const errorStates = React.useMemo(() => ({ states: sessionErrorStates(messages), idle: status === "ready" }), [messages, status])
   const showAssistantTyping = assistantChat && (status === "submitted" || status === "streaming") && !error &&
     (assistantTyping ?? assistantIsWriting(rawMessages, null, true))
   const lastItem = items.at(-1)
@@ -1152,47 +1126,55 @@ function SessionMessageList({ showWelcome = true, eigenweltPlan = null, messages
     return lastItem && isMessageGroup(lastItem) && hasToolRunTail(lastItem.messages, showThinking);
   }, [lastItem, showThinking]);
 
+  const renderItem = (item: MessageListItem) => {
+    if (isMessageGroup(item)) {
+      return (
+        <MessageGroup
+          key={itemKey(item)}
+          items={item.messages}
+          lastMessageIndex={item === lastItem ? messages.length - 1 : -1}
+          promptId={promptIds.get(item)}
+          isStreaming={isStreaming}
+          showTyping={showAssistantTyping && item === lastItem}
+        />
+      )
+    }
+
+    const isLastMessage = item.index === messages.length - 1
+    const isLastStep =
+      !messages[item.index + 1] || messages[item.index + 1].role !== item.message.role
+
+    return (
+      <div key={item.message.id}>
+        <MessageComponent
+          message={item.message}
+          reaction={reactions.get(item.message.id)}
+          isLastMessage={isLastMessage}
+          isStreaming={isLastMessage && isStreaming}
+          isLastStep={isLastStep}
+        />
+      </div>
+    )
+  }
+
   return (
     <UsageLimitRendererContext.Provider value={renderUsageLimit ?? null}>
     <EigenweltBudgetPlanContext.Provider value={eigenweltPlan}>
+    <SessionErrorStatesContext.Provider value={errorStates}>
     <div className={messageListClass}>
-      {showWelcome && messages.length === 0 && <SessionWelcome />}
+      {showWelcome && messages.length === 0 && <SessionWelcome variant={welcomeVariant} />}
 
-      {items.map((item) => {
-        if (isMessageGroup(item)) {
-          const key = item.messages[0]?.message.id ?? "empty-assistant-group"
-          return (
-            <MessageGroup
-              key={key}
-              items={item.messages}
-              messages={messages}
-              isStreaming={isStreaming}
-              showTyping={showAssistantTyping && item === lastItem}
-            />
-          )
-        }
+      {scrollRef ? (
+        <VirtualTranscript items={items} scrollRef={scrollRef} sessionId={sessionId} itemKey={itemKey}
+          messageIds={itemMessageIds} estimateSize={estimateItemSize} renderItem={renderItem} />
+      ) : items.map(renderItem)}
 
-        const isLastMessage = item.index === messages.length - 1
-        const isLastStep =
-          !messages[item.index + 1] || messages[item.index + 1].role !== item.message.role
-
-        return (
-          <div key={item.message.id}>
-            <MessageComponent
-              message={item.message}
-              reaction={reactions.get(item.message.id)}
-              isLastMessage={isLastMessage}
-              isStreaming={isLastMessage && isStreaming}
-              isLastStep={isLastStep}
-            />
-          </div>
-        )
-      })}
 
       {assistantChat ? (showAssistantTyping && <AssistantTypingBubble key="assistant-typing" />) : status === "streaming" && !hasActivityTail && <LoadingMessage activeTool={activeTool} />}
-      {retryStatus ? <RetryMessage status={retryStatus} /> : null}
+      {retryStatus ? <Message className="not-prose flex w-full min-w-0"><RetryStatusCard status={retryStatus} /></Message> : null}
       {error && !hasSessionErrorMessage ? <ErrorMessage error={error} /> : null}
     </div>
+    </SessionErrorStatesContext.Provider>
     </EigenweltBudgetPlanContext.Provider>
     </UsageLimitRendererContext.Provider>
   )

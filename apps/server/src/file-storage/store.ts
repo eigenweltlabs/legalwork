@@ -10,6 +10,8 @@ import type { ServerConfig } from "../types.js";
 
 const storedSchema = storageInputSchema.extend({
   id: z.string().uuid(),
+  // The project where the connection was added. Connections are global; this
+  // only keys its sign-in grant.
   workspaceId: z.string(),
   updatedAt: z.number(),
 });
@@ -35,23 +37,36 @@ export class StorageStore {
       const entries = z.array(z.unknown()).parse(JSON.parse(await readFile(this.path, "utf8")));
       // Ignore the removed provider when reading older configuration. The next
       // settings write removes its record without touching the source folder.
-      return z.array(storedSchema).parse(entries.filter((item) => !removedLocalConnection.safeParse(item).success));
+      const items = z.array(storedSchema).parse(entries.filter((item) => !removedLocalConnection.safeParse(item).success));
+      // Records were once saved per project. Copies with the same id are one
+      // connection: the newest wins and the next write drops the others.
+      const byId = new Map<string, StoredStorage>();
+      for (const item of items) {
+        const seen = byId.get(item.id);
+        if (!seen || item.updatedAt >= seen.updatedAt) byId.set(item.id, item);
+      }
+      return [...byId.values()];
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
       throw new ApiError(500, "storage_configuration_unreadable", "The saved storage configuration could not be read.");
     }
   }
-  async list(workspaceId: string) {
-    return (await this.all()).filter((item) => item.workspaceId === workspaceId);
+  /** Every saved connection, whichever project it was added in. */
+  async list() {
+    // Projects could each have a connection with the same name. Number later
+    // ones so every project's sidebar and the agent can tell them apart.
+    const names = new Set<string>();
+    return (await this.all()).map((item) => {
+      let name = item.name;
+      for (let count = 2; names.has(name.toLocaleLowerCase()); count++)
+        name = `${item.name.slice(0, 100 - ` (${count})`.length)} (${count})`;
+      names.add(name.toLocaleLowerCase());
+      return name === item.name ? item : { ...item, name };
+    });
   }
-  async get(workspaceId: string, id: string) {
-    const item = (await this.list(workspaceId)).find((item) => item.id === id);
-    if (!item)
-      throw new ApiError(
-        404,
-        "storage_not_found",
-        "This storage connection was removed or is not available in this workspace.",
-      );
+  async get(id: string) {
+    const item = (await this.list()).find((item) => item.id === id);
+    if (!item) throw new ApiError(404, "storage_not_found", "This storage connection was removed.");
     return item;
   }
   private async mutate(fn: (items: StoredStorage[]) => StoredStorage[]) {
@@ -72,18 +87,20 @@ export class StorageStore {
       if (pending.get(this.path) === operation) pending.delete(this.path);
     }
   }
+  /** `workspaceId` is the current project; an edited connection keeps the project it was added in. */
   async save(workspaceId: string, input: StorageInput, id?: string) {
     const connection = { ...input, workspaceId, id: id ?? randomUUID(), updatedAt: Date.now() };
     await this.mutate((items) => {
-      if (id && !items.some((item) => item.id === id && item.workspaceId === workspaceId))
-        throw new ApiError(404, "storage_not_found", "Storage connection was removed.");
+      const previous = id && items.find((item) => item.id === id);
+      if (id && !previous) throw new ApiError(404, "storage_not_found", "Storage connection was removed.");
+      if (previous) connection.workspaceId = previous.workspaceId;
       return id ? items.map((item) => (item.id === id ? connection : item)) : [...items, connection];
     });
     return publicConnection(connection);
   }
-  async remove(workspaceId: string, id: string) {
-    await this.get(workspaceId, id);
-    await this.mutate((items) => items.filter((item) => item.id !== id || item.workspaceId !== workspaceId));
+  async remove(id: string) {
+    await this.get(id);
+    await this.mutate((items) => items.filter((item) => item.id !== id));
   }
 }
 

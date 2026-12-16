@@ -9,15 +9,18 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
+import { useMcpOAuthRedirectUri } from "../../connections/mcp-oauth-redirect";
 import { pluginImportConnectorName, pluginImportSkillName } from "./plugin-import-presentation";
 
 export type PluginCreateStore = {
   pluginCreateOptions: () => Promise<PluginCreateOptions>;
+  mcpOAuthRedirectUri?: () => Promise<string>;
   createWorkflowPlugin: (input: PluginCreateRequest) => Promise<ImportedPlugin>;
 };
 
 export function PluginCreateDialog(props: { store: PluginCreateStore; allowSkills: boolean; allowConnectors: boolean; onClose: () => void; onCreated: (plugin: ImportedPlugin, newConnector: PluginCreateRequest["newConnector"]) => void; returnFocus?: RefObject<HTMLButtonElement | null> }) {
   const [connection, setConnection] = useState<PluginConnectorForm>({ ...emptyPluginConnectorForm, mode: props.allowConnectors ? "remote" : "existing" });
+  const redirectUri = useMcpOAuthRedirectUri(props.store.mcpOAuthRedirectUri, props.allowConnectors && connection.mode === "remote" && connection.auth === "oauth");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [query, setQuery] = useState("");
@@ -71,7 +74,7 @@ export function PluginCreateDialog(props: { store: PluginCreateStore; allowSkill
         <div className="min-h-0 space-y-5 overflow-y-auto px-px py-1">
           <label className="block space-y-2 text-sm font-medium">{t("plugin_create.name")}<Input autoFocus value={name} maxLength={80} disabled={saving} onChange={event => setName(event.currentTarget.value)} placeholder={t("plugin_create.name_placeholder")} /></label>
 
-          {props.allowConnectors ? <PluginConnectorFields form={connection} onChange={setConnection} disabled={saving} /> : null}
+          {props.allowConnectors ? <PluginConnectorFields form={connection} onChange={setConnection} disabled={saving} redirectUri={redirectUri} /> : null}
           <details className="text-sm"><summary className="cursor-pointer text-muted-foreground">{t("plugin_create.summary")}</summary><div className="mt-3"><label className="block space-y-2 text-sm font-medium">{t("plugin_create.summary")}<Textarea value={description} maxLength={1024} disabled={saving} onChange={event => setDescription(event.currentTarget.value)} placeholder={t("plugin_create.summary_placeholder")} rows={2} /></label></div></details>
           <details key={connection.mode === "existing" ? "library" : "new"} open={connection.mode === "existing" ? true : undefined} className="text-sm">
             <summary className="cursor-pointer text-muted-foreground">{t(hasNewConnector ? "plugin_create.optional_skills" : "plugin_create.contents")}{selected > 0 ? ` (${selected})` : ""}</summary>

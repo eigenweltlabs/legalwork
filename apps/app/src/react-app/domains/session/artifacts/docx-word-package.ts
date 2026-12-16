@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
+import { withParagraphIds } from "./docx-paragraph-ids";
 
 export const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 export type Xml = ReturnType<DOMParser["parseFromString"]>;
@@ -27,7 +28,23 @@ export const emptyWordMetadata = (): WordMetadata => ({ pages: [], protection: {
 
 export async function readWordMetadata(buffer: ArrayBuffer): Promise<WordMetadata> {
   const zip = await JSZip.loadAsync(buffer);
-  const document = parseXml(await zip.file("word/document.xml")!.async("string"));
+  return metadataOf(zip, await zip.file("word/document.xml")!.async("string"));
+}
+
+/**
+ * Metadata plus the bytes to hand the editor: the original buffer, or a copy
+ * with paragraph ids added (see docx-paragraph-ids.ts). The original stays the
+ * file's content for history and saving; the copy only spares the editor work.
+ */
+export async function openWordPackage(buffer: ArrayBuffer): Promise<{ metadata: WordMetadata; editorBuffer: ArrayBuffer }> {
+  const zip = await JSZip.loadAsync(buffer);
+  const xml = await zip.file("word/document.xml")!.async("string");
+  const metadata = await metadataOf(zip, xml);
+  return { metadata, editorBuffer: await withParagraphIds(zip, xml) ?? buffer };
+}
+
+async function metadataOf(zip: JSZip, xml: string): Promise<WordMetadata> {
+  const document = parseXml(xml);
   const pages = activeSections(document).map((section) => {
     const numbering = children(section).find((node) => node.localName === "pgNumType");
     const start = numbering && val(numbering, "start");

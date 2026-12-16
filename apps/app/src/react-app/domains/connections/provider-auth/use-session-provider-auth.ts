@@ -124,6 +124,7 @@ export function useSessionProviderAuth(input: UseSessionProviderAuthInput) {
             action: "updated",
           });
         },
+        reportEngineReloadFailure: reloadCoordinator.reportReloadFailure,
       }),
     [reloadCoordinator],
   );

@@ -421,9 +421,9 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
   const inputUnavailable = input && input.status !== "ready";
 
   return (
-    <div className="overflow-hidden border-b border-dls-border bg-transparent">
+    <div className="@container overflow-hidden border-b border-dls-border bg-transparent">
         <InteractionSource session={props.permission.sourceSession} onOpenSession={props.onOpenSession} />
-        <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 px-4 py-3 @3xl:flex-row @3xl:items-center @3xl:justify-between">
           <div className="flex min-w-0 items-start gap-3">
             <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
               <Icon size={16} strokeWidth={1.9} />
@@ -438,7 +438,7 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 @3xl:justify-end">
             <Button
               type="button"
               variant="outline"

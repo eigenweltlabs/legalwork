@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { currentLocale, t } from "@/i18n";
 import { BrowserPasswordForm } from "../session/modals/browser-password-form";
 import { CoverBackButton, CoverSkipButton, OnboardingCover, StepDots } from "./onboarding-cover";
+import type { OnboardingProgress } from "./onboarding-steps";
 
 type Database = Pick<ResearchProvider, "name" | "researchUrl" | "loginUrl"> & { providerId?: string; needsLoginUrl?: boolean };
 export type ResearchDatabasesProps = {
@@ -18,7 +19,7 @@ export type ResearchDatabasesProps = {
   onCountryChange: (country: string) => void;
   onDone: () => void;
   onBack?: () => void;
-  totalSteps: number;
+  progress: OnboardingProgress;
 };
 
 /** The existing vault card owns all credential state. This flow sees only a saved ID. */
@@ -79,7 +80,7 @@ export function ResearchDatabasesStep(props: ResearchDatabasesProps) {
     : <CoverSkipButton label={t("research.skip")} disabled={selected.length > 0} onClick={props.onDone} />;
   const content = <div className="flex w-full max-w-md flex-col gap-7" data-testid="research-databases">
     <div>
-      <StepDots step={props.totalSteps} total={props.totalSteps} />
+      <StepDots step={props.progress.step} total={props.progress.total} />
       <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.04em] text-foreground">{t(current ? "research.connect_title" : "research.title", { name: current?.name ?? "" })}</h1>
       <p className="mt-3 max-w-sm text-[14px] leading-[1.6] text-dls-secondary">{t(current ? "research.connect_description" : "research.description")}</p>
     </div>

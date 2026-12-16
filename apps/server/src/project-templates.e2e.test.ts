@@ -2,7 +2,7 @@ import { nativePluginTools } from "./opencode-plugins/native-plugin-test-support
 const LegalWorkProjectTools = (context = {}) => nativePluginTools(LegalWorkProjectToolsDefinition, context);
 import type { ProjectField } from "@legalwork/types/workspace";
 import { expect, test } from "bun:test";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "./server.js";
@@ -67,7 +67,16 @@ test("humans and agents create projects from the same edited catalog, with custo
     const humanResponse = await request("/workspaces/local", { name: "Human custom template", folderMode: "default", templateId: "company", templateLanguage: "de" });
     expect(humanResponse.status).toBe(201);
     const human: { activeId: string } = await humanResponse.json();
-    expect((await details(human.activeId)).fields).toEqual(original.fields);
+    const humanDetails = await details(human.activeId);
+    expect(humanDetails.fields).toEqual(original.fields);
+    // A new project is a record with folder connections: here, a folder in its own home, its notes beside it.
+    expect(humanDetails).toMatchObject({ layout: 2, folders: [{ kind: "local", name: "Human custom template", shared: false }] });
+    const papers = join(config.projectsDirectory!, "..", "Papers");
+    await mkdir(papers, { recursive: true });
+    const fromFolder = await request("/workspaces/local", { name: "From papers", folders: [{ kind: "local", path: papers }], initializeFromFolders: true });
+    expect(fromFolder.status).toBe(201);
+    const fromPapers = await details(z.object({ activeId: z.string() }).parse(await fromFolder.json()).activeId);
+    expect(fromPapers).toMatchObject({ layout: 2, folders: [{ kind: "local", name: "Papers" }], remote: { initialization: "pending" } });
     const directory = z.object({ directoryId: z.string() }).parse(await (await request("/back-office?schema=1")).json());
     const matterRecords = [];
     for (const name of ["First matter", "Second matter"]) {
@@ -107,7 +116,7 @@ test("humans and agents create projects from the same edited catalog, with custo
     expect((await request("/workspaces/local", { name: "Existing project", folderPath: existingWorkspace.path, matters })).status).toBe(409);
     expect((await request("/workspaces/local", { name: "Existing project", folderPath: existingWorkspace.path, projectFields: linkedFields })).status).toBe(409);
     expect((await request("/workspaces/local", { name: "Foreign client", folderMode: "default", projectFields: linkedFields.map(field => field.type === "backoffice" && field.value ? { ...field, value: { ...field.value, directoryId: "local:other" } } : field) })).status).toBe(409);
-    expect(await details(human.activeId)).toEqual(original);
+    expect(await details(human.activeId)).toEqual(humanDetails);
     const record = matterRecords[1];
     expect((await request("/back-office/records", { id: record.id, objectId: record.objectId, revision: record.revision, values: {}, archived: true })).status).toBe(200);
     expect((await request("/workspaces/local", { name: "Archived matter", folderMode: "default", matters })).status).toBe(400);
@@ -116,7 +125,7 @@ test("humans and agents create projects from the same edited catalog, with custo
     const byDefault: { activeId: string } = JSON.parse(await plugin.tool.legalwork_project_create.execute({ name: "Default" }));
     expect((await details(byDefault.activeId)).fields).toEqual(original.fields);
     const none: { activeId: string } = JSON.parse(await plugin.tool.legalwork_project_create.execute({ name: "No template", templateId: null }));
-    expect(await details(none.activeId)).toMatchObject({ revision: 1, fields: [] });
+    expect(await details(none.activeId)).toMatchObject({ layout: 2, fields: [] });
     const ownFields: ProjectField[] = [
       { id: "vendor", label: "Our supplier", type: "text", value: "Example GmbH" },
       { id: "budget", label: "Approved budget", type: "number", value: 1200 },

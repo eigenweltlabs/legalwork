@@ -60,6 +60,52 @@ export function selectReleaseFeed(releases, channel, platform, arch) {
   return selected;
 }
 
+// The platform names the release each channel offers in the desktop state
+// (GET /api/desktop/state?parts=release), selected by the same rules as
+// selectReleaseFeed. Re-derive everything checkable from the tag so a
+// malformed answer can never widen the channel or point at another feed.
+export function releaseFromPlatform(candidate, channel, platform, arch) {
+  if (!candidate || typeof candidate !== "object") return null;
+  const { tag, version, kind, releaseId, manifest } = candidate;
+  if (typeof tag !== "string" || typeof version !== "string" || typeof kind !== "string") return null;
+  const identity = releaseIdentity({ tag_name: tag, published_at: "platform", draft: false, prerelease: kind === "prerelease" });
+  if (!identity || identity.version !== semver.valid(version) || identity.kind !== kind) return null;
+  if ((identity.kind === "alpha" && channel !== "alpha") || (identity.kind === "prerelease" && channel === "stable")) return null;
+  if (manifest !== manifestName(platform, arch)) return null;
+  return {
+    ...identity,
+    tag,
+    releaseId: Number.isInteger(releaseId) ? releaseId : null,
+    manifest,
+    assetNames: [],
+    feedUrl: `https://github.com/${RELEASE_REPOSITORY}/releases/download/${encodeURIComponent(tag)}`,
+  };
+}
+
+// Prefer the platform's answer: one request instead of walking every GitHub
+// release page (5-10 sequential requests, about 5 s, and the office address's
+// 60 unauthenticated GitHub requests per hour). `platformReleases` resolves to
+// the state's `channels` object, or null when the platform cannot answer
+// (signed out, offline, older platform); then the GitHub walk runs as before.
+// A channel the platform answers with null has no release for this target.
+export function withPlatformReleases(resolveFeed, platformReleases) {
+  return async (channel, platform = process.platform, arch = process.arch) => {
+    let channels = null;
+    try {
+      channels = await platformReleases();
+    } catch (error) {
+      console.warn("[updater] platform release unavailable, checking GitHub", error?.message ?? error);
+    }
+    if (channels && typeof channels === "object" && Object.hasOwn(channels, channel)) {
+      const offered = channels[channel]?.[`${platform}-${arch}`];
+      if (offered === null) return null;
+      const selected = releaseFromPlatform(offered, channel, platform, arch);
+      if (selected) return selected;
+    }
+    return resolveFeed(channel, platform, arch);
+  };
+}
+
 // Cache only briefly: editing the GitHub Pre-release flag must take effect
 // without a build. Fetch every page; API order and the Latest badge are not
 // version order. No stale cache is returned after an API failure.

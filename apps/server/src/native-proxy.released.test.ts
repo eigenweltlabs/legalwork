@@ -103,10 +103,18 @@ test.skipIf(!process.env.LEGALWORK_TEST_OPENCODE_BIN)("released native client cr
     expect(frames).not.toContain(transient.id);
     expect(frames).not.toContain("Private operation source");
     await privateClient.session.remove({ sessionID: transient.id });
+    // Project B leaves this server: the open stream re-checks visibility instead of closing,
+    // so B's events stop while A's still arrive on the same connection.
+    const registered = config.workspaces;
+    config.workspaces = registered.filter(item => item.id !== "b");
     announceSyncChange(config, "projects");
-    const revoked = setTimeout(() => eventsController.abort(), 10_000);
-    try { while (!(await reader.read()).done) { /* Drain authorized frames already sent. */ } }
-    finally { clearTimeout(revoked); eventsController.abort(); reader.releaseLock(); }
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const revokedSession = await privateClient.session.create({ title: "After revocation", location: { directory: b } });
+    const stillVisible = await privateClient.session.create({ title: "Still authorized", location: { directory: a } });
+    try { await readUntil(() => frames.includes(stillVisible.id)); }
+    finally { eventsController.abort(); reader.releaseLock(); config.workspaces = registered; }
+    expect(frames).toContain(stillVisible.id);
+    expect(frames).not.toContain(revokedSession.id);
     await privateClient.credential.create({ integrationID: "fixture", value: { type: "key", key: "synthetic-private-value" }, label: "Synthetic account", activate: true });
     await privateClient.credential.create({ integrationID: "unrelated", value: { type: "key", key: "synthetic-unrelated-value" }, label: "Other", activate: true });
     await expect(client.credential.list()).rejects.toThrow();

@@ -23,6 +23,7 @@ import { writeLastSessionFor } from "@/react-app/shell/session-memory";
 import { t } from "@/i18n";
 import { fetchDocumentPath, officeCoversTopRightCorner, officeHostName, openLegalworkApp } from "./office";
 import { useWordServerClient } from "./use-word-server-client";
+import { comparablePath } from "./workspace-match";
 
 // Compact variants of the platform's pill buttons (see
 // react-app/domains/workspace/modal-styles.ts) sized for the narrow pane.
@@ -101,7 +102,7 @@ function folderNameFromPath(path: string): string {
 }
 
 function parentFolderOfFile(filePath: string): string | null {
-  const index = filePath.lastIndexOf("/");
+  const index = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
   return index > 0 ? filePath.slice(0, index) : null;
 }
 
@@ -138,7 +139,7 @@ export function WordWorkspacesScreen() {
   const fileFolder = documentFolder.data ?? null;
   const fileFolderIsWorkspace = Boolean(
     fileFolder &&
-      items.some((workspace) => (workspace.contentPath || workspace.path || "").toLowerCase() === fileFolder.toLowerCase()),
+      items.some((workspace) => comparablePath(workspace.contentPath || workspace.path || "") === comparablePath(fileFolder)),
   );
 
   const openWorkspace = (workspaceId: string) => {
@@ -150,7 +151,8 @@ export function WordWorkspacesScreen() {
 
   const createWorkspace = useMutation({
     mutationFn: (input: { folderPath: string; name: string }) =>
-      client.createLocalWorkspace({ folderPath: input.folderPath, name: input.name, preset: "starter" }),
+      // A project with folder connections: the folder chosen is its main folder.
+      client.createLocalWorkspace({ folders: [{ kind: "local", path: input.folderPath }], name: input.name, preset: "starter" }),
     onSuccess: async (result) => {
       await queryClient.invalidateQueries({ queryKey: ["word-addin", "workspaces"] });
       setCreating(false);

@@ -163,7 +163,7 @@ import { notifyAlert } from "./notifications";
 import { ROUTE_LEGALWORK_CAPABILITIES } from "./legalwork-capabilities";
 import { useReloadCoordinator } from "./reload-coordinator";
 import { readActiveWorkspaceId, writeActiveWorkspaceId } from "./session-memory";
-import { composerSettingsPath, workspaceSessionRoute, workspaceSettingsRoute } from "./workspace-routes";
+import { composerSettingsPath, integrationsRoute, workspaceSessionRoute, workspaceSettingsRoute } from "./workspace-routes";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { refreshProviderListQueries } from "@/react-app/infra/provider-list-query";
 import {
@@ -706,8 +706,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             action: "updated",
           });
         },
+        reportEngineReloadFailure: reloadCoordinator.reportReloadFailure,
       }),
-    [legalworkServerStore, reloadCoordinator.markReloadRequired],
+    [legalworkServerStore, reloadCoordinator.markReloadRequired, reloadCoordinator.reportReloadFailure],
   );
   const extensionsStore = useMemo(
     () =>
@@ -938,6 +939,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const refreshEigenweltModels = useCallback(async (): Promise<{ modelCount: number; changed: boolean }> => {
     if (!legalworkClient || !hubWorkspaceId) return { modelCount: 0, changed: false };
     const result = await legalworkClient.eigenweltRefreshModels(hubWorkspaceId);
+    invalidateEigenweltEntitlements();
     await providerAuthStore.refreshProviders({ dispose: true });
     return result;
   }, [legalworkClient, hubWorkspaceId, providerAuthStore]);
@@ -1123,6 +1125,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         local.setPrefs((previous) => ({
           ...previous,
           defaultModel: { providerID: input.providerId, modelID: modelId },
+          modelAutoSelected: false,
           modelVariant: null,
         }));
       }
@@ -1853,7 +1856,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       let list: WorkspaceList | null = null;
       if (legalworkClient) {
         list = await legalworkClient
-          .createLocalWorkspace({ folderPath: folder, name: workspaceName, preset, templateLanguage: currentLocale() })
+          // A project with folder connections: the folder chosen is its main folder.
+          .createLocalWorkspace({ folders: [{ kind: "local", path: folder }], name: workspaceName, preset, templateLanguage: currentLocale() })
           .catch(() => null);
       }
       if (!list) {
@@ -1895,6 +1899,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   }, [legalworkServerStore, refreshRouteState]);
 
   const handleRestartLocalServer = restartLegalworkServerAndRefresh;
+  // Integrations are a page of the App library; old links and the Settings entry open them there.
+  if (route.tab === "extensions" && !props.embedded) {
+    return <Navigate to={integrationsRoute(route.extensionsSection === "skills" ? "all" : route.extensionsSection)} replace />;
+  }
+
   if (route.redirectPath && !props.embedded) {
     const target = selectedWorkspaceId
       ? workspaceSettingsRoute(selectedWorkspaceId, route.redirectPath)
@@ -2239,6 +2248,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             connectMcp={connectionsStore.connectMcp}
             probeMcp={connectionsStore.probeMcp}
             registerMcpClient={connectionsStore.registerMcpClient}
+            mcpOAuthRedirectUri={connectionsStore.mcpOAuthRedirectUri}
             cancelPendingMcpAuth={connectionsStore.cancelPendingMcpAuth}
             configSlotForEntry={extensionController.configSlotForEntry}
             isExtensionConnected={extensionController.isConnected}
@@ -2543,6 +2553,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             local.setPrefs((prev) => ({
               ...prev,
               defaultModel: next,
+              modelAutoSelected: false,
               modelVariant: prev.defaultModel?.providerID === next.providerID && prev.defaultModel.modelID === next.modelID
                 ? prev.modelVariant
                 : null,

@@ -1,10 +1,12 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { keepProjectStateDownloaded, requestWindowsFolderPin } from "./project-availability.js";
+import { windowsNative } from "./windows-native/index.js";
 
 const exec = promisify(execFile);
 const roots: string[] = [];
@@ -41,7 +43,36 @@ test.skipIf(process.platform === "win32")("linked state folders are not pinned t
   }
 });
 
-test.skipIf(process.platform !== "win32")("real Windows interop compiles and rejects a non-cloud folder, including literal shell characters", async () => {
+test.skipIf(!["darwin", "win32"].includes(process.platform))("a project found outside every sync root is not probed again, nor is a managed home beside it", async () => {
+  const parent = await mkdtemp(join(tmpdir(), "LegalWork-offline-parent-"));
+  roots.push(parent);
+  // macOS asks File Provider through helper processes; Windows asks the Cloud Files API directly.
+  const native = windowsNative();
+  const spawn = native ? spyOn(native, "isUnderCloudSyncRoot") : spyOn(childProcess, "execFile");
+  try {
+    const first = await fixture(parent);
+    await keepProjectStateDownloaded(first);
+    const probed = spawn.mock.calls.length;
+    expect(probed).toBeGreaterThan(0);
+    // A replaced state folder (new identity) and a new managed home beside it.
+    await rm(join(first, ".legalwork"), { recursive: true });
+    await mkdir(join(first, ".legalwork"));
+    await keepProjectStateDownloaded(first);
+    await keepProjectStateDownloaded(await fixture(parent), { managedHome: true });
+    expect(spawn.mock.calls.length).toBe(probed);
+    // Elsewhere nothing is known yet.
+    const elsewhere = await mkdtemp(join(tmpdir(), "LegalWork-offline-parent-"));
+    roots.push(elsewhere);
+    await keepProjectStateDownloaded(await fixture(elsewhere), { managedHome: true });
+    const afterElsewhere = spawn.mock.calls.length;
+    expect(afterElsewhere).toBeGreaterThan(probed);
+    // A folder the user chose may itself be a sync root: never inferred from its parent.
+    await keepProjectStateDownloaded(await fixture(parent));
+    expect(spawn.mock.calls.length).toBeGreaterThan(afterElsewhere);
+  } finally { spawn.mockRestore(); }
+}, 60_000);
+
+test.skipIf(process.platform !== "win32")("real Windows API rejects a non-cloud folder, including literal shell characters", async () => {
   const root = await fixture();
   const directory = join(root, "literal ' $() ü folder");
   await mkdir(directory);

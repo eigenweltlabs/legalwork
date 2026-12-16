@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import * as systemOne from "./systemone.js";
 import { readEigenweltConnection, withEigenweltConnectionLock, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
+import { clearCachedEigenweltPaidManifest, writeCachedEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import { runProjectSync } from "./project-sync.js";
 import { createHash } from "node:crypto";
@@ -223,5 +224,32 @@ test("sign-in discovers shared projects without waiting for a background notific
     platform.stop(true);
     if (previousPlatform === undefined) delete process.env.EIGENWELT_PLATFORM_URL;
     else process.env.EIGENWELT_PLATFORM_URL = previousPlatform;
+  }
+});
+
+test("startup returns only the account scope and cached routing without reaching the platform", async () => {
+  const account = { userId: "member", orgId: "firm", orgName: "Example", userName: "Test", userEmail: null };
+  const routing = { tier: "medium", rank: 0, defaultFor: [] } satisfies import("@legalwork/types/model-routing").ModelRouting;
+  const read = async () => {
+    const response = await call("GET", "/api/eigenwelt/model-routing");
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  try {
+    await writeEigenweltConnection(config, { account, platformToken: "test-access" });
+    await writeCachedEigenweltPaidManifest(config, {
+      baseURL: "https://gateway.test/v1", apiKey: "test-key", models: [{ id: "Sol", routing }],
+    });
+    expect(await read()).toEqual({
+      account: { orgId: account.orgId, userId: account.userId },
+      platformURL: process.env.EIGENWELT_PLATFORM_URL,
+      modelRouting: { Sol: routing },
+    });
+    // Even if a manifest is left behind, it cannot identify a signed-out user.
+    await writeEigenweltConnection(config, { account: null, platformToken: null, refreshToken: null, entitlements: null });
+    expect(await read()).toBeNull();
+  } finally {
+    await clearCachedEigenweltPaidManifest(config);
+    await writeEigenweltConnection(config, { account: null, platformToken: null, refreshToken: null, entitlements: null });
   }
 });

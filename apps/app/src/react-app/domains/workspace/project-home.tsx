@@ -22,7 +22,7 @@ import { ProjectProperties } from "./project-properties";
 import { ProjectMatterClients } from "./project-matter-clients";
 import { ProjectName } from "./project-name";
 import { ProjectMetadata } from "./project-metadata";
-import { ProjectNoteDialog } from "./project-note-dialog";
+import { ProjectNoteDialog, useProjectNotesFolder } from "./project-note-dialog";
 import { ProjectTaskDialog } from "./project-task-dialog";
 import { UpcomingDeadlines } from "../calendar/upcoming-deadlines";
 import { ProjectRecordings } from "./project-recordings";
@@ -38,6 +38,7 @@ import { projectErrorMessage } from "./project-errors";
 import { ProjectShareButton, ProjectSyncNotice } from "./project-sync";
 import { deleteProjectNote } from "./delete-project-note";
 import { noteTitle } from "./project-note-title";
+import { announceAppDataChanged } from "../apps/app-bridge";
 
 async function saveProjectField(client: LegalworkServerClient, workspaceId: string, original: ProjectDetails, id: string,
   value: ProjectField["value"], previousSelection?: string[]) {
@@ -60,8 +61,11 @@ async function saveProjectField(client: LegalworkServerClient, workspaceId: stri
     }
     if (JSON.stringify(next) === JSON.stringify(field.value)) return current;
     try {
-      return await client.updateProjectDetails(workspaceId, { revision: current.revision,
+      const saved = await client.updateProjectDetails(workspaceId, { revision: current.revision,
         fields: projectFieldsSchema.parse(current.fields.map(item => item.id === id ? { ...item, value: next } : item)) });
+      // An app open in the project shows its fields.
+      announceAppDataChanged("project");
+      return saved;
     } catch (error) {
       if (!(error instanceof LegalworkServerError) || error.code !== "project_changed" || attempt >= 3) throw error;
       current = await client.getProjectDetails(workspaceId);
@@ -119,18 +123,20 @@ export function ProjectHome(props: {
     queryFn: () => client.getProjectDetails(workspaceId),
     select: (data) => withInitialProjectFields(data, savedDefaults),
   });
+  const notesFolder = useProjectNotesFolder(client, workspaceId);
   const notes = useQuery({
-    queryKey: ["project-notes", workspaceId, client.baseUrl],
+    queryKey: ["project-notes", workspaceId, client.baseUrl, notesFolder],
     queryFn: async () => {
+      const folder = notesFolder ?? "Notes";
       try {
-        return await client.listWorkspaceDirectory(workspaceId, "Notes");
+        return await client.listWorkspaceDirectory(workspaceId, folder);
       } catch (error) {
         if (error instanceof LegalworkServerError && error.status === 404 && error.code === "dir_not_found")
-          return { path: "Notes", entries: [], truncated: false };
+          return { path: folder, entries: [], truncated: false };
         throw error;
       }
     },
-    enabled: props.active,
+    enabled: props.active && notesFolder !== undefined,
   });
   const noteEntries = (notes.data?.entries.filter((entry) => entry.kind === "file" && /\.md$/i.test(entry.name)) ?? [])
     .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
@@ -286,7 +292,7 @@ export function ProjectHome(props: {
         <ProjectRecordings projectId={props.projectId} onStartRecording={props.onStartRecording} onOpenRecording={openRecording} onKeepRecordingOpen={recording => openRecordingTab(recording)} />
       </div>
 
-      {noteOpen ? <ProjectNoteDialog client={client} workspaceId={workspaceId} onClose={() => setNoteOpen(false)} onSaved={refreshNotes} /> : null}
+      {noteOpen && notesFolder ? <ProjectNoteDialog client={client} workspaceId={workspaceId} folder={notesFolder} onClose={() => setNoteOpen(false)} onSaved={refreshNotes} /> : null}
       <AlertDialog open={deletingNote !== null} onOpenChange={(open) => { if (!open && !deleting) setDeletingNote(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -312,6 +318,7 @@ export function ProjectHome(props: {
           }} onSave={async (fields) => {
             const data = await client.updateProjectDetails(workspaceId, { revision: editMetadata.revision, fields });
             queryClient.setQueryData(["project", workspaceId], data);
+            announceAppDataChanged("project");
             setEditMetadata(null);
           }} /> : null}
         </DialogContent>

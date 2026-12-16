@@ -5,6 +5,7 @@ import { basename, join, resolve } from "node:path";
 import type { ReloadEventStore } from "./events.js";
 import { computeReloadFingerprint, fingerprintedReloadReasons } from "./reload-fingerprint.js";
 import type { ReloadReason, ReloadTrigger, ServerConfig, WorkspaceInfo } from "./types.js";
+import { activeEngineProjects } from "./legalwork-runtime-config.js";
 
 type LogLevel = "info" | "warn" | "error";
 
@@ -36,13 +37,16 @@ export function startReloadWatchers(input: {
   const workspaceWatchers = new Map<string, WorkspaceReloadWatcher>();
 
   function syncWorkspaces() {
-    const roots = new Map(config.workspaces.map(workspace => [workspace.id, resolve(workspace.path)]));
+    // On demand, only projects in use are watched; a project gets its watcher
+    // when it is first used (onEngineProjectActivated).
+    const watched = activeEngineProjects(config);
+    const roots = new Map(watched.map(workspace => [workspace.id, resolve(workspace.path)]));
     for (const [id, watcher] of workspaceWatchers) {
       if (roots.get(id) === watcher.root) continue;
       watcher.close();
       workspaceWatchers.delete(id);
     }
-    for (const workspace of config.workspaces) {
+    for (const workspace of watched) {
       if (workspaceWatchers.has(workspace.id)) continue;
       try {
         const watcher = startWorkspaceReloadWatcher({ workspace, reloadEvents, logger, debounceMs });

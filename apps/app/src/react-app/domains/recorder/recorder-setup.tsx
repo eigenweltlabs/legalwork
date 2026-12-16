@@ -36,7 +36,7 @@ import type {
 } from "@legalwork/types/audio";
 
 import { formatBytes } from "../../../app/utils";
-import { PremiumUpgradeDialog } from "./model-tier-select";
+import { ModelSpeedWarning, PremiumUpgradeDialog } from "./model-tier-select";
 import { MODEL_TIERS, isPremiumEntitled, usePremiumEntitled, tierForModelId, tierName, tierTagline, type ModelTier } from "./model-tiers";
 import { usePremiumUpsell } from "./premium-upsell-context";
 import { useRecorderStore, isTranscriptionReady } from "./recorder-store";
@@ -515,6 +515,7 @@ export function RecorderSetup(props: { demo: boolean; onFinished: () => void }) 
                           ) : null}
                         </div>
                         <div className="mt-0.5 text-xs text-subtext">{tierTagline(tier.key)}</div>
+                        <ModelSpeedWarning modelId={tier.modelId} />
                         {downloading ? (
                           <div className="mt-2 flex items-center gap-2">
                             <Progress value={pct} className="h-1.5 flex-1" />

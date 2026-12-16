@@ -4,7 +4,8 @@ import { desktopNotificationShow } from "@/app/lib/desktop";
 import { createLegalworkServerClient } from "@/app/lib/legalwork-server";
 import { isDesktopRuntime } from "@/app/utils";
 import { t } from "@/i18n";
-import { onSyncPoke } from "@/react-app/kernel/sync-events";
+import { scopesOf } from "@legalwork/types/sync-events";
+import { onSyncPoke, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { ASSISTANT_NOTIFICATION_PREFERENCES_KEY, useAssistantNotificationPreferences } from "../domains/session/sidebar/assistant-notification-preferences";
 import { AssistantMessageNotifications, assistantNotificationId, assistantNotificationTarget } from "../domains/session/sidebar/assistant-message-notifications";
 import { assistantNotificationIcon } from "../domains/session/sidebar/assistant-notification-icon";
@@ -47,6 +48,9 @@ export function AssistantNotificationsListener() {
     const checked = new Map<string, number>();
     let stopped = false, running = false, pending = false;
     let timer: ReturnType<typeof setTimeout>;
+    // The assistant's project changes rarely: read it again only when projects change or the line reconnects.
+    let assistantRead: { baseUrl: string; value: Awaited<ReturnType<ReturnType<typeof createLegalworkServerClient>["mainAssistantProfile"]>> } | null = null;
+    let assistantWorkspaceId: string | null = null;
     const poll = async () => {
       clearTimeout(timer);
       if (running) { pending = true; return; }
@@ -55,7 +59,9 @@ export function AssistantNotificationsListener() {
         const connection = await resolveLegalworkConnection();
         if (!connection.normalizedBaseUrl || (!connection.resolvedToken && !connection.resolvedHostToken)) return;
         const client = createLegalworkServerClient({ baseUrl: connection.normalizedBaseUrl, token: connection.resolvedToken || undefined, hostToken: connection.resolvedHostToken || undefined });
-        const assistant = await client.mainAssistantProfile();
+        if (assistantRead?.baseUrl !== client.baseUrl) assistantRead = { baseUrl: client.baseUrl, value: await client.mainAssistantProfile() };
+        const assistant = assistantRead.value;
+        assistantWorkspaceId = assistant.workspace?.id ?? null;
         if (stopped || !assistant.workspace) return;
         const { sessions } = await client.sessionInbox();
         for (const entry of sessions) {
@@ -79,15 +85,25 @@ export function AssistantNotificationsListener() {
             backgroundOnly: true,
           });
         }
-      } catch { /* Server starting or reconnecting. Keep the cursor and retry. */ }
+      } catch { assistantRead = null; /* Server starting or reconnecting. Keep the cursor and retry. */ }
       finally {
         running = false;
-        if (!stopped) { timer = setTimeout(() => void poll(), pending ? 0 : 5000); pending = false; }
+        // While the server announces chat changes, read only when it does; poll only while the line is down.
+        if (!stopped && (pending || (!useSyncEventsLive.getState().live && document.visibilityState !== "hidden"))) { const now = pending; timer = setTimeout(() => { if (now || document.visibilityState !== "hidden") void poll(); }, pending ? 0 : 5000); pending = false; }
       }
     };
-    const unsubscribe = onSyncPoke(poke => { if (poke.sessions || poke.resync) void poll(); });
+    const unsubscribe = onSyncPoke(poke => {
+      if (poke.projects || poke.resync) assistantRead = null;
+      const sessions = scopesOf(poke, "session");
+      // A change of another project's chat is not the assistant's.
+      const ours = sessions !== null && (sessions.length === 0 || sessions.some(scope => !scope.workspaceId || scope.workspaceId === assistantWorkspaceId));
+      if (poke.resync || poke.projects || ours) void poll();
+    });
+    const unwatch = useSyncEventsLive.subscribe((state, previous) => { if (!state.live && previous.live) void poll(); });
+    const shown = () => { if (document.visibilityState !== "hidden" && !useSyncEventsLive.getState().live) void poll(); };
+    document.addEventListener("visibilitychange", shown);
     void poll();
-    return () => { stopped = true; clearTimeout(timer); unsubscribe(); };
+    return () => { stopped = true; clearTimeout(timer); unsubscribe(); unwatch(); document.removeEventListener("visibilitychange", shown); };
   }, [detached]);
   return null;
 }

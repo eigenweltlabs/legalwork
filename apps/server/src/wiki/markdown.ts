@@ -73,7 +73,8 @@ export function parseWikiPage(path: string, content: string, revision: string, u
   return { page, ...(warning ? { warning } : {}) };
 }
 
-export function resolveWikiLinks(pages: WikiPage[]): WikiPage[] {
+/** Resolves the links of any page of `pages` against all of them (build once, use for many pages). */
+export function wikiLinkResolver(pages: WikiPage[]): (page: WikiPage) => WikiPage {
   const targets = new Map<string, Set<string>>();
   const add = (key: string, path: string) => {
     const normalized = key.toLocaleLowerCase();
@@ -92,7 +93,7 @@ export function resolveWikiLinks(pages: WikiPage[]): WikiPage[] {
     if (Array.isArray(aliases)) for (const alias of aliases) if (typeof alias === "string") add(alias, page.path);
   }
   const paths = new Set(pages.map((page) => page.path));
-  return pages.map((page) => ({
+  return (page) => ({
     ...page,
     links: page.links.map((link) => {
       const relative = posix.normalize(posix.join(posix.dirname(page.path), link.target));
@@ -102,5 +103,8 @@ export function resolveWikiLinks(pages: WikiPage[]): WikiPage[] {
       if (matches?.size === 1) return { ...link, target: [...matches][0], resolved: true };
       return link;
     }),
-  }));
+  });
+}
+export function resolveWikiLinks(pages: WikiPage[]): WikiPage[] {
+  return pages.map(wikiLinkResolver(pages));
 }

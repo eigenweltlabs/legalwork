@@ -1,7 +1,8 @@
 # Connected file storage
 
-Settings → Integrations → **File storage** manages workspace-specific storage
-connections. Each enabled connection appears as a named root in Memory Drive.
+Settings → Integrations → **File storage** manages storage connections for
+every project. Each enabled connection appears as a named root in Memory Drive
+in each project.
 The settings page provides provider cards, add/edit forms, a read-only connection
 test, read/write access, pause/resume, and disconnect. Disconnecting removes the
 configuration only; it does not delete source files.
@@ -110,8 +111,21 @@ required SMB 3 encryption; a separate SMB 2.1 share verified required signing.
 Only a host/owner can list or manage connection settings. Workspace viewers can
 browse/download; collaborators can upload/edit when both the server and the
 connection permit writes. Provider permissions also apply. Configuration is
-workspace-scoped and kept outside the workspace in `file-storage.json` next to
-the server configuration, or at `LEGALWORK_STORAGE_STORE` when set.
+kept outside the workspace in `file-storage.json` next to the server
+configuration, or at `LEGALWORK_STORAGE_STORE` when set.
+
+Personal connections are global: every saved connection appears in every
+workspace and can be edited or removed from any of them. Each record keeps the
+`workspaceId` of the workspace where it was added; it only keys the
+connection's sign-in grant in `storage-oauth.vault`. Records saved per
+workspace by earlier versions are read the same way without migration. Copies
+with the same id are one connection; the newest wins and the next write drops
+the others. Equal names (ignoring case) get a number in file order, for example
+`Tresorit (2)`, until one is renamed. Personal cloud accounts (Google Drive,
+OneDrive, SharePoint) stay limited to the owner and their managed agent. Team
+connections, optional team installations and linked project folders stay per
+workspace. The `storage.allowPersonal` firm policy hides personal connections in
+every workspace.
 
 The store uses atomic writes and mode `0600`. Credentials are stored on the
 server as plaintext protected by filesystem permissions, not in browser

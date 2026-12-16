@@ -5,7 +5,7 @@ import { defaultTheme } from "@univerjs/themes";
 import { UniverSheetsCorePreset } from "@univerjs/preset-sheets-core";
 import enUS from "@univerjs/preset-sheets-core/locales/en-US";
 import { officeRange, xlsxReadSchema, xlsxWriteSchema } from "@legalwork/types/office-editor";
-import { openWorkbook } from "./office-workbook";
+import { openWorkbookOffThread } from "./office-workbook-client";
 import { useOfficeEditor, type OfficeEditorProps } from "./office-editor-state";
 import { PreviewError, PreviewLoading } from "./preview";
 import "@univerjs/preset-sheets-core/lib/index.css";
@@ -29,8 +29,8 @@ export function ArtifactXlsxEditor(props: OfficeEditorProps) {
   useEffect(() => {
     let disposed = false;
     let cleanup: (() => void) | undefined;
-    void openWorkbook(initial, props.name).then((adapter) => {
-      if (disposed || !container.current) return;
+    void openWorkbookOffThread(initial, props.name).then((adapter) => {
+      if (disposed || !container.current) { adapter.dispose(); return; }
       const univer = new Univer({ darkMode: getResolvedThemeMode() === "dark", locale: LocaleType.EN_US, logLevel: LogLevel.WARN, locales: { [LocaleType.EN_US]: enUS }, theme: { ...defaultTheme, primary: { 50: "#f0f5f4", 100: "#dde9e6", 200: "#bdd4cd", 300: "#93b8ad", 400: "#66968a", 500: "#3c7668", 600: "#285e51", 700: "#204c42", 800: "#1c3d35", 900: "#17342d" } } });
       const preset = UniverSheetsCorePreset({ container: container.current, header: true, toolbar: !props.readOnly, formulaBar: true, contextMenu: false, footer: { sheetBar: true, statisticBar: true, addSheetButtonConfig: { show: false } }, menu: Object.fromEntries(hidden.map((id) => [`sheet.command.${id}`, { hidden: true }])) });
       for (const plugin of preset.plugins) {
@@ -112,7 +112,7 @@ export function ArtifactXlsxEditor(props: OfficeEditorProps) {
       const lifecycle = univerAPI.addEvent(univerAPI.Event.LifeCycleChanged, finishOpening);
       finishOpening();
       const unsubscribeTheme = subscribeToTheme(() => univerAPI.toggleDarkMode(getResolvedThemeMode() === "dark"));
-      cleanup = () => { unsubscribeTheme(); lifecycle.dispose(); listener.dispose(); before.dispose(); state.serialize.current = null; state.agentTool.current = null; state.navigation.current = null; queueMicrotask(() => univer.dispose()); };
+      cleanup = () => { unsubscribeTheme(); lifecycle.dispose(); listener.dispose(); before.dispose(); state.serialize.current = null; state.agentTool.current = null; state.navigation.current = null; adapter.dispose(); queueMicrotask(() => univer.dispose()); };
     }).catch((error: unknown) => { if (!disposed) state.setError(error instanceof Error ? error.message : t("xlsx.open_failed")); });
     return () => { disposed = true; cleanup?.(); };
   }, [initial, workbookId, props.name, props.readOnly, state.changed, state.setError, state.serialize, state.agentTool, state.navigation]);

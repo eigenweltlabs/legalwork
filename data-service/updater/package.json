@@ -1,0 +1,22 @@
+{
+  "name": "@legalwork/data-service-updater",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Updates a firm's own data service to the releases Eigenwelt signed, when the firm allows it (docs/data-service.md, Updates).",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@teameigenweltlabs/data-service-core": "workspace:*",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "esbuild": "^0.25.0",
+    "typescript": "^5",
+    "vitest": "^4.1.10"
+  }
+}

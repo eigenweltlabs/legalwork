@@ -10,6 +10,7 @@ import type { AgentInfo as Agent } from "@opencode/client";
 
 import { t } from "../../../../i18n";
 import { eigenweltProviderRecoveryMessage } from "./eigenwelt-provider-error";
+import { reconnectEigenweltIfOffline } from "../../connections/eigenwelt-entitlements";
 import { unwrap } from "../../../../app/lib/opencode";
 import { buildSessionPromptRequest, resolvePromptSkill } from "../../../../app/lib/system-reminder";
 import {
@@ -543,6 +544,8 @@ export function createSessionActionsStore(options: {
     options.setBusyLabel("status.running");
     options.setBusyStartedAt(Date.now());
     options.setError(null);
+    // A message may need the platform (paid models): offline, look again now.
+    reconnectEigenweltIfOffline();
 
     const perfEnabled = options.developerMode();
     const startedAt = perfNow();

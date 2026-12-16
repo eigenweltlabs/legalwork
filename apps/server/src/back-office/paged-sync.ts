@@ -46,13 +46,15 @@ export async function pullDirectory(
     for (;;) {
       let raw: unknown;
       for (let attempts = 0; ; attempts++) {
-        await ensureFreshPlatformToken(config);
+        await ensureFreshPlatformToken(config, { signal });
         const client = { ...requireIntakeClient(
           await requireBackOfficePrincipal(config, principal),
         ), signal };
         try {
           raw = await intakeRequest(client, "POST", "/api/back-office", {
             protocol: 1,
+            orderedListFields: true,
+            readOnlyFieldPreviews: true,
             cursor: since,
             changes: first ? changes : [],
             page: { access, through, after },

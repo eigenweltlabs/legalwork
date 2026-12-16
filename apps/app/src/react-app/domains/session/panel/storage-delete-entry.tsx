@@ -29,7 +29,9 @@ export function StorageDeleteEntry({ client, workspaceId, root, file, disabled, 
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{label}</DialogTitle>
-          <DialogDescription>{t(file.kind === "folder" ? "storage.delete_folder_confirm" : "storage.delete_file_confirm", { name: file.name, connection: root.name })}</DialogDescription>
+          <DialogDescription>{root.kind === "firm"
+            ? t(file.kind === "folder" ? "files.trash.delete_folder_confirm" : "files.trash.delete_file_confirm", { name: file.name })
+            : t(file.kind === "folder" ? "storage.delete_folder_confirm" : "storage.delete_file_confirm", { name: file.name, connection: root.name })}</DialogDescription>
         </DialogHeader>
         <p className="break-words text-sm text-muted-foreground">{storageDisplayPath(root, file.path)}</p>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

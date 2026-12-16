@@ -286,6 +286,12 @@
 [data-slot="scroll-area-scrollbar"] {
   display: none;
 }
+/* Documents keep a thin scrollbar, so a long file shows its length and where you are in it. */
+.lw-document-scroll,
+.lw-markdown-editor .mdxeditor-diff-source-wrapper,
+.lw-code-editor .cm-scroller {
+  scrollbar-width: thin;
+}
 
 html,
 body {
@@ -579,30 +585,31 @@ select:disabled {
   animation: progress-shimmer 2s infinite linear;
 }
 
-/* Quiet dot ticker (boot / awaiting-token). */
+/* Quiet dot ticker (boot / awaiting-token). The theme's own colours: the -rgb
+   triples above are space-separated and light-only, so rgba(var(…), a) is dropped. */
 @keyframes ow-dot-ticker {
   0% {
-    background-color: rgba(var(--dls-secondary-rgb, 120, 120, 120), 0.22);
-    box-shadow: 0 0 0 rgba(var(--dls-accent-rgb), 0);
+    background-color: color-mix(in srgb, var(--dls-text-secondary) 22%, transparent);
+    box-shadow: 0 0 0 transparent;
   }
   20% {
-    background-color: rgba(var(--dls-accent-rgb), 0.95);
-    box-shadow: 0 0 8px rgba(var(--dls-accent-rgb), 0.45);
+    background-color: color-mix(in srgb, var(--dls-accent) 95%, transparent);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--dls-accent) 45%, transparent);
   }
   55%,
   100% {
-    background-color: rgba(var(--dls-secondary-rgb, 120, 120, 120), 0.22);
-    box-shadow: 0 0 0 rgba(var(--dls-accent-rgb), 0);
+    background-color: color-mix(in srgb, var(--dls-text-secondary) 22%, transparent);
+    box-shadow: 0 0 0 transparent;
   }
 }
 .ow-dot-ticker {
   animation: ow-dot-ticker 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  background-color: rgba(var(--dls-secondary-rgb, 120, 120, 120), 0.22);
+  background-color: color-mix(in srgb, var(--dls-text-secondary) 22%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .ow-dot-ticker {
     animation: none;
-    background-color: rgba(var(--dls-accent-rgb), 0.6);
+    background-color: color-mix(in srgb, var(--dls-accent) 60%, transparent);
   }
 }
 

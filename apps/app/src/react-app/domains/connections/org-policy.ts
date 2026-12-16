@@ -144,9 +144,12 @@ export function useOrgPolicyListener(): void {
     const poll = async () => {
       window.clearTimeout(timer);
       await refreshOrgPolicy();
-      if (!stopped) timer = window.setTimeout(() => void poll(), useSyncEventsLive.getState().live ? LIVE_POLL_MS : POLL_MS);
+      // A hidden window does not reconcile on the timer; it reads once when shown again.
+      if (!stopped) timer = window.setTimeout(() => { if (document.visibilityState !== "hidden") void poll(); }, useSyncEventsLive.getState().live ? LIVE_POLL_MS : POLL_MS);
     };
     void poll();
+    const shown = () => { if (document.visibilityState !== "hidden") void poll(); };
+    document.addEventListener("visibilitychange", shown);
     const unsubscribe = onSyncPoke((poke) => {
       if (poke.policy || poke.resync) void poll();
     });
@@ -156,6 +159,7 @@ export function useOrgPolicyListener(): void {
       stopped = true;
       unsubscribe();
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", shown);
       window.clearTimeout(timer);
     };
   }, []);

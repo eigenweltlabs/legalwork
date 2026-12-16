@@ -1,5 +1,5 @@
 import * as React from "react";
-import { X } from "lucide-react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { Reorder, useReducedMotion } from "motion/react";
 
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,7 @@ function PanelTabList<Value>({ className, ...props }: PanelTabListProps<Value>) 
     <Reorder.Group<Value, "div">
       as="div"
       axis="x"
-      className={cn("lw-panel-tab-list flex min-w-max items-center gap-1", className)}
+      className={cn("lw-panel-tab-list flex min-w-0 items-center gap-1", className)}
       {...props}
     />
   );
@@ -34,9 +34,71 @@ function PanelTabItem({ className, ...props }: React.ComponentProps<typeof Reord
       transition={reduceMotion ? { duration: 0 } : { type: "spring", stiffness: 420, damping: 36 }}
       dragElastic={0}
       dragListener={false}
-      className={cn("lw-panel-tab-item group relative w-40 min-w-0 shrink-0", className)}
+      className={cn("lw-panel-tab-item group relative w-40 min-w-28 shrink", className)}
       {...props}
     />
+  );
+}
+
+/**
+ * The scrolling viewport around a PanelTabList (its direct parent). Tabs shrink
+ * first; once they no longer fit, the wheel scrolls sideways and arrows appear
+ * at the hidden ends.
+ */
+function PanelTabScroller({ children }: { children: React.ReactNode }) {
+  const viewport = React.useRef<HTMLDivElement>(null);
+  const reduceMotion = useReducedMotion();
+  const [hidden, setHidden] = React.useState({ overflow: false, start: false, end: false });
+  const update = React.useCallback(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const overflow = element.scrollWidth > element.clientWidth + 1;
+    const start = element.scrollLeft > 1;
+    const end = element.scrollLeft + element.clientWidth < element.scrollWidth - 1;
+    setHidden(previous => previous.overflow === overflow && previous.start === start && previous.end === end ? previous : { overflow, start, end });
+  }, []);
+  // Tabs open, close and rename on re-render; the pane resizes without one.
+  React.useLayoutEffect(update);
+  React.useEffect(() => {
+    if (!viewport.current) return;
+    const observer = new ResizeObserver(update);
+    observer.observe(viewport.current);
+    return () => observer.disconnect();
+  }, [update]);
+  const scroll = (direction: -1 | 1) => {
+    const element = viewport.current;
+    element?.scrollBy({ left: direction * element.clientWidth * 0.8, behavior: reduceMotion ? "auto" : "smooth" });
+  };
+  const arrow = (direction: -1 | 1) => (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      className="shrink-0 text-muted-foreground"
+      aria-label={t(direction < 0 ? "panel_tabs.scroll_left" : "panel_tabs.scroll_right")}
+      title={t(direction < 0 ? "panel_tabs.scroll_left" : "panel_tabs.scroll_right")}
+      disabled={!(direction < 0 ? hidden.start : hidden.end)}
+      onClick={() => scroll(direction)}
+    >
+      {direction < 0 ? <ChevronLeft /> : <ChevronRight />}
+    </Button>
+  );
+  // Both arrows stay while the tabs overflow, so reaching an end never resizes the strip mid-scroll.
+  return (
+    <>
+      {hidden.overflow && arrow(-1)}
+      <div
+        ref={viewport}
+        className="no-scrollbar min-w-0 overflow-x-auto"
+        onScroll={update}
+        onWheel={(event) => {
+          if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) event.currentTarget.scrollLeft += event.deltaY;
+        }}
+      >
+        {children}
+      </div>
+      {hidden.overflow && arrow(1)}
+    </>
   );
 }
 
@@ -107,4 +169,4 @@ function PanelTabClose({
   );
 }
 
-export { PanelTabList, PanelTabItem, PanelTab, PanelTabClose };
+export { PanelTabList, PanelTabItem, PanelTabScroller, PanelTab, PanelTabClose };

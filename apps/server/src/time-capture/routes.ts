@@ -1037,6 +1037,8 @@ export function registerWorkdayRoutes(options: {
           await save(path, saved);
           return { ...saved.stopwatch, enabled: saved.settings.enabled !== false };
         });
+        // The mini bar and other windows show the clock: they re-read it now instead of polling.
+        announceSyncChange(config, "stopwatch");
       }
       if ((await profile(config)).path !== path)
         throw new ApiError(409, "private_workday_changed", "The active Back Office account changed.");

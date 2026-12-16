@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import type { UIMessage } from "ai";
 import type { AssistantOnboardingState } from "@legalwork/types/main-assistant";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -10,6 +11,22 @@ export function AssistantDateDivider({ date }: { date: string }) {
   const locale = useLocale();
   const label = new Intl.DateTimeFormat(locale, { dateStyle: "long" }).format(new Date(`${date}T12:00:00`));
   return <div className="flex items-center gap-3 py-6 text-[11px] text-muted-foreground" data-assistant-date={date}><span className="h-px flex-1 bg-border" /><time dateTime={date}>{label}</time><span className="h-px flex-1 bg-border" /></div>;
+}
+
+/** White space for a day without messages: one full transcript viewport, so earlier days stay out of sight until scrolled to. */
+export function AssistantBlankDay() {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const spacer = ref.current;
+    const viewport = spacer?.closest<HTMLElement>(".lw-session-transcript");
+    if (!spacer || !viewport) return;
+    const sync = () => { spacer.style.minHeight = `${viewport.clientHeight}px`; };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={ref} aria-hidden className="min-h-[calc(100dvh-12rem)]" />;
 }
 
 /** Old daily contexts share the bounded history window and remain read-only. */

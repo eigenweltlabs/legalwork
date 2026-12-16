@@ -1403,7 +1403,7 @@ try {
   assert.equal(document.querySelector(".time-workspace-guidelines"), null);
   assert.equal(document.querySelector('[role="combobox"][aria-label="Stopwatch"]'), null);
   assert.doesNotMatch(document.body.textContent ?? "", /Synthetic mailbox/);
-  assert.equal([...document.querySelectorAll("a")].find(link => link.textContent === t("catalog.manage_integrations"))?.getAttribute("href"), "/settings/extensions");
+  assert.equal([...document.querySelectorAll("a")].find(link => link.textContent === t("catalog.manage_integrations"))?.getAttribute("href"), "/apps?view=integrations");
   await act(async () => root.render(<QueryClientProvider client={cache}>
     <MemoryRouter key="billing-settings" initialEntries={["/settings/billing"]}>
       <BackOfficePage client={settingsClient} billingSettings />

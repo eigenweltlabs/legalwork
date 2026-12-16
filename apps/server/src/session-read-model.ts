@@ -58,11 +58,13 @@ export function sessionTodos(messages: readonly SessionMessageInfo[]): SessionTo
 }
 
 /** The active snapshot is authoritative after reconnect; detailed retry state
- * comes from the assistant's persisted native retry, rather than a lost event. */
+ * comes from the assistant's persisted native retry, rather than a lost event.
+ * A reply cut off mid-answer is already completed while OpenCode waits to
+ * continue it, so only the retry time decides. */
 export function sessionStatus(active: SessionActive | undefined, messages: readonly SessionMessageInfo[]): SessionStatus {
   if (!active) return { type: "idle" };
   const last = [...messages].reverse().find(message => message.type === "assistant");
-  if (last?.type === "assistant" && last.retry && !last.time.completed && last.retry.at > Date.now()) {
+  if (last?.type === "assistant" && last.retry && last.retry.at > Date.now()) {
     return { type: "retry", attempt: last.retry.attempt, next: last.retry.at, message: last.retry.error.message };
   }
   return { type: "busy" };

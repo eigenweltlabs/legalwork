@@ -1,0 +1,11 @@
+# The data service's own workspace (README.md). It is kept apart from
+# LegalWork's: its server dependencies (pg among them, an optional peer of
+# drizzle-orm) would otherwise be linked into the desktop app's and shipped.
+packages:
+  - core
+  - self-hosted
+  - updater
+# As in LegalWork's workspace: only packages published at least three days ago.
+minimumReleaseAge: 4320
+allowBuilds:
+  esbuild: true

@@ -1,4 +1,5 @@
 export type RisIntegrationStatus = { enabled: boolean; allowed: boolean; readOnly: boolean; source: string; requiresAuthentication: false };
+import type { SupportContact } from "@legalwork/types/desktop-ipc";
 import type { BackOfficeDataQuery } from "@legalwork/types/views";
 import { trackLegalMemoryInterfaceRead } from "./legalmemory-interface-activity";
 import { pendingProjectRemoval, waitForProjectRemoval } from "./project-removal-state";
@@ -22,7 +23,7 @@ import type { UsageControlAction, UsageControlView } from "@legalwork/types/usag
 import type { OrgPolicyKey } from "@legalwork/types/org-policy";
 import type { OrgPolicyView } from "@legalwork/types/org-policy-view";
 import type { FirmHubSkillFile, FirmHubView } from "@legalwork/types/firm-hub";
-import type { RemoteFolderSelection, ProjectRemoteFolderStatus } from "@legalwork/types/workspace";
+import type { RemoteFolderSelection, ProjectRemoteFolder, ProjectRemoteFolderStatus, ProjectFolders, ProjectFolderLocation, ProjectFolderAccessGap, ProjectFolderInput, ProjectFolderStatus } from "@legalwork/types/workspace";
 import type { SearchSourceReference, SearchSourcePage } from "@legalwork/types/search";
 import type { ContentSearchResponse } from "@legalwork/types/search";
 import type { JevSearchProgress, JevSearchResults } from "@legalwork/types/corpus";
@@ -41,8 +42,10 @@ import type {
 import type { SystemOneConfiguration, SystemOneOptions, SystemOneProviderInput, SystemOneQuestions, SystemOneRequest, SystemOneResult, SystemOneSelection, SystemOneSettings } from "@legalwork/types/systemone";
 import type { DesktopActivitySample, CaptureAction, CaptureState, CaptureProposal, GuidelineRuleSuggestions, WorkdayModel, StopwatchAction, StopwatchState } from "@legalwork/types/time-capture";
 import type { OcrServerInput, OcrSettingsView } from "@legalwork/types/ocr";
-import { serverSentEvents, syncPokeOf, type SyncPoke } from "@legalwork/types/sync-events";
-import type { StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
+import { serverSentEvents, syncPokeOf, type LiveSubscriptionRequest, type SyncPoke } from "@legalwork/types/sync-events";
+import { AppBundleSchema, AppListSchema, AppRegisterResultSchema, AppSecretListSchema, AppSummarySchema, FirmAppListSchema, type AppLogInput, type AppMountReport, type AppSecretInput } from "@legalwork/types/apps";
+import type { FolderLink, FolderSharing, FolderSharingInput, StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
+import type { DmsActivityEntry, DmsRevision, DmsTrashItem } from "@legalwork/types/legal-storage";
 import type { ConnectorStatus, ConnectorConnect, ConnectorFlow, ConnectorOAuthClient, ConnectorOAuthClientInput } from "@legalwork/types/connectors";
 import { storageTransferEventSchema, type StorageInput, type StorageTeamStatus, type StorageWorkingCopy, type StorageConnection, type StorageRoot, type StoragePage, type StorageFilenameSearch, type StorageFilenameSearchPage, type StorageFile, type StorageTransfer, type StorageTransferProgress } from "@legalwork/types/file-storage";
 import type { DeletedWiki, WikiGraphResponse, WikiCreateInput, WikiDocument, WikiEntry, WikiEntryOperation, WikiPage, WikiRegistration, WikiRevision, WikiSnapshot, WikiSyncStatus, WikiTrashEntry, WikiUpdateInput, WikiVault, WikiTeamOverview, WikiSharingInput } from "@legalwork/types/wiki";
@@ -246,14 +249,7 @@ export type EigenweltEntitlements = {
   usage: EigenweltUsage;
 };
 
-export type EigenweltAccountIdentity = {
-  userId: string;
-  userName: string | null;
-  userEmail: string | null;
-  orgId: string;
-  orgName: string;
-  orgRole?: string | null;
-};
+export type EigenweltAccountIdentity = import("@legalwork/types/desktop-ipc").EigenweltAccountIdentity;
 
 /** Feature flags the platform may grant (subset the app gates surfaces on). */
 export type EigenweltFeature =
@@ -261,7 +257,8 @@ export type EigenweltFeature =
   | "settings_presets"
   | "org_management"
   | "premium_models"
-  | "intake";
+  | "intake"
+  | "client_mcp";
 
 /** App-safe connection view: entitlements + platformURL, never the secret token. */
 export type EigenweltEntitlementsView = {
@@ -272,6 +269,8 @@ export type EigenweltEntitlementsView = {
   connected: boolean;
   /** Temporary refresh failure; the saved account remains connected. */
   reconnecting?: boolean;
+  /** The platform could not be reached: the plan shown is the last known one. */
+  offline?: boolean;
   /**
    * Fingerprint of the model list the server currently serves (admins turn
    * models on and off on the platform); null when not connected. Only the
@@ -280,6 +279,7 @@ export type EigenweltEntitlementsView = {
   modelsRevision?: string | null;
   /** The ids of the models the server's engine config serves right now. */
   servedModelIds?: string[];
+  modelRouting?: Record<string, import("@legalwork/types/model-routing").ModelRouting>;
 };
 
 /** Payload delivered once "Sign in with Eigenwelt" completes in the browser. */
@@ -301,6 +301,8 @@ export type EigenweltSignInPayload = {
   refreshToken?: string;
   /** Platform origin for hub/billing links, e.g. https://platform.eigenweltlabs.com. */
   platformURL?: string;
+  /** The firm's own data service, when its data lives there (secret token). */
+  dataAccess?: { url: string; token: string; expiresAt: number };
 };
 
 export type EigenweltSignInWaitResult = EigenweltSignInPayload | { pending: true };
@@ -782,7 +784,7 @@ export type LegalworkMcpProbeResult = {
 
 /** Whether the sign-in provider registered LegalWork as an OAuth client (see apps/server/src/mcp-probe.ts). */
 export type LegalworkMcpRegisterClientResult =
-  | { registered: true; client: { clientId: string; clientSecret?: string }; registrationEndpoint: string }
+  | { registered: true; client: { clientId: string; clientSecret?: string }; registrationEndpoint: string; redirectUri?: string }
   | { registered: false; reason: "unsupported" | "refused" | "unreachable"; status: number | null; message: string };
 
 export type LegalworkMcpEngineSync = {
@@ -1788,7 +1790,37 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
   };
 
   return {
-    backOffice: (path = "", options: { method?: string; body?: unknown; team?: boolean; timeoutMs?:number } = {}) => requestJson<unknown>(baseUrl, `/back-office${path}${path.includes("?") ? "&" : "?"}scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}`, { token, hostToken, method: options.method, body: options.body, timeoutMs: options.timeoutMs ?? timeouts.binary, identifyTransportError: true }),
+    /** `app`: the registered app the call comes through; the server journals its writes as that app's. */
+    backOffice: (path = "", options: { method?: string; body?: unknown; team?: boolean; timeoutMs?:number; app?: string } = {}) => requestJson<unknown>(baseUrl, `/back-office${path}${path.includes("?") ? "&" : "?"}scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}${options.app ? `&app=${encodeURIComponent(options.app)}` : ""}`, { token, hostToken, method: options.method, body: options.body, timeoutMs: options.timeoutMs ?? timeouts.binary, identifyTransportError: true }),
+    // LegalWork Apps: the registry of the native server (apps/server/src/apps).
+    listApps: async () => AppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps", { token, hostToken, timeoutMs: timeouts.config })).apps,
+    /** The saved apps and the previews that wait for the member to save them. */
+    listAppsAndDrafts: async () => AppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps", { token, hostToken, timeoutMs: timeouts.config })),
+    saveAppDraft: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/save`, { token, hostToken, method: "POST", timeoutMs: timeouts.config })).app),
+    /** The member's own name for their app: the saved app and its preview carry it from then on. */
+    renameApp: async (id: string, name: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/rename`, { token, hostToken, method: "POST", body: { name }, timeoutMs: timeouts.config })).app),
+    discardAppDraft: (id: string) => requestJson<{ ok: boolean }>(baseUrl, `/apps/${encodeURIComponent(id)}/draft`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config }),
+    /** Checks a folder of a project and shows it as a preview. A folder that does not pass comes back as `ok: false` with what to fix. */
+    registerApp: async (input: { path: string; workspaceId: string; sessionId?: string }) => AppRegisterResultSchema.parse(await requestJson<unknown>(baseUrl, "/apps/register", { token, hostToken, method: "POST", body: input, timeoutMs: timeouts.binary })),
+    appBundle: async (id: string, draft = false) => AppBundleSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/bundle${draft ? "?draft=1" : ""}`, { token, hostToken, timeoutMs: timeouts.binary })),
+    removeApp: (id: string) => requestJson<{ ok: true }>(baseUrl, `/apps/${encodeURIComponent(id)}`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.config }),
+    reportAppMount: async (id: string, report: AppMountReport) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/report`, { token, hostToken, method: "POST", body: report, timeoutMs: timeouts.config })).app),
+    // What an app's frame asks for through its bridge, besides Back Office records: the app's own routes, which hold it to its app.json.
+    appData: (id: string, path: string, options: { method?: string; body?: unknown } = {}) =>
+      requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/data${path}`, { token, hostToken, method: options.method, body: options.body, timeoutMs: timeouts.binary, identifyTransportError: true }),
+    appLog: async (id: string, input: AppLogInput) => { await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/log`, { token, hostToken, method: "POST", body: input, timeoutMs: timeouts.config }); },
+    firmApps: async () => FirmAppListSchema.parse(await requestJson<unknown>(baseUrl, "/apps/firm", { token, hostToken, timeoutMs: timeouts.accountRead })),
+    setFirmAppAdded: async (hubId: string, added: boolean) => FirmAppListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/firm/${encodeURIComponent(hubId)}`, { token, hostToken, method: "POST", body: { added }, timeoutMs: timeouts.accountRead })),
+    shareApp: async (id: string, secrets: string[] = []) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/share`, { token, hostToken, method: "POST", body: { secrets }, timeoutMs: timeouts.accountRead })).app),
+    // An app's secrets by name. Values go to the server and never come back.
+    appSecrets: async (id: string) => AppSecretListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/secrets`, { token, hostToken, timeoutMs: timeouts.config })),
+    setAppSecret: async (id: string, name: string, input: AppSecretInput) =>
+      AppSecretListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/secrets/${encodeURIComponent(name)}`, { token, hostToken, method: "PUT", body: input, timeoutMs: timeouts.accountRead })),
+    removeAppSecret: async (id: string, name: string) =>
+      AppSecretListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/secrets/${encodeURIComponent(name)}`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.accountRead })),
+    shareAppSecret: async (id: string, name: string, shared: boolean) =>
+      AppSecretListSchema.parse(await requestJson<unknown>(baseUrl, `/apps/${encodeURIComponent(id)}/secrets/${encodeURIComponent(name)}/share`, { token, hostToken, method: "POST", body: { shared }, timeoutMs: timeouts.accountRead })),
+    unshareApp: async (id: string) => AppSummarySchema.parse((await requestJson<{ app: unknown }>(baseUrl, `/apps/${encodeURIComponent(id)}/share`, { token, hostToken, method: "DELETE", timeoutMs: timeouts.accountRead })).app),
     downloadTimesheetAdjustment: (id: string, scope: string) => requestBinary(baseUrl, `/back-office/timesheet/adjustments/${encodeURIComponent(id)}/document?scope=${encodeURIComponent(scope)}`, { token, hostToken, timeoutMs: timeouts.binary }),
     downloadBackOfficeFile: (recordId: string, fieldId: string, fileId: string, options: { team?: boolean; eventId?: string } = {}) => requestBinary(baseUrl, `/back-office/records/${encodeURIComponent(recordId)}/files/${encodeURIComponent(fieldId)}/${encodeURIComponent(fileId)}?scope=${options.team === undefined ? "auto" : options.team ? "team" : "local"}${options.eventId ? `&eventId=${encodeURIComponent(options.eventId)}` : ""}`, { token, hostToken, timeoutMs: timeouts.binary }),
     uploadBackOfficeFile: (recordId: string, fieldId: string, name: string, data: ArrayBuffer, objectId: string) => requestJson<unknown>(baseUrl, `/back-office/records/${encodeURIComponent(recordId)}/files/${encodeURIComponent(fieldId)}?scope=auto`, { token, hostToken, method: "POST", body: { name, dataBase64: arrayBufferToBase64(data), objectId }, timeoutMs: timeouts.binary }),
@@ -1800,6 +1832,21 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
         normalizeLegalworkServerUrl(runtime.baseUrl) === baseUrl && instanceId && instanceId === runtime.instanceId),
     draftProfile: JSON.stringify([options.managedDesktop && hostToken ? "managed-desktop" : baseUrl, token ?? "", hostToken ?? "", options.draftAccount ?? ""]),
     credentialScope,
+    hasHostAccess: Boolean(hostToken),
+    clientRequestAssignments: (params:URLSearchParams, signal?:AbortSignal) =>
+      requestJson<import("@legalwork/types/client-requests").RequestAssignmentsPage>(baseUrl,"/client-request-assignments?"+params,{token,hostToken,signal,timeoutMs:timeouts.accountRead}),
+    clientRequests: (params: URLSearchParams, signal?: AbortSignal) =>
+      requestJson<import("@legalwork/types/client-requests").ClientRequestsPage>(baseUrl, "/client-requests?" + params, { token, hostToken, signal, timeoutMs: 25_000 }),
+    clientRequestDetail: (scope: URLSearchParams, server: string, id: string, signal?: AbortSignal) =>
+      requestJson<import("@legalwork/types/client-requests").ClientRequestDetail>(baseUrl, requestPath(server, id) + "?" + scope, { token, hostToken, signal }),
+    clientRequestFile: (scope: URLSearchParams, server: string, id: string, file: string) =>
+      requestJson<import("@legalwork/types/client-requests").RequestAttachment>(baseUrl, requestPath(server, id) + "/files/" + encodeURIComponent(file) + "?" + scope, { token, hostToken, timeoutMs: timeouts.binary }),
+    replyToClientRequest: (scope: URLSearchParams, server: string, id: string, text: string, idempotencyKey: string) =>
+      requestJson(baseUrl, requestPath(server, id) + "/replies?" + scope, { token, hostToken, method: "POST", body: { text, idempotencyKey } }),
+    setClientRequestAssignee: (scope: URLSearchParams, server: string, id: string, assignee: string | null) =>
+      requestJson(baseUrl, requestPath(server, id) + "?" + scope, { token, hostToken, method: "PATCH", body: { assignee } }),
+    setClientRequestStatus: (scope: URLSearchParams, server: string, id: string, status: import("@legalwork/types/client-requests").RequestStatus) =>
+      requestJson(baseUrl, requestPath(server, id) + "?" + scope, { token, hostToken, method: "PATCH", body: { status } }),
     wikiContributions: (wikiId: string) => requestJson<{ items: WikiContribution[]; unavailableProjects: string[] }>(baseUrl, `/wikis/${encodeURIComponent(wikiId)}/suggestions`, { token, hostToken }),
     wikiRevision: (wikiId: string, path: string, revisionId: string) => requestJson<WikiDocument>(baseUrl, `/wikis/${encodeURIComponent(wikiId)}/history/${encodeURIComponent(revisionId)}?path=${encodeURIComponent(path)}`, { token, hostToken }),
     wikiSuggestions: (workspaceId: string) => requestJson<{ items: Omit<WikiSuggestion, "content">[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/wiki-suggestions`, { token, hostToken }),
@@ -1858,7 +1905,7 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
     uploadWikiAsset: (id: string, path: string, data: ArrayBuffer) => requestJson<{ path: string }>(baseUrl, `/wikis/${encodeURIComponent(id)}/asset`, { token, hostToken, method: "POST", body: { path, dataBase64: arrayBufferToBase64(data) }, timeoutMs: timeouts.binary }),
     downloadWikiAsset: (id: string, path: string) => requestBinary(baseUrl, `/wikis/${encodeURIComponent(id)}/asset?path=${encodeURIComponent(path)}`, { token, hostToken, timeoutMs: timeouts.binary }),
     syncWiki: (id: string) => requestJson<WikiSyncStatus>(baseUrl, `/wikis/${encodeURIComponent(id)}/sync`, { token, hostToken, method: "POST", timeoutMs: 300_000 }),
-    searchWiki: (id: string, query: string, type?: string) => requestJson<{ items: WikiPage[] }>(baseUrl, `/wikis/${encodeURIComponent(id)}/search?q=${encodeURIComponent(query)}${type ? `&type=${encodeURIComponent(type)}` : ""}`, { token, hostToken }),
+    searchWiki: (id: string, query: string, type?: string, signal?: AbortSignal) => requestJson<{ items: WikiPage[] }>(baseUrl, `/wikis/${encodeURIComponent(id)}/search?q=${encodeURIComponent(query)}${type ? `&type=${encodeURIComponent(type)}` : ""}`, { token, hostToken, signal }),
     health: () =>
       requestJson<{ ok: boolean; version: string; uptimeMs: number; engine?: { status: "starting" | "migrating" | "ready" | "error" } }>(baseUrl, "/health", { token, hostToken, timeoutMs: timeouts.health }),
     migrationProgress: () => requestJson<MigrationProgressResponse>(baseUrl, "/migration/progress", { token, hostToken, timeoutMs: timeouts.health }),
@@ -2066,7 +2113,7 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
     getProjectDetails: (workspaceId: string) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project`, { token, hostToken }),
     updateProjectDetails: (workspaceId: string, payload: { revision: number; fields: ProjectField[] }) =>
       requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project`, { token, hostToken, method: "PATCH", body: payload }),
-    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean }) =>
+    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[]; folders?: ProjectFolderInput[] }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/local", {
         token,
         hostToken,
@@ -2323,9 +2370,9 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
     },
     searchSourcePage: (workspaceId: string, source: SearchSourceReference) => requestJson<SearchSourcePage>(baseUrl,
       `/workspace/${encodeURIComponent(workspaceId)}/search-source`, { method: "POST", body: source, token, hostToken }),
-    searchContents: (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal?: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean }) =>
+    searchContents: (workspaceId: string, kind: "sessions" | "tasks" | "files", query: string, signal?: AbortSignal, options?: { projectOnly?: boolean; retry?: boolean; prepare?: boolean }) =>
       requestJson<ContentSearchResponse>(baseUrl,
-        kind === "tasks" ? `/tasks/search?${new URLSearchParams({ q: query, ...(options?.projectOnly ? { projectId: workspaceId } : {}) })}` : `/workspace/${encodeURIComponent(workspaceId)}/search/${kind}?${new URLSearchParams({ q: query, ...(options?.retry ? { retry: "true" } : {}) })}`,
+        kind === "tasks" ? `/tasks/search?${new URLSearchParams({ q: query, ...(options?.projectOnly ? { projectId: workspaceId } : {}) })}` : `/workspace/${encodeURIComponent(workspaceId)}/search/${kind}?${new URLSearchParams({ q: query, ...(options?.retry ? { retry: "true" } : {}), ...(options?.prepare ? { prepare: "true" } : {}) })}`,
         { token, hostToken, signal, timeoutMs: 60_000 }),
     getSession: (workspaceId: string, sessionId: string) =>
       requestJson<{ item: SessionInfo }>(
@@ -2594,6 +2641,12 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
     systemOneTest: (selection: SystemOneSelection, signal?: AbortSignal) => requestJson<{ ok: true }>(baseUrl, "/systemone/test", { token, hostToken, method: "POST", body: selection, signal, timeoutMs: 150_000 }),
     systemOne: <const Q extends SystemOneQuestions>(request: Omit<SystemOneRequest, "questions"> & { questions: Q }, options: SystemOneOptions = {}) =>
       requestJson<SystemOneResult<Q>>(baseUrl, "/systemone", { token, hostToken, method: "POST", body: { request, providerId: options.providerId }, signal: options.signal, timeoutMs: 150_000 }),
+    eigenweltCachedModelRouting: () =>
+      requestJson<{
+        account: Pick<EigenweltAccountIdentity, "orgId" | "userId"> | null;
+        platformURL: string | null;
+        modelRouting: NonNullable<EigenweltEntitlementsView["modelRouting"]>;
+      } | null>(baseUrl, "/api/eigenwelt/model-routing", { token, hostToken, timeoutMs: timeouts.config }),
     eigenweltModels: () =>
       requestJson<EigenweltManifest>(baseUrl, "/api/eigenwelt/models", {
         token,
@@ -2612,6 +2665,8 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
         platformToken?: string | null;
         refreshToken?: string | null;
         accessTokenExpiresAt?: number | null;
+        // Sign-in only: the firm's own data service, when its data lives there.
+        dataAccess?: { url: string; token: string; expiresAt: number };
         // Sign-in only: the global gateway manifest. The server caches it and
         // injects the `eigenwelt` provider into every workspace.
         baseURL?: string;
@@ -2644,10 +2699,12 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
       `/workspace/${encodeURIComponent(workspaceId)}/eigenwelt/usage`, { token, hostToken }),
     eigenweltUsageAction: (workspaceId: string, action: UsageControlAction) => requestJson<unknown>(baseUrl,
       `/workspace/${encodeURIComponent(workspaceId)}/eigenwelt/usage`, { token, hostToken, method: "POST", body: action }),
-    eigenweltEntitlements: (workspaceId: string, opts?: { refresh?: boolean }) =>
+    supportContact: (signal?: AbortSignal) => requestJson<{ contact: SupportContact | null }>(baseUrl, "/support/contact", { hostToken, signal }),
+    // `reconnect`: offline, try to reach the platform now instead of at the next scheduled attempt.
+    eigenweltEntitlements: (workspaceId: string, opts?: { refresh?: boolean; reconnect?: "user" | "network" }) =>
       requestJson<EigenweltEntitlementsView>(
         baseUrl,
-        `/workspace/${encodeURIComponent(workspaceId)}/eigenwelt/entitlements${opts?.refresh ? "?refresh=1" : ""}`,
+        `/workspace/${encodeURIComponent(workspaceId)}/eigenwelt/entitlements${eigenweltEntitlementsQuery(opts)}`,
         { token, hostToken, timeoutMs: timeouts.accountRead },
       ),
     // Manual model refresh: re-pull the gateway manifest and rewrite the
@@ -2724,10 +2781,33 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
       requestJson<{ connection: StorageConnection }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/team`, { token, hostToken, method: "POST", body: input, timeoutMs: 60_000 }),
     setTeamStorageInstalled: (workspaceId: string, id: string, installed: boolean) =>
       requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/installation`, { token, hostToken, method: "POST", body: { installed }, timeoutMs: 30_000 }),
-    projectFolderSources: () => requestJson<{ sources: (Omit<RemoteFolderSelection, "path"> & { name: string })[]; error?: string }>(baseUrl, "/storage/project-sources", { token, hostToken, timeoutMs: 60_000 }),
-    projectRemoteFolders: (workspaceId: string) => requestJson<{ revision: number; initialization: string; folders: ProjectRemoteFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders`, { token, hostToken, timeoutMs: 120_000 }),
+    projectFolderSources: () => requestJson<{ sources: (Omit<RemoteFolderSelection, "path"> & { name: string; provider?: string })[]; error?: string }>(baseUrl, "/storage/project-sources", { token, hostToken, timeoutMs: 60_000 }),
+    projectRemoteFolders: (workspaceId: string) => requestJson<{ revision: number; initialization: string; folders: ProjectRemoteFolderStatus[]; removed?: ProjectRemoteFolder[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders`, { token, hostToken, timeoutMs: 120_000 }),
     linkProjectFolders: (workspaceId: string, revision: number, folders: RemoteFolderSelection[]) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders`, { token, hostToken, method: "POST", body: { revision, folders }, timeoutMs: 120_000 }),
+    reconnectProjectFolder: (workspaceId: string, folderId: string) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders/${encodeURIComponent(folderId)}/connect`, { token, hostToken, method: "POST", body: {}, timeoutMs: 30_000 }),
     unlinkProjectFolder: (workspaceId: string, revision: number, folderId: string) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/remote-folders/${encodeURIComponent(folderId)}`, { token, hostToken, method: "DELETE", body: { revision }, timeoutMs: 30_000 }),
+    projectFolders: (workspaceId: string) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders`, { token, hostToken, timeoutMs: 30_000 }),
+    connectProjectFolders: (workspaceId: string, paths: string[]) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders`, { token, hostToken, method: "POST", body: { paths }, timeoutMs: 30_000 }),
+    connectSharedProjectFolder: (workspaceId: string, folderId: string, path?: string) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/shared/${encodeURIComponent(folderId)}`, { token, hostToken, method: "POST", body: path ? { path } : {}, timeoutMs: 30_000 }),
+    disconnectProjectFolder: (workspaceId: string, folderId: string) => requestJson<ProjectFolders>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/${encodeURIComponent(folderId)}`, { token, hostToken, method: "DELETE", timeoutMs: 30_000 }),
+    folderLocation: (path: string) => requestJson<ProjectFolderLocation>(baseUrl, "/folders/location", { token, hostToken, method: "POST", body: { path }, timeoutMs: 30_000 }),
+    /** A project's folder connections (layout 2); `layout: "legacy"` for projects made before them. */
+    projectFolderConnections: (workspaceId: string) => requestJson<{ layout: 2 | "legacy"; folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2`, { token, hostToken, timeoutMs: 30_000 }),
+    addProjectFolderConnection: (workspaceId: string, folder: ProjectFolderInput) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2`, { token, hostToken, method: "POST", body: { folder }, timeoutMs: 120_000 }),
+    removeProjectFolderConnection: (workspaceId: string, connectionId: string) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}`, { token, hostToken, method: "DELETE", timeoutMs: 30_000 }),
+    shareProjectFolderConnection: (workspaceId: string, connectionId: string, shared: boolean) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}`, { token, hostToken, method: "PATCH", body: { shared }, timeoutMs: 30_000 }),
+    makeMainProjectFolderConnection: (workspaceId: string, connectionId: string) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/main`, { token, hostToken, method: "POST", timeoutMs: 30_000 }),
+    /** Uploads the folder into a new Legal storage folder; the connection shows `copying` until done. */
+    copyProjectFolderToLegalStorage: (workspaceId: string, connectionId: string, input: { parentId: string | null; name: string }) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/copy-to-legal-storage`, { token, hostToken, method: "POST", body: input, timeoutMs: 3_600_000 }),
+    /** Lets the files deleted here go from the Legal storage folder too (to its Trash); sync held them back. */
+    /** A colleague's folder on a drive: where it is on this computer, chosen or confirmed here. */
+    chooseProjectFolderHere: (workspaceId: string, connectionId: string, path: string) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/here`, { token, hostToken, method: "POST", body: { path }, timeoutMs: 30_000 }),
+    allowProjectFolderDeletions: (workspaceId: string, connectionId: string) => requestJson<{ folders: ProjectFolderStatus[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/${encodeURIComponent(connectionId)}/allow-deletions`, { token, hostToken, method: "POST", timeoutMs: 300_000 }),
+    syncProjectFolderConnections: (workspaceId: string) => requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/sync`, { token, hostToken, method: "POST", timeoutMs: 300_000 }),
+    /** Who of the project's people (or of `userIds`, people not saved yet) cannot open its shared Legal storage folders. */
+    projectFolderAccess: (workspaceId: string, userIds?: string[]) => requestJson<{ gaps: ProjectFolderAccessGap[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/folders/v2/access${userIds ? `?${new URLSearchParams({ userIds: userIds.join(",") })}` : ""}`, { token, hostToken, timeoutMs: 60_000 }),
+    /** Where a project's notes are: a project with folder connections keeps them in `notesFolder` (absolute); others in `Notes` of their folder. */
+    projectSetup: (workspaceId: string) => requestJson<{ notesFolder?: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project/setup`, { token, hostToken, timeoutMs: 30_000 }),
     storageRoots: (workspaceId: string) =>
       requestJson<{ roots: StorageRoot[]; unavailableRoots?: StorageRoot[]; teamError?: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/roots`, { token, hostToken, timeoutMs: 30_000 }),
     storageChildren: (workspaceId: string, id: string, path: string, cursor?: string) =>
@@ -2744,6 +2824,31 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
       requestJson<{ path: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/local-copy`, { token, hostToken, method: "POST", body: { localPath, targetPath }, timeoutMs: 900_000 }),
     writeStorageFile: (workspaceId: string, id: string, path: string, data: Blob | ArrayBuffer, contentType: string, version?: string) =>
       requestStorageUpload(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/content?${new URLSearchParams({ path, ...(version ? { version } : {}) })}`, data, contentType, token, hostToken, version ? "PUT" : "POST"),
+    setStorageFolderLink: (workspaceId: string, id: string, path: string, record: FolderLink | null) =>
+      requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-link`, { token, hostToken, method: "PUT", body: { path, record }, timeoutMs: 90_000 }),
+    folderSharing: (workspaceId: string, id: string, path: string) =>
+      requestJson<FolderSharing>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-sharing?${new URLSearchParams({ path })}`, { token, hostToken, timeoutMs: 60_000 }),
+    saveFolderSharing: (workspaceId: string, id: string, path: string, input: FolderSharingInput) =>
+      requestJson<FolderSharing>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-sharing`, { token, hostToken, method: "PUT", body: { path, ...input }, timeoutMs: 60_000 }),
+    /** Legal storage: a file's versions. */
+    legalStorageVersions: (workspaceId: string, path: string) =>
+      requestJson<{ fileId: string; revisions: DmsRevision[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions?${new URLSearchParams({ path })}`, { token, hostToken, timeoutMs: 60_000 }),
+    /** Legal storage: makes an earlier version the current one, as a new version. */
+    restoreLegalStorageVersion: (workspaceId: string, path: string, revision: number) =>
+      requestJson<{ revision: DmsRevision }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions/restore`, { token, hostToken, method: "POST", body: { path, revision }, timeoutMs: 120_000 }),
+    /** Legal storage: saves a version to a read-only copy on this computer, to open it. */
+    /** Legal storage: a file to open in its own app, from its folder synced to this computer; saving it there makes a new version. */
+    openLegalStorageFileHere: (workspaceId: string, path: string) =>
+      requestJson<{ localPath: string; readOnly: boolean }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/open-local`, { token, hostToken, method: "POST", body: { path }, timeoutMs: 900_000 }),
+    openLegalStorageVersion: (workspaceId: string, path: string, revision: number) =>
+      requestJson<{ localPath: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/versions/open`, { token, hostToken, method: "POST", body: { path, revision }, timeoutMs: 900_000 }),
+    /** Legal storage: who did what in a folder and everything in it, newest first, a page at a time (its managers). */
+    legalStorageActivity: (workspaceId: string, path: string, cursor?: string) =>
+      requestJson<{ entries: DmsActivityEntry[]; nextCursor: string | null }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/activity?${new URLSearchParams({ path, ...(cursor ? { cursor } : {}) })}`, { token, hostToken, timeoutMs: 60_000 }),
+    legalStorageTrash: (workspaceId: string) =>
+      requestJson<{ items: DmsTrashItem[] }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/trash`, { token, hostToken, timeoutMs: 60_000 }),
+    restoreLegalStorageTrashItem: (workspaceId: string, item: Pick<DmsTrashItem, "kind" | "id">) =>
+      requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/firm/trash/restore`, { token, hostToken, method: "POST", body: { kind: item.kind, id: item.id }, timeoutMs: 120_000 }),
     createStorageFolder: (workspaceId: string, id: string, path: string) =>
       requestJson<{ ok: true }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folders`, { token, hostToken, method: "POST", body: { path }, timeoutMs: 90_000 }),
     deleteStorageFile: (workspaceId: string, id: string, path: string) =>
@@ -2956,6 +3061,9 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
         feed(decoder.decode(chunk.value, { stream: true }));
       }
     },
+    /** Change what this window watches while its sync stream is open (see kernel/live-subscriptions.ts). */
+    changeLiveSubscriptions: (body: LiveSubscriptionRequest) =>
+      requestJson<{ watching: Record<string, boolean> }>(baseUrl, "/sync/subscriptions", { token, hostToken, method: "POST", body }),
     runProjectSync: () =>
       requestJson<ProjectSyncOverview>(baseUrl, "/project-sync", { token, hostToken, method: "POST", timeoutMs: timeouts.binary }),
     calculationPresentation: (workspaceId: string, id: string) => requestJson<{ presentation: CalculationPresentation }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/calendar/presentations/${encodeURIComponent(id)}`, { token, hostToken }),
@@ -2976,6 +3084,8 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
     updateAssistantProfile: (profile: AssistantProfile) => requestJson<{ profile: AssistantProfile }>(baseUrl, "/assistant/profile", { token, hostToken, method: "PATCH", body: profile }),
     // Explicit initialization can check, recover and create a chat. Its engine
     // calls each have a 10s deadline; don't race that deadline in the renderer.
+    /** The Assistant's project, without a chat: setup runs in it before the member's first project. */
+    mainAssistantWorkspace: () => requestJson<{ workspace: LegalworkWorkspaceInfo }>(baseUrl, "/assistant/workspace", { token, hostToken, method: "POST", timeoutMs: 30_000 }),
     mainAssistantCurrent: (projectFields?: ProjectField[]) => requestJson<{ workspace: LegalworkWorkspaceInfo; day: { date: string; sessionId: string }; profile: AssistantProfile }>(baseUrl, "/assistant/current", { token, hostToken, method: "POST", body: { projectFields }, timeoutMs: 30_000 }),
     mainAssistantHistory: (before?: string, limit = 14, after?: string) => requestJson<{ days: { date: string; sessionId: string }[]; nextBefore: string | null }>(baseUrl, `/assistant/history?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ""}${after ? `&after=${encodeURIComponent(after)}` : ""}`, { token, hostToken }),
     // Global Assistant: explicit conversations, identified submissions, unified search, catalog, work and staged context.
@@ -3352,10 +3462,13 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
         body: payload,
         timeoutMs: timeouts.mcpSetup,
       }),
+    /** The callback a connector's own OAuth client must allow; it differs per person on a shared computer. */
+    mcpOAuthRedirectUri: (workspaceId: string) =>
+      requestJson<{ redirectUri: string }>(baseUrl, `/workspace/${workspaceId}/mcp/oauth-redirect-uri`, { token, hostToken }).then(result => result.redirectUri),
     // Connectors are shared by every workspace the server hosts unless a
     // caller asks for one workspace's own entry.
     startMcpOAuth: (workspaceId: string, server: string) =>
-      requestJson<import("@opencode/client").IntegrationAttempt & { integrationID: string; callback: { redirectUri: string } }>(baseUrl, `/workspace/${workspaceId}/mcp/oauth/start`, {
+      requestJson<import("@opencode/client").IntegrationAttempt & { integrationID: string } & ({ callback: { redirectUri: string } } | { userCode: string })>(baseUrl, `/workspace/${workspaceId}/mcp/oauth/start`, {
         method: "POST", token, hostToken, body: { server }, timeoutMs: timeouts.mcpSetup,
       }),
     mcpOAuthStatus: (workspaceId: string, attempt: { integrationID: string; attemptID: string }) =>
@@ -3751,3 +3864,12 @@ export function createLegalworkServerClient(options: LegalworkServerClientOption
 }
 
 export type LegalworkServerClient = ReturnType<typeof createLegalworkServerClient>;
+
+function eigenweltEntitlementsQuery(opts?: { refresh?: boolean; reconnect?: "user" | "network" }): string {
+  const params = [opts?.refresh ? "refresh=1" : "", opts?.reconnect ? `reconnect=${opts.reconnect === "network" ? "network" : "1"}` : ""].filter(Boolean);
+  return params.length ? `?${params.join("&")}` : "";
+}
+
+function requestPath(server: string, id: string) {
+  return "/client-requests/" + encodeURIComponent(server) + "/" + encodeURIComponent(id);
+}

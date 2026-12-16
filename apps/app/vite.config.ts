@@ -6,6 +6,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { openuiLicenseNotices } from "./scripts/openui-license-notices";
+import { appRuntimePlugin } from "./scripts/app-runtime-plugin";
 
 const portValue = Number.parseInt(process.env.PORT ?? "", 10);
 const devPort = Number.isFinite(portValue) && portValue > 0 ? portValue : 5173;
@@ -55,6 +56,7 @@ export default defineConfig({
   },
   plugins: [
     openuiLicenseNotices(),
+    appRuntimePlugin(),
     {
       name: "legalwork-dev-server-id",
       configureServer(server) {

@@ -2,6 +2,9 @@
 // The host prepares a pinned model; inference is offline.
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
+
+// Compute threads: set by the server from its background-work budget (apps/server/src/background-work/budgets.ts).
+const threads = Math.max(1, Math.floor(Number(process.env.LEGALWORK_OCR_THREADS)) || 1);
 const { createCanvas, loadImage } = require("@napi-rs/canvas");
 const { imageSize } = require("image-size");
 const ort = require("onnxruntime-node");
@@ -69,7 +72,7 @@ async function detect(request) {
     const directory = process.argv[process.argv.indexOf("--model-dir") + 1];
     if (!directory) throw new Error("Missing model directory");
     const model = readFileSync(join(directory, "pp-doclayout-v3-onnx", "inference.onnx"));
-    session = await ort.InferenceSession.create(model, { executionProviders: ["cpu"], intraOpNumThreads: 4, interOpNumThreads: 1 });
+    session = await ort.InferenceSession.create(model, { executionProviders: ["cpu"], intraOpNumThreads: threads, interOpNumThreads: 1 });
   }
   {
     const feeds = {

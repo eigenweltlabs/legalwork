@@ -1,3 +1,4 @@
+import { isRpcError } from "@opencode/client";
 import { ApiError, findApiError } from "./errors.js";
 
 /** A queue-delivery endpoint explicitly refused this request before admission.
@@ -20,6 +21,14 @@ function message(value: unknown, depth = 0): string | undefined {
 export function nativeResponseError(status: number, detail: unknown): ApiError {
   return new ApiError([400, 404, 409, 413, 422].includes(status) ? status : 502, "opencode_request_failed",
     message(detail) ?? "The agent engine rejected the request.", { status, detail });
+}
+
+/** The engine answered that nothing there handles the request: the project's location has no such
+ * handler, or is unknown. Asking again gets the same answer until that location loads anew. */
+export function nativeHandlerMissing(error: unknown): boolean {
+  const api = findApiError(error), details = api?.details;
+  return api?.status === 404 || (typeof details === "object" && details !== null && "detail" in details
+    && isRpcError(details.detail) && details.detail.type === "rpc.unavailable");
 }
 
 /** Call only around native queued prompt admission, never around execution. */

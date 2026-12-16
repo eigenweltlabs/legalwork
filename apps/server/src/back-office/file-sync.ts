@@ -19,7 +19,7 @@ import { connectedBackOfficePrincipal, requireBackOfficePrincipal } from "./acco
 async function fileRequest(config: ServerConfig, body: unknown, expectedPrincipal?: string, signal?: AbortSignal) {
   const principal = expectedPrincipal ?? await connectedBackOfficePrincipal(config);
   if (!principal) throw new ApiError(403, "back_office_firm", "Sign in to your firm to open team attachments.");
-  await ensureFreshPlatformToken(config);
+  await ensureFreshPlatformToken(config, { signal });
   const client = { ...requireIntakeClient(await requireBackOfficePrincipal(config, principal)), signal };
   const result = await intakeRequest(client, "POST", "/api/back-office/files", body);
   await requireBackOfficePrincipal(config, principal);

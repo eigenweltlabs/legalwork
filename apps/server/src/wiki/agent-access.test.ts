@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerConfig } from "../types.js";
-import { authenticateWikiAgentRequest, configureWikiAgentSessionLookup, ensureWikiAgentToken, grantWikiAgentSession, revokeWikiAgentSession, verifiedWikiSessionOrigin } from "./agent-access.js";
+import { authenticateWikiAgentRequest, configureWikiAgentSessionLookup, engineLocationRequest, ensureWikiAgentToken, grantWikiAgentSession, revokeWikiAgentSession, verifiedWikiSessionOrigin } from "./agent-access.js";
 import { grantWikiProjectAccess, wikiProjectAccessRevision, wikiProjectAccessSignal, wikiProjectGrants } from "./project-access.js";
 
 const roots: string[] = [];
@@ -35,6 +35,22 @@ test("runtime credential is stable per running server and never an owner/host cr
   expect(await authenticateWikiAgentRequest(config, new Request("http://localhost/wikis"))).toBeNull();
   await expect(authenticateWikiAgentRequest(config, request())).rejects.toMatchObject({ code: "wiki_agent_session_unknown" });
   await expect(authenticateWikiAgentRequest(config, request("/wikis", { token: config.hostToken }))).rejects.toMatchObject({ code: "wiki_agent_unauthorized" });
+});
+
+test("the engine's own credential opens a project's agent and command definitions and nothing else", async () => {
+  const { config, token } = await fixture();
+  const outcome = (path: string, input: { token?: string; method?: string } = {}) => {
+    try { return engineLocationRequest(config, new Request(`http://127.0.0.1${path}`, { method: input.method ?? "GET", headers: { "x-legalwork-engine-token": input.token ?? token } })); }
+    catch (error) { return error instanceof Error ? Reflect.get(error, "code") : error; }
+  };
+  // Without the header the request is an ordinary one, decided by the caller's own rights.
+  expect(engineLocationRequest(config, new Request("http://127.0.0.1/workspace/project/agents/definitions"))).toBe(false);
+  expect(outcome("/workspace/project/agents/definitions?directory=%2Ftmp%2Fproject")).toBe(true);
+  expect(outcome("/workspace/project/commands/definitions")).toBe(true);
+  for (const wrong of [config.token, config.hostToken, "", token.slice(1)]) expect(outcome("/workspace/project/agents/definitions", { token: wrong })).toBe("engine_location_unauthorized");
+  expect(outcome("/workspace/project/agents/definitions", { method: "POST" })).toBe("engine_location_endpoint_denied");
+  for (const path of ["/workspaces", "/workspace/project/agents", "/workspace/project/agents/definitions/more", "/workspace/project/files/definitions", "/wikis"])
+    expect(outcome(path)).toBe("engine_location_endpoint_denied");
 });
 
 test("Assistant report saves retain the authenticated chat and its current permission scope", async () => {

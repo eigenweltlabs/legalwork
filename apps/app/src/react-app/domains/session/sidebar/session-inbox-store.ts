@@ -26,6 +26,12 @@ export function unreadSession(state: Pick<InboxState, "entries" | "readAt" | "tr
 export function unreadWorkspace(state: Pick<InboxState, "entries" | "readAt" | "trackingStartedAt">, workspaceId?: string) {
   return Boolean(workspaceId) && Object.values(state.entries).some(entry => entry.workspaceId === workspaceId && unreadSession(state, entry.sessionId));
 }
+/** A project's unread state: from its loaded chat list, or from the inbox while its list is not loaded. */
+export function projectChatsUnread(state: Pick<InboxState, "entries" | "readAt" | "trackingStartedAt">, visibleSessions: Array<{ id: string }>, workspaceId?: string) {
+  return visibleSessions.length
+    ? visibleSessions.some(session => unreadSession(state, session.id))
+    : unreadWorkspace(state, workspaceId);
+}
 export function runningWorkspace(state: Pick<InboxState, "entries">, workspaceId: string) {
   return Object.values(state.entries).some(entry => entry.workspaceId === workspaceId && (entry.status === "busy" || entry.status === "retry"));
 }
@@ -53,6 +59,16 @@ export const createSessionInboxStore = (storage: () => StateStorage = () => loca
       if (pinRunId && pinnedRunIds[entry.sessionId] !== pinRunId) {
         useSessionManagementStore.getState().pinSession(entry.sessionId);
         pinnedRunIds[entry.sessionId] = pinRunId;
+      }
+    }
+    // A run the server no longer lists has ended (finished sub-agent chats such as Jev's per-document
+    // workers, archived or deleted chats). Its last cached status was "busy", and without this the
+    // project spinner kept spinning forever, across restarts, because the cache is persisted.
+    const listed = new Set(sessions.map(entry => entry.sessionId));
+    for (const [sessionId, old] of Object.entries(entries)) {
+      if (!listed.has(sessionId) && (old.status === "busy" || old.status === "retry")) {
+        delete entries[sessionId];
+        changed.add(old.workspaceId);
       }
     }
     if (state.trackingStartedAt === null || changed.size || JSON.stringify(readAt) !== JSON.stringify(state.readAt) || JSON.stringify(pinnedRunIds) !== JSON.stringify(state.pinnedRunIds)) set({ entries, readAt, pinnedRunIds, trackingStartedAt });

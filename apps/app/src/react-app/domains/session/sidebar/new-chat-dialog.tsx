@@ -13,7 +13,7 @@ export function NewChatDialog(props: {
   disabled: boolean;
   onClose: () => void;
   onSelectProject: (workspaceId: string) => void;
-  onCreateProject: () => void;
+  onCreateProject?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const search = query.trim().normalize("NFC").toLocaleLowerCase();
@@ -46,11 +46,11 @@ export function NewChatDialog(props: {
           </CommandList>
         </div>
       </Command>
-      <DialogFooter className="sm:justify-start">
-        <Button variant="ghost" className="gap-2" onClick={() => { props.onClose(); props.onCreateProject(); }}>
+      {props.onCreateProject && <DialogFooter className="sm:justify-start">
+        <Button variant="ghost" className="gap-2" onClick={() => { props.onClose(); props.onCreateProject?.(); }}>
           <Plus className="size-4" />{t("projects.create")}
         </Button>
-      </DialogFooter>
+      </DialogFooter>}
     </DialogContent>
   </Dialog>;
 }

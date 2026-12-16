@@ -1,3 +1,4 @@
+/// <reference path="./scripts/app-runtime-module.d.ts" />
 export {};
 
 declare module "react" {

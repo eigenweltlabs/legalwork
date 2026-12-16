@@ -1,9 +1,11 @@
 import { connectorCategory, popularConnector } from "../src/react-app/domains/settings/pages/connector-categories";
 import { expect, test } from "bun:test";
 import { MCP_QUICK_CONNECT } from "../src/app/constants";
+import { githubMcpOAuth } from "@legalwork/types/connector-config";
 import type { ImportedPlugin } from "../src/app/lib/extension-imports";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
+import { AppsPage } from "../src/react-app/domains/apps/app-page";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createLegalworkServerClient } from "../src/app/lib/legalwork-server";
 import { storageInputSchema } from "@legalwork/types/file-storage";
@@ -91,6 +93,29 @@ test("removed connection links offer recovery and skills links target Workflows"
 });
 
 
+test("Integrations keep their page in the App library frame, with the switch at the top of the sidebar", () => {
+  const html = render();
+  const aside = html.slice(html.indexOf("<aside"), html.indexOf("</aside>"));
+  const main = html.slice(html.indexOf("</aside>"));
+  const switcher = aside.slice(aside.indexOf("<nav"), aside.indexOf("</nav>"));
+  expect(aside.indexOf("<nav")).toBeLessThan(aside.indexOf("Browse integrations"));
+  expect(switcher).toMatch(/aria-current="page"[^>]*>[\s\S]*?Integrations/);
+  expect(switcher).not.toMatch(/aria-current="page"[^>]*>[\s\S]*?Apps</);
+  expect(aside).toContain("Installed");
+  expect(aside).not.toContain(">Communication<");
+  expect(main).toMatch(/<h1[^>]*>Integrations<\/h1>/);
+  expect(main).toContain('aria-label="Search integrations…"');
+  expect(main).toMatch(/<nav aria-label="Categories"[\s\S]*?>All<[\s\S]*?>Communication</);
+});
+
+test("the App library opens Integrations at their section without leaving /apps", () => {
+  const opened: string[] = [];
+  const page = (entry: string) => renderToStaticMarkup(<MemoryRouter initialEntries={[entry]}><AppsPage client={null} workspaceId="test" openBuiltin={{}} integrations={(section) => { opened.push(section); return <p>integrations:{section}</p>; }} /></MemoryRouter>);
+  expect(page("/apps?view=integrations&section=storage")).toContain("integrations:storage");
+  expect(page("/apps?view=integrations")).toContain("integrations:all");
+  expect(opened).toEqual(["storage", "all"]);
+});
+
 test("legacy connector and plugin links open the unified catalog, including read-only clients", () => {
   for (const initialSection of ["mcp", "plugins"] satisfies ExtensionsViewProps["initialSection"][]) {
     for (const canEditPlugins of [true, false]) {
@@ -168,6 +193,22 @@ test("SharePoint and Dropbox each have one catalog provider and preserve custom 
   expect(render("service:dropbox", overrides)).toContain("Custom Dropbox</h1>");
 });
 
+
+test("GitHub is a built-in connector using its official endpoint and registered OAuth app", () => {
+  const github = MCP_QUICK_CONNECT.find(entry => entry.serverName === "github");
+  expect(github).toMatchObject({
+    type: "remote",
+    url: "https://api.githubcopilot.com/mcp/",
+    oauth: true,
+    oauthConfig: { clientId: githubMcpOAuth.clientId, scope: githubMcpOAuth.scope },
+  });
+  const overrides = { mcpView: <McpView {...props.mcpView.props} quickConnect={MCP_QUICK_CONNECT} /> };
+  const detail = render("service:github", overrides).split("<article")[1];
+  expect(detail).toContain("GitHub</h1>");
+  expect(github?.requiresOauthClient).toBeUndefined();
+  expect(detail).toContain("public and private repositories");
+  expect(detail).toContain("Connect");
+});
 
 test("catalog categories place storage and Eigenwelt tools correctly and omit the retired Google bundle", () => {
   for (const name of ["box", "egnyte", "dropbox", "sharepoint"]) expect(connectorCategory(name, name)).toBe("files");

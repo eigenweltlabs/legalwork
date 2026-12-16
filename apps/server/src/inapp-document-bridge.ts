@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir, platform } from "node:os";
 import { randomUUID } from "node:crypto";
+import { sharedEventRead } from "./shared-engine-cache.js";
 
 // ── UI control bridge discovery ──
 
@@ -154,9 +155,16 @@ export function protectedDocumentSurfaces(payload: unknown, sessionId: string): 
 }
 
 
-/** Task-scoped document inventory, independent of the visible workspace. */
-export async function taskDocumentSnapshot(sessionId: string | undefined): Promise<unknown> {
+/** Task-scoped document inventory, independent of the visible workspace.
+ * With `step` (a plugin hook event), every reader of the same prompt or tool
+ * result shares one request to the window. */
+export async function taskDocumentSnapshot(sessionId: string | undefined, step?: object): Promise<unknown> {
   if (!sessionId) return { ok: false, error: "A task is required." };
+  if (step) return sharedEventRead(step, `documents.list:${sessionId}`, () => readTaskDocumentSnapshot(sessionId));
+  return readTaskDocumentSnapshot(sessionId);
+}
+
+async function readTaskDocumentSnapshot(sessionId: string): Promise<unknown> {
   const response = await uiBridgeRequest("/execute", { method: "POST", body: { actionId: "documents.list", args: { sessionId } } });
   if (response && typeof response === "object" && Reflect.get(response, "ok") === true) return Reflect.get(response, "result");
   return response;

@@ -8,10 +8,15 @@ function plainText(node: Nodes): string {
   return "children" in node ? node.children.map(plainText).join("") : "";
 }
 
+/** Leading blank lines, then the lines up to the next blank line. */
+const FIRST_BLOCK = /^(?:[ \t]*\r?\n)*[^\r\n]*(?:\r?\n(?![ \t]*(?:\r?\n|$))[^\r\n]*)*/;
+
 /** Only a leading H1 is the page title; later headings belong to the body. */
 export function wikiPageHeading(content: string, fallback: string) {
   const offset = wikiFrontmatter(content)?.end ?? (content.startsWith("\uFEFF") ? 1 : 0);
-  const first = fromMarkdown(content.slice(offset)).children[0];
+  // Only the first block can be the title: parse up to the first blank line, not the whole page on every key.
+  const rest = content.slice(offset);
+  const first = fromMarkdown(FIRST_BLOCK.exec(rest)?.[0] ?? rest).children[0];
   const heading = first?.type === "heading" && first.depth === 1 ? first : undefined;
   const title = wikiPropertyFields(content).fields.find(field => field.key === "title");
   return {

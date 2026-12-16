@@ -15,6 +15,20 @@
 import type { WorkspaceWire } from "./workspace.js";
 import type { LauncherWorkspaceContext, LauncherOutputIntent, LauncherOutputTask, LauncherCaptureResult, LauncherDesktopStatus, LauncherDraftFile, LauncherInsertResult, LauncherInvocation, LauncherOrigin, LauncherSelectionResult, LauncherSettings, LauncherWindowState } from "./launcher.js";
 
+export type SupportContact = { name: string; phone: string; email: string; calendarUrl: string; endsAt: string };
+export type EigenweltAccountIdentity = {
+  userId: string;
+  userName: string | null;
+  userEmail: string | null;
+  orgId: string;
+  orgName: string;
+  orgRole?: string | null;
+};
+
+export type StartupSupportView = { authenticated: boolean; contact: SupportContact | null; unavailable?: boolean };
+export type SupportTicketConfirmation = { id: string };
+export type SupportTicketChoice = "cancel" | "without_logs" | "with_logs";
+
 export type ActaportToolset = "records" | "finance" | "administration" | "uploads";
 export type ActaportConnectionStatus = {
   configured: boolean;
@@ -192,80 +206,6 @@ export type DesktopBootstrapConfig = {
   requireSignin: boolean;
 };
 
-export type OrchestratorDetachedHost = {
-  legalworkUrl: string;
-  token: string;
-  ownerToken?: string | null;
-  hostToken: string;
-  port: number;
-  /** "none" | "docker" | "microsandbox" today; kept open like WorkspaceWire. */
-  sandboxBackend?: string | null;
-  sandboxRunId?: string | null;
-  sandboxContainerName?: string | null;
-};
-
-export type SandboxDoctorResult = {
-  installed: boolean;
-  daemonRunning: boolean;
-  permissionOk: boolean;
-  ready: boolean;
-  clientVersion?: string | null;
-  serverVersion?: string | null;
-  error?: string | null;
-  debug?: {
-    candidates: string[];
-    selectedBin?: string | null;
-    versionCommand?: {
-      status: number;
-      stdout: string;
-      stderr: string;
-    } | null;
-    infoCommand?: {
-      status: number;
-      stdout: string;
-      stderr: string;
-    } | null;
-  } | null;
-};
-
-export type LegalworkDockerCleanupResult = {
-  candidates: string[];
-  removed: string[];
-  errors: string[];
-};
-
-export type SandboxDebugProbeResult = {
-  startedAt: number;
-  finishedAt: number;
-  runId: string;
-  workspacePath: string;
-  ready: boolean;
-  doctor: SandboxDoctorResult;
-  detachedHost?: OrchestratorDetachedHost | null;
-  dockerInspect?: {
-    status: number;
-    stdout: string;
-    stderr: string;
-  } | null;
-  dockerLogs?: {
-    status: number;
-    stdout: string;
-    stderr: string;
-  } | null;
-  cleanup: {
-    containerName?: string | null;
-    containerRemoved: boolean;
-    removeResult?: {
-      status: number;
-      stdout: string;
-      stderr: string;
-    } | null;
-    workspaceRemoved: boolean;
-    errors: string[];
-  };
-  error?: string | null;
-};
-
 export type ExecResult = {
   ok: boolean;
   status: number;
@@ -357,7 +297,16 @@ export type OfficeAddinStatus = {
   toolAvailable: boolean;
   /** The add-in is installed and the HTTPS listener is enabled. */
   enabled: boolean;
-  port: number;
+  /** The listener's port in this launch, else the port in the installed manifests. */
+  port: number | null;
+  /** The HTTPS listener is bound in this launch. */
+  listenerRunning: boolean;
+  /**
+   * The stored port this launch had to leave because it was taken (on shared
+   * terminal servers usually by another user's LegalWork). Office apps that
+   * were already open still use it until they restart.
+   */
+  portMovedFrom: number | null;
   installedAt: number | null;
   certPresent: boolean;
   /** The localhost CA is trusted by the OS. */
@@ -467,7 +416,11 @@ export type DesktopCommandMap = {
   runtimeStatus: { args: []; result: unknown };
   /** Write a token-free support-log bundle and reveal it in the file manager. */
   supportBundleCollect: { args: []; result: { path: string | null } };
-  /** Export diagnostic traces with chat message bodies removed. Defaults to 7 days of chat activity. */
+  startupRequestsAccount: { args: []; result: EigenweltAccountIdentity | null };
+  startupSupport: { args: [includeContact: boolean]; result: StartupSupportView };
+  supportTicketConfirmationGet: { args: []; result: SupportTicketConfirmation | null };
+  supportTicketConfirmationReply: { args: [id: string, choice: SupportTicketChoice]; result: boolean };
+  /** Export diagnostic traces with chat message bodies removed. Defaults to 2 days of chat activity. */
   technicalSupportBundleCollect: { args: [options?: { days?: number }]; result: { path: string | null } };
   engineStop: { args: []; result: EngineInfo };
   engineRestart: { args: [options?: Record<string, unknown>]; result: EngineInfo };
@@ -477,10 +430,6 @@ export type DesktopCommandMap = {
   orchestratorStatus: { args: []; result: unknown };
   orchestratorWorkspaceActivate: { args: [input?: Record<string, unknown>]; result: unknown };
   orchestratorInstanceDispose: { args: [instanceId: string]; result: unknown };
-  orchestratorStartDetached: {
-    args: [input?: Record<string, unknown>];
-    result: OrchestratorDetachedHost;
-  };
 
   // App / bridge info
   appBuildInfo: { args: []; result: AppBuildInfo };
@@ -510,12 +459,6 @@ export type DesktopCommandMap = {
     result: DesktopBootstrapConfig;
   };
   nukeLegalworkAndOpencodeConfigAndExit: { args: []; result: unknown };
-
-  // Sandbox
-  sandboxDoctor: { args: []; result: SandboxDoctorResult };
-  sandboxStop: { args: [runId: string]; result: unknown };
-  sandboxCleanupLegalworkContainers: { args: []; result: LegalworkDockerCleanupResult };
-  sandboxDebugProbe: { args: []; result: SandboxDebugProbeResult };
 
   // Legalwork server sidecar
   legalworkServerInfo: { args: []; result: LegalworkServerInfo };
@@ -714,11 +657,20 @@ export type DesktopCommandMap = {
    * persisted via importSource.
    */
   audioImportStart: {
-    args: [input: { title?: string; fileName: string; language: AudioTranscribeLanguage; modelId: string }];
+    args: [input: { title?: string; fileName: string; language: AudioTranscribeLanguage; modelId: string; durationMs?: number }];
     result: AudioRecordingMeta;
   };
+  /**
+   * Continue an incomplete local transcript. The renderer then streams the
+   * saved audio from resumeFromMs as PCM and calls audioImportFinish.
+   */
+  audioTranscriptionResume: { args: [recordingId: string]; result: { meta: AudioRecordingMeta; resumeFromMs: number } };
+  /** The saved audio file of a recording (to transcribe it again in the renderer). */
+  audioRecordingAudioRead: { args: [recordingId: string]; result: Uint8Array<ArrayBuffer> };
   audioImportSource: { args: [recordingId: string, buffer: ArrayBuffer]; result: { ok: boolean } };
   audioImportFinish: { args: [recordingId: string, durationMs: number]; result: AudioRecordingMeta };
+  /** Stop an import or resumed transcript early; what is transcribed is saved as incomplete and can be resumed. */
+  audioImportStop: { args: [recordingId: string]; result: boolean };
   audioRecordingSaveToWorkspace: {
     args: [recordingId: string, workspacePath: string];
     result: AudioSaveToWorkspaceResult;

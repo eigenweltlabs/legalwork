@@ -2,33 +2,7 @@ import { app, screen } from "electron";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolveKeyMonitorPath } from "./system-key-monitor.mjs";
-
-// One background process, with no window titles, content or input events.
-const WINDOWS_FOCUS_SCRIPT = String.raw`
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class LegalWorkFocusedDisplay {
-  [StructLayout(LayoutKind.Sequential)]
-  public struct Rect { public int left, top, right, bottom; }
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
-  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-}
-'@
-[LegalWorkFocusedDisplay]::SetProcessDPIAware() | Out-Null
-$previous = ''
-while ($true) {
-  $rect = New-Object LegalWorkFocusedDisplay+Rect
-  $window = [LegalWorkFocusedDisplay]::GetForegroundWindow()
-  $json = '{"displayId":null}'
-  if ($window -ne [IntPtr]::Zero -and [LegalWorkFocusedDisplay]::GetWindowRect($window, [ref]$rect)) {
-    $json = @{ x=$rect.left; y=$rect.top; width=($rect.right-$rect.left); height=($rect.bottom-$rect.top) } | ConvertTo-Json -Compress
-  }
-  if ($json -ne $previous) { [Console]::WriteLine($json); $previous=$json }
-  Start-Sleep -Milliseconds 250
-}
-`;
+import { loadWindowsNative } from "../windows-native.mjs";
 
 /** @param {(displayId: number | null) => void} onChange */
 export function watchFocusedDisplay(onChange) {
@@ -40,6 +14,35 @@ export function watchFocusedDisplay(onChange) {
   const update = id => {
     if (!stopped && previous !== id) { previous = id; onChange(id); }
   };
+  /** @param {{ x: number, y: number, width: number, height: number }} value */
+  const updateBounds = value => {
+    // Win32 reports physical pixels, including on mixed-DPI displays.
+    if ([value.x, value.y, value.width, value.height].every(Number.isFinite) && value.width > 0 && value.height > 0) {
+      update(screen.getDisplayMatching(screen.screenToDipRect(null, value)).id);
+    }
+  };
+  if (process.platform === "win32") {
+    // Two Win32 calls every 250 ms in this process, with no window titles,
+    // content or input events; no helper process.
+    let poll = null;
+    let last = "";
+    void loadWindowsNative().then(native => {
+      if (stopped) return;
+      if (!native) { update(null); return; }
+      const read = () => {
+        const bounds = native.foregroundWindowBounds();
+        const key = JSON.stringify(bounds);
+        if (key === last) return;
+        last = key;
+        if (bounds === null) update(null);
+        else updateBounds(bounds);
+      };
+      read();
+      poll = setInterval(read, 250);
+      poll.unref?.();
+    }, () => update(null));
+    return () => { stopped = true; clearInterval(poll); };
+  }
   const start = () => {
     if (stopped) return;
     let command;
@@ -48,9 +51,6 @@ export function watchFocusedDisplay(onChange) {
       command = resolveKeyMonitorPath(app);
       if (!existsSync(command)) { update(null); return; }
       args = ["--watch-focused-display"];
-    } else if (process.platform === "win32") {
-      command = "powershell.exe";
-      args = ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_FOCUS_SCRIPT];
     } else { update(null); return; }
     let buffer = "";
     const spawned = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
@@ -64,10 +64,7 @@ export function watchFocusedDisplay(onChange) {
         try {
           const value = JSON.parse(line);
           if (value.displayId === null || Number.isInteger(value.displayId)) update(value.displayId);
-          else if ([value.x, value.y, value.width, value.height].every(Number.isFinite) && value.width > 0 && value.height > 0) {
-            // Win32 reports physical pixels, including on mixed-DPI displays.
-            update(screen.getDisplayMatching(screen.screenToDipRect(null, value)).id);
-          }
+          else updateBounds(value);
         } catch { /* Ignore incomplete or unsupported helper output. */ }
       }
     });

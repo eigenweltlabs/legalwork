@@ -11,7 +11,8 @@ export function isProjectQuickAction(field: ProjectField): field is ReferenceFie
 export function projectQuickActionLabel(field: ReferenceField) {
   const name = field.labelSource === "suggested" && field.id === "matter" && field.objectId === "matters"
     ? t("back_office.matters.singular") : projectFieldLabel(field);
-  return t("projects.connections.add_record", { name });
+  // A matter or client is linked to the project; other records are added.
+  return t(field.objectId === "matters" || field.objectId === "clients" ? "projects.connections.link_record" : "projects.connections.add_record", { name });
 }
 
 export function clientsFromProjectMatters(fields: ProjectField[], directoryId: string | undefined, records: BackOfficeRecord[]) {

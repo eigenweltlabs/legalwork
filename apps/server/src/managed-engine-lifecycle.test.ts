@@ -188,3 +188,58 @@ test("catalog reload defers active sessions, admission and service-mode sign-ins
     expect({ exit, stderr: exit === 0 ? "" : stderr, stdout }).toEqual({ exit: 0, stderr: "", stdout: "completed controlled catalog reload\n" });
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("an engine that exits on its own is restarted in the same mode, reported as starting meanwhile, and repeated crashes stop at error", async () => {
+  const root = await mkdtemp(join(tmpdir(), "legalwork-lifecycle-supervise-")), script = join(root, "control.mjs");
+  await writeFile(script, `
+    import { mock } from "bun:test";
+    import assert from "node:assert/strict";
+    const created = [], announced = [];
+    mock.module(${JSON.stringify(new URL("./managed-image-affinity.ts", import.meta.url).href)}, () => ({ createManagedImageAffinity: async () => ({ async connect() {}, disconnect() {}, resolve() {} }) }));
+    mock.module(${JSON.stringify(new URL("./native-engine-recovery.ts", import.meta.url).href)}, () => ({ inspectNativeEngineRecovery: async () => ({ sessions: [] }), assertNativeEngineRecoveryProjectsReady: async () => {} }));
+    mock.module(${JSON.stringify(new URL("./session-history-permissions.ts", import.meta.url).href)}, () => ({ assertRegisteredLegacySessionPermissionsReady: async () => {}, restoreRegisteredLegacySessionPermissions: async () => {}, restoreLegacySessionPermissions: async (_config, _workspace, _client, session) => session }));
+    mock.module(${JSON.stringify(new URL("./legalwork-runtime-config.ts", import.meta.url).href)}, () => ({ writeLegalworkRuntimeConfigFile: async () => "synthetic-config", publishRuntimeConfigChanges: (_config, _id, update) => update() }));
+    mock.module(${JSON.stringify(new URL("./native-saved-approval-migration.ts", import.meta.url).href)}, () => ({ migrateStoppedNativeSavedApprovals: async () => ({ changed: false }) }));
+    mock.module(${JSON.stringify(new URL("./managed-opencode-service.ts", import.meta.url).href)}, () => ({ stopManagedOpencodeService: async () => {} }));
+    mock.module(${JSON.stringify(new URL("./managed-opencode.ts", import.meta.url).href)}, () => ({ createManagedOpencodeServer: async () => { throw new Error("Use injected owned creator"); } }));
+    mock.module(${JSON.stringify(new URL("./app-sync-events.ts", import.meta.url).href)}, () => ({ announceSyncChange: (_config, change) => { announced.push(change); } }));
+    mock.module(${JSON.stringify(import.meta.resolve("@opencode/client"))}, () => ({ OpenCode: { make: () => ({
+      session: { active: async () => ({}) },
+      event: { async *subscribe({ signal }) { await new Promise(resolve => { if (signal.aborted) resolve(); else signal.addEventListener("abort", resolve, { once: true }); }); } },
+    }) } }));
+    const { startManagedEngineLifecycle } = await import(${JSON.stringify(new URL("./managed-engine-lifecycle.ts", import.meta.url).href)});
+    const workspace = { id: "project", path: ${JSON.stringify(root)}, name: "Project", preset: "starter", workspaceType: "local" }, config = { workspaces: [workspace] };
+    const lifecycle = await startManagedEngineLifecycle({ config, database: "synthetic", service: {}, create: async mode => {
+      const child = { mode, url: "http://127.0.0.1:" + (32700 + created.length), username: "synthetic", password: "synthetic", pid: created.length, closed: false, listeners: [],
+        async close() { this.closed = true; }, onUnexpectedExit(listener) { this.listeners.push(listener); }, crash() { for (const listener of this.listeners.splice(0)) listener(); } };
+      created.push(child); return child;
+    } });
+    const until = async (check) => { for (let i = 0; i < 200 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 25)); assert(check()); };
+    try {
+      assert.equal(config.managedEngineRecoveryState().mode, "service");
+      created[0].crash();
+      assert.equal(config.managedEngineStatus, "starting", "health must not say ready while the engine is down");
+      await assert.rejects(config.withManagedEngineAdmission("new", async () => {}), error => error.code === "engine_recovery_transition");
+      await until(() => config.managedEngineStatus === "ready");
+      assert.equal(created.length, 2);
+      assert.equal(created[1].mode, "service");
+      assert.equal(config.opencodeBaseUrl, created[1].url);
+      assert.equal(workspace.baseUrl, created[1].url);
+      assert.deepEqual(announced, ["engine", "engine"]);
+      let admitted = false;
+      await config.withManagedEngineAdmission("new", async () => { admitted = true; });
+      assert.equal(admitted, true);
+      // Five restarts inside the window are allowed; the sixth exit stops supervision.
+      for (let crash = 2; crash <= 5; crash++) { created.at(-1).crash(); await until(() => created.length === crash + 1 && config.managedEngineStatus === "ready"); }
+      created.at(-1).crash();
+      await until(() => config.managedEngineStatus === "error");
+      assert.equal(created.length, 6);
+    } finally { await lifecycle.close(); }
+    console.log("completed supervision");
+  `);
+  try {
+    const child = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "pipe" });
+    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect({ exit, stderr: exit === 0 ? "" : stderr, stdout: stdout.split("\n").filter(line => line.startsWith("completed")).join("\n") }).toEqual({ exit: 0, stderr: "", stdout: "completed supervision" });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 30_000);

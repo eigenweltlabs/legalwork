@@ -163,6 +163,14 @@ export function OfficeAddinsView() {
         <AlertDescription>{t("office_addins.about_body")}</AlertDescription>
       </Alert>
 
+      {status?.portMovedFrom && status.port ? (
+        <Alert>
+          <TriangleAlert />
+          <AlertTitle>{t("office_addins.port_moved_title")}</AlertTitle>
+          <AlertDescription>{t("office_addins.port_moved_body", { previous: status.portMovedFrom, port: status.port })}</AlertDescription>
+        </Alert>
+      ) : null}
+
       {status && !status.supported ? (
         <Alert>
           <Info />
@@ -192,9 +200,11 @@ export function OfficeAddinsView() {
           <LayoutSectionItemHeader>
             <LayoutSectionItemTitle>Microsoft {app.label}</LayoutSectionItemTitle>
             <LayoutSectionItemDescription>
-              {app.enabled
-                ? t("office_addins.app_status_installed", { app: app.label })
-                : t("office_addins.app_status_not_installed", { app: app.label })}
+              {busyApp === app.id && installMutation.isPending
+                ? t(isWindows ? "office_addins.installing_hint_windows" : "office_addins.installing_hint")
+                : app.enabled
+                  ? t("office_addins.app_status_installed", { app: app.label })
+                  : t("office_addins.app_status_not_installed", { app: app.label })}
             </LayoutSectionItemDescription>
             <LayoutSectionItemHeaderActions>
               {app.enabled ? (
@@ -241,7 +251,7 @@ export function OfficeAddinsView() {
             </LayoutSectionItemHeader>
             <div className="flex flex-col gap-1.5">
               <StatusRow ok={status.certTrusted} label={t("office_addins.cert_trusted")} />
-              <StatusRow ok={status.enabled} label={t("office_addins.listener_running", { port: status.port })} />
+              <StatusRow ok={status.listenerRunning} label={t("office_addins.listener_running", { port: status.port ?? "" })} />
             </div>
           </LayoutSectionItem>
         </LayoutSection>

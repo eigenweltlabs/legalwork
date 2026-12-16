@@ -110,3 +110,8 @@ test("an explicit bundled-skill edit creates a complete custom override without 
   expect(await readFile(join(shared, "SKILL.md"), "utf8")).toBe(original);
   expect((await listSkills(project, false, undefined, library)).find(item => item.name === "docx-edit")?.path).toBe(path);
 }));
+
+test("the generated core-file digests match the bundled contents", async () => {
+  const { currentCoreManifest } = await import("./core-bundle.js");
+  expect(currentCoreManifest()).toEqual(coreManifest(CORE_OPENCODE_FILES));
+});

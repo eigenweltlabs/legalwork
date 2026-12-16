@@ -71,7 +71,7 @@ import {
 } from "@/app/lib/eigenwelt-budget";
 import {
   createSessionErrorUIMessage,
-  describeOpencodeSessionError,
+  describeChatError,
   isSessionAbortError,
   snapshotToUIMessages,
 } from "./usechat-adapter";
@@ -137,6 +137,8 @@ type PendingDelta = {
   partId: string;
   reasoning: boolean;
   delta: string;
+  /** The engine's ordinal of the part among the message's parts of the same kind. */
+  ordinal?: number;
 };
 
 type SyncEntry = {
@@ -182,6 +184,32 @@ export const statusKey = (workspaceId: string, sessionId: string) =>
   ["react-session-status", workspaceId, sessionId] as const;
 export const todoKey = (workspaceId: string, sessionId: string) =>
   ["react-session-todos", workspaceId, sessionId] as const;
+export const promptSuggestionKey = (workspaceId: string, sessionId: string) =>
+  ["react-session-prompt-suggestion", workspaceId, sessionId] as const;
+export type PromptSuggestion = { turn: string; text?: string | null };
+
+const promptSuggestionInstruction = "Predict the next message the user would naturally send based on this conversation. Match their language and style. Return only one plain-text line of 2 to 12 words. If their next step is unclear or the task is complete with no obvious follow-up, return NONE. Do not call tools.";
+const suggestionWords = new Intl.Segmenter(undefined, { granularity: "word" });
+
+function composerHasInput(sessionId: string) {
+  const { sessions, queuedDrafts } = useComposerStateStore.getState();
+  const draft = sessions[sessionId];
+  return Boolean(draft?.draft || draft?.attachments.length || draft?.pasteParts.length || queuedDrafts[sessionId]?.length);
+}
+
+export function dismissPromptSuggestion(workspaceId: string, sessionId: string) {
+  getReactQueryClient().setQueryData<PromptSuggestion | null>(promptSuggestionKey(workspaceId, sessionId), (current) =>
+    current && current.text !== null ? { ...current, text: null } : current,
+  );
+}
+
+export function acceptPromptSuggestion(workspaceId: string, sessionId: string, text: string) {
+  const suggestion = getReactQueryClient().getQueryData<PromptSuggestion | null>(promptSuggestionKey(workspaceId, sessionId));
+  if (suggestion?.text !== text || composerHasInput(sessionId)) return false;
+  dismissPromptSuggestion(workspaceId, sessionId);
+  useComposerStateStore.getState().setDraft(sessionId, text);
+  return true;
+}
 
 function syncKey(input: SyncOptions) {
   return `${input.workspaceId}:${input.baseUrl}:${input.legalworkToken}:${input.legalworkHostToken ?? ""}`;
@@ -355,6 +383,23 @@ function isLiveStatus(status: SessionStatus | null | undefined) {
   return status?.type === "busy" || status?.type === "retry";
 }
 
+/** Slack for an attempt that starts right as its countdown ends. */
+const RETRY_START_GRACE_MS = 5_000;
+
+function pendingRetry(status: SessionStatus | undefined): status is Extract<SessionStatus, { type: "retry" }> {
+  return status?.type === "retry" && status.next + RETRY_START_GRACE_MS > Date.now();
+}
+
+/**
+ * Snapshots and the engine's active list only know "busy". A retry countdown
+ * from the event stream stays until the next attempt starts or the turn ends;
+ * one whose time has passed (an old saved snapshot) counts as busy.
+ */
+export function keepLiveRetry(current: SessionStatus | undefined, next: SessionStatus): SessionStatus {
+  if (next.type === "retry" && !pendingRetry(next)) return { type: "busy" };
+  return next.type === "busy" && pendingRetry(current) ? current : next;
+}
+
 function messageHasVisibleAssistantOutput(message: UIMessage) {
   if (message.role !== "assistant") return false;
   return message.parts.some((part) => {
@@ -449,6 +494,9 @@ function retainSession(
     }, ttlMs),
   );
 }
+
+/** How long an unused workspace sync keeps its engine stream before closing it. */
+const SYNC_RELEASE_GRACE_MS = 2_000;
 
 function disposeWorkspaceSync(key: string, entry: SyncEntry) {
   if (entry.refs > 0) return;
@@ -759,6 +807,62 @@ function upsertPart(
   });
 }
 
+type StreamedKind = "text" | "reasoning";
+
+/**
+ * Id of a live text or reasoning part. The engine numbers text and reasoning
+ * separately (each starts at ordinal 0), so the kind belongs in the id: with
+ * `<message>:content:<ordinal>` the answer text took over the reasoning
+ * part's id, replaced it when it started (the thinking disappeared) and
+ * received its deltas once a snapshot had put the stored reasoning part back.
+ */
+function streamedPartId(messageId: string, kind: StreamedKind, ordinal: number) {
+  return `${messageId}:${kind}:${ordinal}`;
+}
+
+/**
+ * Index of the live part an engine text/reasoning event belongs to: the part
+ * with its live id, else the `ordinal`-th part of that kind. Stored parts are
+ * numbered by content position (`<message>:content:<index>`), and a snapshot
+ * reconciled into this cache while the answer streams brings them in under
+ * those ids; the engine stores the parts of each kind in ordinal order, so the
+ * part of the same kind and order is the same part. Without this fallback the
+ * stream lost its part after such a snapshot: the deltas were parked and the
+ * text froze until the turn ended, and the final text was added as a second
+ * answer next to the frozen one.
+ */
+function findStreamedPart(parts: UIMessage["parts"], kind: StreamedKind, partId: string, ordinal: number | undefined) {
+  const byId = parts.findIndex((part) => part.type === kind && getPartMetadataId(part) === partId);
+  if (byId !== -1 || ordinal === undefined) return byId;
+  let seen = 0;
+  for (let index = 0; index < parts.length; index += 1) {
+    if (parts[index]!.type !== kind) continue;
+    if (seen === ordinal) return index;
+    seen += 1;
+  }
+  return -1;
+}
+
+/** Insert or update the live part of an engine text/reasoning event. */
+function upsertStreamedPart(
+  messages: UIMessage[],
+  messageId: string,
+  kind: StreamedKind,
+  ordinal: number,
+  part: (partId: string) => UIMessage["parts"][number],
+) {
+  const partId = streamedPartId(messageId, kind, ordinal);
+  return messages.map((message) => {
+    if (message.id !== messageId) return message;
+    const index = findStreamedPart(message.parts, kind, partId, ordinal);
+    const next = part(partId);
+    if (index === -1) return { ...message, parts: [...message.parts, next] };
+    const parts = message.parts.slice();
+    parts[index] = next;
+    return { ...message, parts };
+  });
+}
+
 function appendDelta(
   messages: UIMessage[],
   messageId: string,
@@ -1038,12 +1142,18 @@ function applyEvent(
       });
       if (entry.deletedSessionIds.has(id)) return;
       const view = projectMessage(id, native);
+      // The snapshot's status is from its own (older) read. The read of a
+      // step's message often answers after the turn's idle event; seeding the
+      // window with the old busy status then started the run again, and the
+      // idle snapshot that follows cannot end a run this window marks active.
+      const status = cache.getQueryData<SessionStatus>(statusKey(workspaceId, id));
       cache.setQueryData<LegalworkSessionSnapshot>(
         snapshotKey(workspaceId, id),
         (current) =>
           current
             ? {
                 ...current,
+                ...(status ? { status } : {}),
                 messages: recentMessages([
                   ...current.messages.filter(
                     (message) => message.info.id !== messageID,
@@ -1094,6 +1204,8 @@ function applyEvent(
     case "session.revert.staged":
     case "session.revert.cleared":
     case "session.revert.committed":
+      if (event.type.startsWith("session.revert."))
+        dismissPromptSuggestion(workspaceId, sessionId);
       void publishSession(sessionId);
       refreshSnapshot(sessionId);
       return;
@@ -1111,6 +1223,7 @@ function applyEvent(
       removeInteractionSession(workspaceId, sessionId);
       cache.removeQueries({ queryKey: snapshotKey(workspaceId, sessionId) });
       cache.removeQueries({ queryKey: transcriptKey(workspaceId, sessionId) });
+      cache.removeQueries({ queryKey: promptSuggestionKey(workspaceId, sessionId) });
       return;
     case "permission.asked": {
       const request = permissionWithReceivedAt(event.data, Date.now());
@@ -1189,6 +1302,7 @@ function applyEvent(
     case "session.execution.started":
       entry.executionProviders.set(sessionId, undefined);
       usageLimitStops.delete(`${workspaceId}:${sessionId}`);
+      dismissPromptSuggestion(workspaceId, sessionId);
       setStatus({ type: "busy" });
       return;
     case "session.retry.scheduled":
@@ -1202,6 +1316,8 @@ function applyEvent(
       return;
     case "session.step.started": {
       entry.executionProviders.set(sessionId, event.data.model.providerID);
+      // A new attempt ends the wait of a scheduled retry.
+      setStatus({ type: "busy" });
       if (!isTrackedSession(entry, sessionId)) return;
       const message = {
         id: event.data.assistantMessageID,
@@ -1225,13 +1341,12 @@ function applyEvent(
     case "session.text.started":
     case "session.reasoning.started": {
       if (!isTrackedSession(entry, sessionId)) return;
-      const id = `${event.data.assistantMessageID}:content:${event.data.ordinal}`;
       const type =
         event.type === "session.reasoning.started" ? "reasoning" : "text";
       cache.setQueryData<UIMessage[]>(
         transcriptKey(workspaceId, sessionId),
         (current = []) =>
-          upsertPart(
+          upsertStreamedPart(
             upsertMessage(current, {
               id: event.data.assistantMessageID,
               role: "assistant",
@@ -1241,13 +1356,16 @@ function applyEvent(
                 )?.parts ?? [],
             }),
             event.data.assistantMessageID,
-            id,
-            {
+            type,
+            event.data.ordinal,
+            // A part a snapshot brought in starts over here; the rendered
+            // snapshot keeps showing its text until the stream overtakes it.
+            (partId) => ({
               type,
               text: "",
               state: "streaming",
-              providerMetadata: { opencode: { partId: id } },
-            },
+              providerMetadata: { opencode: { partId } },
+            }),
           ),
       );
       return;
@@ -1266,9 +1384,14 @@ function applyEvent(
       entry.deltaFlushBuffer.push({
         sessionId,
         messageId: event.data.assistantMessageID,
-        partId: `${event.data.assistantMessageID}:content:${event.data.ordinal}`,
+        partId: streamedPartId(
+          event.data.assistantMessageID,
+          event.type === "session.reasoning.delta" ? "reasoning" : "text",
+          event.data.ordinal,
+        ),
         reasoning: event.type === "session.reasoning.delta",
         delta: event.data.delta,
+        ordinal: event.data.ordinal,
       });
       scheduleDeltaFlush(entry, workspaceId);
       return;
@@ -1276,17 +1399,23 @@ function applyEvent(
     case "session.reasoning.ended": {
       if (!isTrackedSession(entry, sessionId)) return;
       flushDeltas(entry, workspaceId);
-      const id = `${event.data.assistantMessageID}:content:${event.data.ordinal}`;
+      const type =
+        event.type === "session.reasoning.ended" ? "reasoning" : "text";
       cache.setQueryData<UIMessage[]>(
         transcriptKey(workspaceId, sessionId),
         (current = []) =>
-          upsertPart(current, event.data.assistantMessageID, id, {
-            type:
-              event.type === "session.reasoning.ended" ? "reasoning" : "text",
-            text: event.data.text,
-            state: "done",
-            providerMetadata: { opencode: { partId: id, textComplete: true } },
-          }),
+          upsertStreamedPart(
+            current,
+            event.data.assistantMessageID,
+            type,
+            event.data.ordinal,
+            (partId) => ({
+              type,
+              text: event.data.text,
+              state: "done",
+              providerMetadata: { opencode: { partId, textComplete: true } },
+            }),
+          ),
       );
       return;
     }
@@ -1435,6 +1564,7 @@ function applyEvent(
       void publishMessage(sessionId, event.data.assistantMessageID);
       return;
     case "session.inbox.delivered":
+      dismissPromptSuggestion(workspaceId, sessionId);
       void publishMessage(sessionId, event.data.inboxID);
       return;
     case "session.synthetic":
@@ -1471,11 +1601,12 @@ function applyEvent(
         event.type === "session.execution.failed"
           ? event.data.error
           : undefined;
-      const text =
-        usageLimitStop ??
-        (stopped
-          ? t("chat.stopped")
-          : describeOpencodeSessionError(error, "Session failed", provider));
+      const described = usageLimitStop
+        ? { text: usageLimitStop }
+        : stopped
+          ? { text: t("chat.stopped") }
+          : describeChatError(error, "Session failed", provider);
+      const text = described.text;
       useComposerStateStore.getState().setQueuePaused(sessionId, true);
       if (stopped)
         useSessionActivityStore.getState().clearError(workspaceId, sessionId);
@@ -1492,7 +1623,7 @@ function applyEvent(
               createSessionErrorUIMessage(
                 latestAssistantMessageId(current) ?? sessionId,
                 text,
-                { stopped },
+                { stopped, error: described.info },
               ),
             ),
         );
@@ -1506,6 +1637,25 @@ function applyEvent(
   }
   flushDeltas(entry, workspaceId);
   setStatus(idleStatus);
+  if (event.type === "session.execution.succeeded" && entry.client) {
+    const key = promptSuggestionKey(workspaceId, sessionId);
+    if (cache.getQueryCache().find({ queryKey: key, exact: true })?.getObserversCount() &&
+      !composerHasInput(sessionId) &&
+      cache.getQueryData<PromptSuggestion | null>(key)?.turn !== event.id &&
+      assistantOutputAfterLatestUser(cache.getQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId)) ?? [])) {
+      cache.setQueryData<PromptSuggestion>(key, { turn: event.id });
+      void entry.client.session.generate({ sessionID: sessionId, prompt: promptSuggestionInstruction })
+        .then(({ text }) => text.trim(), () => "")
+        .then((text) => {
+          const words = [...suggestionWords.segment(text)].filter((word) => word.isWordLike).length;
+          cache.setQueryData<PromptSuggestion | null>(key, (current) =>
+            current?.turn === event.id && current.text === undefined
+              ? { turn: event.id, text: words >= 2 && words <= 12 && !/[\r\n]/.test(text) ? text : null }
+              : current,
+          );
+        });
+    }
+  }
   entry.executionProviders.delete(sessionId);
   refreshSnapshot(sessionId);
   for (const key of entry.toolParts.keys())
@@ -1599,17 +1749,11 @@ function flushDeltas(entry: SyncEntry, workspaceId: string) {
           // part — and reasoning content leaks into the response markdown
           // until the next reload reconstructs the transcript from the
           // snapshot.
-          const ownerMessage = nextById.get(item.messageId);
-          const ownerPartsById = new Map(
-            (ownerMessage?.parts ?? []).flatMap((part) => {
-              const id =
-                part.type === "dynamic-tool"
-                  ? part.toolCallId
-                  : getPartMetadataId(part);
-              return id ? [[id, part] as const] : [];
-            }),
-          );
-          const ownerPart = ownerPartsById.get(item.partId);
+          const ownerMessage = next.find((message) => message.id === item.messageId);
+          const ownerIndex = ownerMessage
+            ? findStreamedPart(ownerMessage.parts, item.reasoning ? "reasoning" : "text", item.partId, item.ordinal)
+            : -1;
+          const ownerPart = ownerIndex === -1 ? undefined : ownerMessage!.parts[ownerIndex];
 
           if (!ownerPart) {
             const existing = entry.pendingDeltas.get(item.partId) ?? {
@@ -1622,11 +1766,15 @@ function flushDeltas(entry: SyncEntry, workspaceId: string) {
             continue;
           }
 
+          // The engine stores a part's text only when it starts (empty) and
+          // when it ends; a part marked done here holds that final text from
+          // a snapshot served ahead of these events, so the delta is in it.
+          if ("state" in ownerPart && ownerPart.state === "done") continue;
           const reasoning = ownerPart.type === "reasoning";
           next = appendDelta(
             next,
             item.messageId,
-            item.partId,
+            getPartMetadataId(ownerPart) ?? item.partId,
             item.delta,
             reasoning,
           );
@@ -1822,8 +1970,14 @@ function releaseWorkspaceSessionSync(input: SyncOptions) {
     existing.sessionStatusListeners.delete(input.onSessionStatus);
   existing.refs -= 1;
   if (existing.refs > 0) return;
-  if (existing.retainedSessionTimers.size === 0) {
-    disposeWorkspaceSync(key, existing);
+  if (existing.retainedSessionTimers.size === 0 && !existing.disposeTimer) {
+    // A consumer that re-runs its effect (new props after a session-list
+    // reload) releases and re-acquires in the same tick: keep the engine
+    // stream open across that instead of closing and re-opening it.
+    existing.disposeTimer = setTimeout(() => {
+      existing.disposeTimer = null;
+      disposeWorkspaceSync(key, existing);
+    }, SYNC_RELEASE_GRACE_MS);
   }
 }
 
@@ -1843,6 +1997,15 @@ export function seedTodoState(
   queryClient.setQueryData(key, todos);
 }
 
+/**
+ * Activity records whose run only a snapshot's busy status started, with no
+ * event or status read since (any of those replaces the record). A snapshot
+ * read before the turn's idle event can answer after it; the idle snapshot
+ * that follows must then end that run. A run an event or a read started stays
+ * protected from older idle snapshots.
+ */
+const runsFromSnapshots = new WeakSet<object>();
+
 export function seedSessionState(
   workspaceId: string,
   snapshot: LegalworkSessionSnapshot,
@@ -1853,6 +2016,9 @@ export function seedSessionState(
   const incoming = snapshotToUIMessages(snapshot);
   const existing = queryClient.getQueryData<UIMessage[]>(key);
 
+  const activityRecord = () =>
+    useSessionActivityStore.getState().recordsByWorkspaceId[workspaceId]?.[snapshot.session.id];
+  const before = activityRecord();
   useSessionActivityStore
     .getState()
     .seedSessionRun(
@@ -1861,6 +2027,12 @@ export function seedSessionState(
       snapshot.status,
       assistantOutputAfterLatestUser(incoming),
     );
+  const after = activityRecord();
+  if (after?.runActive && isLiveStatus(snapshot.status)) {
+    if (!before?.runActive || runsFromSnapshots.has(before)) runsFromSnapshots.add(after);
+  } else if (after?.runActive && before && runsFromSnapshots.has(before)) {
+    useSessionActivityStore.getState().setRunStatus(workspaceId, snapshot.session.id, snapshot.status);
+  }
 
   // The snapshot's revert cursor is authoritative: messages at/after it are
   // reverted server-side, so the cache must not keep them alive (a later
@@ -1885,9 +2057,9 @@ export function seedSessionState(
       snapshot.session.id
     ];
   if (isLiveStatus(snapshot.status) || !activity?.runActive) {
-    queryClient.setQueryData(
+    queryClient.setQueryData<SessionStatus>(
       statusKey(workspaceId, snapshot.session.id),
-      snapshot.status,
+      (current) => keepLiveRetry(current, snapshot.status),
     );
   }
   seedTodoState(workspaceId, snapshot.session.id, snapshot.todos);
@@ -1899,6 +2071,7 @@ export function seedSubmittedMessage(
   sessionId: string,
   message: UIMessage,
 ) {
+  dismissPromptSuggestion(workspaceId, sessionId);
   const queryClient = getReactQueryClient();
   queryClient.setQueryData<UIMessage[]>(
     transcriptKey(workspaceId, sessionId),

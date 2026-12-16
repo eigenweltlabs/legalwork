@@ -10,11 +10,15 @@ const MAX_SKILL_NAME_LENGTH = 200;
 export function fitSkillName(raw: string): string {
   const cleaned = raw
     .toLowerCase()
-    .normalize("NFKD")
+    // German umlauts first: NFKD would split "ö" into "o" + a combining mark, and the
+    // mark would become "-" ("persönlich" → "perso-nlich"). Then drop other accents.
+    .normalize("NFC")
     .replace(/ä/g, "ae")
     .replace(/ö/g, "oe")
     .replace(/ü/g, "ue")
     .replace(/ß/g, "ss")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   if (!cleaned) return "";

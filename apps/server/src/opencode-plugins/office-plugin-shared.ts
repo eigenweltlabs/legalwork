@@ -11,6 +11,7 @@
 import { realpath } from "node:fs/promises";
 import { z } from "zod";
 import { findProjectForDirectory } from "../workspace-path-match.js";
+import { forgetSharedReads, sharedEventRead, sharedRead } from "../shared-engine-cache.js";
 
 export type OpenCodeContext = {
   agent?: string;
@@ -50,9 +51,19 @@ export async function workspaceToolHeaders(context?: OpenCodeContext): Promise<R
   return headers;
 }
 
+/**
+ * Headers for what a plug-in reads about its own project while the engine opens it, before any chat
+ * exists. The engine's runtime secret tells the server that the engine itself is asking, so a project
+ * the shared token cannot see (Timekeeping, a wiki that is not shared) loads its definitions too.
+ */
+export function engineLocationHeaders(): Record<string, string> {
+  const token = process.env.LEGALWORK_WIKI_AGENT_TOKEN?.trim();
+  return { Authorization: `Bearer ${serverToken()}`, ...(token ? { "x-legalwork-engine-token": token } : {}) };
+}
+
 const fileWorkspaceSchema = z.object({
   workspaceId: z.string().min(1).nullable(),
-  wiki: z.object({ root: z.string().min(1), engineDirectory: z.string().min(1) }).nullable(),
+  wiki: z.object({ root: z.string().min(1), engineDirectory: z.string().min(1), folders: z.array(z.string().min(1)).default([]) }).nullable(),
 });
 
 export async function sessionFileWorkspace(context: OpenCodeContext) {
@@ -69,36 +80,47 @@ export async function sessionFileWorkspace(context: OpenCodeContext) {
 const workspaceListSchema = z.object({ items: z.array(z.object({ id: z.string(), path: z.string(), contentPath: z.string().nullable().optional(), previousPath: z.string().nullable().optional() })) });
 type ToolWorkspace = z.infer<typeof workspaceListSchema>["items"][number];
 
-// Keyed by server URL: the cached ids belong to one server, so an engine
-// pointed at a different LegalWork server must not read the previous one's.
-let workspaceCache: { at: number; url: string; items: ToolWorkspace[] } | null = null;
+async function fetchWorkspaces(url: string, headers: Record<string, string>, signal: AbortSignal): Promise<ToolWorkspace[]> {
+  const response = await fetch(`${url}/workspaces`, { headers, signal });
+  if (!response.ok) throw new Error(`Workspace lookup failed: HTTP ${response.status}`);
+  return workspaceListSchema.parse(await response.json()).items;
+}
 
-export async function listWorkspaces(context?: OpenCodeContext): Promise<ToolWorkspace[]> {
+export async function listWorkspaces(context?: OpenCodeContext, options: { fresh?: boolean } = {}): Promise<ToolWorkspace[]> {
   const url = serverUrl();
   const headers = await workspaceToolHeaders(context);
-  const sessionScoped = Boolean(headers["x-legalwork-wiki-agent-token"]);
-  if (!sessionScoped && workspaceCache && workspaceCache.url === url && Date.now() - workspaceCache.at < WORKSPACE_CACHE_MS) {
-    return workspaceCache.items;
+  // A session-scoped answer follows the session's current grant: never cached.
+  if (headers["x-legalwork-wiki-agent-token"]) {
+    return fetchWorkspaces(url, headers, context?.abort ? AbortSignal.any([context.abort, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000));
   }
-  const response = await fetch(`${url}/workspaces`, {
-    headers,
-    signal: context?.abort ? AbortSignal.any([context.abort, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000),
-  });
-  if (!response.ok) throw new Error(`Workspace lookup failed: HTTP ${response.status}`);
-  const { items } = workspaceListSchema.parse(await response.json());
-  if (!sessionScoped) workspaceCache = { at: Date.now(), url, items };
-  return items;
+  // Keyed by server URL: the cached ids belong to one server, so an engine
+  // pointed at a different LegalWork server must not read the previous one's.
+  // Shared by every plugin bundle; an aborted caller must not fail the others.
+  const key = `workspaces:${url}\0${serverToken()}`;
+  if (options.fresh) forgetSharedReads(key);
+  return sharedRead(key, WORKSPACE_CACHE_MS, () => fetchWorkspaces(url, headers, AbortSignal.timeout(8_000)));
+}
+
+/**
+ * The project of a working directory. The shared list is reused by every
+ * project of the engine process, so a project registered after it was read
+ * (its first chat loads the engine location right away) is looked up once
+ * more in a fresh list before the directory counts as unregistered.
+ */
+export async function findWorkspaceForDirectory(directory: string, context?: OpenCodeContext): Promise<ToolWorkspace | undefined> {
+  const match = await findProjectForDirectory(await listWorkspaces(context), directory);
+  return match ?? await findProjectForDirectory(await listWorkspaces(context, { fresh: true }), directory) ?? undefined;
 }
 
 export async function resolveWorkspaceInfo(context: OpenCodeContext, options: { requireDirectory?: boolean } = {}): Promise<ToolWorkspace> {
   const directory = context.directory?.trim() ?? "";
-  const items = await listWorkspaces(context);
   if (directory) {
     // Mapped drives (P:\…) and their UNC form (\\server\share\…) are the same
     // project; a lexical relative() check treats them as unrelated folders.
-    const match = await findProjectForDirectory(items, directory);
+    const match = await findWorkspaceForDirectory(directory, context);
     if (match) return match;
   }
+  const items = await listWorkspaces(context);
   if (!options.requireDirectory && items.length === 1) return items[0]!;
   throw new Error(
     directory
@@ -168,9 +190,16 @@ const paneStatusCache = new Map<string, { at: number; status: OfficePaneStatus }
  * and tool result (with a short cache) so a reminder switches the agent to
  * document-first behavior as soon as the user opens a pane in an Office host.
  */
-export async function officePaneStatus(directory?: string): Promise<OfficePaneStatus> {
+export async function officePaneStatus(directory?: string, step?: object): Promise<OfficePaneStatus> {
   const normalizedDirectory = directory?.trim() ?? "";
   const cacheKey = `${serverUrl()}\0${serverToken()}\0${normalizedDirectory}`;
+  // Word, Excel and PowerPoint ask the same question for the same prompt or
+  // tool result (`step` is that hook event): one answer serves all three bundles.
+  if (step) return sharedEventRead(step, `office-pane:${cacheKey}`, () => readOfficePaneStatus(cacheKey, normalizedDirectory));
+  return readOfficePaneStatus(cacheKey, normalizedDirectory);
+}
+
+async function readOfficePaneStatus(cacheKey: string, normalizedDirectory: string): Promise<OfficePaneStatus> {
   const cached = paneStatusCache.get(cacheKey);
   // A disconnected result can become stale as soon as an Office pane starts
   // polling. Cache only positive detection so a just-opened pane is visible to
@@ -186,9 +215,8 @@ export async function officePaneStatus(directory?: string): Promise<OfficePaneSt
     const url = serverUrl();
     const token = serverToken();
     if (url && token) {
-      const items = await listWorkspaces();
-      const match = normalizedDirectory ? await findProjectForDirectory(items, normalizedDirectory) : undefined;
-      const candidates = normalizedDirectory ? (match ? [match] : []) : items.slice(0, 5);
+      const match = normalizedDirectory ? await findWorkspaceForDirectory(normalizedDirectory) : undefined;
+      const candidates = normalizedDirectory ? (match ? [match] : []) : (await listWorkspaces()).slice(0, 5);
       for (const item of candidates) {
         const response = await fetch(
           `${url}/workspace/${encodeURIComponent(item.id)}/office-tools/status`,
@@ -229,8 +257,8 @@ export async function officePaneForHost(host: string, directory?: string): Promi
 }
 
 /** The connected pane for a host, null without one, undefined when the server could not be asked. */
-export async function officePaneIfKnown(host: string, directory?: string): Promise<OfficePaneInfo | null | undefined> {
-  const status = await officePaneStatus(directory);
+export async function officePaneIfKnown(host: string, directory?: string, step?: object): Promise<OfficePaneInfo | null | undefined> {
+  const status = await officePaneStatus(directory, step);
   return status.failed ? undefined : status.hosts.find((entry) => entry.host === host) ?? null;
 }
 

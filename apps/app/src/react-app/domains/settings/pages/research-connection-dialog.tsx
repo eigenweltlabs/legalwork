@@ -11,7 +11,7 @@ import { BrowserPasswordWebsites } from "./browser-password-websites";
 /** Only this private form holds password text. Lists and URLs contain saved IDs only. */
 export function ResearchConnectionDialog({ client, workspaceId, provider, connection, template, onClose, onSaved }: {
   client: LegalworkServerClient; workspaceId: string; provider?: ResearchProvider;
-  connection?: LegalworkBrowserPassword; template?: LegalworkBrowserPassword; onClose: () => void; onSaved: () => void;
+  connection?: LegalworkBrowserPassword; template?: LegalworkBrowserPassword; onClose: () => void; onSaved: (item?: LegalworkBrowserPassword) => void;
 }) {
   const cache = useQueryClient();
   const [name, setName] = useState(connection?.label ?? provider?.name ?? template?.label ?? "");
@@ -35,7 +35,7 @@ export function ResearchConnectionDialog({ client, workspaceId, provider, connec
         ? { providerId: provider.id, country: provider.countries.length === 1 ? provider.countries[0] : "OTHER", passwordId: item.id, ...(!provider.loginUrl ? { loginUrl: login.data } : {}) }
         : { name: name.trim(), researchUrl: website.data, loginUrl: login.data, country: "OTHER", passwordId: item.id });
       await cache.invalidateQueries({ queryKey: ["browser-passwords"] });
-      onSaved(); onClose();
+      onSaved(item); onClose();
     } catch { setError(t("research.setup_failed")); }
     finally { setBusy(false); }
   };

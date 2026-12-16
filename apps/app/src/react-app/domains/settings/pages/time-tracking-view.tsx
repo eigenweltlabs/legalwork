@@ -13,6 +13,7 @@ import { sourceKeys } from "../../back-office/timesheet-labels";
 import { TimeSettingsGroup, TimeSelect, TimeSetting, TimeSwitch } from "../../back-office/time-settings-controls";
 import { LayoutStack } from "../settings-layout";
 import { DesktopActivitySetting } from "./desktop-activity-setting";
+import { integrationsRoute } from "../../../shell/workspace-routes";
 
 type SettingAction = Extract<CaptureAction, { type: "settings-patch" }>;
 
@@ -109,7 +110,7 @@ export function TimeTrackingSettingsView({ client }: { client: LegalworkServerCl
         <DesktopActivitySetting profileId={profile.profileId} checked={settings.desktopActivity === true} disabled={pending}
           onChange={value => change({ field: "desktopActivity", value })} />
         <TimeSetting title={t("timesheets.connected_integrations")} description={t("timesheets.connector_context")}>
-          <Link className="text-sm underline" to="/settings/extensions">{t("catalog.manage_integrations")}</Link>
+          <Link className="text-sm underline" to={integrationsRoute()}>{t("catalog.manage_integrations")}</Link>
         </TimeSetting>
       </TimeSettingsGroup>
     </>}

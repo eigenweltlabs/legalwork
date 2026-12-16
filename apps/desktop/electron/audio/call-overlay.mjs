@@ -70,6 +70,9 @@ export class CallOverlay {
       fullscreenable: false,
       skipTaskbar: true,
       alwaysOnTop: true,
+      // Like the mini bar: on every Space and on top, so keep it out of
+      // Mission Control (macOS only; ignored elsewhere).
+      hiddenInMissionControl: true,
       hasShadow: false,
       show: false,
       webPreferences: {

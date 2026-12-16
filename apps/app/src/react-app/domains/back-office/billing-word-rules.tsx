@@ -24,7 +24,8 @@ export function BillingWordRules({
     const next = { ...values };
     if (text) next[key] = text;
     else delete next[key];
-    onChange(Object.keys(next).length ? next : undefined, persist);
+    // Clearing a rule removes its row, so it unmounts before it could blur: save the removal now.
+    onChange(Object.keys(next).length ? next : undefined, persist || !text);
   }
   return (
     <details>
@@ -37,6 +38,8 @@ export function BillingWordRules({
             placeholder={inherited[key]}
             value={values?.[key] ?? ""}
             onChange={(e) => update(key, e.target.value)}
+            // Typing only stages the change; leaving the field saves it.
+            onBlur={() => onChange(values && Object.keys(values).length ? values : undefined, true)}
             title={value}
           />
         </label>

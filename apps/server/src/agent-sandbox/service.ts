@@ -165,7 +165,8 @@ export class AgentSandboxService {
         if (this.config.readOnly) throw new ApiError(403, "read_only", "Unprotected commands cannot guarantee read-only access. Enable sandboxing first.");
         await ask("read", "*", "Allow this command to read files on this computer? Sandboxing is off.", [workspace.path], commandAction("read"));
         await ask("edit", "*", "Allow this command to change files on this computer? Sandboxing is off, so file access is not confined to shared folders.", [workspace.path], commandAction("edit"));
-        await ask("webfetch", "*", "Allow this command to contact websites or the local network? Sandboxing is off, so individual requests cannot be restricted.", [], commandAction("webfetch"));
+        // Network egress can only be enforced by the sandbox. The webfetch
+        // permission governs web tools, so it must not block local commands.
         // Disabling sandboxing does not add a separate host-access approval.
         // Explicit folder denials still cannot be enforced by unrestricted commands.
         if (restrictive([wholeCommandAction((runtime.permissions ?? []).filter(rule => rule.action === "external_directory"), "external_directory"), wholeAgentAction(agentRules, "external_directory")]) === "deny") {

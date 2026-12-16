@@ -251,7 +251,6 @@ bridge.onState((value) => {
   badge.hidden = !(companion.badge && companion.attention > 0);
   badge.textContent = companion.attention > 9 ? "9+" : String(companion.attention);
   document.getElementById("start").disabled = false;
-  document.getElementById("microphone-menu").setAttribute("aria-label", value.locale === "de" ? "Mikrofon auswählen" : "Choose microphone");
   const detected = value.state === "idle" ? value.meeting?.detected : null;
   document.getElementById("meeting-prompt").hidden = !detected;
   document.getElementById("meeting-title").textContent = detected ? `${labels.meetingDetected} · ${detected.app}` : "";
@@ -396,5 +395,4 @@ document.getElementById("start").addEventListener("contextmenu", event => {
   event.preventDefault();
   if (currentState === "idle") bridge.action("microphone-menu");
 });
-document.getElementById("microphone-menu").addEventListener("click", () => bridge.action("microphone-menu"));
 bridge.action("ready");

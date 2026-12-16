@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-type Definition = { description: string; schema?: z.ZodType; source?: unknown };
+type Definition = { description: string; schema?: z.ZodType; key?: unknown };
 const issuesSchema = z.array(z.object({
   code: z.string(), path: z.array(z.union([z.string(), z.number()])), message: z.string(),
   minimum: z.number().optional(), maximum: z.number().optional(), inclusive: z.boolean().optional(),
@@ -49,14 +49,17 @@ export function toolValidationFeedback() {
     definition: async ({ toolID }: { toolID: string }, output: ToolDefinition) => {
       const previous = definitions.get(toolID);
       const source = output.jsonSchema ?? output.parameters;
-      if (previous && previous.source === source && previous.description === output.description) return;
+      // Definitions read from the engine are new objects on every read: compare
+      // their content so an unchanged schema is not compiled again.
+      const key = isZodSchema(source) ? source : JSON.stringify(source);
+      if (previous && previous.key === key && previous.description === output.description) return;
       let schema: z.ZodType | undefined;
       try {
         if (isZodSchema(output.parameters)) schema = output.parameters;
         else if (output.jsonSchema !== undefined) schema = z.fromJSONSchema(output.jsonSchema);
       }
       catch { /* Unsupported schema features must never break tool discovery. */ }
-      definitions.set(toolID, { description: output.description, schema, source });
+      definitions.set(toolID, { description: output.description, schema, key });
     },
     failure: (tool: string, input: unknown, error: string) => {
       const definition = definitions.get(tool);

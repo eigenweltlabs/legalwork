@@ -65,11 +65,12 @@ const PermissionRuleSchema = z.union([
 ]);
 export type PermissionRule = z.infer<typeof PermissionRuleSchema>;
 /** The tools of Settings → Safety, plus authorized folders (`external_directory`). */
-export const ORG_POLICY_PERMISSION_TOOLS = ["edit", "bash", "external_directory"] as const;
+export const ORG_POLICY_PERMISSION_TOOLS = ["edit", "bash", "webfetch", "external_directory"] as const;
 export type OrgPolicyPermissionTool = (typeof ORG_POLICY_PERMISSION_TOOLS)[number];
 const ToolPermissionsSchema = z.strictObject({
   edit: PermissionRuleSchema.optional(),
   bash: PermissionRuleSchema.optional(),
+  webfetch: PermissionRuleSchema.optional(),
   external_directory: PermissionRuleSchema.optional(),
 });
 
@@ -232,6 +233,8 @@ export const orgPolicyDefinitions = {
   "personalization.personality": { section: "personalisation", scope: "server", modes: both, schema: z.enum(["pragmatic", "professional", "friendly", "candid"]) },
   "reviews.defaults": { section: "reviews", scope: "server", modes: both, schema: ReviewDefaultsSchema },
   "branding": { section: "customization", scope: "app", modes: both, schema: BrandingSchema },
+  /** Follow-up suggestions in the empty message box after a reply, as in Settings → Customization. */
+  "chat.promptSuggestions": { section: "customization", scope: "app", modes: both, schema: z.boolean() },
   "language": { section: "language", scope: "app", modes: both, schema: z.enum(["en", "de"]) },
   "notifications": { section: "notifications", scope: "app", modes: both, schema: NotificationsSchema },
 

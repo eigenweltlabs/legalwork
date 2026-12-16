@@ -57,8 +57,7 @@ export function WorkspaceEntryMenu({ client, workspaceId, workspaceRoot, isRemot
 
   return <>
     <FileEntryActions name={view?.title ?? entry?.name ?? t("workspace_files.files")} className={className} toolbar={toolbar} contextOnly={contextOnly}
-      source={source ?? undefined} onOpen={entry?.kind === "file" ? onOpen : undefined}
-      file={entry?.kind === "file" && client && workspaceId ? { client, workspaceId, path: entry.path, isRemoteWorkspace } : undefined}
+      source={source ?? undefined}
       pin={entry?.kind === "file" && workspaceId ? { workspaceId, source: "local", path: entry.path, name: entry.name } : undefined}
       actions={[
         ...(onOpen ? [{ label: t("storage.open"), icon: <FolderOpen />, onClick: onOpen }] : []),
@@ -80,7 +79,7 @@ export function WorkspaceEntryMenu({ client, workspaceId, workspaceRoot, isRemot
       void copyFiles(files, targetFolder);
     }} />}
     {action === "rename" && view && client && <ViewRenameDialog client={client} view={view} onClose={() => { setAction(null); onRefresh(); }} />}
-    <Dialog open={action !== null && !(action === "rename" && view)} onOpenChange={(open) => { if (!busy && !open) setAction(null); }}>
+    {action !== null && !(action === "rename" && view) && <Dialog open onOpenChange={(open) => { if (!busy && !open) setAction(null); }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{label}</DialogTitle>
@@ -131,7 +130,7 @@ export function WorkspaceEntryMenu({ client, workspaceId, workspaceRoot, isRemot
           </Button>
         </DialogFooter>
       </DialogContent>
-    </Dialog>
+    </Dialog>}
   </>;
 }
 

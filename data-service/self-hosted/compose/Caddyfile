@@ -1,0 +1,13 @@
+# HTTPS with automatic certificates for both names in .env.
+{$DATA_HOST} {
+	# Only the updater on this machine talks to these.
+	respond /updater/* 404
+	reverse_proxy data:8080
+}
+
+{$S3_HOST} {
+	# Signed links name this host: pass it through unchanged.
+	reverse_proxy s3:9000 {
+		header_up Host {host}
+	}
+}

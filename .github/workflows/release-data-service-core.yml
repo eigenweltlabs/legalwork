@@ -1,0 +1,54 @@
+# Publishes @teameigenweltlabs/data-service-core (data-service/core) to npm: the
+# firm-data code Eigenwelt's platform serves its hosted firms with, at the
+# version a firm's own data service runs. Tag data-service-core-v<version> on a commit
+# on dev, with that version in data-service/core/package.json.
+#
+# Trusted publishing (data-service/RELEASING.md): npm takes this workflow's OIDC
+# token instead of a stored token and records where the package was built
+# (provenance). The workflow only stages the version; a maintainer approves it on
+# npm with 2FA before it is public.
+name: Release data-service-core package
+
+on:
+  push:
+    tags: ["data-service-core-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: data-service
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: Only a commit on dev
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/dev
+      - name: The tag names the package's version
+        run: test "${GITHUB_REF_NAME#data-service-core-v}" = "$(node -p 'require("./core/package.json").version')"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: data-service/package.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24.22.1
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @teameigenweltlabs/data-service-core typecheck
+      - run: pnpm --filter @teameigenweltlabs/data-service-core test
+      - run: pnpm --filter @teameigenweltlabs/data-service-core build
+      # pnpm packs it as published: its publishConfig points the exports at dist/,
+      # which npm's own publish would leave pointing at the sources.
+      - name: Pack
+        run: pnpm --filter @teameigenweltlabs/data-service-core pack --pack-destination "$RUNNER_TEMP"
+      # Staged publishing needs npm 11.15 or later.
+      - run: npm install --global npm@11.21.3
+      - name: Stage for a maintainer's approval on npm
+        run: npm stage publish "$RUNNER_TEMP/teameigenweltlabs-data-service-core-${GITHUB_REF_NAME#data-service-core-v}.tgz"

@@ -1,0 +1,130 @@
+/*
+ * The Tailwind source of an app's frame (boot.theme): the compiler inside the
+ * frame (@tailwindcss/browser) reads it. The same semantic utilities as the
+ * app window (apps/app/src/app/index.css), drawn from the --lw-* tokens that
+ * boot.styles carries, so light, dark and blackout follow data-theme on <html>.
+ * The browser build loads nothing by URL: everything here is inline, and
+ * tw-animate-css and shadcn's variants are appended at build time.
+ */
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  --background: var(--lw-canvas);
+  --foreground: var(--lw-text-primary);
+  --card: var(--lw-surface);
+  --card-foreground: var(--lw-text-primary);
+  --popover: var(--lw-surface);
+  --popover-foreground: var(--lw-text-primary);
+  --popover-border: var(--lw-border);
+  --primary: var(--lw-primary);
+  --primary-foreground: var(--lw-primary-fg);
+  --secondary: var(--lw-sunken);
+  --secondary-foreground: var(--lw-text-primary);
+  --muted: var(--lw-sunken);
+  --muted-foreground: var(--lw-text-secondary);
+  --accent: var(--lw-hover);
+  --accent-foreground: var(--lw-text-primary);
+  --destructive: var(--lw-danger);
+  --warning: var(--lw-warning);
+  --success: var(--lw-success);
+  --border: var(--lw-border);
+  --input: var(--lw-border);
+  --ring: var(--lw-accent);
+  --radius: 0.625rem;
+  --font-sans: var(--lw-font-sans);
+  --font-heading: var(--lw-font-sans);
+}
+
+@theme inline {
+  --font-sans: var(--lw-font-sans);
+  --font-heading: var(--lw-font-sans);
+  --font-mono: var(--lw-font-mono);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover-border: var(--popover-border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-warning: var(--warning);
+  --color-success: var(--success);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-canvas: var(--lw-canvas);
+  --color-surface: var(--lw-surface);
+  --color-surface-hover: var(--lw-surface-hover);
+  --color-sunken: var(--lw-sunken);
+  --color-overlay: var(--lw-overlay);
+  --color-ink: var(--lw-text-primary);
+  --color-subtext: var(--lw-text-secondary);
+  --color-tertiary: var(--lw-text-tertiary);
+  --color-placeholder: var(--lw-text-placeholder);
+  --color-inverse: var(--lw-text-inverse);
+  --color-primary-fg: var(--lw-primary-fg);
+  --color-brand: var(--lw-accent);
+  --color-brand-hover: var(--lw-accent-hover);
+  --color-brand-active: var(--lw-accent-active);
+  --color-brand-fg: var(--lw-accent-fg);
+  --color-brand-soft: var(--lw-accent-soft);
+  --color-brand-soft-hover: var(--lw-accent-soft-hover);
+  --color-brand-border: var(--lw-accent-border);
+  --color-navy: var(--lw-navy-900);
+  --color-success-soft: var(--lw-success-soft);
+  --color-warning-soft: var(--lw-warning-soft);
+  --color-danger: var(--lw-danger);
+  --color-danger-hover: var(--lw-danger-hover);
+  --color-danger-soft: var(--lw-danger-soft);
+  --color-subtle: var(--lw-border-subtle);
+  --color-line: var(--lw-border);
+  --color-strong: var(--lw-border-strong);
+  --color-hover: var(--lw-hover);
+  --color-active: var(--lw-active);
+  --color-selected: var(--lw-selected);
+  /* Status colours as text: mixed toward the text colour, so they stay readable on light and dark surfaces. */
+  --color-success-ink: color-mix(in oklab, var(--lw-success) 65%, var(--lw-text-primary));
+  --color-warning-ink: color-mix(in oklab, var(--lw-warning) 60%, var(--lw-text-primary));
+  --color-danger-ink: color-mix(in oklab, var(--lw-danger) 75%, var(--lw-text-primary));
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.85);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.3);
+  --radius-2xl: calc(var(--radius) * 1.7);
+  --radius-3xl: calc(var(--radius) * 2.1);
+  --radius-4xl: calc(var(--radius) * 2.6);
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 0.875rem;
+  --text-md: 0.9375rem;
+  --text-md--line-height: 1.375rem;
+
+  --shadow-xs: var(--lw-shadow-xs);
+  --shadow-sm: var(--lw-shadow-sm);
+  --shadow-md: var(--lw-shadow-md);
+  --shadow-lg: var(--lw-shadow-lg);
+  --shadow-pop: var(--lw-shadow-pop);
+
+  --ease-standard: var(--lw-ease-standard);
+  --ease-out-soft: var(--lw-ease-out);
+  --ease-spring: var(--lw-ease-spring);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+}

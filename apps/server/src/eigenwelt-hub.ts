@@ -1,8 +1,9 @@
 import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from "./platform-answer-timeout.js";
 import { dirname, join, resolve } from "node:path";
 
 import { ApiError } from "./errors.js";
-import { eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
+import { eigenweltDataTarget } from "./eigenwelt-endpoints.js";
 import { sanitizeIntegrationMcp } from "./hub-sanitize.js";
 import { nativeMcpDefinition } from "./native-mcp-config.js";
 import { normalizePluginMcpConfig } from "./cloud-plugins.js";
@@ -31,7 +32,9 @@ export type EigenweltHubKind =
   | "plugin"
   | "integration"
   | "preset"
-  | "review_set";
+  | "review_set"
+  // A LegalWork app (apps/firm.ts): listed only by its own kind, never with `?all=1`.
+  | "app";
 
 export type EigenweltHubItem = {
   id: string;
@@ -425,12 +428,11 @@ export function parseSharedMcpSecret(secretJson: string): Record<string, unknown
 type HubClient = { platformURL: string; platformToken: string };
 
 /** Build a hub client from a stored connection, or fail with a clear 403. */
-export function requireHubClient(connection: {
-  platformURL: string | null;
-  platformToken: string | null;
-}): HubClient {
-  const platformURL = eigenweltConnectionPlatformUrl(connection);
-  const platformToken = connection.platformToken ?? "";
+export function requireHubClient(connection: Parameters<typeof eigenweltDataTarget>[0]): HubClient {
+  // The firm's own data service when it has one, otherwise the platform.
+  const target = eigenweltDataTarget(connection);
+  const platformURL = target?.url ?? "";
+  const platformToken = target?.token ?? "";
   if (!platformURL || !platformToken) {
     throw new ApiError(
       403,
@@ -449,7 +451,7 @@ async function hubRequest(
 ): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(`${client.platformURL}${path}`, {
+    response = await fetchAnswerWithin(`${client.platformURL}${path}`, {
       redirect: "error",
       method,
       headers: {
@@ -458,7 +460,7 @@ async function hubRequest(
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    }, body === undefined ? PLATFORM_ANSWER_MS : PLATFORM_UPLOAD_ANSWER_MS);
   } catch {
     throw new ApiError(502, "hub_unreachable", "Could not reach the Eigenwelt platform hub.");
   }
@@ -467,8 +469,10 @@ async function hubRequest(
   const json: unknown = text ? safeParseJson(text) : null;
   if (!response.ok) {
     const detail = errorMessageFrom(json) || (json === null ? text.trim().slice(0, 500) : "");
+    // What the hub answered, for a caller that tells its refusals apart.
+    const upstream = { status: response.status, code: errorCodeFrom(json) };
     if (response.status === 403) {
-      throw new ApiError(403, "hub_forbidden", detail || "Your firm's subscription does not allow this hub action.");
+      throw new ApiError(403, "hub_forbidden", detail || "Your firm's subscription does not allow this hub action.", upstream);
     }
     if (response.status === 413) {
       throw new ApiError(413, "hub_payload_too_large", detail || "The hub item is too large (limit 20 MiB).");
@@ -479,7 +483,7 @@ async function hubRequest(
     if (response.status === 429) {
       throw new ApiError(429, "hub_rate_limited", detail || "Too many hub requests. Please try again shortly.");
     }
-    throw new ApiError(502, "hub_request_failed", detail || `The hub request failed (HTTP ${response.status}).`);
+    throw new ApiError(502, "hub_request_failed", detail || `The hub request failed (HTTP ${response.status}).`, upstream);
   }
   return json;
 }
@@ -490,6 +494,11 @@ function safeParseJson(text: string): unknown {
   } catch {
     return null;
   }
+}
+
+function errorCodeFrom(json: unknown): string | null {
+  const code: unknown = json && typeof json === "object" ? Reflect.get(json, "code") ?? Reflect.get(json, "error") : null;
+  return typeof code === "string" ? code : null;
 }
 
 function errorMessageFrom(json: unknown): string {
@@ -529,6 +538,16 @@ export async function hubGetSecret(client: HubClient, id: string): Promise<strin
     if (err instanceof ApiError && (err.status === 403 || err.status === 404)) return null;
     throw err;
   }
+}
+
+/** Attaches (or replaces) the encrypted key of an item the caller published. `allow` decides who may copy it. */
+export async function hubSetSecret(client: HubClient, id: string, input: { secret: string; allow: "all" | string[] }): Promise<void> {
+  await hubRequest(client, "POST", `/api/hub/${encodeURIComponent(id)}/secret`, input);
+}
+
+/** Removes the key of an item the caller published. One that has none is what was asked for. */
+export async function hubRemoveSecret(client: HubClient, id: string): Promise<void> {
+  await hubRequest(client, "DELETE", `/api/hub/${encodeURIComponent(id)}/secret`);
 }
 
 export async function hubGet(client: HubClient, id: string): Promise<EigenweltHubItemDetail> {

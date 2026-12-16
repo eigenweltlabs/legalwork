@@ -12,11 +12,13 @@ import { SystemDictationService } from "./audio/system-dictation.mjs";
 
 async function pasteCommandFixture(codes = [0], helperAvailable = true) {
   const source = await readFile(new URL("./main.mjs", import.meta.url), "utf8");
-  const start = source.indexOf("const WINDOWS_PASTE_SCRIPT =");
+  const start = source.indexOf("function runChildProcess(");
   const end = source.indexOf("async function showSupportLogsProgressWindow", start);
   const calls = [];
   const context = {
     setTimeout, clearTimeout, app: {},
+    // Windows sends the keystroke in-process; a non-zero code means SendInput refused it.
+    loadWindowsNative: async () => ({ sendPasteShortcut: () => { calls.push({ executable: "SendInput", args: [] }); return (codes.shift() ?? 0) === 0; } }),
     existsSync: () => helperAvailable,
     resolveKeyMonitorPath: () => "/helpers/LegalWorkKeyMonitor",
     spawn: (executable, args) => {
@@ -37,8 +39,7 @@ test("accepted paste commands succeed without inspecting the focused field", asy
   assert.equal(mac.calls[0].args[0], "--paste");
   const windows = await pasteCommandFixture();
   assert.equal(await windows.runPaste("windows"), true);
-  assert.match(windows.calls[0].args.at(-1), /LegalWorkPaste\]::Paste\(\)/);
-  assert.doesNotMatch(windows.calls[0].args.at(-1), /HasEditableFocus|AutomationElement|ValuePattern/);
+  assert.deepEqual(windows.calls, [{ executable: "SendInput", args: [] }], "no helper process per paste");
 });
 
 test("observed insertion failure retains clipboard recovery without a second paste", async () => {
@@ -100,7 +101,7 @@ test("unresolved keyboard layouts and failed commands preserve the failure resul
   const mac = await pasteCommandFixture([2, 1]);
   await assert.rejects(mac.runPaste("darwin"), /exited with code 1/);
   const windows = await pasteCommandFixture([2]);
-  await assert.rejects(windows.runPaste("windows"), /exited with code 2/);
+  await assert.rejects(windows.runPaste("windows"), /did not accept the paste keystroke/);
 });
 
 test("the macOS fallback script compiles", { skip: process.platform !== "darwin" }, async t => {
@@ -352,6 +353,9 @@ test("macOS dictation requires Accessibility and preserves the clipboard after p
   const pasted = await service.pasteText("second dictation");
   assert.equal(pasted.pasted, true);
   assert.equal(pasteCount, 1);
+  // Answered right after the keystroke; the clipboard comes back afterwards.
+  assert.equal(clipboard.readText(), "second dictation");
+  await service.pasteQueue;
   assert.equal(clipboard.readText(), "before");
   assert.equal(clipboard.readBuffer("text/html").toString("utf8"), "<b>before</b>");
 
@@ -373,9 +377,11 @@ test("successful paste restores an empty clipboard and preserves a newly copied 
   });
   t.after(() => { service.dispose(); return rm(userDataDir, { recursive: true, force: true }); });
   assert.deepEqual(await service.pasteText("Dictation"), { pasted: true, copied: true, error: null });
+  await service.pasteQueue;
   assert.deepEqual(clipboard.availableFormats(), []);
   copyDuringPaste = true;
   await service.pasteText("Second dictation");
+  await service.pasteQueue;
   assert.equal(clipboard.readText(), "New user copy");
 });
 

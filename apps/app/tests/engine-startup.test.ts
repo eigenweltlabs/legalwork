@@ -63,13 +63,24 @@ test("a migration failure stays blocked instead of loading projects", async () =
   })).rejects.toThrow("Engine startup failed");
 });
 
-test("a stopped server fails after bounded transport retries", async () => {
+test("a stopped server fails after bounded transport retries with back-off", async () => {
   let polls = 0;
+  const pauses: number[] = [];
   await expect(waitForEngineReady({ signal: new AbortController().signal,
     health: async () => { polls++; throw new Error("disconnected"); },
-    onUpdating: () => {}, pause: async () => {},
+    onUpdating: () => {}, pause: async (_signal, ms) => { pauses.push(ms ?? 0); },
   })).rejects.toThrow("disconnected");
-  expect(polls).toBe(3);
+  expect(polls).toBe(10);
+  expect(pauses).toEqual([500, 1000, 2000, 4000, 5000, 5000, 5000, 5000, 5000]);
+});
+
+test("a server that is silent for a while during start (busy machine) still opens", async () => {
+  let polls = 0;
+  await waitForEngineReady({ signal: new AbortController().signal,
+    health: async () => { polls++; if (polls <= 5) throw new Error("timeout after 3000ms"); return { engine: { status: "ready" } }; },
+    onUpdating: () => {}, pause: async () => {},
+  });
+  expect(polls).toBe(6);
 });
 
 test("successful migration polling resets transport retries", async () => {
@@ -91,4 +102,34 @@ test("unmount cancels polling without opening the app", async () => {
     onUpdating: () => { controller.abort(new Error("unmounted")); },
   })).rejects.toThrow("unmounted");
   await expect(pauseStartupPoll(controller.signal)).rejects.toThrow("unmounted");
+});
+
+test("routes can open once the server answers while the engine is still starting", async () => {
+  let polls = 0;
+  const serverReady: string[] = [];
+  await waitForEngineReady({ signal: new AbortController().signal,
+    health: async () => ({ engine: { status: ++polls < 4 ? "starting" : "ready" } }),
+    onUpdating: () => {}, onServerReady: engine => { serverReady.push(`${engine}@${polls}`); }, pause: async () => {},
+  });
+  expect(serverReady).toEqual(["starting@1"]);
+  expect(polls).toBe(4);
+});
+
+test("a migration keeps routes closed: the server is not reported ready before it ends", async () => {
+  let polls = 0;
+  const serverReady: string[] = [];
+  await waitForEngineReady({ signal: new AbortController().signal,
+    health: async () => ({ engine: { status: ++polls < 3 ? "migrating" : polls < 5 ? "starting" : "ready" } }),
+    onUpdating: () => {}, onServerReady: engine => { serverReady.push(`${engine}@${polls}`); }, pause: async () => {},
+  });
+  expect(serverReady).toEqual(["starting@3"]);
+});
+
+test("an engine that is already ready reports the server ready once", async () => {
+  const serverReady: string[] = [];
+  await waitForEngineReady({ signal: new AbortController().signal,
+    health: async () => ({ engine: { status: "ready" } }),
+    onUpdating: () => {}, onServerReady: engine => { serverReady.push(engine); },
+  });
+  expect(serverReady).toEqual(["ready"]);
 });

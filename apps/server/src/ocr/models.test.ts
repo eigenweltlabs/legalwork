@@ -1,9 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { downloadModelAsset } from "./models.js";
+import { assetReady, downloadModelAsset } from "./models.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -18,7 +18,7 @@ test("model downloads publish verified bytes and reuse complete assets without n
     expect(await readFile(path)).toEqual(bytes);
     await downloadModelAsset(asset, path, new AbortController().signal);
     expect(download).toHaveBeenCalledTimes(1);
-    expect(await readdir(root)).toEqual([asset.name]);
+    expect((await readdir(root)).sort()).toEqual([asset.name, `${asset.name}.verified.json`]);
   } finally { download.mockRestore(); }
 });
 
@@ -73,4 +73,18 @@ test("file transfer reports byte progress and mid-transfer cancellation keeps no
     if (received > 0) controller.abort();
   })).rejects.toThrow();
   expect(await readdir(root)).toEqual([]);
+});
+
+test("a verified model keeps its receipt across restarts and any change to the file forces a new check", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ocr-receipt-")); roots.push(root);
+  const path = join(root, asset.name);
+  await writeFile(path, bytes);
+  expect(await assetReady(path, asset)).toBe(true);
+  const receipt = JSON.parse(await readFile(`${path}.verified.json`, "utf8"));
+  expect(receipt.sha256).toBe(asset.sha256);
+  // Same size, other bytes, other modification time: the receipt no longer matches, the bytes are hashed again.
+  await writeFile(path, Buffer.alloc(bytes.length, 1));
+  const later = new Date((await stat(path)).mtimeMs + 5_000);
+  await utimes(path, later, later);
+  expect(await assetReady(path, asset)).toBe(false);
 });

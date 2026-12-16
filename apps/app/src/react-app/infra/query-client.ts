@@ -4,9 +4,15 @@ type QueryClientGlobal = typeof globalThis & {
   __owReactQueryClient?: QueryClient;
 };
 
+// Set up once per module load (a dev hot update loads it again). Callers ask
+// for the client on hot paths; repeating the setup scanned the whole cache.
+let configured: QueryClient | null = null;
+
 export function getReactQueryClient(): QueryClient {
   const target = globalThis as QueryClientGlobal;
   const queryClient = target.__owReactQueryClient ?? new QueryClient();
+  if (configured === queryClient) return queryClient;
+  configured = queryClient;
 
   for (const queryKey of [
     ["react-session-transcript"],

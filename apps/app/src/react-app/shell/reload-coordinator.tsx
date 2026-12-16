@@ -140,6 +140,8 @@ type ReloadCoordinatorContextValue = {
   markReloadRequired: (reason: ReloadReason, trigger?: ReloadTrigger) => void;
   clearReloadRequired: () => void;
   reloadWorkspaceEngine: () => Promise<void>;
+  /** Show a failed reload that ran outside the coordinator, with the way to try again. */
+  reportReloadFailure: (error: string) => void;
   canReloadWorkspaceEngine: boolean;
   reloadPending: boolean;
   registerWorkspaceReloadControls: (controls: WorkspaceReloadControls | null) => () => void;
@@ -302,15 +304,11 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
   }, [systemState.reload.reloadPending, activeSessions.length, activityBlocked]);
 
   // Reload failures are the one case that still warrants a toast (Alert
-  // class): transient toast with Retry + persistent center entry.
-  useEffect(() => {
-    const error = systemState.reload.reloadError;
-    if (!error) {
-      alertedReloadErrorRef.current = null;
-      return;
-    }
-    if (alertedReloadErrorRef.current === error) return;
-    alertedReloadErrorRef.current = error;
+  // class): transient toast with Retry + persistent center entry. Stable, so
+  // the stores that report a failure of their own are not rebuilt per reload.
+  const retryReloadRef = useRef(systemState.reloadWorkspaceEngine);
+  retryReloadRef.current = systemState.reloadWorkspaceEngine;
+  const reportReloadFailure = useCallback((error: string) => {
     notifyAlert(
       {
         kind: "reload",
@@ -324,23 +322,35 @@ export function ReloadCoordinatorProvider({ children }: { children: ReactNode })
       {
         toastAction: {
           label: t("app.reload_now"),
-          onClick: () => void systemState.reloadWorkspaceEngine(),
+          onClick: () => void retryReloadRef.current(),
         },
       },
     );
-  }, [systemState.reload.reloadError, systemState.reloadWorkspaceEngine]);
+  }, []);
+  useEffect(() => {
+    const error = systemState.reload.reloadError;
+    if (!error) {
+      alertedReloadErrorRef.current = null;
+      return;
+    }
+    if (alertedReloadErrorRef.current === error) return;
+    alertedReloadErrorRef.current = error;
+    reportReloadFailure(error);
+  }, [reportReloadFailure, systemState.reload.reloadError]);
 
   const value = useMemo<ReloadCoordinatorContextValue>(
     () => ({
       markReloadRequired: systemState.markReloadRequired,
       clearReloadRequired: systemState.clearReloadRequired,
       reloadWorkspaceEngine: systemState.reloadWorkspaceEngine,
+      reportReloadFailure,
       canReloadWorkspaceEngine: systemState.canReloadWorkspaceEngine,
       reloadPending: systemState.reload.reloadPending,
       registerWorkspaceReloadControls,
     }),
     [
       registerWorkspaceReloadControls,
+      reportReloadFailure,
       systemState.canReloadWorkspaceEngine,
       systemState.clearReloadRequired,
       systemState.markReloadRequired,

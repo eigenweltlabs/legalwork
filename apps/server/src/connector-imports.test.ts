@@ -8,6 +8,7 @@ import { installPluginImport } from "./plugin-import-install.js";
 import { removeCloudPlugin } from "./cloud-plugins.js";
 import { GLOBAL_MCP_ID, readRuntimeOpencodeConfig } from "./runtime-opencode-config-store.js";
 import type { ServerConfig } from "./types.js";
+import { preferredLoopbackPort } from "./loopback-ports.js";
 
 async function fixture(action: (root: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "legalwork-connector-import-"));
@@ -20,9 +21,9 @@ async function write(path: string, config: unknown) {
 
 test("Context7 automatic OAuth keeps one canonical callback host while preserving supplied setup", () => {
   const url = "https://mcp.context7.com/mcp?client=claude-code-plugin";
-  expect(normalizeImportedConnector({ url }, [])).toEqual({ url, oauth: { redirectUri: "http://localhost:19876/mcp/oauth/callback" } });
+  expect(normalizeImportedConnector({ url }, [])).toEqual({ url, oauth: { redirectUri: `http://localhost:${preferredLoopbackPort("mcpOAuth")}/mcp/oauth/callback` } });
   expect(normalizeImportedConnector({ url, oauth: { callback_port: 3210, scope: "profile" } }, []).oauth).toEqual({ callbackPort: 3210, scope: "profile", redirectUri: "http://localhost:3210/mcp/oauth/callback" });
-  expect(normalizeImportedConnector({ url: "https://mcp.context7.com/mcp/oauth" }, []).oauth).toEqual({ redirectUri: "http://localhost:19876/mcp/oauth/callback" });
+  expect(normalizeImportedConnector({ url: "https://mcp.context7.com/mcp/oauth" }, []).oauth).toEqual({ redirectUri: `http://localhost:${preferredLoopbackPort("mcpOAuth")}/mcp/oauth/callback` });
   expect(normalizeImportedConnector({ url, oauth: { clientId: "registered-client" } }, []).oauth).toEqual({ clientId: "registered-client" });
   expect(normalizeImportedConnector({ url, oauth: { callback_url: "http://127.0.0.1:4321/registered" } }, []).oauth).toEqual({ redirectUri: "http://127.0.0.1:4321/registered" });
   expect(normalizeImportedConnector({ url, oauth: false }, []).oauth).toBe(false);

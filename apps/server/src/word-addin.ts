@@ -15,6 +15,7 @@ import type { OfficeConnectionService } from "./office-connection.js";
 import { ApiError } from "./errors.js";
 import { tokensMatch } from "./utils.js";
 export { loadOfficeConnectionToken } from "./office-connection.js";
+export { preferredLoopbackPort } from "./loopback-ports.js";
 import { launchAnalyticsId } from "./launch-analytics-id.js";
 import type { ServeTlsOptions } from "./serve-node.js";
 import { buildWordAddinRedirectorHtml, buildWordAddinShellHtml, WORD_ADDIN_SHELL_VERSION } from "./word-addin-shell.js";
@@ -357,6 +358,43 @@ async function serveStaticFile(distPath: string, relativePath: string): Promise<
 }
 
 /**
+ * Packaged builds ship each add-in file that is byte-identical to the app's
+ * own renderer file only once, in app-dist beside word-addin-dist, and list
+ * it in this manifest (written by the desktop packaging step).
+ */
+export const WORD_ADDIN_SHARED_FILES_MANIFEST = "app-dist-shared.json";
+const sharedFilesByDist = new Map<string, Promise<ReadonlySet<string>>>();
+
+async function readSharedFiles(distPath: string): Promise<ReadonlySet<string>> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(distPath, WORD_ADDIN_SHARED_FILES_MANIFEST), "utf8"));
+    if (typeof parsed !== "object" || parsed === null || !("files" in parsed) || !Array.isArray(parsed.files)) return new Set();
+    return new Set(parsed.files.filter((file): file is string => typeof file === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+async function serveWordAddinFile(distPath: string, relativePath: string): Promise<Response | null> {
+  const own = await serveStaticFile(distPath, relativePath);
+  if (own) return own;
+  const root = resolve(distPath);
+  let shared = sharedFilesByDist.get(root);
+  if (!shared) {
+    shared = readSharedFiles(root);
+    sharedFilesByDist.set(root, shared);
+  }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(relativePath);
+  } catch {
+    return null;
+  }
+  if (!(await shared).has(decoded)) return null;
+  return serveStaticFile(resolve(root, "..", "app-dist"), relativePath);
+}
+
+/**
  * Analytics identity: the server-minted per-launch id plus the desktop's
  * consent flag (pushed via PUT /analytics/identity). In-memory only — a
  * server restart rotates the id and resets consent to off.
@@ -508,7 +546,7 @@ export async function handleWordAddinRequest(input: {
   // The real pane page (the vite-built entry), reached via the shell's
   // hand-off. Stays no-store so app updates apply on every load.
   const relativePath = rest === "app.html" ? "taskpane.html" : rest;
-  const file = await serveStaticFile(distPath, relativePath);
+  const file = await serveWordAddinFile(distPath, relativePath);
   if (file) return file;
   // SPA-style fallback: unknown non-asset paths load the task pane entry so
   // deep links (hash routing) and reloads keep working.

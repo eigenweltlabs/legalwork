@@ -19,7 +19,7 @@
  * Office apps are detected through their App Paths registry entries, which
  * cover both MSI and Click-to-Run installs.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, platform, userInfo } from "node:os";
@@ -40,6 +40,25 @@ const MANIFEST_FILENAME = "legalwork-office-addin.manifest.xml";
 
 function logError(message) {
   console.error(`[office-addin] ${message}`);
+}
+
+/**
+ * Run a platform tool without blocking the Electron main process, which also
+ * hosts the local server: the trust-store prompt can stay open for minutes.
+ * Resolves like spawnSync: `status` is the exit code (null when the tool did
+ * not start or timed out).
+ */
+export function runTool(command, args, timeout) {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: "utf8", timeout }, (error, stdout, stderr) => {
+      const code = error?.code;
+      resolve({
+        status: error ? (typeof code === "number" ? code : null) : 0,
+        stdout: String(stdout ?? ""),
+        stderr: String(stderr ?? "") || (error && !stdout ? String(error.message) : ""),
+      });
+    });
+  });
 }
 
 // ── Shared pure helpers (exported for tests) ─────────────────────────────
@@ -134,21 +153,18 @@ function createDarwinBackend({ certPaths }) {
     return officeApps().find((entry) => entry.id === appId) ?? null;
   }
 
-  function caTrusted() {
+  async function caTrusted() {
     const { caCertPath, leafCertPath } = certPaths;
     if (!existsSync(caCertPath) || !existsSync(leafCertPath)) return false;
-    const result = spawnSync("security", ["verify-cert", "-c", leafCertPath], {
-      encoding: "utf8",
-      timeout: 20_000,
-    });
+    const result = await runTool("security", ["verify-cert", "-c", leafCertPath], 20_000);
     return result.status === 0;
   }
 
   return {
     platformId: "darwin",
 
-    /** @returns {OfficeAppEntry[]} */
-    listApps() {
+    /** @returns {Promise<OfficeAppEntry[]>} */
+    async listApps() {
       return officeApps().map((entry) => ({
         id: entry.id,
         label: entry.label,
@@ -164,15 +180,15 @@ function createDarwinBackend({ certPaths }) {
 
     caTrusted,
 
-    trustCa() {
+    async trustCa() {
       const { caCertPath } = certPaths;
       // Unscoped trust (like office-addin-dev-certs): scoping to `-p ssl` makes
       // `verify-cert -p ssl` demand Certificate Transparency SCTs, which local
       // CAs cannot have. The name constraint is the real risk bound here.
-      const result = spawnSync(
+      const result = await runTool(
         "security",
         ["add-trusted-cert", "-r", "trustRoot", "-k", loginKeychain(), caCertPath],
-        { encoding: "utf8", timeout: 60_000 },
+        60_000,
       );
       if (result.status !== 0) {
         return { ok: false, error: (result.stderr || result.stdout || "add-trusted-cert failed").trim() };
@@ -180,35 +196,32 @@ function createDarwinBackend({ certPaths }) {
       return { ok: true };
     },
 
-    untrustCa() {
+    async untrustCa() {
       const { caCertPath } = certPaths;
       if (existsSync(caCertPath)) {
-        const wasTrusted = caTrusted();
-        const result = spawnSync("security", ["remove-trusted-cert", caCertPath], {
-          encoding: "utf8",
-          timeout: 60_000,
-        });
+        const wasTrusted = await caTrusted();
+        const result = await runTool("security", ["remove-trusted-cert", caCertPath], 60_000);
         // The exit code alone is ambiguous (it is also non-zero when no trust
         // settings exist). The OS trust state is the truth: if the CA was
         // trusted before and still is, the user denied the keychain prompt.
-        if (wasTrusted && caTrusted()) {
+        if (wasTrusted && (await caTrusted())) {
           const detail =
             (result.stderr || result.stdout || "").trim() || "the keychain change was not authorized";
           return { ok: false, error: detail };
         }
       }
       for (let i = 0; i < 8; i += 1) {
-        const result = spawnSync(
+        const result = await runTool(
           "security",
           ["delete-certificate", "-c", CA_COMMON_NAME, loginKeychain()],
-          { encoding: "utf8", timeout: 30_000 },
+          30_000,
         );
         if (result.status !== 0) break;
       }
       return { ok: true };
     },
 
-    writeManifest(appId, manifest) {
+    async writeManifest(appId, manifest) {
       const target = officeAppById(appId);
       if (!target) return { ok: false, error: `Unknown Office app: ${appId}` };
       try {
@@ -225,21 +238,21 @@ function createDarwinBackend({ certPaths }) {
       }
     },
 
-    removeManifest(appId) {
+    async removeManifest(appId) {
       const target = officeAppById(appId);
       if (!target) return { ok: false, error: `Unknown Office app: ${appId}` };
       rmSync(target.manifestPath, { force: true });
       return { ok: true };
     },
 
-    openApp(appId) {
+    async openApp(appId) {
       const target = officeAppById(appId);
       if (!target) return { ok: false, error: `Unknown Office app: ${appId}` };
       if (!target.installed) {
         return { ok: false, error: `${target.label} is not installed on this machine.` };
       }
       // The sandbox container id doubles as the app's bundle id on macOS.
-      const result = spawnSync("open", ["-b", target.container], { encoding: "utf8", timeout: 30_000 });
+      const result = await runTool("open", ["-b", target.container], 30_000);
       if (result.status !== 0) {
         const detail =
           (result.stderr || result.stdout || "").trim() || `Could not open ${target.label}.`;
@@ -274,18 +287,18 @@ const WIN_OFFICE_APPS = [
 ];
 
 function runReg(args, timeout = 15_000) {
-  return spawnSync("reg.exe", args, { encoding: "utf8", timeout });
+  return runTool("reg.exe", args, timeout);
 }
 
 function runCertutil(args, timeout) {
-  return spawnSync("certutil", args, { encoding: "utf8", timeout });
+  return runTool("certutil", args, timeout);
 }
 
 function createWin32Backend({ userDataDir, certPaths }) {
-  function appPathsExecutable(exe) {
+  async function appPathsExecutable(exe) {
     // App Paths is maintained by the Office installer for both MSI and
     // Click-to-Run; the default value is the absolute executable path.
-    const result = runReg([
+    const result = await runReg([
       "query",
       `HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${exe}`,
       "/ve",
@@ -299,8 +312,8 @@ function createWin32Backend({ userDataDir, certPaths }) {
     return join(userDataDir, "office-addin-manifests", `legalwork-${appId}.manifest.xml`);
   }
 
-  function registryValuePresent(appId) {
-    return runReg(["query", WIN_DEVELOPER_KEY, "/v", WIN_MANIFEST_IDS[appId]]).status === 0;
+  async function registryValuePresent(appId) {
+    return (await runReg(["query", WIN_DEVELOPER_KEY, "/v", WIN_MANIFEST_IDS[appId]])).status === 0;
   }
 
   function caThumbprint() {
@@ -317,7 +330,7 @@ function createWin32Backend({ userDataDir, certPaths }) {
     return WIN_OFFICE_APPS.find((entry) => entry.id === appId) ?? null;
   }
 
-  function caTrusted() {
+  async function caTrusted() {
     const { caCertPath, leafCertPath } = certPaths;
     if (!existsSync(caCertPath) || !existsSync(leafCertPath)) return false;
     const thumbprint = caThumbprint();
@@ -325,28 +338,28 @@ function createWin32Backend({ userDataDir, certPaths }) {
     // Presence in the CurrentUser Root store makes the CA a trusted root
     // for WebView2/schannel; leafCertValid (checked at install) covers the
     // chain itself.
-    return runCertutil(["-user", "-verifystore", "Root", thumbprint], 20_000).status === 0;
+    return (await runCertutil(["-user", "-verifystore", "Root", thumbprint], 20_000)).status === 0;
   }
 
   return {
     platformId: "win32",
 
-    /** @returns {OfficeAppEntry[]} */
+    /** @returns {Promise<OfficeAppEntry[]>} */
     listApps() {
-      return WIN_OFFICE_APPS.map((entry) => {
-        const executable = appPathsExecutable(entry.exe);
+      return Promise.all(WIN_OFFICE_APPS.map(async (entry) => {
+        const executable = await appPathsExecutable(entry.exe);
         return {
           id: entry.id,
           label: entry.label,
           installed: executable != null,
-          manifestInstalled: existsSync(manifestPathFor(entry.id)) && registryValuePresent(entry.id),
+          manifestInstalled: existsSync(manifestPathFor(entry.id)) && (await registryValuePresent(entry.id)),
           ...(executable && isStoreOfficeExecutable(executable)
             ? {
                 unsupportedReason: `${entry.label} is installed from the Microsoft Store, which cannot load locally installed add-ins. Install the Microsoft 365 desktop apps (from office.com) to use the LegalWork add-in.`,
               }
             : {}),
         };
-      });
+      }));
     },
 
     /**
@@ -360,32 +373,32 @@ function createWin32Backend({ userDataDir, certPaths }) {
 
     caTrusted,
 
-    trustCa() {
+    async trustCa() {
       const { caCertPath } = certPaths;
       // Shows Windows' native root-store confirmation dialog; cancelling it
       // makes certutil exit non-zero.
-      const result = runCertutil(["-user", "-addstore", "Root", caCertPath], 120_000);
+      const result = await runCertutil(["-user", "-addstore", "Root", caCertPath], 120_000);
       if (result.status !== 0) {
         return { ok: false, error: (result.stderr || result.stdout || "certutil -addstore failed").trim() };
       }
       return { ok: true };
     },
 
-    untrustCa() {
+    async untrustCa() {
       const { caCertPath } = certPaths;
       if (existsSync(caCertPath)) {
-        const wasTrusted = caTrusted();
+        const wasTrusted = await caTrusted();
         // Delete by common name so stale CAs from older installs are swept
         // too; delstore removes one match per invocation.
         let lastResult = null;
         for (let i = 0; i < 8; i += 1) {
-          const result = runCertutil(["-user", "-delstore", "Root", CA_COMMON_NAME], 120_000);
+          const result = await runCertutil(["-user", "-delstore", "Root", CA_COMMON_NAME], 120_000);
           lastResult = result;
           if (result.status !== 0) break;
         }
         // Like the keychain on macOS, removal shows a confirmation dialog;
         // the store state is the truth about whether the user allowed it.
-        if (wasTrusted && caTrusted()) {
+        if (wasTrusted && (await caTrusted())) {
           const detail =
             (lastResult?.stderr || lastResult?.stdout || "").trim() ||
             "the certificate removal was not authorized";
@@ -395,7 +408,7 @@ function createWin32Backend({ userDataDir, certPaths }) {
       return { ok: true };
     },
 
-    writeManifest(appId, manifest) {
+    async writeManifest(appId, manifest) {
       const target = officeAppById(appId);
       if (!target) return { ok: false, error: `Unknown Office app: ${appId}` };
       const manifestPath = manifestPathFor(appId);
@@ -410,7 +423,7 @@ function createWin32Backend({ userDataDir, certPaths }) {
           error: `Could not write the ${target.label} manifest: ${String(error?.message ?? error)}`,
         };
       }
-      const result = runReg([
+      const result = await runReg([
         "add",
         WIN_DEVELOPER_KEY,
         "/v",
@@ -428,13 +441,13 @@ function createWin32Backend({ userDataDir, certPaths }) {
       return { ok: true };
     },
 
-    removeManifest(appId) {
+    async removeManifest(appId) {
       const target = officeAppById(appId);
       if (!target) return { ok: false, error: `Unknown Office app: ${appId}` };
       // A missing value also exits non-zero, so the exit code alone is
       // ambiguous — re-query for the truth.
-      const result = runReg(["delete", WIN_DEVELOPER_KEY, "/v", WIN_MANIFEST_IDS[appId], "/f"]);
-      if (registryValuePresent(appId)) {
+      const result = await runReg(["delete", WIN_DEVELOPER_KEY, "/v", WIN_MANIFEST_IDS[appId], "/f"]);
+      if (await registryValuePresent(appId)) {
         const detail = (result.stderr || result.stdout || "reg delete failed").trim();
         return { ok: false, error: `Could not unregister the ${target.label} manifest: ${detail}` };
       }
@@ -442,10 +455,10 @@ function createWin32Backend({ userDataDir, certPaths }) {
       return { ok: true };
     },
 
-    openApp(appId) {
+    async openApp(appId) {
       const target = officeAppById(appId);
       if (!target) return { ok: false, error: `Unknown Office app: ${appId}` };
-      const executable = appPathsExecutable(target.exe);
+      const executable = await appPathsExecutable(target.exe);
       if (!executable) {
         return { ok: false, error: `${target.label} is not installed on this machine.` };
       }

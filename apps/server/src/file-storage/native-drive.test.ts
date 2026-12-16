@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ApiError } from "../errors.js";
 import { findEntry } from "./common.js";
-import { nativeDriveAdapter, nativeSegment, type DriveDriver, type DriveItem } from "./native-drive.js";
+import { nativeDisplayPath, nativeDriveAdapter, nativeSegment, type DriveDriver, type DriveItem } from "./native-drive.js";
 import { transferEntry } from "./transfer.js";
 
 function fixture() {
@@ -164,4 +164,10 @@ describe("native drive identities and source capabilities", () => {
     await expect(transferEntry(source.adapter, target.adapter, { path: nativeSegment(file), kind: "file", destinationId: "target", destinationPath: "", mode: "move" }, false)).rejects.toMatchObject({ code: "storage_export_read_only" });
     expect(source.mutations).toHaveLength(0); expect(target.mutations).toHaveLength(0);
   });
+});
+
+test("a native drive path reads as its folders' names", () => {
+  const path = [nativeSegment({ id: "legalwork:google:drives", name: "Shared drives" }), nativeSegment({ id: "0AEKaXtgTaZpaUk9PVA", name: "Drive" }), nativeSegment({ id: "folder-1", name: "Sales" })].join("/");
+  expect(nativeDisplayPath(path)).toEqual(["Shared drives", "Drive", "Sales"]);
+  expect(nativeDisplayPath("Mandate/Acme/")).toEqual(["Mandate", "Acme"]);
 });
