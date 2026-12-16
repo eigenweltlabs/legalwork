@@ -93,4 +93,6 @@ When uncertain, prefer: Tailwind, TypeScript, React, shadcn/ui (Base UI), TanSta
 
 ### Workflow
 
+- When asked to start a dev server, run `pnpm dev` from the LegalWork repository root and verify that the Electron desktop app opens from this checkout. Only start a standalone web UI or headless server if the user explicitly requests one.
+- If another checkout already uses port 5173, choose a free `PORT` so Electron loads this checkout's UI.
 - If asked to do too much work at once, stop and state that clearly.
