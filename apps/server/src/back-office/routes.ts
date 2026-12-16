@@ -64,7 +64,7 @@ import { verifyBackOfficeHistoryExport } from "./history-export.js";
 import { eraseRecord, eraseRefusal } from "./erase.js";
 import { workspaceContentPath } from "../project-storage-paths.js";
 import { readProjectDetails } from "../project-store.js";
-import { linkedProjects, localProjectWorkspaces, projectWork, syncProjectRecords } from "./project-records.js";
+import { linkedProjects, localProjectWorkspaces, syncProjectRecords } from "./project-records.js";
 import { appRefused, requestAppGrant, type AppGrant } from "../apps/access.js";
 
 /**
@@ -1106,7 +1106,7 @@ export function registerBackOfficeRoutes(options: {
     return { saved:true };
   });
   // A matter's or client's projects (its record: the project itself), each with its project on this computer, if any,
-  // and whether this user may open one that is not (edit on its record). A matter's also the work of those here.
+  // and whether this user may open one that is not (edit on its record).
   route("GET", "/linked-projects/:id", async (ctx, store, { scope, actor }) => {
     const pending = ctx.url.searchParams.get("localCopy") === "1";
     const record = pending ? pendingLocalRecord(store, scope, actor, ctx.params.id) : store.raw(scope, ctx.params.id);
@@ -1117,10 +1117,8 @@ export function registerBackOfficeRoutes(options: {
       .map(project => ({ id: project.id, name: String(project.values.name ?? "") }));
     const local = await localProjectWorkspaces(options.config);
     const editable = (id: string) => { const raw = store.raw(scope, id); return Boolean(raw && backOfficeRoleAllows(store.role(scope, raw, actor), "edit")); };
-    const here = projects.flatMap(project => { const workspaceId = local.get(project.id); return workspaceId ? [{ workspaceId, name: project.name }] : []; });
     return {
       projects: projects.map(project => ({ ...project, workspaceId: local.get(project.id) ?? null, canOpen: !pending && !local.has(project.id) && editable(project.id) })),
-      ...(field === "matters" ? { work: await projectWork(options.config, here) } : {}),
     };
   });
   route("GET", "/projects", async () => ({

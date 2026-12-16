@@ -1681,7 +1681,3 @@
 .bo-linked-chip > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .bo-linked-property .bo-linked-chip:hover { background: var(--bo-border); }
 .bo-linked-property .bo-muted { overflow-wrap: anywhere; white-space: normal; }
-.bo-linked-property:has(.bo-related-work) .bo-linked-values:has(> .bo-no-linked-work) { display: none; }
-.bo-related-work { display: grid; gap: 4px; padding: 2px 0 5px; }
-.bo-related-work .bo-linked-value { gap: 2px 6px; }
-.bo-related-work .bo-muted { font-size: 11px; }

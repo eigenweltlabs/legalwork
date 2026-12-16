@@ -18,11 +18,6 @@ import { backOfficeStore, existingBackOfficeStore, type BackOfficeStore } from "
 import { readableRecordsOf } from "./record-query.js";
 import { scheduleBackOfficeSync } from "./sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
-import { taskStore } from "../task-store.js";
-import { calendarStore } from "../calendar/store.js";
-import { calendarVisible } from "../calendar/service.js";
-import { connectedTaskOrgId } from "../tasks-api.js";
-import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, builtInBackOfficeObject, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeAccessRole, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 
 const PROJECTS = "projects";
@@ -343,34 +338,6 @@ export function linkedProjects(store: BackOfficeStore, scope: string, actor: Bac
       const record = store.raw(scope, String(row.record_id));
       return record && store.canRead(scope, record, actor) ? [readableBackOfficeRecord(record, object, actor)] : [];
     });
-}
-
-/** Per project: at most this many open tasks and as many coming deadlines. */
-const WORK_PER_PROJECT = 20;
-
-/**
- * The open tasks and coming deadlines (from today) of these projects on this
- * computer, as this computer has them, soonest first (undated tasks last), each
- * naming its project.
- */
-export async function projectWork(config: ServerConfig, projects: { workspaceId: string; name: string }[]) {
-  if (!projects.length) return [];
-  const [tasks, calendars, connection] = await Promise.all([taskStore(config), calendarStore(config), readEigenweltConnection(config)]);
-  const org = connectedTaskOrgId(connection), today = new Date().toISOString().slice(0, 10);
-  const work: { kind: "task" | "deadline"; id: string; title: string; date: string | null; workspaceId: string; project: string }[] = [];
-  for (const { workspaceId, name } of projects) {
-    for (const task of tasks.listTasks({ projectId: workspaceId, statuses: ["open", "in_progress"], sort: "due", order: "asc", limit: WORK_PER_PROJECT }, org).tasks)
-      work.push({ kind: "task", id: task.id, title: task.title, date: task.dueDate, workspaceId, project: name });
-    const workspace = config.workspaces.find(item => item.id === workspaceId);
-    if (!workspace || !(await calendarVisible(config, workspace))) continue;
-    const deadlines = calendars.list(workspaceId).flatMap(item => {
-      const date = item.start?.slice(0, 10);
-      return item.kind === "deadline" && item.status === "active" && date && date >= today ? [{ item, date }] : [];
-    }).sort((a, b) => a.date.localeCompare(b.date)).slice(0, WORK_PER_PROJECT);
-    for (const { item, date } of deadlines) work.push({ kind: "deadline", id: item.id, title: item.title, date, workspaceId, project: name });
-  }
-  const key = (row: { date: string | null }) => row.date ?? "~";
-  return work.sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
 }
 
 /** The projects on this computer, by their record id (`projectId`). */

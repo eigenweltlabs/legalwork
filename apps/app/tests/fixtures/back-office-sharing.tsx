@@ -237,7 +237,9 @@ try {
   // The local overlay offers ordinary property rows and edits the local link without assigning the matter.
   await render(<BackOfficePage client={client} />, `/back-office/matters?record=${localMatter.id}`);
   const propertyLabels = [...document.querySelectorAll("aside.bo-detail .bo-property > label")].map(label => label.textContent);
-  for (const label of ["Folders", "Projects", "Tasks and deadlines"]) assert.ok(propertyLabels.includes(label), propertyLabels.join(", "));
+  for (const label of ["Folders", "Projects"]) assert.ok(propertyLabels.includes(label), propertyLabels.join(", "));
+  for (const label of ["Tasks", "Deadlines", "Tasks and deadlines"]) assert.ok(!propertyLabels.includes(label), propertyLabels.join(", "));
+  assert.equal(document.querySelector('button[aria-label="Edit Projects"]'), null, "A pending matter cannot change firm projects");
   assert.ok(panel().includes("Team sync") && !panel().includes("Everyone in the firm"), panel());
   await click(button(t("filing.link_or_create"), document.querySelector("aside.bo-detail")!));
   await choose(t("filing.link"));

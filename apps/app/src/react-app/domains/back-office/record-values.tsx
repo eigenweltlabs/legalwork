@@ -60,16 +60,17 @@ export const RecordChip = memo(function RecordChip({
   onOpen,
 }: {
   record: BackOfficeRecord;
-  onOpen: (record: BackOfficeRecord) => void;
+  onOpen?: (record: BackOfficeRecord) => void;
 }) {
   const name = String(record.values.name ?? "");
   const synthetic = record.objectId.startsWith("@");
+  const clickable = !synthetic && !!onOpen;
   return (
     <Chip
       className="bo-record-chip"
       size="sm"
       variant="soft"
-      clickable={!synthetic}
+      clickable={clickable}
       maxWidth={240}
       startElement={
         <Avatar
@@ -79,9 +80,9 @@ export const RecordChip = memo(function RecordChip({
           colorSeed={record.id}
         />
       }
-      onPointerDown={synthetic ? undefined : (event) => event.stopPropagation()}
-      onMouseDown={synthetic ? undefined : (event) => event.stopPropagation()}
-      onClick={synthetic ? undefined : (event) => {
+      onPointerDown={!clickable ? undefined : (event) => event.stopPropagation()}
+      onMouseDown={!clickable ? undefined : (event) => event.stopPropagation()}
+      onClick={!clickable ? undefined : (event) => {
         event.stopPropagation();
         onOpen(record);
       }}
@@ -124,7 +125,7 @@ export function ValueDisplay({
   value: BackOfficeValue | undefined;
   records: BackOfficeRecord[];
   recordById?: ReadonlyMap<string, BackOfficeRecord>;
-  onOpen: (record: BackOfficeRecord) => void;
+  onOpen?: (record: BackOfficeRecord) => void;
 }) {
   const format = useTimeDurationFormat();
   const restricted = useRestrictedLinks(), unavailable = useUnavailableLinks();

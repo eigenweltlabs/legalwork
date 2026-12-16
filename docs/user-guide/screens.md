@@ -24,8 +24,9 @@ Use this map when you know what you want to do but not where to start. The assis
 | Back Office > Data model > object > New field > Folder | Add a folder field, or select an existing one in Fields to set its name, storage, path and naming pattern | [Folder fields](back-office.md#add-or-edit-a-folder-field) |
 | Back Office > Data model > object > Settings > Folder creation | Configure automatic folder creation, hierarchy and client or matter requirements | [Folder creation](back-office.md#configure-folder-creation) |
 | Back Office > record > Folders | Open, link, create, reorder or remove folders, including before team sync | [Folder fields](back-office.md#folder-fields) |
-| Back Office > record > Projects | Open a project linked to a client or matter | [Projects in Back Office](back-office.md#projects-in-back-office) |
-| Back Office > record > Tasks and deadlines | Open linked work or use + to link a task or deadline | [Projects in Back Office](back-office.md#projects-in-back-office) |
+| Back Office > record > Projects | Open, link or unlink a project on a client or matter | [Projects in Back Office](back-office.md#projects-in-back-office) |
+| Back Office > record > Tasks | Open, link or unlink tasks on a client, person or organisation | [Back Office](back-office.md) |
+| Back Office > record > Deadlines | Open, link or unlink calendar entries on a client, person or organisation | [Back Office](back-office.md) |
 | Back Office > record > Share > What is shared > Folder connections | Link or create the first folder and choose which connections to share with people who can see the record | [Folder fields](back-office.md#folder-fields) |
 | Files > folder > Link to record… | Link to a Back Office record and follow its badge back to the record | [Folder links](files-documents.md#link-a-folder-to-a-client-or-matter) |
 | Back Office > record > Share | See and change who sees a record, with roles and following | [Who sees what](back-office.md#who-sees-what) |

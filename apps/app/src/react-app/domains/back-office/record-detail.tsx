@@ -9,7 +9,6 @@ import {
   History,
   LockKeyhole,
   Maximize2,
-  Pencil,
   MoreVertical,
   RotateCcw,
   Trash2,
@@ -20,16 +19,14 @@ import { RecordAvatar as Avatar } from "./record-colors";
 import { Dropdown } from "twenty-ui/components/navigation";
 import { Tabs } from "twenty-ui/primitives/navigation";
 import { Tag } from "twenty-ui/primitives/data-display";
-import { Popover } from "twenty-ui/primitives/surfaces";
 import type {
   BackOfficeHistoryMode,
   BackOfficeObject,
   BackOfficeRecord,
   BackOfficeValue,
 } from "@legalwork/types/back-office";
-import { FieldIcon, ValueDisplay } from "./record-values";
-import { CellEditor } from "./cell-editor";
-import { DirectoryDialog, DirectoryEditorPopup, DirectoryMenu } from "./twenty-controls";
+import { RecordProperty } from "./record-property";
+import { DirectoryDialog, DirectoryMenu } from "./twenty-controls";
 import { HistoryPanel } from "./history-panel";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { eraseFailure, eraseHint } from "./erase-texts";
@@ -91,8 +88,7 @@ export function RecordDetail({
     try { await onSave(record, {}, !record.archivedAt); }
     catch (error) { setError(error instanceof Error ? error.message : t("back_office.save_failed")); }
   };
-  const [edit, setEdit] = useState<{ field: string; base: BackOfficeRecord } | null>(null),
-    [error, setError] = useState("");
+  const [error, setError] = useState("");
   const [tab, setTab] = useState<"home" | "history">("home");
   // Erase (docs/back-office.md, "Erase"): offered when the server says this person may erase this item.
   const cache = useQueryClient();
@@ -293,69 +289,12 @@ export function RecordDetail({
               .map((field) => {
                 const fromSource = source?.fields.includes(field.id);
                 const canEdit = editable && !fromSource && !readOnlyFields?.includes(field.id) && !(onReviewLocal && field.type === "file") && (field.visibility !== "private" || record.ownerId === userId);
-                const value = record.values[field.id];
-                const display = (
-                  <ValueDisplay objectId={record.objectId} field={field} value={value} records={records} onOpen={onOpen} />
-                );
-                return <div className="bo-property" key={field.id}>
-                  <label>
-                    <FieldIcon field={field} />
-                    {field.label}{record.revision === 0 && field.required ? " *" : ""}
-                    {field.visibility === "private" && (
-                      <LockKeyhole size={11} />
-                    )}
-                  </label>
-                  <div className="bo-property-value">
-                    {field.type === "linkList" && display}
-                    {field.type === "linkList" && !canEdit ? null : field.type === "relation" && !canEdit ? display : <Popover.Root
-                      open={canEdit && edit?.field === field.id}
-                      onOpenChange={(open) => setEdit(open ? { field: field.id, base: record } : null)}
-                    >
-                      <Popover.Trigger
-                        render={
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            fullWidth
-                            disabled={!canEdit}
-                            aria-label={t("projects.edit_value", { name: field.label })}
-                          />
-                        }
-                      >
-                        {field.type === "linkList" ? <Pencil size={13} /> : display}
-                        {field.type !== "linkList" && (value === null || value === undefined || value === "") && (
-                          <span className="bo-muted">{field.label}</span>
-                        )}
-                      </Popover.Trigger>
-                      <Popover.Portal>
-                        <Popover.Positioner align="start" sideOffset={-28}>
-                          <DirectoryEditorPopup
-                            className="bo-editor-popup"
-                            style={{
-                              width:
-                                field.type === "date"
-                                  ? "max-content"
-                                  : field.type === "select"
-                                    ? 200
-                                    : 260,
-                            }}
-                          >
-                            {edit?.field === field.id && <CellEditor
-                              multiline
-                              record={edit.base}
-                              field={field}
-                              value={field.multiple || field.type === "multiselect" ? record.values[field.id] : edit.base.values[field.id]}
-                              records={records}
-                              onCancel={() => setEdit(null)}
-                              onSave={(value, previous) => onSave(previous ? { ...record, values: { ...record.values, [field.id]: previous } } : edit.base, { [field.id]: value })}
-                            />}
-                          </DirectoryEditorPopup>
-                        </Popover.Positioner>
-                      </Popover.Portal>
-                    </Popover.Root>}
-                    {fromSource && source && <small className="bo-muted">{t("back_office.external.change_there", { system: source.system })}</small>}
-                  </div>
-                </div>
+                return <RecordProperty key={field.id} field={field} record={record} value={record.values[field.id]}
+                  records={records} canEdit={canEdit} onOpen={onOpen} sourceSystem={fromSource ? source?.system : undefined}
+                  onSave={(base, next, previous) => onSave(
+                    previous ? { ...record, values: { ...record.values, [field.id]: previous } } : base,
+                    { [field.id]: next },
+                  )} />;
               })}
             {record.fieldPreviews?.map(field => (
               <div className="bo-property" key={field.id}>

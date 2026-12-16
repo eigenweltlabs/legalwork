@@ -36,7 +36,10 @@ const matter = store.saveRecord("local", actor, { objectId: "matters", revision:
 const here = store.saveRecord("local", actor, { id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Kündigung", matters: [matter.id] } });
 const elsewhere = store.saveRecord("local", actor, { id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Vergleich", matters: [matter.id] } });
 const workspaces = new Map([[here.id, "ws_here"]]);
-let saves = 0;
+const task = store.saveRecord("local", actor, { objectId: "tasks", revision: 0, values: { name: "Klage prüfen", matters: [matter.id] } });
+const deadline = store.saveRecord("local", actor, { objectId: "calendarEntries", revision: 0, values: { name: "Berufungsfrist", matters: [matter.id] } });
+const nativeReads: string[] = [];
+const nativeWrites: unknown[] = [];
 const opened: string[] = [];
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
@@ -45,17 +48,27 @@ const client = {
     if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
     if (path.startsWith("/linked-projects/")) {
       const id = path.slice("/linked-projects/".length), record = store.raw("local", id);
-      const projects = record?.objectId === "projects" ? [record] : store.records("local", actor, "projects").filter(project => Array.isArray(project.values.matters) && project.values.matters.includes(id));
+      const projects = record?.objectId === "projects" ? [record] : store.records("local", actor, "projects").filter(project => {
+        const ids = project.values[record?.objectId ?? ""];
+        return Array.isArray(ids) && ids.includes(id);
+      });
       return { projects: projects.map(project => ({ id: project.id, name: String(project.values.name), workspaceId: workspaces.get(project.id) ?? null, canOpen: !workspaces.has(project.id) && project.id !== elsewhere.id })),
         ...(record?.objectId === "matters" ? { work: [
           { kind: "deadline", id: "d1", title: "Berufungsfrist", date: "2099-01-01", workspaceId: "ws_here", project: "Kündigung" },
           { kind: "task", id: "t1", title: "Klage prüfen", date: null, workspaceId: "ws_here", project: "Kündigung" },
         ] } : {}) };
     }
-    if (path.startsWith("/native-linked/")) return { links: [] };
+    if (path.startsWith("/native-linked/")) {
+      nativeReads.push(path);
+      return { links: [
+        { kind: "task", sourceId: task.id, title: task.values.name, projectKey: "" },
+        { kind: "deadline", sourceId: deadline.id, title: deadline.values.name, projectKey: "" },
+      ] };
+    }
+    if (path === "/native-links") { nativeWrites.push(options?.body); return { saved: true }; }
     const answer = answerRecordQuery(store, "local", actor, path, options?.body);
     if (answer) return answer;
-    if (path === "/records" && options?.body) { saves++; return { record: store.saveRecord("local", actor, options.body) }; }
+    if (path === "/records" && options?.body) return { record: store.saveRecord("local", actor, options.body) };
     throw new Error(`Unexpected request ${path}`);
   },
 };
@@ -78,26 +91,53 @@ try {
   // A matter lists its projects: the one here opens it, the other says where it is.
   await render(`/back-office/matters?record=${matter.id}`);
   const panel = () => document.querySelector("aside.bo-detail")?.textContent ?? "";
-  const properties = [...document.querySelectorAll("aside.bo-detail .bo-property")];
-  const field = (name: string) => properties.find(row => row.querySelector("label")?.textContent === name);
-  assert.ok(field("Projects")?.textContent?.includes("Kündigung"), panel());
-  assert.ok(field("Tasks and deadlines")?.textContent?.includes("Berufungsfrist"), panel());
-  assert.ok(panel().includes("Kündigung") && panel().includes("Vergleich"), panel());
-  assert.ok(panel().includes("Not on this computer"));
-  // Under Tasks and deadlines: the work of its project here, each naming it; the one not here in one line.
-  assert.ok(panel().includes("Berufungsfrist") && panel().includes("Kündigung · 2099-01-01"), panel());
-  assert.ok(panel().includes("Not on this computer: Vergleich"), panel());
-  await click("Klage prüfen");
-  assert.equal(location(), "/workspace/ws_here/tasks");
-  await render(`/back-office/matters?record=${matter.id}`);
-  await click("Berufungsfrist");
-  assert.equal(location(), "/workspace/ws_here/calendar");
-  await render(`/back-office/matters?record=${matter.id}`);
-  await click("Kündigung");
+  const field = (name: string) => [...document.querySelectorAll("aside.bo-detail .bo-property")].find(row => row.querySelector("label")?.textContent === name);
+  const settle = async () => { for (let i = 0; i < 3; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); }); };
+  const chip = (name: string) => [...document.querySelectorAll<HTMLElement>("aside.bo-detail .bo-record-chip")].find(item => item.textContent?.endsWith(name));
+  const choose = async (label: string) => {
+    const option = [...document.querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(item => item.textContent?.includes(label));
+    assert.ok(option, "Missing option " + label + ": " + text().slice(-800));
+    await act(async () => option.click());
+    await settle();
+  };
+  assert.equal(field("Projects")?.querySelectorAll(".bo-relation-values .bo-record-chip").length, 2, panel());
+  assert.equal(field("Clients")?.querySelectorAll(".bo-relation-values .bo-record-chip").length, 1, panel());
+  for (const name of ["Tasks", "Deadlines", "Tasks and deadlines", "Klage prüfen", "Berufungsfrist", "Not on this computer"]) {
+    assert.ok(!panel().includes(name), panel());
+  }
+  assert.deepEqual(nativeReads, [], "A matter does not load task or deadline links");
+  await act(async () => chip("Kündigung")!.click());
   assert.equal(location(), "/workspace/ws_here/project");
   await render(`/back-office/matters?record=${matter.id}`);
-  await click("Vergleich");
-  assert.equal(location(), `/back-office/projects?record=${elsewhere.id}`, "A project not on this computer opens its record, never a dead link");
+  await act(async () => chip("Vergleich")!.click());
+  assert.equal(location(), `/back-office/projects?record=${elsewhere.id}`, "A project not on this computer opens its record");
+
+  // Linking from the client edits only the project's clients, through the same multi-select as direct relations.
+  await render(`/back-office/clients?record=${acme.id}`);
+  assert.equal(button("Edit Projects").textContent?.trim(), "Projects");
+  assert.ok(field("Tasks")?.textContent?.includes("Klage prüfen") && !field("Tasks")?.textContent?.includes("Berufungsfrist"), panel());
+  assert.ok(field("Deadlines")?.textContent?.includes("Berufungsfrist") && !field("Deadlines")?.textContent?.includes("Klage prüfen"), panel());
+  await click("Edit Projects");
+  await settle();
+  assert.ok(document.querySelector('input[aria-label="Search Projects"]'));
+  await choose("Kündigung");
+  assert.deepEqual(store.raw("local", here.id)?.values.clients, [acme.id]);
+  assert.deepEqual(store.raw("local", here.id)?.values.matters, [matter.id]);
+  assert.equal(store.raw("local", acme.id)?.values.projects, undefined);
+  assert.ok(field("Projects")?.querySelector(".bo-record-chip"), panel());
+  await choose("Kündigung");
+  assert.deepEqual(store.raw("local", here.id)?.values.clients, []);
+  assert.equal(field("Projects")?.querySelector(".bo-record-chip"), null);
+  await render(`/back-office/clients?record=${acme.id}`);
+  await click("Edit Tasks");
+  await settle();
+  await choose("Klage prüfen");
+  assert.deepEqual(nativeWrites.at(-1), { directoryId: "local:fixture", userId: actor.userId, kind: "task", sourceId: task.id, projectKey: "", add: [], remove: [acme.id] });
+  await render(`/back-office/clients?record=${acme.id}`);
+  await click("Edit Deadlines");
+  await settle();
+  await choose("Berufungsfrist");
+  assert.deepEqual(nativeWrites.at(-1), { directoryId: "local:fixture", userId: actor.userId, kind: "deadline", sourceId: deadline.id, projectKey: "", add: [], remove: [acme.id] });
 
   // The Projects table: no Create, no add row, no archive; its record says where the project is.
   await render(`/back-office/projects?record=${elsewhere.id}`);
@@ -121,6 +161,27 @@ try {
   const other = store.saveRecord("local", actor, { objectId: "matters", revision: 0, values: { name: "Zweite Akte" } });
   await act(async () => cache.invalidateQueries({ queryKey: ["back-office"] }));
   await render(`/back-office/projects?record=${automatic.id}`);
+  await render(`/back-office/matters?record=${other.id}`);
+  await click("Edit Projects");
+  await settle();
+  await choose("Automatisch");
+  assert.ok(text().includes("Add another matter?"), text().slice(-900));
+  await click("Cancel");
+  await settle();
+  assert.deepEqual(store.raw("local", automatic.id)?.values.matters, [matter.id]);
+  await render(`/back-office/matters?record=${other.id}`);
+  await click("Edit Projects");
+  await settle();
+  await choose("Automatisch");
+  await click("Add matter");
+  await settle();
+  assert.deepEqual(store.raw("local", automatic.id)?.values.matters, [matter.id, other.id]);
+  assert.equal(store.raw("local", other.id)?.values.projects, undefined);
+  await render(`/back-office/matters?record=${other.id}`);
+  await click("Edit Projects");
+  await settle();
+  await choose("Automatisch");
+  assert.deepEqual(store.raw("local", automatic.id)?.values.matters, [matter.id]);
   const matterField = (projectId: string) => ({ id: "matter", label: "Matters", type: "backoffice" as const, objectId: "matters", multiple: true, value: { directoryId: "local:fixture", recordIds: [matter.id] } });
   const added: unknown[] = [];
   const addMatter = async (projectId: string) => {

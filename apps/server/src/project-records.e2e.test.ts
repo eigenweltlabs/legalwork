@@ -81,7 +81,7 @@ test("a matter lists its projects, a project's record is only edited in Back Off
   }
 }, 30_000);
 
-test("with the switch on, a new matter gets one project record; Open project sets it up here; the matter shows its projects and their work", async () => {
+test("a new matter can open its automatic project without loading its tasks or deadlines", async () => {
   const root = await mkdtemp(join(tmpdir(), "legalwork-matter-projects-e2e-"));
   const previous = { LEGALWORK_DATA_DIR: process.env.LEGALWORK_DATA_DIR, LEGALWORK_TOKEN_STORE: process.env.LEGALWORK_TOKEN_STORE };
   process.env.LEGALWORK_DATA_DIR = join(root, "data"); process.env.LEGALWORK_TOKEN_STORE = join(root, "tokens.json");
@@ -91,8 +91,7 @@ test("with the switch on, a new matter gets one project record; Open project set
   const json = async (response: Response) => { expect(response.status, await response.clone().text()).toBeLessThan(300); return response.json(); };
   const save = async (body: Record<string, unknown>) => BackOfficeRecordSchema.parse(z.object({ record: z.unknown() }).parse(await json(await request("/back-office/records", body))).record);
   const projects = async () => z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await json(await request("/back-office/query", { objectId: "projects" }))).records;
-  const work = z.object({ kind: z.enum(["task", "deadline"]), title: z.string(), date: z.string().nullable(), workspaceId: z.string(), project: z.string() });
-  const linked = z.object({ projects: z.array(z.object({ id: z.string(), name: z.string(), workspaceId: z.string().nullable(), canOpen: z.boolean() })), work: z.array(work).optional() });
+  const linked = z.strictObject({ projects: z.array(z.object({ id: z.string(), name: z.string(), workspaceId: z.string().nullable(), canOpen: z.boolean() })) });
   try {
     // Off: a matter gets no project.
     const before = await save({ objectId: "matters", revision: 0, values: { name: "Ohne Projekt" } });
@@ -118,7 +117,7 @@ test("with the switch on, a new matter gets one project record; Open project set
     // The matter lists it, not on this computer, to open.
     const projectId = matterProjectId(matter.id);
     expect(linked.parse(await json(await request(`/back-office/linked-projects/${matter.id}`)))).toEqual({
-      projects: [{ id: projectId, name: "Acme ./. Beta GmbH", workspaceId: null, canOpen: true }], work: [] });
+      projects: [{ id: projectId, name: "Acme ./. Beta GmbH", workspaceId: null, canOpen: true }] });
     // Open project: its own folder here, with the record's id, name and matter; without an account, here only.
     const opened = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/open-project", { projectId, templateLanguage: "en" })));
     const details = z.object({ projectId: z.string(), fields: z.array(z.object({ type: z.string(), value: z.unknown() })) })
@@ -134,18 +133,11 @@ test("with the switch on, a new matter gets one project record; Open project set
     expect(renamed.values.name).toBe("Acme ./. Beta AG");
     expect((await projects()).find(row => row.id === projectId)?.values.name).toBe("Acme ./. Beta GmbH");
 
-    // Its open tasks and coming deadlines show on the matter, each naming its project.
+    // The matter returns only project links, even when the project has both kinds of work.
     (await taskStore(config)).createTask({ projectId: opened.activeId, title: "Klage prüfen", dueDate: "2099-01-02" }, { userId: null, name: null, email: null });
-    const tasks = await taskStore(config), done = tasks.createTask({ projectId: opened.activeId, title: "Erledigt" }, { userId: null, name: null, email: null });
-    tasks.patchTask(done.id, { status: "done" }, { userId: null, name: null, email: null });
     (await calendarStore(config)).create(opened.activeId, { title: "Berufungsfrist", kind: "deadline", start: "2099-01-01" });
-    (await calendarStore(config)).create(opened.activeId, { title: "Vorbei", kind: "deadline", start: "2000-01-01" });
     expect(linked.parse(await json(await request(`/back-office/linked-projects/${matter.id}`)))).toEqual({
       projects: [{ id: projectId, name: "Acme ./. Beta GmbH", workspaceId: opened.activeId, canOpen: false }],
-      work: [
-        { kind: "deadline", title: "Berufungsfrist", date: "2099-01-01", workspaceId: opened.activeId, project: "Acme ./. Beta GmbH" },
-        { kind: "task", title: "Klage prüfen", date: "2099-01-02", workspaceId: opened.activeId, project: "Acme ./. Beta GmbH" },
-      ].map(row => expect.objectContaining(row)),
     });
   } finally {
     await server.stop();

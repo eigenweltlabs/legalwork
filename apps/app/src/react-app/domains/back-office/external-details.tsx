@@ -40,7 +40,7 @@ export function ExternalRecordDetails({ client, team, record, source }: {
   const time = useExternalTime();
   const data = details.data, link = externalLink(data?.url ?? null), system = source.system;
   return (
-    // A block of its own across the panel, as Projects and Tasks and deadlines below it: heading and Refresh in one row.
+    // The source heading and Refresh share one row across the panel.
     <section className="bo-native-links bo-external-block min-w-0 space-y-1" aria-label={t("back_office.external.details_title", { system })}>
       <div className="bo-schema-heading">
         <strong>{t("back_office.external.details_title", { system })}</strong>

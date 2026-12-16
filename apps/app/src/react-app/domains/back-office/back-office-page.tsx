@@ -6,7 +6,7 @@ import { TimesheetWorkspace, type InvoiceRegister } from "./timesheet-workspace"
 import { formerDeadlineViews, formerTaskViews } from "./native-model";
 import { useShowTasksPane } from "../../shell/show-tasks-pane";
 import { NativeBacklinks } from "./native-backlinks";
-import { MatterProjectWork, RecordProjects } from "./record-projects";
+import { RecordProjects } from "./record-projects";
 import { addsFollowedMatter, useMatterAddition } from "./matter-addition";
 import { RecordShareButton } from "./record-sharing";
 import { toast } from "@/components/ui/sonner";
@@ -823,11 +823,9 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 {hasFolderFields && data.directoryId && <RecordFolders key={localCopy ? "pending" : "active"} localCopy={localCopy} client={client} object={detailObject} recordId={detail.id}
                   directoryId={data.directoryId} userId={data.permissions.userId} editable={canEditDirectoryRecord(detail,team,data.permissions.userId)}
                   clientChoices={detail.objectId==="matters" && Array.isArray(detail.values.clients) ? detail.values.clients.flatMap(id=>typeof id==="string" ? [{id,name:String(detailRecords.find(r=>r.id===id)?.values.name??id)}]:[]) : []} />}
-                {["matters", "clients"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} localCopy={localCopy} />}
-                {detail.objectId !== "tasks" && detail.objectId !== "calendarEntries" && !projectItem(detail.objectId) &&
-                  <NativeBacklinks client={client} state={data} id={detail.id} objectId={detail.objectId} localCopy={localCopy}>
-                    {detail.objectId === "matters" && <MatterProjectWork client={client} state={data} record={detail} localCopy={localCopy} />}
-                  </NativeBacklinks>}
+                {["matters", "clients"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} localCopy={localCopy} saveProject={save} />}
+                {detail.objectId !== "matters" && !memberWritten(detail.objectId) &&
+                  <NativeBacklinks client={client} state={data} record={detail} localCopy={localCopy} onOpen={openRecord} />}
               </>}
               {detailObject.external && externalOf(detailObject, detail) && !pendingDetail && <ExternalRecordDetails client={client} team={team} record={detail} source={detailObject.external} />}
               {detail.objectId === "invoices" && !pendingDetail && source && <InvoicedEntries source={source} invoice={detail} onOpen={openRecord} />}
