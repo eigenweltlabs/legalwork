@@ -44,6 +44,8 @@ type CellEditorProps = {
   creationFilters?: ProjectReferenceFilters | null;
   /** The name a record created here starts with while nothing is searched for (a project's name, for its new matter). */
   creationName?: string;
+  /** The enclosing flow will handle folder creation after the user confirms the location. */
+  creationNotice?: string;
   projectScope?: string;
   canTab?: (backward: boolean) => boolean;
   allowedRelationIds?: readonly string[];
@@ -99,6 +101,7 @@ function EditorBody({
   onCancel,
   creationFilters,
   creationName,
+  creationNotice,
   projectScope,
   canTab,
   allowedRelationIds,
@@ -216,7 +219,7 @@ function EditorBody({
 
   };
   const localSource = record && creation?.state.localRows?.some(row => row.id === record.id) ? { id: record.id, objectId: record.objectId, fields: [field.id] } : undefined;
-  if (creating && target) return <LocalCreationScope.Provider value={localSource}><RecordCreateForm object={displayBackOfficeObject(target)} name={query.trim() || (creationName ?? "")} filters={creationFilters} persistenceNotice={projectScope ? t("back_office.create.persistence_notice") : undefined} onCancel={() => setCreating(false)} onCreated={async record => {
+  if (creating && target) return <LocalCreationScope.Provider value={localSource}><RecordCreateForm object={displayBackOfficeObject(target)} name={query.trim() || (creationName ?? "")} filters={creationFilters} persistenceNotice={creationNotice ?? (projectScope ? t("back_office.create.persistence_notice") : undefined)} onCancel={() => setCreating(false)} onCreated={async record => {
     setCreated(current => [{ record, replica: creation?.state.permissions.replicaId }, ...current]);
     setQuery(""); setCreating(false);
     const next = multiple ? [record.id, ...selected.filter(id => id !== record.id)] : [record.id];

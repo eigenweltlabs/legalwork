@@ -101,6 +101,14 @@ const client = {
     const parent = dir.parent(request.recordId);
     if (request.action === "preview") {
       creationRequests.push(request.action);
+      if (!request.localCopy && parent.objectId === "matters") {
+        assert.deepEqual(parent.values.clients, [request.clientId]);
+        const selected = store.raw("firm", request.clientId!);
+        assert.ok(selected);
+        return { entries: [], preview: { token: "c".repeat(64), targetIndex: 0, status: "new", pendingParents: [],
+          locations: [{ storageId: "firm", path: String(selected.values.name) + "/" + String(parent.values.name) }],
+        } };
+      }
       if (filing === "missing") throw new LegalworkServerError(409, "folder_client_required", "Select a filing client for this matter.");
       if (request.destination) {
         if (request.destination.storageId === "archive") assert.equal(_id, "other");
@@ -164,7 +172,21 @@ const client = {
   backOffice: async (path: string, options?: { method?: string; body?: unknown }) => {
     const body = options?.body === undefined ? {} : Object(options.body);
     if (path.startsWith("?")) return { scope, ...(scope === "firm" && path.includes("pendingLocalObject=matters") ?
-      { localRows: [localMatter], firstSync: { unassigned: 1, selection: "one", waiting: 0, firm: "Fixture" } } : {}), directoryId: `${scope}:fixture`, model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first", principalKey: "fixture-owner" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
+      { localRows: [store.raw("local", localMatter.id)], localChoices: store.records("local", localUser, "clients"),
+        firstSync: { unassigned: 1, selection: "one", waiting: 0, firm: "Fixture" } } : {}), directoryId: `${scope}:fixture`, model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first", principalKey: "fixture-owner" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
+    if (path === "/records" && options?.method === "POST") {
+      assert.equal(body.directoryId, "firm:fixture");
+      if (!body.localSource && !body.localCopy) return { record: store.saveRecord("firm", actor, body) };
+      if (body.create) {
+        assert.deepEqual(body.localSource, { id: localMatter.id, objectId: "matters", fields: ["clients"] });
+        assert.equal(body.objectId, "clients");
+      } else {
+        assert.equal(body.localCopy, true);
+        assert.equal(body.id, localMatter.id);
+        assert.equal(body.values.clients.length, 1);
+      }
+      return { record: store.saveRecord("local", localUser, body), localCopy: true };
+    }
     if (path === "/members") return { members: [{ userId: "anna", name: "Anna", email: "anna@kanzlei.test", role: "org:admin" }, { userId: "ben", name: "Ben", email: null, role: "org:member" }, { userId: "cleo", name: "Cleo", email: null, role: "org:member" }] };
     if (path.startsWith("/linked-projects/" + localMatter.id)) {
       if (options?.method === "POST") {
@@ -334,14 +356,48 @@ try {
   await createFolder();
   await refreshWhileOpen();
   assert.ok(dialog().includes(t("filing.client_required")), text().slice(-800));
-  assert.ok(document.querySelector('[role="dialog"] [role="alert"]'));
-  await click(button(t("common.close"), document.querySelector('[role="dialog"]')!));
+  assert.equal(document.querySelector('[role="dialog"] [role="alert"]'), null);
+  assert.deepEqual(creationRequests, []);
+  const createClient = t("back_office.create.title", { name: t("back_office.clients.singular") });
+  await click(button(createClient));
+  assert.ok(dialog().includes(t("filing.client_link_notice")), dialog());
+  await click(button(t("projects.cancel"), document.querySelector('[role="dialog"]')!));
+  assert.ok(dialog().includes(createClient), dialog());
+  assert.equal(store.records("local", localUser, "clients").length, 0);
+  await click(button(createClient));
+  const fill = async (input: HTMLInputElement | null, value: string) => {
+    assert.ok(input);
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set; assert.ok(setter);
+      setter.call(input, value); input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  };
+  await fill(document.querySelector<HTMLInputElement>('.bo-create-name input'), "Acme");
   filing = "denied";
-  await createFolder();
+  await click(button(t("back_office.create.select")));
+  await wait();
+  const localClients = store.records("local", localUser, "clients");
+  assert.equal(localClients.length, 1, dialog());
+  assert.equal(localClients[0].values.name, "Acme");
+  assert.equal(store.raw("firm", localClients[0].id), null);
+  assert.deepEqual(store.raw("local", localMatter.id)?.values.clients, [localClients[0].id], dialog());
+  assert.deepEqual(creationRequests, ["preview"]);
   const nameInput = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="' + t("folders.new_folder_name") + '"]');
   assert.ok(dialog().includes("LegalStorage › Cases › Acme"), dialog());
   assert.equal(nameInput()?.value, "Local matter");
   assert.ok(dialog().includes(t("filing.pending_parent")), dialog());
+  await click(button(t("common.cancel")));
+  assert.ok(panel().includes("Acme"), panel());
+  assert.equal(localDir.list(localMatter.id).length, 0);
+  const linkedMatter = store.raw("local", localMatter.id)!;
+  store.saveRecord("local", localUser, { id: linkedMatter.id, objectId: linkedMatter.objectId, revision: linkedMatter.revision, values: { clients: [] } });
+  await render(<BackOfficePage client={client} />, `/back-office/matters?record=${localMatter.id}`);
+  await createFolder();
+  await choose("Acme");
+  await wait();
+  assert.equal(store.records("local", localUser, "clients").length, 1);
+  assert.deepEqual(store.raw("local", localMatter.id)?.values.clients, [localClients[0].id]);
+  assert.ok(dialog().includes("LegalStorage › Cases › Acme"), dialog());
   await click(button(t("common.cancel")));
   assert.deepEqual(creationRequests, ["preview", "preview"]);
   await createFolder();
@@ -367,11 +423,7 @@ try {
   await createFolder();
   assert.ok(dialog().includes(t("filing.folder_exists")), dialog());
   const setName = async (value: string) => {
-    const input = nameInput(); assert.ok(input);
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set; assert.ok(setter);
-      setter.call(input, value); input.dispatchEvent(new window.Event("input", { bubbles: true }));
-    });
+    await fill(nameInput(), value);
     assert.ok(button(t("filing.checking")).disabled);
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 245)); });
     await wait();
@@ -424,6 +476,25 @@ try {
   await click(button("Save"));
   assert.equal(localDir.list(localMatter.id)[0].link.values.visibility, "private");
   assert.equal(store.raw("firm", localMatter.id), null);
+
+  // A new team matter would normally auto-file as soon as its first client is set.
+  // Here the picker must wait for confirmation before creating either folder.
+  await render(<BackOfficePage client={client} />);
+  const beforeTeam = creationRequests.length;
+  await click(button(t("welcome.project_create"), document.querySelector(".bo-object-header")!));
+  await wait();
+  await createFolder();
+  assert.equal(document.querySelector('[role="dialog"] [role="alert"]'), null);
+  assert.ok(dialog().includes("Bens Mandantin") && !dialog().includes("Geheime Mandantin"), dialog());
+  await click(button(createClient));
+  await fill(document.querySelector<HTMLInputElement>('.bo-create-name input'), "Team client");
+  await click(button(t("back_office.create.select")));
+  await wait();
+  assert.ok(dialog().includes("LegalStorage › Team client"), dialog());
+  assert.equal(nameInput()?.value, t("back_office.untitled"));
+  assert.deepEqual(creationRequests.slice(beforeTeam), ["preview"]);
+  await click(button(t("common.cancel")));
+  assert.ok(panel().includes("Team client"), panel());
 
   // A custom type can have two fields pointing to identically named folders.
   await render(<BackOfficePage client={client} />, `/back-office/offices?record=${office.id}`);

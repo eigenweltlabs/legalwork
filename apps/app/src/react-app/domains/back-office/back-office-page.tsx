@@ -372,6 +372,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
     record: BackOfficeRecord,
     values: Record<string, BackOfficeValue>,
     archived?: boolean,
+    filing: "automatic" | "manual" = "automatic",
   ) => {
     if (!data) return;
     if (!canEditDirectoryRecord(record, team, data.permissions.userId)) throw new Error(t("back_office.update_failed"));
@@ -399,7 +400,9 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
           id: record.id, objectId: record.objectId, revision: base.revision, values, archived, expectedValues, localCopy,
         }));
         await applySavedRecord(cache, client.baseUrl, data, result.record, result.localCopy);
-        if (!result.localCopy && values.clients) void fileCreated(result.record);
+        // The folder picker still needs confirmation, even for a matter just created here.
+        if (filing === "manual") newForFiling.current.delete(record.id);
+        else if (!result.localCopy && values.clients) void fileCreated(result.record);
         return;
       } catch (error) {
         if (!(error instanceof LegalworkServerError) || error.code !== "back_office_field_conflict") throw error;
@@ -822,9 +825,12 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                   model={data.model} userId={data.permissions.userId} directoryId={data.directoryId ?? undefined} localCopy={localCopy} foldersOnly={localCopy || memberWritten(detail.objectId) || (!team && hasFolderFields)} /> : undefined}
             >
               {detail.revision > 0 && !detail.archivedAt && <>
-                {hasFolderFields && data.directoryId && <RecordFolders key={localCopy ? "pending" : "active"} localCopy={localCopy} client={client} object={detailObject} recordId={detail.id}
+                {hasFolderFields && data.directoryId && <RecordFolders key={localCopy ? "pending" : "active"} localCopy={localCopy} client={client} object={detailObject} record={detail}
                   directoryId={data.directoryId} userId={data.permissions.userId} editable={canEditDirectoryRecord(detail,team,data.permissions.userId)}
-                  clientChoices={detail.objectId==="matters" && Array.isArray(detail.values.clients) ? detail.values.clients.flatMap(id=>typeof id==="string" ? [{id,name:String(detailRecords.find(r=>r.id===id)?.values.name??id)}]:[]) : []} />}
+                  records={detailRecords}
+                  linkClient={detail.objectId === "matters" && data.permissions.edit &&
+                    !(detailObject.external && externalOf(detailObject, detail) && backOfficeExternalFields(data.model, detailObject).includes("clients"))
+                    ? clients => save(detail, { clients }, undefined, "manual") : undefined} />}
                 {["matters", "clients"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} localCopy={localCopy} saveProject={save} confirmMatter={matterAddition.confirm} />}
                 {detail.objectId !== "matters" && !memberWritten(detail.objectId) &&
                   <NativeBacklinks client={client} state={data} record={detail} localCopy={localCopy} onOpen={openRecord} />}

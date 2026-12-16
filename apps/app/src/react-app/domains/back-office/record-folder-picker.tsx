@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { FolderPlus, Info, Loader2 } from "lucide-react";
 import type { FolderCreationPlan, FolderFieldRequest, FolderLocation } from "@legalwork/types/file-storage";
@@ -13,17 +13,19 @@ import {
   type FolderBrowserPlace, type useFolderPlaces,
 } from "../workspace/project-folder-picker";
 
+export function needsFilingClient(cause: unknown) {
+  return cause instanceof LegalworkServerError && cause.code === "folder_client_required";
+}
+
 export function folderError(cause: unknown) {
-  if (cause instanceof LegalworkServerError) {
-    if (cause.code === "folder_client_required") return t("filing.client_required");
-    if (cause.code === "folder_plan_changed") return t("filing.path_changed");
-  }
+  if (cause instanceof LegalworkServerError && cause.code === "folder_plan_changed") return t("filing.path_changed");
   return cause instanceof Error && cause.message ? cause.message : t("storage.failed");
 }
 
 type Target = Omit<Extract<FolderFieldRequest, { action: "preview" }>, "action" | "destination">;
 type Props = {
   client: LegalworkServerClient;
+  clientStep?: { required: boolean; dialog: ReactNode };
   places: ReturnType<typeof useFolderPlaces>;
   target: Target;
   busy: boolean;
@@ -50,11 +52,11 @@ function checkLocation({ client, target }: Props, workspaceId: string, destinati
 
 export function RecordFolderPicker(props: Props) {
   const { client, places, target, onClose } = props;
-  const initial = useQuery({ ...checkLocation(props, places.workspaceId ?? ""), enabled: Boolean(places.workspaceId) });
+  const initial = useQuery({ ...checkLocation(props, places.workspaceId ?? ""), enabled: Boolean(places.workspaceId) && !props.clientStep?.required });
   const plan = initial.data;
-  const missingClient = initial.error instanceof LegalworkServerError && initial.error.code === "folder_client_required";
   const [useDefault, setUseDefault] = useState(true);
   const [editedName, setEditedName] = useState<string>();
+  if (props.clientStep && (props.clientStep.required || needsFilingClient(initial.error))) return props.clientStep.dialog;
   return <FolderPickerDialog client={client} places={places} initialStorageId={plan?.location.storageId} onClose={onClose} chooserError={props.error}
     onPick={folder => {
       if (folder.input.kind === "local") props.onSave({ ...target, action: "attach", selection: { localPath: folder.input.path } });
@@ -64,7 +66,7 @@ export function RecordFolderPicker(props: Props) {
         <p role="alert" className="text-sm text-destructive">{folderError(initial.error)}</p>
         <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
           <Button type="button" variant="ghost" onClick={onClose}>{t("common.close")}</Button>
-          {!missingClient && <Button type="button" onClick={() => void initial.refetch()}>{t("back_office.history.retry")}</Button>}
+          <Button type="button" onClick={() => void initial.refetch()}>{t("back_office.history.retry")}</Button>
         </DialogFooter>
       </> : undefined}
     browser={(place, leave) => plan && <FilingBrowser key={JSON.stringify([place.storageId, place.workspaceId, plan.location])} {...props} place={place}

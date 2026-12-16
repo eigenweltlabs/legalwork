@@ -7,15 +7,16 @@ import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Folder, FolderPlus, Link2, Lock, MoreHorizontal, Plus, Star, Unlink } from "lucide-react";
 import { Dropdown } from "twenty-ui/components/navigation";
 import { Button } from "twenty-ui/primitives/input";
-import { DirectoryMenu } from "./twenty-controls";
-import { folderError, RecordFolderPicker } from "./record-folder-picker";
+import { DirectoryDialog, DirectoryMenu } from "./twenty-controls";
+import { CellEditor } from "./cell-editor";
+import { folderError, needsFilingClient, RecordFolderPicker } from "./record-folder-picker";
 import { LinkedProperty } from "./linked-property";
 import { folderFields, type BackOfficeObject, type FolderField } from "@legalwork/types/back-office";
 import type { FolderFieldRequest, FolderFieldEntry, FolderLocation, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { openDesktopPath } from "@/app/lib/desktop";
 import { t } from "@/i18n";
-import { folderFieldLabel } from "./labels";
+import { displayBackOfficeField, folderFieldLabel } from "./labels";
 import { useFolderPicker, type PickedFolder } from "../workspace/project-folder-picker";
 
 function folderPath(location: FolderLocation, roots: StorageRoot[]) {
@@ -39,9 +40,10 @@ type Props = {
   client: LegalworkServerClient;
   directoryId: string;
   userId: string;
-  recordId: string;
+  record: BackOfficeRecord;
   object: BackOfficeObject;
-  clientChoices: { id: string; name: string }[];
+  records: BackOfficeRecord[];
+  linkClient?: (clients: string[]) => Promise<void>;
   editable: boolean;
   localCopy?: boolean;
 };
@@ -62,12 +64,15 @@ export function RecordFolders(props: Props) {
   return (
     <>
       {folderFields(props.object).map((field) => (
-        <Field key={JSON.stringify([props.directoryId, props.userId, props.recordId, field.id])} {...props} field={field} />
+        <Field key={JSON.stringify([props.directoryId, props.userId, props.record.id, field.id])} {...props} field={field} />
       ))}
     </>
   );
 }
-function Field({ client, field, directoryId, userId, recordId, editable: recordEditable, clientChoices, localCopy }: Props & { field: FolderField }) {
+function Field({ client, field, directoryId, userId, record, object, records, editable: recordEditable, linkClient, localCopy }: Props & { field: FolderField }) {
+  const recordId = record.id;
+  const clientsField = object.id === "matters" && object.fields.find(item => item.id === "clients" && item.target === "clients");
+  const clients = clientsField && Array.isArray(record.values.clients) ? record.values.clients.filter((id): id is string => typeof id === "string") : [];
   const cache = useQueryClient();
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -84,11 +89,33 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
   const options = folderFieldQuery(client, workspaceId, target);
   const query = useQuery({ ...options, refetchInterval: 30_000 });
   const editable = recordEditable && query.data?.canShare === true;
-  const [creation, setCreation] = useState<{ clientId?: string } | null>(null);
+  const [creation, setCreation] = useState<{ clientId?: string; chooseClient?: boolean } | null>(null);
   const preview = (clientId?: string) => {
     setError("");
-    setCreation({ clientId });
+    setCreation({ clientId, chooseClient: field.requireClient && !clients.length });
   };
+  // The relation editor closes after a successful selection. Keep the next step open.
+  const closeStep = () => setCreation(current => current === creation ? null : current);
+  const clientStep = creation && clientsField ? {
+    required: Boolean(creation.chooseClient),
+    dialog: <DirectoryDialog title={t("filing.choose_client")} onClose={closeStep}>
+      {editable && linkClient ? <>
+        <p className="bo-muted">{t("filing.client_required")}</p>
+        <CellEditor field={{ ...displayBackOfficeField(clientsField, object.id), required: true, multiple: false }}
+          record={record} records={records} value={null} creationNotice={t("filing.client_link_notice")}
+          onCancel={closeStep} onSave={async id => {
+            if (typeof id !== "string") return;
+            await linkClient([...new Set([...clients, id])]);
+            setCreation(current => current === creation ? { clientId: id } : current);
+          }} />
+      </> : <>
+        <p className="bo-muted">{t("filing.client_read_only")}</p>
+        {picker.available && <div className="bo-modal-footer">
+          <Button size="sm" onClick={() => { closeStep(); void picker.choose(); }}>{t("filing.link")}</Button>
+        </div>}
+      </>}
+    </DirectoryDialog>,
+  } : undefined;
   const save = async (input: FolderFieldRequest, workspace = workspaceId) => {
     if (!workspace || busy) return;
     setBusy(true);
@@ -98,7 +125,8 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
       setCreation(null);
       for (const key of ["storage-children", "record-folders"]) void cache.invalidateQueries({ queryKey: [key] });
     } catch (cause) {
-      setError(folderError(cause));
+      if (input.action === "provision" && clientsField && needsFilingClient(cause)) setCreation({ chooseClient: true });
+      else setError(folderError(cause));
       void query.refetch();
     } finally {
       setBusy(false);
@@ -121,10 +149,10 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
       <Dropdown.ActionItem disabled={!picker.available} startIcon={<Link2 size={14} />} onClick={() => void picker.choose()}>
         {t("filing.link")}
       </Dropdown.ActionItem>
-      {!existing && (clientChoices.length > 1 ? clientChoices.map(client => (
-        <Dropdown.ActionItem key={client.id} startIcon={<FolderPlus size={14} />}
-          onClick={() => preview(client.id)}>
-          {t("filing.create_for", { name: client.name })}
+      {!existing && (clients.length > 1 ? clients.map(id => (
+        <Dropdown.ActionItem key={id} startIcon={<FolderPlus size={14} />}
+          onClick={() => preview(id)}>
+          {t("filing.create_for", { name: String(records.find(row => row.id === id)?.values.name ?? id) })}
         </Dropdown.ActionItem>
       )) : (
         <Dropdown.ActionItem startIcon={<FolderPlus size={14} />} onClick={() => preview()}>
@@ -182,7 +210,7 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
         })}
         {addFolder}
       </div>
-      {creation && <RecordFolderPicker client={client} places={picker.places} target={{ ...target, ...creation }}
+      {creation && <RecordFolderPicker client={client} places={picker.places} target={{ ...target, clientId: creation.clientId }} clientStep={clientStep}
         busy={busy} error={error} clearError={() => setError("")} onSave={save}
         onClose={() => { if (!busy) { setCreation(null); setError(""); } }} />}
       {!creation && (error || query.error) && (
