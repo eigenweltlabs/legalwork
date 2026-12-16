@@ -28,7 +28,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Project Home / Create project > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
 | Project Files | Local files and linked storage, with import and document panels | [Files](files-documents.md), [Storage](connected-storage.md) |
 | Files | Browse connected storage, share LegalStorage folders, see a file's versions and restore from Trash | [Files page](files-documents.md#the-files-page), [LegalStorage](files-documents.md#legalstorage) |
-| Files > Add | Add a detected drive or sync folder, or open Integrations with Add remote | [Add file storage](files-documents.md#add-file-storage), [Connected storage](connected-storage.md) |
+| Files > Add | Open Integrations, with a prompt to connect new drives or sync folders if detected | [Add file storage](files-documents.md#add-file-storage), [Connected storage](connected-storage.md) |
 | Project Chats | Conversations belonging to one project | [Chats](workspaces-chats.md) |
 | Tasks / Inbox and Project Tasks | Work with an owner, status, due date and attachments | [Tasks](tasks-intake.md) |
 | Calendar and Project Calendar | See tasks, deadlines and connected events; scroll through weeks and read event details | [Calendar](calendar.md) |

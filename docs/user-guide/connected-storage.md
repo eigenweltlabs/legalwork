@@ -24,9 +24,9 @@ SMB accesses the share directly without mounting it. Access to RA-MICRO folders 
 
 ### Drives and sync folders
 
-To add a whole network drive or sync folder, open **Files > Add** and select its name. LegalWork lists only drives and sync folders it detects on this device that are missing from **Files**. If one is missing from both lists, check that the drive is mounted or the sync app is running, then reopen **Add**.
+To add a whole network drive or sync folder, open **Files > Add** and choose **Connect** beside its name. LegalWork lists only drives and sync folders it detects on this device that are missing from **Files**. If one is missing from both lists, check that the drive is mounted or the sync app is running, then reopen **Add**.
 
-To connect only a folder or choose read-only access, open **Files > Add > Add remote**. In **Integrations > Files & storage**, select **Drive or sync folder > Connect**. Select a drive or use **Choose folder…**, name the connection, choose the access level and save.
+To connect only a folder or choose read-only access, open **Files > Add**. If LegalWork suggests storage on this device, choose **Continue to Integrations**. In **Integrations > Files & storage**, select **Drive or sync folder > Connect**. Select a drive or use **Choose folder…**, name the connection, choose the access level and save.
 
 When you choose a folder on a drive you haven't added for a project, LegalWork asks whether to add that drive as a global integration too. The project uses the folder you chose either way.
 

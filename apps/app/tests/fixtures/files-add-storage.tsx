@@ -13,7 +13,7 @@ for (const [key, value] of Object.entries({
   requestAnimationFrame: window.requestAnimationFrame.bind(window), cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
   IS_REACT_ACT_ENVIRONMENT: true,
 })) Object.defineProperty(globalThis, key, { value, configurable: true });
-const { act } = await import("react");
+const { act, StrictMode } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { createMemoryRouter, RouterProvider } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
@@ -30,7 +30,8 @@ const roots: StorageRoot[] = [
   { id: "project", name: "Project folder", kind: "linked", writable: false },
   { id: "missing", name: "No path", kind: "disk", writable: false },
 ];
-let detected: StorageRoot[] = [{ id: "disk:sync", name: "OneDrive", kind: "disk", localPath: "/sync", service: "OneDrive", writable: true }];
+const sync: StorageRoot = { id: "disk:sync", name: "OneDrive", kind: "disk", localPath: "/sync", service: "OneDrive", writable: true };
+let detected = [sync];
 client.storageRoots = async () => ({ roots: [...roots, ...detected] });
 const drive: StorageRoot = { id: "disk:s", name: "S:", kind: "disk", localPath: "S:\\", service: "Network drive", writable: true };
 const saved: StorageInput[] = [];
@@ -39,7 +40,7 @@ client.saveStorageConnection = async (workspaceId, input) => {
   saved.push(input);
   if (saved.length === 1) throw new Error("Drive unavailable");
   const { secrets: _secrets, ...connection } = input;
-  detected = [];
+  detected = detected.filter(root => root.id !== drive.id);
   roots.push({ ...drive, kind: "drive", id: "saved-s" });
   return { connection: { ...connection, id: "saved-s", updatedAt: 0, configuredSecrets: [] } };
 };
@@ -60,31 +61,49 @@ async function click(label: string) {
 
 try {
   setLocale("en");
-  await act(async () => root.render(<QueryClientProvider client={cache}><RouterProvider router={router} /></QueryClientProvider>));
+  await act(async () => root.render(<StrictMode><QueryClientProvider client={cache}><RouterProvider router={router} /></QueryClientProvider></StrictMode>));
   await settle();
   assert.match(host.textContent, /Archive/);
   assert.doesNotMatch(host.textContent, /OneDrive/);
   await click("Add");
-  assert.match(dialog()!.textContent, /OneDrive/);
+  assert.match(dialog()!.textContent, /Add file storage in Integrations/);
+  assert.match(dialog()!.textContent, /connect it before you go/);
+  assert.ok(dialog()?.querySelector('button[aria-label="Connect OneDrive"]'));
   await click("Cancel");
   assert.equal(saved.length, 0);
   // Refresh the list when drives change while Files stays open.
-  detected = [drive];
+  detected = [drive, sync];
   await click("Add");
-  assert.ok(dialog()?.querySelector('button[aria-label="Add S:"]'));
-  assert.doesNotMatch(dialog()!.textContent, /Archive|LegalStorage|Cloud account|Project folder|No path|OneDrive/);
+  assert.match(dialog()!.textContent, /connect any of them/);
+  assert.ok(dialog()?.querySelector('button[aria-label="Connect S:"]'));
+  assert.doesNotMatch(dialog()!.textContent, /Archive|LegalStorage|Cloud account|Project folder|No path/);
   await click("S:");
   assert.equal(dialog()?.querySelector('[role="alert"]')?.textContent, "Drive unavailable");
   await click("S:");
-  assert.equal(dialog(), null);
+  assert.doesNotMatch(dialog()!.textContent, /S:/);
+  assert.match(dialog()!.textContent, /OneDrive/);
   assert.deepEqual(saved[1], { name: "S:", config: { kind: "drive", place: { kind: "local", path: "S:\\" } }, readOnly: false, enabled: true, secrets: {} });
   assert.match(host.textContent, /S:/);
-  await click("Add");
-  assert.doesNotMatch(dialog()!.textContent, /S:/);
-  assert.match(dialog()!.textContent, /No new network drives/);
-  await click("Add remote");
-  assert.equal(router.state.location.pathname + router.state.location.search, "/apps?view=integrations&section=storage");
+  await click("Continue to Integrations");
+  const location = () => router.state.location.pathname + router.state.location.search;
+  assert.equal(location(), "/apps?view=integrations&section=storage");
   assert.equal(saved.length, 2);
+
+  await act(async () => { await router.navigate(-1); });
+  await settle();
+  // The cached suggestion disappeared. No empty dialog should appear, even briefly.
+  detected = [];
+  let showedDialog = false;
+  const observer = new MutationObserver(() => { if (dialog()) showedDialog = true; });
+  observer.observe(document.body, { childList: true, subtree: true });
+  await click("Add");
+  observer.disconnect();
+  assert.equal(showedDialog, false);
+  assert.equal(location(), "/apps?view=integrations&section=storage");
+  assert.equal(saved.length, 2);
+  await act(async () => { await router.navigate(-1); });
+  await settle();
+  assert.equal(location(), "/files", "Back returns directly to Files");
   console.log("Files add storage flow passed");
 } finally {
   await act(async () => root.unmount());

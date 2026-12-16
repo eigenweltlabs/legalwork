@@ -58,7 +58,7 @@ test("Files page: a file chosen with Upload is uploaded, in the dev app's Strict
   expect(new TextDecoder().decode(result.stdout)).toContain("Files page upload flow passed");
 }, 30_000);
 
-test("Files offers only new device drives, refreshes after saving and opens Integrations for remote storage", () => {
+test("Files offers detected storage before Integrations and skips the prompt when none remains", () => {
   const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL("./fixtures/files-add-storage.tsx", import.meta.url))], {
     cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe",
   });
