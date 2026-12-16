@@ -171,3 +171,32 @@ test("a native drive path reads as its folders' names", () => {
   expect(nativeDisplayPath(path)).toEqual(["Shared drives", "Drive", "Sales"]);
   expect(nativeDisplayPath("Mandate/Acme/")).toEqual(["Mandate", "Acme"]);
 });
+
+test("Back Office follows a native folder after rename and refuses a different account namespace", async()=>{
+  const { RecordFolders } = await import("./record-folders.js");
+  const { adapterBindings } = await import("./service.js");
+  const { openSqlite } = await import("../runtime-db.js");
+  const { memoryBackOfficeAuditStorage } = await import("../back-office/audit-storage.js");
+  const { BackOfficeStore } = await import("../back-office/store.js");
+  const { FolderDirectory } = await import("../back-office/folder-directory.js");
+  const { backOfficeTestConfig } = await import("../back-office/config.test-support.js");
+  const root=await mkdtemp(join(tmpdir(),"filing-native-"));
+  const store=new BackOfficeStore(await openSqlite(":memory:"),memoryBackOfficeAuditStorage());
+  try {
+    const actor={userId:"local",edit:true,model:true,finance:true};
+    const dir=new FolderDirectory(store,"local",actor);
+    const connection:import("./store.js").StoredStorage={id:"storage-1",name:"Shared drive",workspaceId:"demo",readOnly:false,enabled:true,
+      updatedAt:0,secrets:{},config:{kind:"webdav",endpoint:"https://drive.invalid",username:""}};
+    const {driver,adapter,add,items}=fixture();
+    const picked=add("stable","Original","root",true);
+    adapterBindings.set(connection,async()=>adapter);
+    const service=new RecordFolders(backOfficeTestConfig(root),dir,async()=>connection,async()=>{throw new Error("No LegalStorage");});
+    const parent=store.saveRecord("local",actor,{objectId:"clients",revision:0,values:{name:"Sample"}});
+    const ref=await service.capture({storageId:connection.id,path:nativeSegment(picked)});
+    dir.attach(parent,dir.field(parent),ref,"private");
+    items.set(picked.id,{...picked,name:"Renamed"});
+    expect((await service.list(parent.id))[0].folder).toMatchObject({name:"Renamed",kind:"cloud",private:true});
+    adapterBindings.set(connection,async()=>nativeDriveAdapter({...driver,namespace:"other-account"}));
+    expect((await service.list(parent.id))[0].folder).toBeUndefined();
+  } finally {store.close();await rm(root,{recursive:true,force:true});}
+});

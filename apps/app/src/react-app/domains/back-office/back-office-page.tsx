@@ -1,3 +1,4 @@
+import { RecordFolders, provisionAfterCreate } from "./record-folders";
 import { isLoopbackLegalworkServerUrl } from "@/app/lib/legalwork-server";
 import { timePage } from "./time-routes";
 import { timeTrackingProfile } from "./time-tracking-profile";
@@ -333,6 +334,16 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       queryKey: ["back-office", client.baseUrl],
     });
   };
+  const newForFiling = useRef(new Set<string>());
+  useEffect(()=>{newForFiling.current.clear();},[data?.directoryId,data?.permissions.userId]);
+  const fileCreated = async (record: BackOfficeRecord) => {
+    if (!data || !newForFiling.current.has(record.id)) return;
+    if (await provisionAfterCreate(client,data,record)) {
+      newForFiling.current.delete(record.id);
+      void cache.invalidateQueries({queryKey:["back-office",client.baseUrl,"folder-fields"]});
+      void cache.invalidateQueries({queryKey:["storage-children"]});
+    }
+  };
   const createRow = (record: BackOfficeRecord) => {
     const existing = creations.current.get(record.id);
     if (existing) return existing;
@@ -344,6 +355,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       // The draft stays until the pages are read again, which bring the new record.
       await (await applySavedRecord(cache, client.baseUrl, data, saved)).read;
       setDraft(current => current?.id === saved.id ? null : current);
+      newForFiling.current.add(saved.id);
+      void fileCreated(saved);
       return saved;
     }).finally(() => creations.current.delete(record.id));
     creations.current.set(record.id, pending);
@@ -380,6 +393,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
           id: record.id, objectId: record.objectId, revision: base.revision, values, archived, expectedValues, localCopy,
         }));
         await applySavedRecord(cache, client.baseUrl, data, result.record, result.localCopy);
+        if (!result.localCopy && values.clients) void fileCreated(result.record);
         return;
       } catch (error) {
         if (!(error instanceof LegalworkServerError) || error.code !== "back_office_field_conflict") throw error;
@@ -803,6 +817,9 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               {detailObject.external && externalOf(detailObject, detail) && !pendingDetail && <ExternalRecordDetails client={client} team={team} record={detail} source={detailObject.external} />}
               {detail.objectId === "invoices" && !pendingDetail && source && <InvoicedEntries source={source} invoice={detail} onOpen={openRecord} />}
               {!pendingDetail && detail.revision > 0 && !detail.archivedAt && <>
+                {data.model.templateVersion >= 14 && data.directoryId && <RecordFolders client={client} object={detailObject} recordId={detail.id}
+                  directoryId={data.directoryId} userId={data.permissions.userId} editable={canEditDirectoryRecord(detail,team,data.permissions.userId)}
+                  clientChoices={detail.objectId==="matters" && Array.isArray(detail.values.clients) ? detail.values.clients.flatMap(id=>typeof id==="string" ? [{id,name:String(records.find(r=>r.id===id)?.values.name??id)}]:[]) : []} />}
                 {timeTracking.data?.enabled !== false && billingTarget && data.directoryId && (
                   // Two inline links: keep them apart ("Reviewer and billing rules" / "Billing guidelines").
                   <div className="flex flex-wrap gap-x-4 gap-y-1"><Link className="bo-time-secondary" to={"/settings/billing?" + new URLSearchParams({

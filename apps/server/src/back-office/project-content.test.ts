@@ -23,7 +23,7 @@ const actor = (userId: string): BackOfficeActor => ({ userId, model: false, edit
 
 test("tasks come with template 10, calendar entries with 11, both visible types", () => {
   const ids = (version: number) => defaultBackOfficeModel(version).objects.map(item => item.id).filter(id => id === "tasks" || id === "calendarEntries");
-  expect(BACK_OFFICE_TEMPLATE).toBe(13);
+  expect(BACK_OFFICE_TEMPLATE).toBe(14);
   expect(ids(9)).toEqual([]);
   expect(ids(BACK_OFFICE_TEMPLATE)).toEqual(["tasks", "calendarEntries"]);
   expect(ids(10)).toEqual(["tasks"]);

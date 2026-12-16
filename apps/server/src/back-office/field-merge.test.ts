@@ -137,7 +137,7 @@ test("a note's text both sides changed keeps the firm's and leaves the change; a
   expect(store.takeTextConflicts("firm")).toEqual([]);
 });
 
-test("a computer at template 13 leaves a firm's template 11 model as it is, and never offers a project's items for publishing", async () => {
+test("a computer at template 14 leaves a firm's template 11 model as it is, and never offers a project's items for publishing", async () => {
   const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
   stores.push(store);
   const eleven = defaultBackOfficeModel(11);
@@ -145,8 +145,8 @@ test("a computer at template 13 leaves a firm's template 11 model as it is, and 
   expect(store.model("firm")).toEqual(eleven);
   expect(store.model("firm").objects.some(item => item.id === "notes")).toBe(false);
   expect(store.pending("firm", 100, editor)).toEqual([]);
-  // Here (local) the model is at 13; an item made here is not a record to publish.
-  expect(store.model("local").templateVersion).toBe(13);
+  // Here (local) the model is at 14; an item made here is not a record to publish.
+  expect(store.model("local").templateVersion).toBe(14);
   const project = store.saveRecord("local", editor, { objectId: "projects", revision: 0, values: { name: "Projekt" } });
   const key = "Brief-1a2b3c4d.md";
   store.saveRecord("local", editor, { id: projectItemRecordId(project.id, "note", key), create: true, objectId: "notes", revision: 0,

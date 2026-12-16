@@ -79,7 +79,7 @@ function readable(caller: DataCaller, actor: BackOfficeActor, projectIds: Readon
   const project = sql`EXISTS (SELECT 1 FROM back_office_time_states t JOIN back_office_records v ON v.org_id = t.org_id AND v.id = t.id
     CROSS JOIN LATERAL (SELECT COALESCE(t.project_id, CASE WHEN jsonb_typeof(v.data #> '{values,projectId}') = 'string' THEN v.data #>> '{values,projectId}' END) AS id) p
     WHERE t.org_id = i.org_id AND t.id = i.record_id AND t.kind = 'entry' AND (p.id IS NULL OR p.id = ANY(${sql.param([...projectIds])}::text[])))`;
-  return sql`SELECT i.record_id AS id, ((i.object_id <> 'timeEntries' OR ${project}) AND i.direct AND (i.matter IS NULL OR ${parent})) AS decided${columns}
+  return sql`SELECT i.record_id AS id, (i.object_id <> 'folderLinks' AND (i.object_id <> 'timeEntries' OR ${project}) AND i.direct AND (i.matter IS NULL OR ${parent})) AS decided${columns}
     FROM (SELECT i.org_id, i.record_id, i.object_id, i.owner_id, i.created_at, i.updated_at, i.archived_at, i.follows, i.matter, i.name_value, ${direct("i")} AS direct,
         CASE WHEN i.matter ~ ${UUID} THEN i.matter::uuid END AS parent_id
       FROM back_office_record_index i WHERE ${scope} OFFSET 0) i

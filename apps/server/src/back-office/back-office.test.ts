@@ -734,7 +734,7 @@ test("preview template migration removes provider fields while preserving import
     ]);
   });
   const upgraded = store.model("local");
-  expect(upgraded.templateVersion).toBe(13);
+  expect(upgraded.templateVersion).toBe(14);
   expect(
     upgraded.objects
       .flatMap((object) => object.fields)

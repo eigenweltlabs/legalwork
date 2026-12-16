@@ -15,6 +15,7 @@ import { RecordFilesProvider } from "./record-files";
 import { DirectoryEditorPopup } from "./twenty-controls";
 import { quickCreateFieldIds, recordCreationValues } from "./record-creation-values";
 import { LocalCreationScope, useRecordCreation } from "./record-creation-context";
+import { provisionAfterCreate } from "./record-folders";
 import { RecordCreateRelation } from "./record-create-relation";
 
 function focusName(input: HTMLInputElement | null) { input?.focus({ preventScroll: true }); }
@@ -60,6 +61,8 @@ export function RecordCreateForm({ object, name, filters, persistenceNotice, ini
       saving.current = true;
       setBusy(true);
       const record = onSave ? await onSave(draft) : await creation.create(draft, filters, localSource);
+      // Project and nested pickers defer the hierarchy until the enclosing form is confirmed.
+      if (!persistenceNotice && !onSave) await provisionAfterCreate(creation.client,creation.state,record);
       if (mounted.current) await onCreated(record);
     } catch (error) { if (mounted.current) setError(error instanceof Error ? error.message : t("back_office.create.failed")); }
     finally { saving.current = false; if (mounted.current) setBusy(false); }

@@ -72,6 +72,8 @@ test("a database made before migration 6 verifies its signed history unchanged a
   for (const name of Object.keys(old)) if (name in now) expect(now[name]).toBe(old[name]);
 
   // Release on first write: the task (signed so far) leaves with one signed entry, then keeps versions; the person stays signed.
+  // Upgrade the pre-folder-fields fixture before measuring only record writes.
+  expect(store.model("local").templateVersion).toBe(14);
   const signed = actions(store, "local").length;
   const task = store.raw("local", TASK), person = store.raw("local", PERSON);
   store.saveRecord("local", owner, { id: TASK, objectId: "tasks", revision: task?.revision ?? 0, values: { name: "Synthetic task, third" } });

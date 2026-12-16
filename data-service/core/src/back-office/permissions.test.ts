@@ -100,3 +100,22 @@ describe("Back Office permission-filtered team snapshots", () => {
     ).toEqual([matter.id]);
   });
 });
+
+it("keeps a private folder and the junction out of another member’s sync, then revokes both with their parent",()=>{
+  const model=defaultBackOfficeModel();
+  const matter=record("matters");
+  const derived={entries:[],follows:true};
+  const folder={...record("folders",{locator:JSON.stringify({kind:"legal-storage",folderId:randomUUID()})}),sharing:derived};
+  const link={...record("folderLinks",{record:matter.id,fieldId:"folders",folder:folder.id,visibility:"private",connectionId:randomUUID(),primary:true,position:0}),sharing:derived};
+  const reader={...actor,userId:"other",admin:true};
+  const visible=(who:BackOfficeActor)=>directorySnapshotRecords(model,[matter,link,folder],who,new Set()).map(r=>r.id);
+  expect(visible(actor)).toEqual([matter.id,link.id,folder.id]);
+  expect(visible(reader)).toEqual([matter.id]);
+  link.values.visibility="inherited";
+  expect(visible(reader)).toEqual([matter.id,link.id,folder.id]);
+  matter.sharing={entries:[],follows:false};
+  expect(visible(reader)).toEqual([]);
+  matter.sharing=undefined;
+  link.archivedAt=new Date().toISOString();
+  expect(visible(reader)).not.toContain(folder.id);
+});

@@ -1,0 +1,380 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { ProjectFolder, ProjectFolderInput } from "@legalwork/types/workspace";
+import { localProjectWorkspaces } from "../back-office/project-records.js";
+import { projectItemRecordId, type BackOfficeRecord } from "../back-office/schema.js";
+import { folderOf } from "../project-connection-records.js";
+import { addConnection, layoutTwo, makeMain, moveConnection, removeConnection, setConnectionShared } from "../project-connections.js";
+import { realpath, stat } from "node:fs/promises";
+import { basename, isAbsolute, relative, sep } from "node:path";
+import type {
+  FolderFieldEntry,
+  FolderFieldRequest,
+  FolderLocation,
+  FolderTag,
+  RecordFolder,
+  StoragePage,
+} from "@legalwork/types/file-storage";
+import { announceSyncChange } from "../app-sync-events.js";
+import { backOfficeAccess, backOfficeDirectoryIdentity } from "../back-office/access.js";
+import { FolderDirectory } from "../back-office/folder-directory.js";
+import { folderName, provision } from "../back-office/folder-provision.js";
+import type { FolderLocator } from "../back-office/schema.js";
+import { backOfficeStore } from "../back-office/store.js";
+import { scheduleBackOfficeSync } from "../back-office/sync.js";
+import { ApiError } from "../errors.js";
+import type { legalStorageFiles } from "../legal-storage/adapter.js";
+import type { ServerConfig } from "../types.js";
+import { findEntry, storagePath, type StorageAdapter } from "./common.js";
+import { diskLocations, driveFolder, folderInside } from "./disk-drive.js";
+import { driveFolderHere, driveService } from "./drive-connections.js";
+import { nativeDisplayPath } from "./native-drive.js";
+import { captureFolder, connectionFingerprint, resolveFolder } from "./project-folders.js";
+import { withStorage } from "./service.js";
+import type { StoredStorage } from "./store.js";
+
+function projectLocator(folder: ProjectFolder): FolderLocator | undefined {
+  if (folder.kind === "legal-storage" && folder.folderId) return { kind: "legal-storage", folderId: folder.folderId };
+  const remote = folder.remote;
+  if (remote)
+    return {
+      kind: "storage",
+      storageId: remote.connectionId,
+      fingerprint: remote.connectionFingerprint,
+      path: remote.folder.path,
+      id: remote.folder.id,
+      namespace: remote.folder.namespace,
+    };
+}
+function projectRevision(folders: ProjectFolder[]) {
+  return createHash("sha256").update(JSON.stringify(folders)).digest().readUInt32BE();
+}
+type Resolved = { location?: FolderLocation; folder: RecordFolder };
+type Firm = NonNullable<Awaited<ReturnType<typeof legalStorageFiles>>>;
+const invalid = (message: string) => new ApiError(409, "folder_field", message);
+export async function folderDirectory(config: ServerConfig, expected?: string) {
+  const { scope, actor } = await backOfficeAccess(config, expected ? !expected.startsWith("local:") : undefined);
+  const store = await backOfficeStore(config);
+  const directoryId = await backOfficeDirectoryIdentity(config, scope, store);
+  if (expected && expected !== directoryId) throw invalid("Back Office changed. Reopen this record.");
+  return { dir: new FolderDirectory(store, scope, actor), directoryId };
+}
+
+export class RecordFolders {
+  constructor(
+    readonly config: ServerConfig,
+    readonly dir: FolderDirectory,
+    readonly selected: (id: string, write?: boolean) => Promise<StoredStorage>,
+    readonly firm: () => Promise<Firm>,
+  ) {}
+  async capture({ storageId, path }: FolderLocation): Promise<FolderLocator> {
+    storagePath(path);
+    if (storageId === "firm") {
+      const { id, listing } = await (await this.firm()).adapter.folderAt(path);
+      if (!id || listing.folder?.permission === "limited") throw invalid("Choose a folder you can open.");
+      return { kind: "legal-storage", folderId: id };
+    }
+    if (storageId.startsWith("project:")) throw invalid("Choose the original storage connection.");
+    if (storageId.startsWith("disk:")) return this.dir.bind(await driveFolder(storageId, path), { storageId, path });
+    const connection = await this.selected(storageId);
+    if (connection.config.kind === "drive" && connection.config.place.kind === "local")
+      return this.dir.bind(
+        await folderInside(await driveFolderHere(connection.config.place), path, driveService(connection.config.place)),
+        { storageId, path },
+      );
+    const ref = await withStorage(connection, (adapter) => captureFolder(adapter, path, connection.name));
+    return {
+      kind: "storage",
+      storageId,
+      fingerprint: connectionFingerprint(connection),
+      path: ref.path,
+      id: ref.id,
+      namespace: ref.namespace,
+    };
+  }
+  private async captureLocal({ storageId, path }: FolderLocation) {
+    if (storageId.startsWith("disk:")) return driveFolder(storageId, path);
+    const connection = await this.selected(storageId);
+    if (connection.config.kind !== "drive") throw invalid("Reconnect the original drive.");
+    return folderInside(await driveFolderHere(connection.config.place), path, driveService(connection.config.place));
+  }
+  async resolve(locator: FolderLocator): Promise<Resolved> {
+    if (locator.kind === "device") {
+      const path = this.dir.path(locator);
+      if (!path || !(await stat(path)).isDirectory()) throw invalid("Reconnect the folder on this computer.");
+      const location = this.dir.location(locator);
+      if (location) {
+        const current = await this.captureLocal(location);
+        if (path !== current) throw invalid("Reconnect the original drive.");
+        return { location, folder: { kind: "local", path, name: basename(path) } };
+      }
+      for (const drive of await diskLocations()) {
+        const part = relative(drive.root, path);
+        if (!isAbsolute(part) && part !== ".." && !part.startsWith(".." + sep))
+          return {
+            location: { storageId: drive.id, path: part.split(sep).join("/") },
+            folder: { kind: "local", path, name: basename(path) },
+          };
+      }
+      return { folder: { kind: "local", path, name: basename(path) } };
+    }
+    if (locator.kind === "legal-storage") {
+      const { storage, adapter } = await this.firm();
+      const { folder, path: crumbs } = await storage.folder(locator.folderId);
+      const path = await adapter.pathOf(crumbs);
+      return {
+        location: { storageId: "firm", path },
+        folder: { kind: "legal-storage", folderId: folder.id, path, name: folder.name, readOnly: folder.permission === "viewer" },
+      };
+    }
+    const connection = await this.selected(locator.storageId);
+    if (connectionFingerprint(connection) !== locator.fingerprint) throw invalid("Reconnect the original storage account.");
+    const path = await withStorage(connection, (adapter) =>
+      resolveFolder(adapter, { ...locator, name: basename(locator.path) || connection.name }),
+    );
+    const location = { storageId: connection.id, path };
+    if (connection.config.kind === "drive") {
+      const disk = await folderInside(await driveFolderHere(connection.config.place), path, driveService(connection.config.place));
+      return { location, folder: { kind: "local", path: disk, name: basename(disk) } };
+    }
+    return {
+      location,
+      folder: {
+        kind: "cloud",
+        connectionId: connection.id,
+        path,
+        name: nativeDisplayPath(path).at(-1) || connection.name,
+        readOnly: connection.readOnly,
+      },
+    };
+  }
+  async existingClient(id: string) {
+    if (this.dir.scope === "local") return;
+    const source = await this.firm().catch(() => null);
+    if (!source?.storage.recordFolders) return;
+    const old = await source.storage.recordFolders({ kind: "client", id }).catch(() => null);
+    if (!old?.folders.length) return;
+    if (old.folders.length > 1) throw invalid("Link the main client folder in Back Office before filing this matter.");
+    return { storageId: "firm", path: await source.adapter.pathOf(old.folders[0].path) };
+  }
+  async locate(locator: FolderLocator) {
+    return (await this.resolve(locator)).location;
+  }
+  async create(base: FolderLocation, name: string) {
+    const { storageId } = base;
+    if (storageId.startsWith("project:")) throw invalid("Choose the original connection.");
+    const connection = await this.selected(storageId, true);
+    const path = storagePath([base.path, name].filter(Boolean).join("/"), false);
+    await withStorage(connection, async (adapter) => {
+      if (await findEntry(adapter, path))
+        throw invalid("A folder or file already has this name. Select the existing folder or choose a different name.");
+      await adapter.mkdir(path);
+    });
+    return { storageId, path, locator: await this.capture({ storageId, path }) };
+  }
+  async list(recordId: string, fieldId?: string): Promise<FolderFieldEntry[]> {
+    const entries = await Promise.all(
+      this.dir.list(recordId, fieldId).map(async ({ link, locator }): Promise<FolderFieldEntry> => {
+        const visibility = link.values.visibility === "private" ? "private" : "inherited";
+        const result = await this.resolve(locator).catch(() => null);
+        return {
+          linkId: link.id,
+          revision: link.revision,
+          fieldId: String(link.values.fieldId),
+          owned: link.ownerId === this.dir.actor.userId,
+          primary: link.values.primary === true,
+          visibility,
+          deviceOnly: locator.kind === "device",
+          ...(result
+            ? { location: result.location, folder: { ...result.folder, ...(visibility === "private" ? { private: true } : {}) } }
+            : {}),
+        };
+      }),
+    );
+    this.dir.store.requireAccount(this.dir.scope, this.dir.actor);
+    return entries;
+  }
+  /** Keep the existing project connection as the single write target. Its id also addresses review documents. */
+  private async project(parent: BackOfficeRecord, input: FolderFieldRequest) {
+    const { dir, config } = this;
+    const field = dir.field(parent, "folders");
+    const workspaceId = (await localProjectWorkspaces(config)).get(parent.id);
+    const workspace = config.workspaces.find((w) => w.id === workspaceId);
+    const details = workspace && (await layoutTwo(workspace));
+    const syncedRows = dir.store
+      .accessLookup(dir.scope)
+      .linking("folderConnections", "project", parent.id)
+      .filter((row) => !row.archivedAt && dir.store.canRead(dir.scope, row, dir.actor, dir.model))
+      .sort((a, b) => Number(a.values.position) - Number(b.values.position));
+    let folders = details?.folders ?? syncedRows.flatMap((row) => folderOf(row) ?? []);
+    if (input.action !== "list") {
+      if (!workspace || !details || details.projectId !== parent.id)
+        throw invalid("Open this project on this computer to change its working folders.");
+      if (input.action === "change") {
+        const current = folders.find((folder) => folder.id === input.linkId);
+        if (!current || input.revision !== projectRevision(folders)) throw invalid("Folder connections changed. Reopen this record.");
+        dir.check(parent, current.shared || input.change === "inherited" ? "inherited" : "private");
+        const synced = dir.store.raw(dir.scope, projectItemRecordId(parent.id, "folder", current.id));
+        if (synced && synced.ownerId !== dir.actor.userId && (input.change === "private" || input.change === "inherited"))
+          throw invalid("Only the owner can change a link’s visibility.");
+        if (input.change === "remove") await removeConnection(config, workspace, current.id);
+        else if (input.change === "primary") await makeMain(config, workspace, current.id);
+        else if (input.change === "up" || input.change === "down") await moveConnection(config, workspace, current.id, input.change);
+        else await setConnectionShared(config, workspace, current.id, input.change === "inherited");
+      } else {
+        const visibility = input.visibility ?? field.visibility;
+        dir.check(parent, visibility);
+        if (!field.multiple && folders.length) throw invalid("Remove the current connection first.");
+        const selection =
+          input.action === "attach"
+            ? input.selection
+            : await this.create({ storageId: field.storageId, path: field.root }, folderName(field.pattern, parent));
+        const locator = "localPath" in selection ? dir.bind(await realpath(selection.localPath)) : await this.capture(selection);
+        const { folder } = await this.resolve(locator);
+        const privacy = visibility === "private" || locator.kind === "device" ? { private: true as const } : {};
+        const value: ProjectFolderInput =
+          folder.kind === "local"
+            ? { kind: "local", path: folder.path, ...privacy }
+            : folder.kind === "legal-storage"
+              ? { kind: "legal-storage", folderId: folder.folderId, ...privacy }
+              : { kind: "cloud", connectionId: folder.connectionId, path: folder.path, ...privacy };
+        await addConnection(config, workspace, value, async (_ws, id, path) => {
+          const item = await this.selected(id);
+          return {
+            id: randomUUID(),
+            connectionId: id,
+            connectionName: item.name,
+            organizationId: item.team?.orgId,
+            connectionFingerprint: connectionFingerprint(item),
+            folder: await withStorage(item, (adapter) => captureFolder(adapter, path, item.name)),
+          };
+        });
+      }
+      folders = (await layoutTwo(workspace))?.folders ?? [];
+    }
+    const revision = projectRevision(folders);
+    const entries = await Promise.all(
+      folders.map(async (item, index): Promise<FolderFieldEntry> => {
+        const stored = syncedRows.find((row) => row.values.connectionId === item.id);
+        const locator = projectLocator(item);
+        const resolved = locator
+          ? await this.resolve(locator).catch(() => null)
+          : item.kind === "local" && item.path
+            ? { folder: { kind: "local" as const, path: item.path, name: item.name } }
+            : undefined;
+        return {
+          linkId: item.id,
+          revision,
+          fieldId: field.id,
+          owned: stored ? stored.ownerId === dir.actor.userId : Boolean(workspace),
+          primary: index === 0,
+          visibility: item.shared ? "inherited" : "private",
+          ...resolved,
+        };
+      }),
+    );
+    return { entries };
+  }
+  async execute(input: FolderFieldRequest) {
+    const { dir } = this;
+    if (dir.actor.userId !== input.expectedUserId) throw invalid("Back Office changed. Reopen this record.");
+    const parent = dir.parent(input.recordId);
+    try {
+      if (parent.objectId === "projects" && (input.fieldId ?? "folders") === "folders") return await this.project(parent, input);
+      if (input.action === "change") dir.change(parent.id, input.linkId, input.change, input.revision);
+      if (input.action === "attach") {
+        const selected = input.selection;
+        const field = dir.field(parent, input.fieldId);
+        let locator: FolderLocator;
+        if ("localPath" in selected) {
+          if (!isAbsolute(selected.localPath) || !(await stat(selected.localPath)).isDirectory()) throw invalid("Choose a local folder.");
+          locator = dir.bind(await realpath(selected.localPath));
+        } else locator = await this.capture(selected);
+        dir.attach(parent, field, locator, locator.kind === "device" ? "private" : (input.visibility ?? field.visibility));
+      }
+      if (input.action === "provision") {
+        const field = dir.field(parent, input.fieldId);
+        const connection = field.storageId === "firm" ? undefined : await this.selected(field.storageId);
+        const device = connection?.config.kind === "drive" && connection.config.place.kind === "local";
+        await provision(dir, this, parent, field, device ? { ...input, visibility: "private" } : input);
+      }
+    } finally {
+      if (input.action !== "list") {
+        announceSyncChange(this.config, "backOffice");
+        if (dir.scope !== "local") scheduleBackOfficeSync(this.config);
+      }
+    }
+    return { entries: await this.list(parent.id, input.fieldId) };
+  }
+}
+
+/** Enrich only the entries the provider listed. No provider lookup per child and no private data on disk markers. */
+export async function tagPage(config: ServerConfig, connection: StoredStorage, page: StoragePage, path: string, adapter: StorageAdapter) {
+  const { dir, directoryId } = await folderDirectory(config);
+  const targets = new Map<string, { tags?: FolderTag[] }>();
+  const entries = page.entries.filter((e) => e.kind === "folder" && !e.limited);
+  const firm = connection.id === "firm";
+  for (const entry of entries) {
+    if (entry.id) targets.set("id:" + entry.id, entry);
+    targets.set("path:" + entry.path, entry);
+    if (entry.localPath) targets.set("device:" + entry.localPath, entry);
+  }
+  if (!page.folder?.limited) {
+    const here = (page.folder ??= {});
+    if (here.folderId) targets.set("id:" + here.folderId, here);
+    targets.set("path:" + path, here);
+    if (here.localPath) targets.set("device:" + here.localPath, here);
+  }
+  const fingerprint = connectionFingerprint(connection);
+  const projects = dir.store.records(dir.scope, dir.actor, "folderConnections").flatMap((link) => {
+    const folder = folderOf(link);
+    const locator = folder && projectLocator(folder);
+    const parent = dir.store.raw(dir.scope, String(link.values.project));
+    return locator && parent && !parent.archivedAt && dir.store.canRead(dir.scope, parent, dir.actor, dir.model)
+      ? [{ locator, link, parent }]
+      : [];
+  });
+  const native =
+    adapter.folderReference &&
+    (projects.some(({ locator }) => locator.kind === "storage" && locator.storageId === connection.id) ||
+      dir.store.db.get("SELECT 1 FROM bo_records WHERE scope=? AND object_id='folders' AND data LIKE ? LIMIT 1", [
+        dir.scope,
+        "%" + connection.id + "%",
+      ]))
+      ? await adapter.folderReference(path).catch(() => null)
+      : null;
+  if (native?.id && page.folder && !page.folder.limited) targets.set("id:" + native.id, page.folder);
+  for (const { locator, link, parent } of [...dir.onPage(connection.id, [...targets.keys()]), ...projects]) {
+    if (locator.kind === "storage" && locator.namespace && native?.namespace !== locator.namespace) continue;
+    const target =
+      locator.kind === "legal-storage"
+        ? firm && targets.get("id:" + locator.folderId)
+        : locator.kind === "device"
+          ? targets.get("device:" + dir.path(locator))
+          : locator.storageId === connection.id &&
+            locator.fingerprint === fingerprint &&
+            (locator.id ? targets.get("id:" + locator.id) : targets.get("path:" + locator.path));
+    if (!target) continue;
+    const name = String(parent.values.name || parent.id);
+    const tags = (target.tags ??= []);
+    if (!tags.some((tag) => tag.recordId === parent.id))
+      tags.push({
+        objectId: parent.objectId,
+        recordId: parent.id,
+        name,
+        private: link.values.visibility === "private" || link.values.shared === false,
+      });
+    if (
+      link.values.visibility !== "private" &&
+      target === page.folder &&
+      (parent.objectId === "matters" || parent.objectId === "clients")
+    ) {
+      const records = (page.folder.records ??= {});
+      records[parent.objectId === "matters" ? "matter" : "client"] ??= {
+        directoryId,
+        objectId: parent.objectId,
+        recordId: parent.id,
+        name,
+      };
+    }
+  }
+}

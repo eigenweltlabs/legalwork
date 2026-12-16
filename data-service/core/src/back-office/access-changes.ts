@@ -47,6 +47,8 @@ const projectOf = (record: BackOfficeRecord) =>
 
 /** Whether a write changes who may read another record: a link some record is followed by, or follows. */
 export function changesFollowing(model: BackOfficeModel, before: BackOfficeRecord | undefined, after: BackOfficeRecord) {
+  if (model.templateVersion >= 14 && after.objectId === "folderLinks" &&
+    (before?.values.visibility !== after.values.visibility || before?.archivedAt !== after.archivedAt)) return true;
   return model.objects.some(object => {
     const follow = backOfficeAccessRule(object).follow;
     if (!follow || (follow.objectId ?? object.id) !== after.objectId) return false;

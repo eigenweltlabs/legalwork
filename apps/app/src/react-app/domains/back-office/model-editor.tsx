@@ -1,3 +1,4 @@
+import { FolderSettings } from "./record-folders";
 import { displayBackOfficeObject, displayBackOfficeField, backOfficeFieldTypeLabel } from "./labels";
 import { useState } from "react";
 import {
@@ -345,6 +346,7 @@ export function ModelEditor({
           </div> : null}
         </>) : object ? (
           <>
+            {model.templateVersion >= 14 && <FolderSettings key={object.id+":"+model.revision} client={client} object={object} disabled={!editable||saving} save={applyObject} />}
             <h3>{t("back_office.relations")}</h3>
             <p className="bo-muted">
               {t("back_office.relations_hint")}

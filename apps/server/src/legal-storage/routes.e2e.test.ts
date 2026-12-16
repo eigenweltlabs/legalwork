@@ -213,3 +213,59 @@ test("a record's folders: in Legal storage for the firm's records, on drives her
   expect((await folders({ directoryId, objectId: "projects", recordId: matter.id }))).toBeUndefined();
   signedIn.mockRestore();
 });
+
+test("Back Office files a matter, reuses both folders, and Files exposes only active links",async()=>{
+  const {store,scope,actor,directoryId}=await projectReferenceDirectory(config);
+  const company=store.saveRecord(scope,actor,{objectId:"clients",revision:0,values:{name:"Filing demo"}});
+  const matter=store.saveRecord(scope,actor,{objectId:"matters",revision:0,values:{name:"Mediation",clients:[company.id]}});
+  const fields = async (input:Record<string,unknown>)=>{
+    const response=await fetch(`${server}/workspace/ws_home/storage/folder-fields`,{method:"POST",headers,body:JSON.stringify({
+      directoryId,recordId:matter.id,fieldId:"folders",expectedUserId:actor.userId,...input
+    })});
+    return {status:response.status,body:await response.json()};
+  };
+  const filed=await fields({action:"provision"});
+  expect(filed.body).toMatchObject({entries:[{primary:true,visibility:"inherited",location:{storageId:"firm",path:"Filing demo/Mediation"}}]});
+  const entry=filed.body.entries[0];
+  expect((await fields({action:"provision"})).body.entries).toEqual([entry]);
+  const listing=async()=> (await send("GET","/children?"+new URLSearchParams({path:"Filing demo"}))).body;
+  expect((await listing()).entries[0].tags).toEqual([{name:"Mediation",objectId:"matters",recordId:matter.id,private:false}]);
+  expect((await listing()).folder.tags[0].recordId).toBe(company.id);
+  const changed=await fields({action:"change",change:"private",linkId:entry.linkId,revision:entry.revision});
+  expect(changed.body.entries[0].folder.private).toBe(true);
+  expect((await listing()).entries[0].tags[0].private).toBe(true);
+  const removed=await fields({action:"change",change:"remove",linkId:entry.linkId,revision:changed.body.entries[0].revision});
+  expect(removed.body.entries).toEqual([]);
+  expect((await listing()).entries[0].tags).toBeUndefined();
+  expect((await listing()).entries[0].name).toBe("Mediation");
+  expect((await fields({action:"attach",selection:{storageId:"firm",path:"../Mediation"}})).status).toBe(400);
+  expect((await fields({action:"provision",directoryId:"local:changed"})).status).toBe(409);
+},30000);
+
+test("a connected local drive uses its configured base, stays private and never writes record markers",async()=>{
+  const {store,scope,actor,directoryId}=await projectReferenceDirectory(config);
+  const drive=join(root,"filing-test");
+  await mkdir(join(drive,"Work"),{recursive:true});
+  const base=`${server}/workspace/ws_home/storage`;
+  const response=await fetch(base,{method:"POST",headers,body:JSON.stringify({name:"Filing drive",config:{kind:"drive",place:{kind:"local",path:drive}}})});
+  expect(response.status).toBe(201);
+  const storageId=(await response.json()).connection.id;
+  const model=store.model(scope);
+  const {folderFields}=await import("../back-office/schema.js");
+  store.saveModel(scope,actor,{...model,objects:model.objects.map(o=>o.id!=="matters"?o:{...o,
+    folderFields:folderFields(o).map(field=>({...field,storageId,root:"Work"}))})},model.revision);
+  const client=store.saveRecord(scope,actor,{objectId:"clients",revision:0,values:{name:"North"}});
+  const matter=store.saveRecord(scope,actor,{objectId:"matters",revision:0,values:{name:"Tax",clients:[client.id]}});
+  const call=async(expectedUserId:string)=>fetch(base+"/folder-fields",{method:"POST",headers,body:JSON.stringify({action:"provision",
+    directoryId,expectedUserId,recordId:matter.id,fieldId:"folders"})});
+  expect((await call("different-user")).status).toBe(409);
+  const one=await (await call(actor.userId)).json();
+  expect(one).toMatchObject({entries:[{visibility:"private",deviceOnly:true,location:{storageId,path:"Work/North/Tax"}}]});
+  expect(await (await call(actor.userId)).json()).toEqual(one);
+  const folder=join(drive,"Work","North","Tax");
+  await access(folder);
+  await expect(access(join(folder,".legalwork-folder.json"))).rejects.toThrow();
+  expect(JSON.stringify(store.records(scope,actor,"folders"))).not.toContain(drive);
+  const children=await (await fetch(base+"/"+encodeURIComponent(storageId)+"/children?path=Work%2FNorth",{headers})).json();
+  expect(children.entries[0].tags).toEqual([{name:"Tax",objectId:"matters",recordId:matter.id,private:true}]);
+},30000);

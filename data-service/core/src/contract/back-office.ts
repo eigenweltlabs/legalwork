@@ -8,7 +8,7 @@ export * from "./back-office-filters.ts";
 export { z } from "zod";
 
 export const BACK_OFFICE_PROTOCOL = 1;
-export const BACK_OFFICE_TEMPLATE = 13;
+export const BACK_OFFICE_TEMPLATE = 14;
 export const DEFAULT_INTERNAL_PERSON_TYPES = ["Partner", "Counsel", "Associate", "Assistant", "Operations", "Freelancer", "Other team member"];
 const identifier = z
   .string()
@@ -179,7 +179,21 @@ export function externalChanged(previous: Pick<BackOfficeModel, "objects">, cand
   return [...previous.objects, ...candidate.objects].some(object => of(previous, object.id) !== of(candidate, object.id));
 }
 export const BACK_OFFICE_EXTERNAL_CHANGE = "Connect or disconnect another system in the type's Settings.";
+// Virtual fields. Their values are independent folderLinks, never a second list on the parent.
+export const FolderFieldSchema = z.object({
+  type: z.literal("folder").default("folder"),
+  id: identifier, label: z.string().trim().min(1).max(120),
+  multiple: z.boolean().default(true), visibility: z.enum(["inherited", "private"]).default("inherited"),
+  automatic: z.boolean().default(false),
+  storageId: z.string().min(1).max(500).refine(id => !/^(disk|project):/.test(id), "Choose a connected storage.").default("firm"),
+  root: z.string().max(2048).refine(value => !value || (!/[\\\x00-\x1f\x7f]/.test(value) && !/^[a-z]:/i.test(value) &&
+    value.split("/").every(part => Boolean(part) && part !== "." && part !== "..")), "Choose a path relative to the storage root.").default(""), pattern: z.string().trim().min(1).max(500).default("{name}"),
+  layout: z.enum(["client-matter", "matter-client", "project-client-matter", "separate"]).default("separate"),
+  requireMatter: z.boolean().default(false), requireClient: z.boolean().default(false),
+});
+export type FolderField = z.infer<typeof FolderFieldSchema>;
 export const BackOfficeObjectSchema = z.object({
+  folderFields: z.array(FolderFieldSchema).max(30).optional(),
   id: identifier,
   label: z.string().trim().min(1).max(120),
   plural: z.string().trim().min(1).max(120),
@@ -564,6 +578,45 @@ export const backOfficeFirmOnlyFields = (objectId: string, fields: readonly stri
 /** Whether a change of a calendar entry changes what its iCal holds without the iCal. */
 export const backOfficeIcalMissing = (objectId: string, fields: readonly string[]) =>
   objectId === "calendarEntries" && fields.some(id => BACK_OFFICE_ICAL_FIELDS.includes(id)) && !fields.some(id => id === "ical" || id === "icalFile");
+/** A record’s folder fields. An explicit configuration takes precedence over the built-in defaults. */
+export function folderFields(object: Pick<BackOfficeObject, "id" | "folderFields">): FolderField[] {
+  if (object.folderFields) return object.folderFields;
+  if (!["matters", "clients", "projects"].includes(object.id)) return [];
+  return [FolderFieldSchema.parse({ id: "folders", label: "Folders", automatic: object.id !== "projects",
+    pattern: object.id === "matters" ? "{fileNumber} - {name}" : "{name}",
+    layout: "client-matter", requireMatter: object.id === "projects", requireClient: object.id === "matters" })];
+}
+export const folderEntity = (id: string) => id === "folderLinks" || id === "folders";
+export const folderParentRelation = (objectId: string, fieldId: string) => objectId === "folderLinks" && fieldId === "record";
+// Authentication never travels with a locator. Device-only paths live in a local binding.
+export const FolderLocatorSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("legal-storage"), folderId: z.uuid() }).strict(),
+  z.object({ kind: z.literal("storage"), storageId: z.string().min(1).max(500), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    path: z.string().max(4096), id: z.string().max(1024).optional(), namespace: z.string().max(2048).optional() }).strict(),
+  z.object({ kind: z.literal("device"), device: z.string().min(1).max(200), key: z.uuid() }).strict(),
+]);
+export type FolderLocator = z.infer<typeof FolderLocatorSchema>;
+export function parseFolderLocator(value: unknown): FolderLocator | null {
+  if (typeof value !== "string") return null;
+  try { return FolderLocatorSchema.parse(JSON.parse(value)); } catch { return null; }
+}
+export function folderWriteError(model: BackOfficeModel, id: string, values: BackOfficeRecord["values"], existing: BackOfficeRecord | null,
+  actor: BackOfficeActor, parent: BackOfficeRecord | undefined, parentRole: BackOfficeAccessRole | null): string | undefined {
+  if (model.templateVersion < 14 || !folderEntity(id)) return;
+  if (id === "folders") {
+    if (!parseFolderLocator(values.locator) || existing && existing.values.locator !== values.locator) return "Choose a valid folder. Storage references cannot be replaced.";
+    return;
+  }
+  if (!parent || parent.archivedAt || !parentRole || isInternalBackOfficeObject(parent.objectId, model)) return "Choose an accessible record.";
+  const object = model.objects.find(item => item.id === parent.objectId && !item.archived);
+  if (!object || !folderFields(object).some(f => f.id === values.fieldId)) return "Choose a folder field on this record.";
+  if (!z.uuid().safeParse(values.folder).success || !z.uuid().safeParse(values.connectionId).success ||
+    typeof values.primary !== "boolean" || typeof values.position !== "number" || !Number.isSafeInteger(values.position) || values.position < 0 ||
+    !["private", "inherited"].includes(String(values.visibility))) return "Invalid folder link.";
+  if (existing && ["record", "fieldId", "connectionId", "folder"].some(key => existing.values[key] !== values[key])) return "A link stays on its record and folder.";
+  if (existing && existing.ownerId !== actor.userId && existing.values.visibility !== values.visibility) return "Only the owner can change a link’s visibility.";
+  if ((values.visibility !== "private" || existing?.values.visibility === "inherited") && !backOfficeRoleAllows(parentRole, "edit")) return "This record is shared with you to view only.";
+}
 /**
  * Template 10: tasks; 11: calendar entries; 12: notes, Tabular Reviews and their earlier runs; 13: folder connections.
  * All are a project's content (backOfficeRecordContainer).
@@ -801,6 +854,15 @@ export function defaultBackOfficeModel(templateVersion = BACK_OFFICE_TEMPLATE): 
         ...PROJECT_DETAIL_FIELDS.map(([id, label, type, target]) => field(id, label, type, { protected: false, ...(target ? { target, multiple: true } : {}) })),
       ])]),
       ...contentObjects(templateVersion),
+      ...(templateVersion < 14 ? [] : [
+        { ...object("folders", "Folder", "Folders", "folder", [field("locator", "Storage reference")]),
+          accessRule: BackOfficeAccessRuleSchema.parse({ newRecords: "linked", follow: { objectId: "folderLinks", fieldId: "folder" } }) },
+        { ...object("folderLinks", "Folder link", "Folder links", "folder", [
+          relation("folder", "Folder", "folders"), relation("record", "Record", "anyRecord"),
+          field("fieldId", "Folder field"), field("position", "Position", "number"), field("primary", "Primary", "boolean"),
+          selection("visibility", "Visibility", ["inherited", "private"]), field("connectionId", "Connection ID"),
+        ]), accessRule: BackOfficeAccessRuleSchema.parse({ newRecords: "linked", follow: { fieldId: "record" } }) },
+      ]),
       object("projectLinks", "Project link", "Project links", "folder", [
         field("projectId", "Project ID", "text", { required: true }),
         relation("matter", "Matter", "matters"),
@@ -882,7 +944,7 @@ export function defaultBackOfficeModel(templateVersion = BACK_OFFICE_TEMPLATE): 
 
 /** The built-in types templates 9 and later brought, by the template that brought each. */
 export const BACK_OFFICE_BUILT_IN_SINCE: Readonly<Record<string, number>> = {
-  projects: 9, tasks: 10, calendarEntries: 11, notes: 12, reviews: 12, reviewRuns: 12, folderConnections: 13,
+  projects: 9, tasks: 10, calendarEntries: 11, notes: 12, reviews: 12, reviewRuns: 12, folderConnections: 13, folders: 14, folderLinks: 14,
 };
 /**
  * A type the firm made under the id of a built-in type a later template brings: the first such
@@ -997,6 +1059,13 @@ export function assertModelChange(
       )
     )
       throw new Error("Every object needs a text Name field.");
+    if (object.folderFields && (new Set([...object.fields, ...object.folderFields].map(item => item.id)).size !== object.fields.length + object.folderFields.length))
+      throw new Error("Folder fields must have distinct IDs.");
+    if (candidate.templateVersion >= 14 && folderEntity(object.id)) {
+      const expected = defaultBackOfficeModel().objects.find(item => item.id === object.id);
+      if (canonicalBackOfficeAudit(object.accessRule ?? null) !== canonicalBackOfficeAudit(expected?.accessRule ?? null))
+        throw new Error("Folder access is derived from its links.");
+    }
     if (object.createProjects && object.id !== "matters") throw new Error("Only matters create a project with every new record.");
     if (object.external && !externalMapping(object)) throw new Error("Only matters and clients can come from another system.");
     if (object.external && backOfficeAccessRule(object).newRecords === "creator")
@@ -1011,7 +1080,7 @@ export function assertModelChange(
       if (shipped && field.options.join("\n") !== shipped.join("\n")) throw new Error(`${field.label} keeps its shipped options.`);
       if (isOrderedListField(field.type) && (field.multiple || field.target || field.options.length))
         throw new Error("Ordered list fields do not take predefined options or relationship settings.");
-      if (field.type === "relation" && !ids.includes(field.target ?? ""))
+      if (field.type === "relation" && !ids.includes(field.target ?? "") && !(candidate.templateVersion >= 14 && folderParentRelation(object.id, field.id) && field.target === "anyRecord"))
         throw new Error(`${field.label} needs an existing target object.`);
     }
   }
@@ -1154,6 +1223,7 @@ const relationIds = backOfficeRelationIds;
  * takes `edit` on it; a link already there (`before`) may stay or go.
  */
 export function backOfficeMayLink(model: BackOfficeModel, objectId: string, fieldId: string, target: BackOfficeRecord, before: unknown, role: () => BackOfficeAccessRole | null) {
+  if (model.templateVersion >= 14 && objectId === "folderLinks" && fieldId === "folder") return true;
   const object = model.objects.find(item => item.id === target.objectId);
   const follow = object && backOfficeAccessRule(object).follow;
   return !(follow?.objectId === objectId && follow.fieldId === fieldId && backOfficeSharing(target).follows) ||
@@ -1224,6 +1294,15 @@ export function backOfficeRecordRole(
 ): BackOfficeAccessRole | null {
   if (!billingReadable(record, actor)) return null;
   const deep = path.size >= BACK_OFFICE_FOLLOW_DEPTH, inner = new Set(path).add(record.id);
+  if (record.objectId === "folderLinks" && model.objects.some(o => o.id === "folderLinks" && o.protected && o.fields.some(f => f.target === "anyRecord"))) {
+    if (deep || typeof record.values.record !== "string" || inner.has(record.values.record)) return null;
+    const parent = lookup.record(record.values.record);
+    if (!parent || folderEntity(parent.objectId)) return null;
+    const role = backOfficeRecordRole(parent, actor, model, lookup, inner);
+    if (!role) return null;
+    if (record.values.visibility === "private") return record.ownerId === actor.userId ? "manage" : null;
+    return record.ownerId === actor.userId && role !== "view" ? "manage" : role === "manage" ? "edit" : role;
+  }
   const matter = record.values.matter;
   if (typeof matter === "string" && matter !== record.id) {
     const parent = lookup.record(matter);
@@ -1237,7 +1316,7 @@ export function backOfficeRecordRole(
     const followed = relation.objectId ? lookup.linking(relation.objectId, relation.fieldId, record.id)
       : relationIds(record.values[relation.fieldId]).flatMap(id => lookup.record(id) ?? []);
     for (const other of followed) {
-      if (inner.has(other.id)) continue;
+      if (inner.has(other.id) || (record.objectId === "folders" && other.objectId === "folderLinks" && other.archivedAt)) continue;
       const theirs = backOfficeRecordRole(other, actor, model, lookup, inner);
       role = higher(role, theirs === "manage" ? "edit" : theirs);
     }
@@ -1250,6 +1329,7 @@ export function withKnownAccessRules(previous: BackOfficeModel, candidate: BackO
     const before = previous.objects.find(item => item.id === object.id);
     const accessRule = object.accessRule ?? before?.accessRule, createProjects = object.createProjects ?? before?.createProjects;
     const external = object.external ?? before?.external;
+    if (!object.folderFields && before?.folderFields) object = { ...object, folderFields: before.folderFields };
     return { ...object, ...(accessRule ? { accessRule } : {}), ...(createProjects === undefined ? {} : { createProjects }), ...(external ? { external } : {}) };
   }) };
 }
@@ -1729,7 +1809,7 @@ export function backOfficeProjectContext(
  * type under the id (builtInBackOfficeObject's rule): a firm's or user's own type under it is shown.
  */
 export function isInternalBackOfficeObject(id: string, model?: Pick<BackOfficeModel, "templateVersion">) {
-  return ["projectLinks", "reviewRuns", "folderConnections"].includes(id) && !(model && model.templateVersion < (own(BACK_OFFICE_BUILT_IN_SINCE, id) ?? 0));
+  return ["projectLinks", "reviewRuns", "folderConnections", "folders", "folderLinks"].includes(id) && !(model && model.templateVersion < (own(BACK_OFFICE_BUILT_IN_SINCE, id) ?? 0));
 }
 
 export function validateBackOfficeView(

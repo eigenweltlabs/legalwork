@@ -23,6 +23,7 @@ export const LEGAL_STORAGE = "firm";
 /** A folder chosen for a project, before it is connected. */
 export type PickedFolder = {
   input: ProjectFolderInput;
+  selection?: { storageId:string; path:string };
   kind: ProjectFolder["kind"];
   name: string;
   /** Where it is, for people: the folders it is in. */
@@ -119,6 +120,7 @@ export function useLegalStorage(client: LegalworkServerClient | null, workspaceI
   const browseWorkspace = workspaceId ?? any.data ?? null;
   const roots = useQuery({ queryKey: ["files-roots", client?.baseUrl, browseWorkspace], queryFn: () => client!.storageRoots(browseWorkspace!), enabled: Boolean(enabled && client && browseWorkspace) });
   return {
+    roots: roots.data?.roots ?? [],
     available: Boolean(roots.data?.roots.some((root) => root.id === LEGAL_STORAGE)),
     /** Network drives and sync apps' folders here (Nextcloud, iCloud Drive…), found or added as drive connections, browsed like a storage. */
     drives: (roots.data?.roots ?? []).filter((root) => (root.kind === "disk" || root.kind === "drive") && root.localPath),
@@ -131,6 +133,7 @@ export function useFolderPlaces(client: LegalworkServerClient | null, workspaceI
   const legal = useLegalStorage(client, workspaceId, enabled);
   const sources = useRemoteFolderSources(client, enabled);
   return {
+    roots: legal.roots,
     legalStorage: legal.available,
     drives: legal.drives,
     /** The project Legal storage is browsed through. */
@@ -295,15 +298,15 @@ function PlaceBrowser(props: {
       const separator = place.root.localPath.includes("\\") ? "\\" : "/";
       const root = place.root.localPath.replace(/[\\/]+$/, "");
       const elsewhere = info?.localPath && info.localPath !== root && !info.localPath.startsWith(root + separator) ? info.localPath : undefined;
-      const folder = { ...computerFolder(elsewhere ?? [root, ...chosen.path.split("/")].join(separator)), name: chosen.name, location: parents,
+      const folder = { ...computerFolder(elsewhere ?? [root, ...chosen.path.split("/")].join(separator)), name: chosen.name, location: parents, selection: {storageId,path:chosen.path},
         ...(madeFolders.current.has(chosen.path) ? { made: { storageId: place.root.id, path: chosen.path } } : {}) };
       // A drive found here, not added yet: offered for every project first.
       if (place.root.kind === "disk") setOffer(folder);
       else props.onPick(folder);
     } else if (place.kind === "cloud" && chosen) {
-      props.onPick({ input: { kind: "cloud", connectionId: place.source.connectionId, path: chosen.path }, kind: "cloud", name: chosen.name, location: parents, provider: place.source.provider });
+      props.onPick({ selection:{storageId:place.source.connectionId,path:chosen.path}, input: { kind: "cloud", connectionId: place.source.connectionId, path: chosen.path }, kind: "cloud", name: chosen.name, location: parents, provider: place.source.provider });
     } else if (chosen?.id) {
-      props.onPick({ input: { kind: "legal-storage", folderId: chosen.id }, kind: "legal-storage", name: chosen.name, location: parents, records: info?.records, storagePath: chosen.path, ...(readOnly ? { readOnly } : {}),
+      props.onPick({ selection:{storageId,path:chosen.path}, input: { kind: "legal-storage", folderId: chosen.id }, kind: "legal-storage", name: chosen.name, location: parents, records: info?.records, storagePath: chosen.path, ...(readOnly ? { readOnly } : {}),
         ...(madeFolders.current.has(chosen.path) ? { made: { storageId: LEGAL_STORAGE, path: chosen.path } } : {}) });
     }
   };

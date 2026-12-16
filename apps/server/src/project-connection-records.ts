@@ -87,7 +87,7 @@ export async function connectionValues(folder: ProjectFolder, position: number, 
 }
 
 /** A connection as its record has it (null: one this computer cannot read). */
-function folderOf(record: Pick<BackOfficeRecord, "values">): ProjectFolder | null {
+export function folderOf(record: Pick<BackOfficeRecord, "values">): ProjectFolder | null {
   const { connectionId, kind, name, legalStorageFolder, remote, shared } = record.values;
   const folder = { id: connectionId, name, shared: shared === true };
   try {

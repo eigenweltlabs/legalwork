@@ -138,6 +138,23 @@ People includes internal team members and external contacts in one directory. **
 
 New people start with **Active** enabled and Type set to External contact when that option exists. Choose the actual type explicitly. Existing people keep their existing details and assignments; the upgrade enables Active without guessing their type. Set Active to false when someone should stop appearing in new active-team assignments. Existing project links remain readable.
 
+### Folder fields
+
+Open a client, matter or project in [Back Office](legalwork://app/back-office) and look for **Folders**. Select a path to open it in **Files**. A folder that exists only on this computer opens in the desktop file manager. **Folder unavailable** means the storage connection, account, permission or device needs attention. Reconnect the original storage before creating another folder.
+
+- Choose **Only me** to keep a link private, even when colleagues can see the record. A private connection to a supported provider follows your account when you sync. A path that exists only on one computer stays on that computer.
+- Choose **Shared with record** to show the link to people who can see the record. Each person still needs storage access. Sharing the record or a link never grants access to the files. A folder you create inside shared storage can inherit storage permissions even when your link is private.
+- Choose **Link existing folder** to browse, or **Create folder** to use the configured location. Use **Make main** to choose the first folder, the arrows to order additional folders and **Unlink** to remove a reference without deleting files. A link marked **Linked in storage** comes from an earlier folder marker. Change it in Files using the original client or matter action.
+- A project's **Folders** are its working folders. Open the project on this computer before changing those connections. Changing the main folder changes where the project puts new files.
+
+#### Configure folder creation
+
+Open **Back Office > Data model**, select the record type and open **Fields**. In **Folder fields**, change the existing field or choose **Add folder field**. Choose a default storage and enter a path relative to its top level, for example `Casework/Active`. The base folder must exist. Leave the path blank to start at the top. Choose whether to allow several folders and whether to create missing folders automatically. Choose **Save**. These settings apply to future creation and leave existing files in place.
+
+Under **Matters**, choose the folder hierarchy. **Client / Matter** reuses a linked client folder or makes one first. **Matter / Client** creates the matter first. **Project / Client / Matter** adds a project folder when starting a new hierarchy. **Separate roots** uses each record type's own storage and base path. Existing links take precedence. Choose a filing client when a matter has several.
+
+Use `{name}` for the record name, `{fileNumber}` for the matter number, and `{client.name}`, `{matter.name}` or `{project.name}` for a related name available during creation. For example, `{fileNumber} - {name}` gives **2026 42 - Lease** for matter number **2026/42**. If an unrelated file or folder already has that name, select the existing folder deliberately or use another name.
+
 ### File fields
 
 Fee agreements have **Signed agreement**, and invoices have **Invoice PDF**. For another attachment field, open **Data model > choose an object > New field > File**. Enable **Allow several files** for up to 20 attachments in a custom field. Each file can be up to 10 MB.

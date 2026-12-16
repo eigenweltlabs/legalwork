@@ -4,11 +4,13 @@ import {
   directorySnapshotRecords,
   parseDirectoryRecord,
 } from "./permissions.ts";
+import { folderFor, VIEWER } from "../dms/access.ts";
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { TIME_STATE_VALUES, isInternalBillingObject, recordData, verifiedTimekeeper } from "./timesheet-storage.ts";
 import { z } from "zod";
 import {
+  folderEntity, folderParentRelation, folderWriteError, folderFields, parseFolderLocator,
   BackOfficeModelSchema,
   BackOfficeRecordSchema,
   BackOfficeFilesSchema,
@@ -205,6 +207,16 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
         const known = new Set(records.map(row => row.id));
         records.push(...links.map(row => BackOfficeRecordSchema.parse(row.data)).filter(row => !known.has(row.id)));
       }
+      if (model.templateVersion >= 14 && changes.some(change => change.objectId === "folderLinks")) {
+        const ids = new Set(records.map(r => r.id));
+        const parentIds = records.concat(changes).flatMap(r => r.objectId === "folderLinks" && typeof r.values.record === "string" ? [r.values.record] : []);
+        if (parentIds.length) {
+          const links = await tx.select({ data: recordData() }).from(backOfficeRecords).where(and(eq(backOfficeRecords.orgId, caller.orgId),
+            eq(backOfficeRecords.objectId, "folderLinks"), sql`EXISTS (SELECT 1 FROM back_office_record_relations l WHERE l.org_id = ${caller.orgId}
+              AND l.record_id = ${backOfficeRecords.id} AND l.field_id = 'record' AND l.target_id = ANY(${sql.param(parentIds)}::text[]))`));
+          records.push(...links.map(row => parseDirectoryRecord(row.data)).filter(r => !ids.has(r.id)));
+        }
+      }
       records.push(...await accessRecords(tx, caller.orgId, model, records));
     }
     for (const [index, previous] of records.entries()) {
@@ -339,12 +351,10 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             revision: model.revision + 1,
           };
         } else if (change.kind === "record") {
-          requirePermission(
-            actor.edit,
-            "Directory editor permission is required.",
-          );
           // `erased` is the firm's to say (markErased), never a client's: what is sent is dropped.
           let { erased: _sent, ...candidate } = BackOfficeRecordSchema.parse(change.data);
+          requirePermission(actor.edit || (model.templateVersion >= 14 && folderEntity(candidate.objectId)),
+            "Directory editor permission is required.");
           requirePermission(
             !["feeAgreements", "billingItems", "invoices"].includes(
               candidate.objectId,
@@ -424,11 +434,12 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           // of those replaces the entries; a new record of theirs at the default gets its type's rule.
           const legacyChange = existing && (existing.access !== candidate.access ||
             JSON.stringify(existing.members) !== JSON.stringify(candidate.members));
-          const sent = derived ? undefined : candidate.sharing ?? (existing ? (legacyChange ? backOfficeSharing(candidate) : existing.sharing)
+          const filing = model.templateVersion >= 14 && folderEntity(object.id);
+          const sent = filing ? { entries: [], follows: true } : derived ? undefined : candidate.sharing ?? (existing ? (legacyChange ? backOfficeSharing(candidate) : existing.sharing)
             : candidate.access === "org" && !candidate.members.length ? backOfficeNewSharing(object) : backOfficeSharing(candidate));
           // A new record naming another member as its owner (put back after a restore): the sender owns it,
           // the named member manages it. Time entries keep their own owner rule (the timekeeper's).
-          const named = !existing && candidate.ownerId !== actor.userId && object.id !== "timeEntries" && sent &&
+          const named = !filing && !existing && candidate.ownerId !== actor.userId && object.id !== "timeEntries" && sent &&
             !sent.entries.some(entry => entry.kind === "user" && entry.id === candidate.ownerId && entry.role === "manage") &&
             await memberOf(candidate.ownerId);
           const manages: BackOfficeSharing["entries"][number] = { kind: "user", id: candidate.ownerId, role: "manage" };
@@ -509,7 +520,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
                 const related = records.find(
                   (record) =>
                     record.id === id &&
-                    record.objectId === field.target &&
+                    (record.objectId === field.target || model.templateVersion >= 14 && folderParentRelation(object.id, key)) &&
                     !record.archivedAt,
                 );
                 if (
@@ -525,6 +536,31 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
                   throw new IntakeError(403, "forbidden", "You need edit access to the linked record to link it here.");
               }
             values[key] = value;
+          }
+          if (filing) {
+            const parent = records.find(r => r.id === values.record);
+            const error = folderWriteError(model, object.id, values, existing ?? null, actor, parent, parent ? directoryRole(parent, records, actor, model) : null);
+            if (error) throw new IntakeError(409, "conflict", error);
+            if (object.id === "folders") {
+              const locator = parseFolderLocator(values.locator);
+              requirePermission(!existing || existing.ownerId === actor.userId, "Only the owner can change a folder reference.");
+              if (locator?.kind === "legal-storage") await folderFor(caller, locator.folderId, VIEWER);
+            } else if (parent && !candidate.archivedAt) {
+              const folder = records.find(r=>r.id===values.folder && r.objectId==="folders" && !r.archivedAt);
+              const locator = parseFolderLocator(folder?.values.locator);
+              if (!existing || existing.values.visibility !== values.visibility) {
+                if (!locator || locator.kind === "device" && values.visibility !== "private")
+                  throw new IntakeError(409,"conflict","Choose a valid folder. Local folders are private.");
+                if (locator.kind === "legal-storage") await folderFor(caller,locator.folderId,VIEWER);
+              }
+              const target = model.objects.find(type => type.id === parent.objectId);
+              const field = target && folderFields(target).find(f => f.id === values.fieldId);
+              const peers = records.filter(r => r.objectId === "folderLinks" && !r.archivedAt && r.id !== candidate.id &&
+                r.values.record === parent.id && r.values.fieldId === values.fieldId && r.values.visibility === values.visibility &&
+                (values.visibility !== "private" || r.ownerId === actor.userId));
+              if (peers.some(r => !field?.multiple || r.values.folder === values.folder || (values.primary && r.values.primary)))
+                throw new IntakeError(409, "conflict", "This record already has that folder or a main folder. Refresh the record.");
+            }
           }
           // A connection's folder as the firm takes it: one the writer may open, under its own name, or one of this firm's cloud storages.
           if (object.id === "folderConnections" && !candidate.archivedAt) Object.assign(values, await firmConnectionValues(caller, values));

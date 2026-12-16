@@ -221,6 +221,7 @@ export type StorageRoot = {
   provider?: string;
 };
 export type StorageEntry = {
+  tags?: FolderTag[];
   path: string;
   name: string;
   kind: "file" | "folder";
@@ -253,11 +254,13 @@ export const folderLinkSchema = z.object({
 }).strict();
 export type FolderLink = z.infer<typeof folderLinkSchema>;
 /** A folder that names a client or matter, to add to a new project of it: in Legal storage (`path` there), or on a drive here (`path` here). */
-export type RecordFolder =
+export type RecordFolder = { private?: boolean } & (
+  | { kind: "cloud"; connectionId: string; path: string; name: string; readOnly?: boolean }
   | { kind: "legal-storage"; folderId: string; name: string; path: string; readOnly?: boolean; records?: StorageFolder["records"] }
-  | { kind: "local"; path: string; name: string };
+  | { kind: "local"; path: string; name: string });
 /** The folder a drive's listing is of: the project it is or is in, and the record it names. */
 export type StorageFolder = {
+  tags?: FolderTag[]; folderId?: string;
   localPath?: string; link?: FolderLink & { name: string };
   /** The nearest matter and client the folder or the folders above it name: what a new project here gets. */
   records?: { matter?: FolderLink & { name: string }; client?: FolderLink & { name: string } };
@@ -364,3 +367,23 @@ export type StorageCapabilities = {
 /** Public connection metadata only. OAuth tokens are held in a separate encrypted local vault. */
 export type StorageOAuthProvider = { id: string; name: string; rootHint: string };
 export type StorageOAuthStatus = { connected: boolean; pending: boolean; error?: string };
+
+const folderLocation = z.object({ storageId: z.string().min(1).max(500), path: z.string().max(4096) }).strict();
+export type FolderLocation = z.infer<typeof folderLocation>;
+const recordTarget = z.object({ expectedUserId:z.string().min(1).max(500), directoryId: z.string().min(1).max(200), recordId: z.uuid(), fieldId: z.string().max(120).optional() });
+export const folderFieldRequest = z.discriminatedUnion("action", [
+  recordTarget.extend({ action: z.literal("list") }),
+  recordTarget.extend({ action: z.literal("attach"), selection: z.union([folderLocation, z.object({localPath:z.string().min(1).max(4096)}).strict()]),
+    visibility: z.enum(["private","inherited"]).optional() }),
+  recordTarget.extend({ action: z.literal("provision"), projectName: z.string().max(120).optional(), clientId: z.uuid().optional(),
+    visibility: z.enum(["private","inherited"]).optional() }),
+  recordTarget.extend({ action: z.literal("change"), linkId: z.uuid(), revision: z.number().int().nonnegative(),
+    change: z.enum(["primary","remove","up","down","private","inherited"]) }),
+]);
+export type FolderFieldRequest = z.infer<typeof folderFieldRequest>;
+export type FolderFieldEntry = {
+  linkId: string; revision: number; fieldId: string; primary: boolean; visibility: "private" | "inherited"; owned: boolean;
+  location?: FolderLocation; folder?: RecordFolder; deviceOnly?:boolean;
+};
+export type FolderFieldResult = { canShare?:boolean; entries: FolderFieldEntry[]; legacy?: RecordFolder[] };
+export type FolderTag = { objectId: string; recordId: string; name: string; private: boolean };

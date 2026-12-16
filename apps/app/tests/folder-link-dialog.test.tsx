@@ -25,14 +25,17 @@ const actor = { userId: "owner", model: true, edit: true, finance: true };
 const abc = store.saveRecord("local", actor, { objectId: "clients", revision: 0, values: { name: "ABC GmbH" } });
 const lease = store.saveRecord("local", actor, { objectId: "matters", revision: 0, values: { name: "Lease renewal", clients: [abc.id] } });
 const saved: (FolderLink | null)[] = [];
+let modern = false;
+const requests: import("@legalwork/types/file-storage").FolderFieldRequest[] = [];
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   backOffice: async (path: string, options?: { body?: unknown }) => {
-    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: modern ? store.model("local") : {...store.model("local"),templateVersion:13}, views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
     const answer = answerRecordQuery(store, "local", actor, path, options?.body);
     if (answer) return answer;
     throw new Error(`Unexpected Back Office request ${path}`);
   },
+  folderFields: async (_id:string, request:import("@legalwork/types/file-storage").FolderFieldRequest) => {requests.push(request);return {entries:[]};},
   setStorageFolderLink: async (_workspaceId: string, _storageId: string, _path: string, link: FolderLink | null) => { saved.push(link); return { ok: true }; },
 };
 const root = { id: "firm", name: "LegalStorage", kind: "firm", writable: true };
@@ -66,4 +69,16 @@ test("Link to client lists only clients, Link to matter only matters, and a matt
   await act(async () => matters.button("Link")?.click());
   expect(saved).toEqual([{ directoryId: "local:fixture", objectId: "matters", recordId: lease.id }]);
   await matters.close();
+});
+
+test("a private link on the new model keeps the existing client and writes only the selected matter field",async()=>{
+  modern = true;
+  const dialog = await open("matters",{directoryId:"local:fixture",objectId:"clients",recordId:abc.id});
+  expect(dialog.text).not.toContain("this replaces");
+  const select = document.querySelector<HTMLSelectElement>('select[aria-label="Link visibility"]')!;
+  await act(async()=>{select.value="private";select.dispatchEvent(new window.Event("change",{bubbles:true}));});
+  await act(async()=>dialog.options[0].click());
+  await act(async()=>dialog.button("Link")?.click());
+  expect(requests).toEqual([{action:"attach",expectedUserId:"owner",directoryId:"local:fixture",recordId:lease.id,fieldId:"folders",visibility:"private",selection:{storageId:"firm",path:"Akten"}}]);
+  await dialog.close();
 });

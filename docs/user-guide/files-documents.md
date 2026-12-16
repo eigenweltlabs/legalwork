@@ -23,7 +23,9 @@ Projects are not folders here. A project connects to the folders it works with, 
 
 ### Link a folder to a client or matter
 
-Right-click a folder or open its **…** menu and choose **Link to client…** or **Link to matter…**. Each lists only clients or only matters: search, select one, then select **Link**. The folder shows the client or matter as a badge beside its name. A folder links to one client or matter, so linking a matter replaces the folder's client, and the other way round. To change it, choose the same item again; **Remove link** removes it. Linking doesn't change who can open the folder. This works in LegalStorage and on network drives and in sync folders you added.
+In **Files**, right-click an accessible folder or open its **…** menu. Choose **Link to record…**, **Link to client…** or **Link to matter…**. Select a record type and, if it has several folder fields, the field. Choose **Only me** or **Shared with record**, search for the record, select it and choose **Link**. A folder can have several record badges. Select a badge in the list or in the open folder to open that record in Back Office. Manage individual connections in the record's [folder fields](back-office.md#folder-fields).
+
+The storage provider still controls who can open the folder. Older storage links remain visible. To remove an older marker, use its original **Link to client…** or **Link to matter…** action and choose **Remove link**. On a firm still using the earlier model, a single marker can name one client or matter at a time.
 
 ## LegalStorage
 

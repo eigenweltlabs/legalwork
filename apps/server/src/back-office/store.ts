@@ -50,6 +50,7 @@ import {
   readableBackOfficeRecord,
   readableBackOfficeView,
   canonicalBackOfficeAudit,
+  folderEntity, folderParentRelation, folderWriteError,
   validateBackOfficeValues,
   validateBackOfficeView,
   visibleBackOfficeRecord,
@@ -159,7 +160,7 @@ const erasedRecord = (record: BackOfficeRecord) => Boolean(record.archivedAt && 
 /** A project's content: their stores move them between directories. */
 export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns", "folderConnections"];
 /** Who writes these records is the record's to decide (a project's sharing; a project's content: any member), not the directory edit role. */
-const MEMBER_WRITTEN = ["projects", ...PROJECT_CONTENT_TYPES];
+const MEMBER_WRITTEN = ["projects", "folders", "folderLinks", ...PROJECT_CONTENT_TYPES];
 /**
  * Records from another system: a pass every 15 minutes, a full one daily, "Update now" a minute after the last pass ended,
  * a lease of 5 minutes, 5 minutes for clock skew, removals held above max(20, 10 %).
@@ -771,9 +772,12 @@ export class BackOfficeStore {
   accessLookup(scope: string): BackOfficeAccessLookup {
     return {
       record: id => this.raw(scope, id) ?? undefined,
-      linking: (objectId, fieldId, id) => this.db.all(
-        "SELECT data FROM bo_records r WHERE scope=? AND object_id=? AND EXISTS (SELECT 1 FROM json_each(r.data,'$.values.'||?) WHERE value=?)",
-        [scope, objectId, fieldId, id]).map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data)))),
+      linking: (objectId, fieldId, id) => (objectId === "folderLinks" || objectId === "folderConnections"
+        ? this.db.all(`SELECT r.data FROM bo_record_relations l JOIN bo_records r ON l.scope=r.scope AND l.record_id=r.id
+          WHERE l.scope=? AND l.target_id=? AND l.field_id=? AND r.object_id=?`,[scope,id,fieldId,objectId])
+        : this.db.all(
+          "SELECT data FROM bo_records r WHERE scope=? AND object_id=? AND EXISTS (SELECT 1 FROM json_each(r.data,'$.values.'||?) WHERE value=?)",
+          [scope, objectId, fieldId, id])).map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data)))),
     };
   }
   /** The actor's role on a record here (null: they cannot read it). */
@@ -823,7 +827,7 @@ export class BackOfficeStore {
   ): BackOfficeRecord {
     const parsed = inputRecord.parse(input);
     // Whoever has a project edits its record: project sharing decides who that is, not directory roles.
-    if (!actor.edit && !MEMBER_WRITTEN.includes(parsed.objectId))
+    if (!actor.edit && (!MEMBER_WRITTEN.includes(parsed.objectId) || (folderEntity(parsed.objectId) && !options.sharing)))
       throw new ApiError(
         403,
         "back_office_forbidden",
@@ -979,7 +983,7 @@ export class BackOfficeStore {
               if (
                 !related ||
                 related.archivedAt ||
-                related.objectId !== field.target ||
+                (related.objectId !== field.target && !(model.templateVersion >= 14 && folderParentRelation(object.id, field.id))) ||
                 !this.canRead(scope, related, actor, model)
               )
                 throw new ApiError(
@@ -1017,6 +1021,12 @@ export class BackOfficeStore {
             return readableBackOfficeRecord(existing, object, actor);
         }
         try {
+          if (model.templateVersion >= 14 && folderEntity(object.id)) {
+            const parent = typeof values.record === "string" ? this.raw(scope, values.record) : null;
+            const error = folderWriteError(model, object.id, values, existing, actor, parent ?? undefined, parent && this.role(scope, parent, actor, model));
+            if (error) throw new Error(error);
+            if (!options.sharing) throw new Error("Manage folders on their record.");
+          }
           validateBackOfficeValues(object, values);
         } catch (error) {
           throw new ApiError(

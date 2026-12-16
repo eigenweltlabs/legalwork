@@ -279,20 +279,20 @@ export async function resolveFolderInput(config: ServerConfig, workspace: Worksp
       const path = await localFolder(workspace, input.path);
       // One on a network drive or in a sync app goes with the project, as where it is, like the other connections.
       const id = randomUUID();
-      return { id, kind: "local", name: localName(workspace, path), path, shared: Boolean(await driveReference(path, id, false)) };
+      return { id, kind: "local", name: localName(workspace, path), path, shared: !input.private && Boolean(await driveReference(path, id, false)) };
     }
     case "legal-storage": {
       const { folder } = await (await requireLegalStorage(config)).folder(input.folderId);
-      return { id: randomUUID(), kind: "legal-storage", name: folder.name, folderId: folder.id, shared: true };
+      return { id: randomUUID(), kind: "legal-storage", name: folder.name, folderId: folder.id, shared: !input.private };
     }
     case "legal-storage-new": {
       const folder = await (await requireLegalStorage(config)).createFolder({ parentId: input.parentId, name: input.name, unique: true });
-      return { id: randomUUID(), kind: "legal-storage", name: folder.name, folderId: folder.id, shared: true };
+      return { id: randomUUID(), kind: "legal-storage", name: folder.name, folderId: folder.id, shared: !input.private };
     }
     case "cloud": {
       if (!cloud) throw new ApiError(400, "project_folder_unavailable", "Cloud folders can't be connected here.");
       const remote = await cloud(workspace, input.connectionId, input.path);
-      return { id: remote.id, kind: "cloud", name: remote.folder.name, remote, shared: true };
+      return { id: remote.id, kind: "cloud", name: remote.folder.name, remote, shared: !input.private };
     }
   }
 }
@@ -354,6 +354,16 @@ export async function removeConnection(config: ServerConfig, workspace: Workspac
   const member = await isMember(config, workspace);
   if (member && folder.shared) await removedHere(workspace, id);
   return change(config, workspace, (folders) => folders.filter((entry) => entry.id !== id), member && folder.shared ? [] : [id]);
+}
+
+export async function moveConnection(config: ServerConfig,workspace: WorkspaceInfo,id:string,direction:"up"|"down") {
+  const folders = (await layoutTwo(workspace))?.folders ?? [];
+  const index = folders.findIndex(folder => folder.id===id);
+  const target = direction==="up" ? index-1 : index+1;
+  if (index<=0 || target<=0 || target>=folders.length) return workspace;
+  const next = [...folders];
+  next.splice(target,0,...next.splice(index,1));
+  return change(config,workspace,()=>next,await isMember(config,workspace)?[]:next.map(folder=>folder.id));
 }
 
 export async function makeMain(config: ServerConfig, workspace: WorkspaceInfo, id: string) {

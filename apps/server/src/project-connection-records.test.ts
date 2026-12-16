@@ -323,3 +323,25 @@ describe("folder connections: the move from the old project sync", () => {
     expect((await foldersOf(ben)).some((folder) => folder.id === privat.id)).toBe(true);
   });
 });
+
+test("Back Office edits the project's live working connections and retains review connection IDs",async()=>{
+  const {folderDirectory,RecordFolders}=await import("./file-storage/record-folders.js");
+  const {project,computer,sync}=await connectionsFirm();
+  const original=legal("Original",false);
+  const anna=await computer(ANNA,{folders:[original]});
+  await sync(anna);
+  const {dir,directoryId}=await folderDirectory(anna.config);
+  const unavailable=async():Promise<never>=>{throw new Error("Offline")};
+  const service=new RecordFolders(anna.config,dir,unavailable,unavailable);
+  const target={recordId:project,directoryId,expectedUserId:dir.actor.userId,fieldId:"folders"};
+  const before=await service.execute({...target,action:"list"});
+  const link=before.entries.find(item=>item.linkId===original.id);
+  expect(link?.visibility).toBe("private");
+  if (!link) throw new Error("Missing working folder");
+  const after=await service.execute({...target,action:"change",linkId:original.id,change:"primary",revision:link.revision});
+  expect(after.entries[0]).toMatchObject({linkId:original.id,primary:true});
+  expect((await foldersOf(anna))[0].id).toBe(original.id);
+  expect(dir.list(project)).toEqual([]);
+  await expect(service.execute({...target,action:"change",linkId:original.id,change:"remove",revision:link.revision})).rejects.toThrow("changed");
+  cancelScheduledBackOfficeSync(anna.config);
+});

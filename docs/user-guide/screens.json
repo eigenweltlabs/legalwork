@@ -54,6 +54,16 @@
       "source": "apps/app/src/react-app/domains/settings/pages/research-connection-dialog.tsx"
     },
     {
+      "id": "record-folder-fields",
+      "guide": "back-office.md",
+      "source": "apps/app/src/react-app/domains/back-office/record-folders.tsx"
+    },
+    {
+      "id": "link-folder-to-record",
+      "guide": "files-documents.md",
+      "source": "apps/app/src/react-app/domains/files/folder-link-dialog.tsx"
+    },
+    {
       "id": "back-office-record-sharing",
       "guide": "back-office.md",
       "source": "apps/app/src/react-app/domains/back-office/record-sharing.tsx"

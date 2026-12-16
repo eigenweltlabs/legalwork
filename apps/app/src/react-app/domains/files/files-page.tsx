@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { Link as RouterLink, useSearchParams } from "react-router-dom";
 import { Activity, AppWindow, Building2, ChevronRight, FolderPlus, History, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
 import type { FolderLink, StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -32,7 +32,7 @@ import { FileVersionsDialog } from "./file-versions-dialog";
 import { FolderActivityDialog } from "./folder-activity-dialog";
 import { FolderLinkDialog } from "./folder-link-dialog";
 import { FolderShareDialog } from "./folder-share-dialog";
-import { canEdit, canManage } from "./legal-storage-labels";
+import { canEdit } from "./legal-storage-labels";
 import { LegalStorageTrash } from "./legal-storage-trash";
 import { openStorageFileInApp } from "./open-in-app";
 
@@ -59,7 +59,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState("");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [linking, setLinking] = useState<{ path: string; name: string; kind: FolderLink["objectId"] } | null>(null);
+  const [linking, setLinking] = useState<{ path: string; name: string; kind: FolderLink["objectId"] | "any" } | null>(null);
   const [sharing, setSharing] = useState<{ path: string; name: string } | null>(null);
   const [versions, setVersions] = useState<{ path: string; name: string; editable: boolean } | null>(null);
   const [activity, setActivity] = useState<{ path: string; name: string } | null>(null);
@@ -96,7 +96,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
     enabled: Boolean(client && workspaceId),
   });
   // What is installed: Legal storage and connections. A project's folders show in the project; a drive found here once added as a connection.
-  const locations = useMemo(() => (roots.data?.roots ?? []).filter((root) => root.kind !== "linked" && root.kind !== "disk"), [roots.data]);
+  const locations = useMemo(() => (roots.data?.roots ?? []).filter((root) => root.kind !== "linked" && (root.kind !== "disk" || root.id === rootId)), [roots.data,rootId]);
   const root = locations.find((item) => item.id === rootId);
   const trash = root?.kind === "firm" && params.get("view") === "trash";
   useEffect(() => { setQuery(""); setSearch(""); }, [rootId, path, trash]);
@@ -191,13 +191,14 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   }
   const loading = roots.isPending || (root && (search ? results.isFetching && !results.data : children.isPending));
   const failed = roots.error ?? (search ? results.error : children.error);
-  const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk" || root.kind === "drive") && entry.kind === "folder" && !entry.limited && canManage(entry));
+  const linkable = (entry: StorageEntry) => Boolean(root && root.kind !== "linked" && entry.kind === "folder" && !entry.limited);
 
   return <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"><ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
    <ResizablePanel id="files-browser" minSize={mobile ? "0px" : "360px"} className={cn("flex min-h-0 min-w-0 flex-col", mobile && viewing && "hidden")}>
     <header className="flex flex-wrap items-center gap-3 px-8 pb-2 pt-7">
       <div className="mr-auto min-w-0">
         <h1 className="text-2xl font-semibold tracking-tight">{t("files.title")}</h1>
+        {here && !trash && <FolderTags item={here}/>}
       </div>
       {/* One row: the search gives way when the viewer beside the list makes it narrow. */}
       {root && !trash && <div className="flex min-w-0 flex-1 basis-64 items-center justify-end gap-2">
@@ -247,6 +248,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
                   ...(entry.kind === "file" ? [{ label: t("files.open_in_app"), icon: <AppWindow />, onClick: () => void openStorageFileInApp(client!, workspaceId!, root, entry) }] : []),
                   ...(root.kind === "firm" && entry.kind === "file" ? [{ label: t("files.versions.action"), icon: <History />, onClick: () => setVersions({ path: entry.path, name: entry.name, editable: canEdit(entry) }) }] : []),
                   ...(linkable(entry) ? [
+                    { label: t("filing.record"), icon: <Building2/>, onClick: () => setLinking({path:entry.path,name:entry.name,kind:"any"}) },
                     { label: t("files.link_client_action"), icon: <UserRound />, onClick: () => setLinking({ path: entry.path, name: entry.name, kind: "clients" }) },
                     { label: t("files.link_matter_action"), icon: <Building2 />, onClick: () => setLinking({ path: entry.path, name: entry.name, kind: "matters" }) },
                   ] : []),
@@ -273,10 +275,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
                     {search ? <span className="block truncate text-[11px] text-muted-foreground">{storageDisplayPath(root, entry.path).split("/").slice(0, -1).join(" › ")}</span>
                       : entry.limited && <span className="flex items-center gap-1 truncate text-[11px] text-muted-foreground"><Lock className="size-3 shrink-0" />{t("files.limited")}</span>}
                   </span>
-                  {/* Linked to a Back Office client or matter. */}
-                  {entry.link && <Badge variant="secondary" className="min-w-0 max-w-56 shrink gap-1 font-normal" title={entry.link.name}>
-                    {entry.link.objectId === "matters" ? <Building2 className="size-3 shrink-0" /> : <UserRound className="size-3 shrink-0" />}<span className="truncate">{entry.link.name}</span>
-                  </Badge>}
+                  <FolderTags item={entry}/>
                 </div>
               </StorageEntryMenu>)}
           {!search && children.hasNextPage && <div className="p-2 text-center"><Button variant="ghost" size="sm" disabled={children.isFetchingNextPage} onClick={() => void children.fetchNextPage()}>{children.isFetchingNextPage && <Loader2 className="animate-spin" />}{t("files.load_more")}</Button></div>}
@@ -342,4 +341,15 @@ function Loading() {
 
 function Message({ children }: { children: ReactNode }) {
   return <p className="px-4 py-10 text-center text-sm text-muted-foreground">{children}</p>;
+}
+function FolderTags({item}:{item:Pick<StorageEntry,"tags"|"link">}) {
+  const tags = [...item.tags ?? []];
+  if (item.link && !tags.some(tag=>tag.recordId===item.link?.recordId)) tags.push({...item.link,private:false});
+  return <>{tags.map(tag=><RouterLink key={tag.recordId} to={"/back-office/"+encodeURIComponent(tag.objectId)+"?record="+encodeURIComponent(tag.recordId)}
+    onClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()} className="min-w-0 max-w-56 shrink">
+    <Badge variant="secondary" className="max-w-full gap-1 font-normal hover:underline" title={tag.name}>
+      {tag.private ? <Lock size={12}/> : tag.objectId==="clients" ? <UserRound size={12}/> : <Building2 size={12}/>}
+      <span className="truncate">{tag.name}</span>
+    </Badge>
+  </RouterLink>)}</>;
 }

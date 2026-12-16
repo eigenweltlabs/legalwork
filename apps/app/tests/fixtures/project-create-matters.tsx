@@ -54,8 +54,16 @@ const madeFolders = new Map<string, { path: string; name: string; kind: "folder"
 const recordFolders = new Map<string, RecordFolder[]>();
 /** Folders linked to a record here, as Link to matter… links them. */
 const folderLinks: { workspaceId: string; storageId: string; path: string; record: FolderLink | null }[] = [];
+let modern = false;
+const filing: import("@legalwork/types/file-storage").FolderFieldRequest[] = [];
+const madeFolderId=crypto.randomUUID();
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
+  folderFields: async (_id:string, request:import("@legalwork/types/file-storage").FolderFieldRequest) => {
+    if (request.action==="list") return {entries:[]};
+    filing.push(request);
+    return {entries:[{fieldId:"folders",linkId:crypto.randomUUID(),owned:true,revision:1,primary:true,visibility:"inherited" as const,folder:{kind:"legal-storage" as const,name:"Alpha",path:"ABC/Alpha",folderId:madeFolderId}}]};
+  },
   setStorageFolderLink: async (workspaceId: string, storageId: string, path: string, record: FolderLink | null) => { folderLinks.push({ workspaceId, storageId, path, record }); return { ok: true }; },
   recordFolders: async (_workspaceId: string, record: FolderLink) => ({ folders: recordFolders.get(record.recordId) ?? [] }),
   getProjectTemplates: async () => catalog,
@@ -72,7 +80,7 @@ const client = {
     return { ok: true as const };
   },
   backOffice: async (path: string, options?: { body?: unknown }) => {
-    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"),
+    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: modern ? store.model("local") : {...store.model("local"),templateVersion:13},
       views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
     const answer = answerRecordQuery(store, "local", actor, path, options?.body);
     if (answer) return answer;
@@ -82,7 +90,7 @@ const client = {
   },
 };
 useProjectDefaultsStore.setState({ ...catalog, migrated: true, hasLegacyDefaults: false, serverKey: client.baseUrl });
-const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1000 } } });
 const host = document.createElement("div"); document.body.append(host);
 const root = createRoot(host);
 const submissions: CreateProjectInput[] = [];
@@ -502,6 +510,20 @@ try {
   await type(t("projects.name"), "Typed name");
   await linkMatter("Alpha");
   assert.equal(projectNameNow(), "Typed name", "A typed name stays");
+  await render(false);
+  modern=true;
+  recordFolders.clear();
+  await act(async()=>{ await cache.invalidateQueries({queryKey:["back-office",client.baseUrl,"auto"]}); });
+  await render(true,null,"workspace-1");
+  await type(t("projects.name"),"New filing");
+  assert.equal(button(t("projects.create")).disabled,true);
+  await linkMatter("Alpha");
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,80));});
+  assert.equal(filing.length,0);
+  await act(async()=>button(t("projects.create")).click());
+  assert.equal(filing.at(-1)?.recordId,alpha.id);
+  assert.equal(filing.at(-1)?.action,"provision");
+  assert.deepEqual(submissions.at(-1)?.folders,[{kind:"legal-storage",folderId:madeFolderId}]);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

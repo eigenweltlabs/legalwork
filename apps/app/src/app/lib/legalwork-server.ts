@@ -43,7 +43,7 @@ import type { DesktopActivitySample, CaptureAction, CaptureState, CaptureProposa
 import type { OcrServerInput, OcrSettingsView } from "@legalwork/types/ocr";
 import { serverSentEvents, syncPokeOf, type LiveSubscriptionRequest, type SyncPoke } from "@legalwork/types/sync-events";
 import { AppBundleSchema, AppListSchema, AppRegisterResultSchema, AppSecretListSchema, AppSummarySchema, FirmAppListSchema, type AppLogInput, type AppMountReport, type AppSecretInput } from "@legalwork/types/apps";
-import type { FolderLink, FolderSharing, FolderSharingInput, RecordFolder, StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
+import type { FolderFieldRequest, FolderFieldResult, FolderLink, FolderSharing, FolderSharingInput, RecordFolder, StorageOAuthProvider, StorageOAuthStatus } from "@legalwork/types/file-storage";
 import type { DmsActivityEntry, DmsRevision, DmsTrashItem } from "@legalwork/types/legal-storage";
 import type { ConnectorStatus, ConnectorConnect, ConnectorFlow, ConnectorOAuthClient, ConnectorOAuthClientInput } from "@legalwork/types/connectors";
 import { storageTransferEventSchema, type StorageInput, type StorageTeamStatus, type StorageWorkingCopy, type StorageConnection, type StorageRoot, type StoragePage, type StorageFilenameSearch, type StorageFilenameSearchPage, type StorageFile, type StorageTransfer, type StorageTransferProgress } from "@legalwork/types/file-storage";
@@ -2790,6 +2790,8 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       requestJson<{ path: string }>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/local-copy`, { token, hostToken, method: "POST", body: { localPath, targetPath }, timeoutMs: 900_000 }),
     writeStorageFile: (workspaceId: string, id: string, path: string, data: Blob | ArrayBuffer, contentType: string, version?: string) =>
       requestStorageUpload(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/content?${new URLSearchParams({ path, ...(version ? { version } : {}) })}`, data, contentType, token, hostToken, version ? "PUT" : "POST"),
+    folderFields: (workspaceId: string, body: FolderFieldRequest) =>
+      requestJson<FolderFieldResult>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/folder-fields`, { token, hostToken, method: "POST", body, timeoutMs: 120_000 }),
     setStorageFolderLink: (workspaceId: string, id: string, path: string, record: FolderLink | null) =>
       requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-link`, { token, hostToken, method: "PUT", body: { path, record }, timeoutMs: 90_000 }),
     /** The folders that name a client or matter: in Legal storage, and on drives here. */

@@ -195,7 +195,7 @@ export function legalStorageAdapter(storage: LegalStorage, options: { userId: st
       const nearest = (kind: DmsRecord["kind"]) => linkedRecord(records, recordLink(records, named.find((record) => record?.kind === kind) ?? null)).link;
       const matter = nearest("matter"), client = nearest("client");
       const folder: StorageFolder = here?.permission === "limited" ? { limited: true, permission: "limited" }
-        : { ...(own ? { permission: own.permission } : {}), ...(own?.shared ? { shared: true } : {}), ...(link ? { link } : {}),
+        : { ...(own ? { folderId: own.id, permission: own.permission } : {}), ...(own?.shared ? { shared: true } : {}), ...(link ? { link } : {}),
           ...(matter || client ? { records: { ...(matter ? { matter } : {}), ...(client ? { client } : {}) } } : {}) };
       return { ...pageEntries(entries(path, place, records), cursor), folder };
     },

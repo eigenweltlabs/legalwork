@@ -21,6 +21,9 @@ Use this map when you know what you want to do but not where to start. The assis
 | Workspace tab bar > + > Back Office | Open the directory and its saved views in a workspace tab | [Back Office](back-office.md) |
 | Back Office > Create | Create a record with the same short form used in project and relation pickers | [Back Office](back-office.md) |
 | Back Office > Data model > object > Settings | Choose which fields appear immediately in short creation forms | [Short forms](back-office.md#choose-the-fields-in-short-forms) |
+| Back Office > Data model > object > Fields > Folder fields | Configure folder names, storage, hierarchy and default link visibility | [Folder fields](back-office.md#folder-fields) |
+| Back Office > record > Folders | Open, add, reorder or remove private or shared folders | [Folder fields](back-office.md#folder-fields) |
+| Files > folder > Link to record… | Link to a Back Office record and follow its badge back to the record | [Folder links](files-documents.md#link-a-folder-to-a-client-or-matter) |
 | Back Office > record > Share | See and change who sees a record, with roles and following | [Who sees what](back-office.md#who-sees-what) |
 | Back Office > Data model > object > Settings > Who sees new … | Set who sees new records of a type; Apply to existing | [Who sees what](back-office.md#who-sees-what) |
 | Back Office > record > History | Inspect changes, compare previous values, check attribution and download signed history | [Back Office history](back-office.md#history-and-verification) |

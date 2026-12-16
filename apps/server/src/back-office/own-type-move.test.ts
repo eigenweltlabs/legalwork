@@ -116,14 +116,14 @@ test("a relation to own tasks and a rule that follows them name the new id; rela
   expect(store.db.all("SELECT target_id FROM bo_record_relations WHERE scope='local' AND record_id=? AND field_id='task'", [ids.expert])).toEqual([{ target_id: ids.task }]);
 });
 
-test("own tasks, notes and projects at 8 move each to its own new id, and the model reaches 13", async () => {
+test("own tasks, notes and projects at 8 move each to its own new id, and the model reaches 14", async () => {
   const config = await directory();
   await seeded(config, modelAt(8, ownType("tasks", "To-dos"), ownType("notes", "Notizen"), ownType("projects", "Vorhaben")));
   const store = await backOfficeStore(config), model = store.model("local");
   const moves = store.objectMoves("local");
   expect(moves.map(move => move.fromId).sort()).toEqual(["notes", "projects", "tasks"]);
   expect(new Set(moves.map(move => move.toId)).size).toBe(3);
-  expect(model.templateVersion).toBe(13);
+  expect(model.templateVersion).toBe(14);
   for (const move of moves) {
     expect(model.objects.find(object => object.id === move.toId)?.plural).toBe(move.plural);
     expect(builtInBackOfficeObject(model, move.fromId)).toBeDefined();
@@ -134,7 +134,7 @@ test("archived own tasks without records move too, stay archived, and the model 
   const config = await directory();
   await seeded(config, modelAt(9, ownType("tasks", "To-dos", { archived: true })));
   const store = await backOfficeStore(config), model = store.model("local");
-  expect(model.templateVersion).toBe(13);
+  expect(model.templateVersion).toBe(14);
   expect(model.objects.find(object => object.id === movedTo(store, "tasks"))?.archived).toBe(true);
   expect(builtInBackOfficeObject(model, "tasks")?.archived).toBe(false);
 });
@@ -177,7 +177,7 @@ test("a move that fails midway leaves everything as it was, keeps the store open
   expect(() => store.checkIntegrity()).not.toThrow();
   // Opened again without the fault, it moves.
   const again = await reopen(config);
-  expect(again.model("local").templateVersion).toBe(13);
+  expect(again.model("local").templateVersion).toBe(14);
   expect(again.objectMoves("local").length).toBe(1);
   expect(again.db.get("SELECT count(*) AS n FROM bo_records WHERE object_id=?", [movedTo(again, "tasks")])?.n).toBe(3);
 });
