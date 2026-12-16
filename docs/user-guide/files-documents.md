@@ -19,6 +19,12 @@ Projects are not folders here. A project connects to the folders it works with, 
 
 To set up another service, choose **Continue to Integrations**. If there are no suggestions, **Add** takes you straight there. Select the provider and choose **Connect**. See [Connected storage](connected-storage.md) for setup and read-only access.
 
+### Disconnect storage
+
+In **Files**, right-click the location or select its **…** menu. Choose **Disconnect storage**, check the name and confirm. This removes your connection from **Files** and **Memory Drive** in every project. Your files stay where they are. If your device still detects the drive or sync folder, you can reconnect it with **Add**.
+
+For optional team storage, choose **Remove from this workspace** and confirm with **Remove**. Your teammates keep their access. LegalStorage and storage your firm adds automatically stay connected. For a linked cloud account, choose **Open Integrations** to manage the account.
+
 ### Work with documents
 
 - **Upload**: select the upload button (arrow up) at the top, or drag files and folders from your computer onto the list or onto a folder.

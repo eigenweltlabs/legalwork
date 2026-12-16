@@ -34,6 +34,11 @@
       "source": "apps/app/src/react-app/domains/files/add-storage-dialog.tsx"
     },
     {
+      "id": "disconnect-storage",
+      "guide": "files-documents.md",
+      "source": "apps/app/src/react-app/domains/files/storage-locations.tsx"
+    },
+    {
       "id": "copy-to-legal-storage",
       "guide": "projects-sharing.md",
       "source": "apps/app/src/react-app/domains/workspace/project-folder-connections.tsx"

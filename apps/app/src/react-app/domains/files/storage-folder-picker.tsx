@@ -23,9 +23,17 @@ export function PlaceRow(props: { icon: ReactNode; name: string; detail: string;
   </button>;
 }
 
+export function useStorageChanged() {
+  const queries = useQueryClient();
+  return async () => {
+    await Promise.all(["files-roots", "storage-roots", "storage-connections", "storage-children"].map(key => queries.invalidateQueries({ queryKey: [key] })));
+    window.dispatchEvent(new Event(STORAGE_CHANGED_EVENT));
+  };
+}
+
 /** Add a detected drive for all projects, whether chosen in Files or while picking a project folder. */
 export function useAddDrive(client: LegalworkServerClient, workspaceId: string) {
-  const queries = useQueryClient();
+  const refresh = useStorageChanged();
   return useMutation({
     gcTime: 0,
     networkMode: "always",
@@ -36,10 +44,7 @@ export function useAddDrive(client: LegalworkServerClient, workspaceId: string) 
         readOnly: false, enabled: true, secrets: {},
       });
     },
-    onSuccess: async () => {
-      await Promise.all(["files-roots", "storage-roots", "storage-connections"].map(key => queries.invalidateQueries({ queryKey: [key] })));
-      window.dispatchEvent(new Event(STORAGE_CHANGED_EVENT));
-    },
+    onSuccess: refresh,
   });
 }
 

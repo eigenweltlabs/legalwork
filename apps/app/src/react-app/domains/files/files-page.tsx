@@ -30,7 +30,7 @@ import { SidePanel } from "../session/panel/side-panel";
 import { StorageEntryMenu } from "../session/panel/storage-entry-menu";
 import { storageFileTab } from "../session/panel/storage-file-tab";
 import { AddStorageDialog } from "./add-storage-dialog";
-import { DriveMark, driveHint, driveName, isDrive } from "./drive-mark";
+import { driveName, isDrive } from "./drive-mark";
 import { FileVersionsDialog } from "./file-versions-dialog";
 import { FolderActivityDialog } from "./folder-activity-dialog";
 import { FolderLinkDialog } from "./folder-link-dialog";
@@ -38,6 +38,7 @@ import { FolderShareDialog } from "./folder-share-dialog";
 import { canEdit, canManage } from "./legal-storage-labels";
 import { LegalStorageTrash } from "./legal-storage-trash";
 import { openStorageFileInApp } from "./open-in-app";
+import { StorageLocations } from "./storage-locations";
 
 // Keep this identity stable: control registration updates the surrounding app.
 const noControlSessions: readonly string[] = [];
@@ -248,15 +249,8 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       onDrop={(event) => { if (filesHere) void dropFiles(event); }}>
       {!root ? <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {roots.isPending ? <Loading /> : failed ? <Message>{failed instanceof Error ? failed.message : t("storage.failed")}</Message>
-          : locations.length ? locations.map((location) => <button key={location.id} type="button" onClick={() => go(location)}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-muted/50">
-            <DriveMark root={location} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium">{driveName(location)}</span>
-              <span className="block truncate text-xs text-muted-foreground">{driveHint(location)}</span>
-            </span>
-            <ChevronRight className="size-4 text-muted-foreground/60" />
-          </button>) : <Message>{t("files.no_locations")}</Message>}
+          : locations.length && client && workspaceId ? <StorageLocations key={workspaceId} client={client} workspaceId={workspaceId}
+            locations={locations} onOpen={go} onIntegrations={openIntegrations} /> : <Message>{t("files.no_locations")}</Message>}
       </div> : trash && client && workspaceId ? <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-1">
         <LegalStorageTrash client={client} workspaceId={workspaceId} onRestored={refresh} />
       </div> : <>
