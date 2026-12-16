@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, ChevronRight, Loader2, Lock } from "lucide-react";
+import type { StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -8,6 +9,39 @@ import { t } from "@/i18n";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { classifyOpenTarget } from "../session/artifacts/open-target";
 import { ArtifactIcon } from "../session/artifacts/artifact-icon";
+import { STORAGE_CHANGED_EVENT } from "../settings/pages/storage-providers";
+
+export function PlaceRow(props: { icon: ReactNode; name: string; detail: string; onClick: () => void; disabled?: boolean; label?: string; action?: ReactNode }) {
+  return <button type="button" aria-label={props.label} disabled={props.disabled} onClick={props.onClick}
+    className="flex min-h-14 w-full items-center gap-3 px-4 py-2 text-left enabled:hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none disabled:opacity-60">
+    <span className="flex size-6 shrink-0 items-center justify-center">{props.icon}</span>
+    <span className="min-w-0 flex-1">
+      <span className="block truncate text-sm font-medium">{props.name}</span>
+      <span className="block truncate text-xs text-muted-foreground">{props.detail}</span>
+    </span>
+    {props.action ?? <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />}
+  </button>;
+}
+
+/** Add a detected drive for all projects, whether chosen in Files or while picking a project folder. */
+export function useAddDrive(client: LegalworkServerClient, workspaceId: string) {
+  const queries = useQueryClient();
+  return useMutation({
+    gcTime: 0,
+    networkMode: "always",
+    mutationFn: (root: StorageRoot) => {
+      if (root.kind !== "disk" || !root.localPath) throw new Error(t("storage.drive_required"));
+      return client.saveStorageConnection(workspaceId, {
+        name: root.name, config: { kind: "drive", place: { kind: "local", path: root.localPath } },
+        readOnly: false, enabled: true, secrets: {},
+      });
+    },
+    onSuccess: async () => {
+      await Promise.all(["files-roots", "storage-roots", "storage-connections"].map(key => queries.invalidateQueries({ queryKey: [key] })));
+      window.dispatchEvent(new Event(STORAGE_CHANGED_EVENT));
+    },
+  });
+}
 
 /** A folder opened on the way down: its path in the storage, its name, and its id (Legal storage: the folder's id at the firm). */
 export type FolderCrumb = { path: string; name: string; id?: string };

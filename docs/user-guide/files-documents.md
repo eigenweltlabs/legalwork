@@ -7,9 +7,17 @@ Select **Files** in the left navigation to see all your documents in one place, 
 The locations are:
 
 - **LegalStorage**: your firm's document storage. See [LegalStorage](#legalstorage).
-- Every storage you connected under **Settings > Integrations**, including network drives and sync apps' folders you added, such as S:, OneDrive or Tresorit. A drive on this computer shows here once you add it, in **Settings > Integrations > Files & storage** or when you choose a folder on it for a project. A connection to all of Tresorit opens Tresorit Drive, with all your tresors, when it is on.
+- Your connected storage, including network drives and sync folders such as S:, OneDrive or Tresorit. A connection to all of Tresorit opens Tresorit Drive, with all your tresors, when it is on.
 
 Projects are not folders here. A project connects to the folders it works with, for example a folder in LegalStorage. See [Projects and sharing](projects-sharing.md).
+
+### Add file storage
+
+1. Open **Files** in the left navigation. If you're inside a location, select **Files** at the start of the path.
+2. Select **Add**. The list shows network drives and sync folders detected on this device that you haven't added yet.
+3. Select a drive or sync folder to add the entire location. It appears in **Files** and **Memory Drive**, and agents in every chat can use it with your permissions.
+
+To connect another service, choose **Add remote** even if the list is empty. This opens **Integrations > Files & storage**. Select the provider and choose **Connect**. See [Connected storage](connected-storage.md) for setup and read-only access.
 
 ### Work with documents
 

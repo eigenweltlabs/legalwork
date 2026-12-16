@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Activity, AppWindow, Building2, ChevronRight, FolderPlus, History, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
+import { Activity, AppWindow, Building2, ChevronRight, FolderPlus, History, Loader2, Lock, Plus, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
 import type { FolderLink, StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { storageDisplayPath } from "@/app/lib/storage-display-path";
@@ -27,6 +27,7 @@ import { usePanelTabStore, useSessionPanelState } from "../session/panel/panel-t
 import { SidePanel } from "../session/panel/side-panel";
 import { StorageEntryMenu } from "../session/panel/storage-entry-menu";
 import { storageFileTab } from "../session/panel/storage-file-tab";
+import { AddStorageDialog } from "./add-storage-dialog";
 import { DriveMark, driveHint, driveName, isDrive } from "./drive-mark";
 import { FileVersionsDialog } from "./file-versions-dialog";
 import { FolderActivityDialog } from "./folder-activity-dialog";
@@ -53,6 +54,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const path = params.get("path") ?? "";
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
+  const [addingStorage, setAddingStorage] = useState(false);
   const [creating, setCreating] = useState(false);
   const [folderName, setFolderName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -199,6 +201,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       <div className="mr-auto min-w-0">
         <h1 className="text-2xl font-semibold tracking-tight">{t("files.title")}</h1>
       </div>
+      {!root && <Button disabled={!client || !workspaceId} onClick={() => setAddingStorage(true)}><Plus />{t("common.add")}</Button>}
       {/* One row: the search gives way when the viewer beside the list makes it narrow. */}
       {root && !trash && <div className="flex min-w-0 flex-1 basis-64 items-center justify-end gap-2">
       <label className="relative flex min-w-0 max-w-72 flex-1 items-center">
@@ -284,6 +287,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
         {uploading && <p role="status" className="flex items-center gap-2 border-t border-border/70 px-4 py-2 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" />{uploading}</p>}
       </>}
     </div>
+    {addingStorage && !root && client && workspaceId && <AddStorageDialog client={client} workspaceId={workspaceId} onClose={() => setAddingStorage(false)} />}
     <Dialog open={creating} onOpenChange={(next) => { if (!busy) setCreating(next); }}>
       <DialogContent className="gap-6 rounded-3xl p-7 sm:max-w-lg sm:p-8">
         <DialogHeader>
