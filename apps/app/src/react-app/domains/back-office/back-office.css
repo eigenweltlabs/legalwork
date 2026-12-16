@@ -1674,6 +1674,10 @@
   overflow-wrap: anywhere;
 }
 
+.bo-folder-footer {
+  margin-top: 20px;
+}
+
 .bo-linked-values,
 .bo-linked-value {
   display: flex;

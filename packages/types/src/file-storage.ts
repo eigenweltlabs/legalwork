@@ -387,6 +387,6 @@ export type FolderFieldEntry = {
   linkId: string; revision: number; fieldId: string; primary: boolean; visibility: "private" | "inherited"; owned: boolean;
   location?: FolderLocation; folder?: RecordFolder; deviceOnly?: boolean; personalOnly?: boolean;
 };
-export type FolderCreationPlan = { locations: FolderLocation[]; token: string };
+export type FolderCreationPlan = { locations: FolderLocation[]; targetIndex?: number; token: string };
 export type FolderFieldResult = { canShare?:boolean; entries: FolderFieldEntry[]; legacy?: RecordFolder[]; preview?: FolderCreationPlan };
 export type FolderTag = { objectId: string; recordId: string; name: string; private: boolean };

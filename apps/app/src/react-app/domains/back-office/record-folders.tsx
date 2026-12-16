@@ -98,8 +98,10 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
       if (!workspaceId) throw new Error(t("storage.failed"));
       const { preview } = await client.folderFields(workspaceId, { ...target, action: "preview", clientId });
       if (!preview) throw new Error(t("storage.failed"));
-      if (!preview.locations.length) throw new Error(t("filing.already_linked"));
-      return preview;
+      // Older servers only return the paths in creation order. The matter comes first in Matter / Client.
+      const location = preview.locations[preview.targetIndex ?? (field.layout === "matter-client" ? 0 : preview.locations.length - 1)];
+      if (!location) throw new Error(t("filing.already_linked"));
+      return { location, token: preview.token };
     },
   });
   const preview = (clientId?: string) => {
@@ -134,7 +136,6 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
   const label = folderFieldLabel(field);
   const allowLink = field.multiple || !existing;
   const plan = review.data;
-  const multiple = plan && plan.locations.length > 1;
   const reviewError = error || (review.error && folderError(review.error));
   const missingClient = review.error instanceof LegalworkServerError && review.error.code === "folder_client_required";
   const addFolder = allowLink && (
@@ -209,16 +210,14 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
         {addFolder}
       </div>
       {!review.isIdle && (
-        <DirectoryDialog title={t(multiple ? "filing.create_many" : "filing.create")} onClose={closeReview}>
+        <DirectoryDialog title={t("filing.create")} onClose={closeReview}>
           {review.isPending && <p role="status" className="bo-muted">{t("common.loading")}</p>}
           {plan && <div className="bo-folder-plan">
-            <span className="bo-muted">{t(multiple ? "filing.paths" : "filing.path")}</span>
-            {plan.locations.map((location, index) => (
-              <div key={index}><FolderPlus size={15} aria-hidden /><span>{folderPath(location, picker.places.roots)}</span></div>
-            ))}
+            <span className="bo-muted">{t("filing.path")}</span>
+            <div><FolderPlus size={15} aria-hidden /><span>{folderPath(plan.location, picker.places.roots)}</span></div>
           </div>}
           {reviewError && <p className="bo-error bo-folder-error" role="alert">{reviewError}</p>}
-          <div className="bo-modal-footer">
+          <div className="bo-modal-footer bo-folder-footer">
             <Button size="sm" variant="ghost" disabled={busy} onClick={closeReview}>
               {t(reviewError ? "common.close" : "common.cancel")}
             </Button>
@@ -227,7 +226,7 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
             ) : plan && (
               <Button size="sm" variant="solid" color="accent" disabled={busy} onClick={() => void save({
                 ...target, action: "provision", clientId: review.variables, expectedPlan: plan.token,
-              })}>{t(busy ? "filing.creating" : multiple ? "filing.create_many" : "filing.create")}</Button>
+              })}>{t(busy ? "filing.creating" : "filing.create")}</Button>
             )}
           </div>
         </DirectoryDialog>

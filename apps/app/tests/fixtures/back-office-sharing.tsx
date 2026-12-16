@@ -102,6 +102,10 @@ const client = {
     if (request.action === "preview") {
       creationRequests.push(request.action);
       if (filing === "missing") throw new LegalworkServerError(409, "folder_client_required", "Select a filing client for this matter.");
+      if (filing === "ready") return { entries: [], preview: { token: "a".repeat(64), targetIndex: 0, locations: [
+        { storageId: "firm", path: "Cases/Local matter" },
+        { storageId: "firm", path: "Cases/Local matter/Acme" },
+      ] } };
       return { entries: [], preview: { token: "a".repeat(64), locations: [
         { storageId: "firm", path: "Cases/Acme" },
         { storageId: "firm", path: "Cases/Acme/Local matter" },
@@ -318,19 +322,22 @@ try {
   await click(button(t("common.close"), document.querySelector('[role="dialog"]')!));
   filing = "denied";
   await createFolder();
-  assert.ok(dialog().includes("LegalStorage / Cases/Acme/Local matter"), dialog());
-  assert.equal(document.querySelectorAll(".bo-folder-plan > div").length, 2);
+  assert.ok(dialog().includes(t("filing.path")), dialog());
+  assert.equal(document.querySelectorAll(".bo-folder-plan > div").length, 1);
+  assert.equal(document.querySelector(".bo-folder-plan > div")?.textContent, "LegalStorage / Cases/Acme/Local matter");
   await click(button(t("common.cancel")));
   assert.deepEqual(creationRequests, ["preview", "preview"]);
   await createFolder();
-  await click(button(t("filing.create_many")));
+  await click(button(t("filing.create"), document.querySelector('[role="dialog"]')!));
   await refreshWhileOpen();
   assert.ok(dialog().includes("You cannot create folders here.") && dialog().includes("Cases/Acme/Local matter"), text().slice(-800));
   assert.equal(localDir.list(localMatter.id).length, 0);
   filing = "ready";
   await click(button(t("back_office.history.retry")));
   assert.equal(creationRequests.at(-1), "preview");
-  await click(button(t("filing.create_many")));
+  assert.equal(document.querySelector(".bo-folder-plan > div")?.textContent, "LegalStorage / Cases/Local matter");
+  assert.ok(!dialog().includes("Acme"), dialog());
+  await click(button(t("filing.create"), document.querySelector('[role="dialog"]')!));
   await wait();
   assert.equal(dialog(), "");
   assert.ok(panel().includes("Created folder"), panel());

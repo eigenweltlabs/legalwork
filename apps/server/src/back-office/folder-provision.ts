@@ -143,7 +143,8 @@ export async function provision(
   const steps = await planFolders(dir, storage, record, field, input, requested);
   dir.parent(record.id);
   const plan = folderCreationPlan(steps.map(step => step.destination), input.expectedPlan);
-  if (input.action === "preview") return plan;
+  // Keep the entire hierarchy in the confirmation token. Only this record's folder is shown.
+  if (input.action === "preview") return { ...plan, targetIndex: steps.findIndex(step => step.link?.row.id === record.id) };
   for (const { base, name, destination, link } of steps) {
     const made = await storage.create(base, name);
     if (!link) continue;

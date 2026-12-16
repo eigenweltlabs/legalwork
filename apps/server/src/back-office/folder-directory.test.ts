@@ -173,6 +173,7 @@ for (const [layout, expected] of [
     const spec = { ...field, storageId: "cases", root: "Root", layout };
     const plan = await provision(dir, storage, matter, spec, { action: "preview", projectName: "Team" });
     expect(plan?.locations.map(place => place.storageId + "/" + place.path)).toEqual([...expected]);
+    expect(plan?.locations[plan.targetIndex]?.path.split("/").at(-1)).toBe("2026 42 - Lease");
     expect(calls).toEqual([]);
     expect(dir.list(client.id)).toHaveLength(0);
     expect(dir.list(matter.id)).toHaveLength(0);
