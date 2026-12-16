@@ -160,6 +160,7 @@ export class SystemDictationService {
     this.monitorAvailable = false;
     this.error = null;
     this.escapeRegistered = false;
+    this.escapeSuspended = false;
     /** @type {Promise<void>} */
     this.pasteQueue = Promise.resolve();
   }
@@ -662,7 +663,7 @@ export class SystemDictationService {
     this.runtimeState = state;
     if (!["starting", "listening"].includes(state)) this.clearGesture();
     const cancellable = ["starting", "listening", "transcribing", "inserting"].includes(state);
-    if (cancellable && !this.escapeRegistered) {
+    if (cancellable && !this.escapeRegistered && !this.escapeSuspended) {
       this.escapeRegistered = registerShortcut(this.globalShortcut, "Escape", () => {
         this.cancel();
       });
@@ -680,6 +681,18 @@ export class SystemDictationService {
     this.setRuntimeState("idle");
     this.settledAt = 0;
     this.onCancel(reason);
+  }
+
+  /** While a LegalWork panel has keyboard focus, Escape belongs to that panel's layers; dictation keeps running. */
+  suspendEscape() {
+    this.escapeSuspended = true;
+    if (this.escapeRegistered) { this.globalShortcut.unregister("Escape"); this.escapeRegistered = false; }
+  }
+  resumeEscape() {
+    this.escapeSuspended = false;
+    if (["starting", "listening", "transcribing", "inserting"].includes(this.runtimeState) && !this.escapeRegistered) {
+      this.escapeRegistered = registerShortcut(this.globalShortcut, "Escape", () => this.cancel());
+    }
   }
 
   pasteText(text) {

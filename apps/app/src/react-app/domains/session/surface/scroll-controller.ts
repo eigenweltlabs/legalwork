@@ -59,6 +59,13 @@ function latestMessageElement(container: HTMLElement) {
   return null;
 }
 
+function highlightMessage(target: HTMLElement) {
+  target.animate(
+    [{ backgroundColor: "var(--amber-4)", offset: 0 }, { backgroundColor: "var(--amber-4)", offset: 0.8 }, { backgroundColor: "transparent" }],
+    { duration: 2400, easing: "ease-out" },
+  );
+}
+
 function messageElementById(container: HTMLElement, messageId: string) {
   const messageEls = container.querySelectorAll("[data-message-id]");
   for (const element of messageEls) {
@@ -325,7 +332,7 @@ export function useSessionScrollController(
     if (isStickyBottom(selectedSessionId)) scrollToBottom("auto");
   }, [scrollToBottom, selectedSessionId]);
 
-  const jumpToMessage = useCallback((messageId: string, behavior: ScrollBehavior = "auto") => {
+  const jumpToMessage = useCallback((messageId: string, behavior: ScrollBehavior = "auto", highlight = false) => {
     const container = options.containerRef.current;
     if (!container) return false;
     const target = messageElementById(container, messageId);
@@ -338,11 +345,13 @@ export function useSessionScrollController(
         const next = options.containerRef.current;
         const mounted = next ? messageElementById(next, messageId) : null;
         mounted?.scrollIntoView({ behavior: "auto", block: "start" });
+        if (mounted && highlight) highlightMessage(mounted);
       }));
       return true;
     }
     setManualScroll(selectedSessionId, container.scrollTop, messageId);
     target.scrollIntoView({ behavior, block: "start" });
+    if (highlight) highlightMessage(target);
     return true;
   }, [options.containerRef, selectedSessionId, setManualScroll]);
 

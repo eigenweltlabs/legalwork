@@ -47,6 +47,7 @@
     "./reviews": "./src/reviews.ts",
     "./corpus": "./src/corpus.ts",
     "./search": "./src/search.ts",
+    "./launcher": "./src/launcher.ts",
     "./sync-events": "./src/sync-events.ts",
     "./client-requests": "./src/client-requests.ts",
     "./calendar": "./src/calendar.ts",

@@ -50,7 +50,7 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
   const key = chatModelKey(props.opencodeBaseUrl, props.workspaceId, props.sessionId);
   const stored = useSessionModelStore(state => state.selections[key]);
   const providers = useProviderListQuery({ client, baseUrl: props.opencodeBaseUrl, directory: props.workspaceRoot || undefined });
-  const assistant = useChatModelPreferences(Boolean(props.assistantDate), providers.data);
+  const assistant = useChatModelPreferences(Boolean(props.assistantChat), providers.data);
   const defaults = useMemo(() => ({ model: props.selectedModel, variant: props.modelVariant, autoSelected: assistant.autoSelected }),
     [props.selectedModel, props.modelVariant, assistant.autoSelected]);
   const timekeeping = Boolean(props.timekeeping);
@@ -59,21 +59,21 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
   const savedChoiceKey = JSON.stringify([key, savedModel?.workspaceId, savedModel?.providerID, savedModel?.modelID]);
   const changingFrom = useRef<string | null>(null);
   const baseSelection = useMemo(() => {
-    if (props.assistantDate) return { model: assistant.model ?? { providerID: "", modelID: "" }, variant: assistant.variant, autoSelected: assistant.autoSelected };
+    if (props.assistantChat) return { model: assistant.model ?? { providerID: "", modelID: "" }, variant: assistant.variant, autoSelected: assistant.autoSelected };
     if (foreignModel && savedModel) return { model: savedModel, variant: null };
     return timekeeping ? resolveTimekeepingChatModel(providers.data, stored, savedModel, defaults) : stored ?? defaults;
-  }, [props.assistantDate, assistant.model, assistant.variant, assistant.autoSelected, foreignModel, timekeeping, providers.data, stored, savedModel, defaults]);
+  }, [props.assistantChat, assistant.model, assistant.variant, assistant.autoSelected, foreignModel, timekeeping, providers.data, stored, savedModel, defaults]);
   const account = useEigenweltEntitlements({ client: props.client, workspaceId: props.workspaceId, enabled: false });
   const { picker: classPicker, startup: modelStartup } = useClassPicker({
     client: props.client, account, providers, scope: timekeeping ? null : props.sessionId, previous: baseSelection,
-    inherit: !stored && !props.assistantDate, assistant: Boolean(props.assistantDate),
+    inherit: !stored && !props.assistantChat, assistant: Boolean(props.assistantChat),
   });
   // Wait for the picker to seed a new chat before the ordinary model store
   // records its fallback. Existing chats keep their own pre-upgrade selection.
   useEffect(() => {
-    if (!modelStartup && !props.assistantDate && !timekeeping && defaults.model.providerID && defaults.model.modelID)
+    if (!modelStartup && !props.assistantChat && !timekeeping && defaults.model.providerID && defaults.model.modelID)
       useSessionModelStore.getState().initialize(key, defaults);
-  }, [key, props.assistantDate, timekeeping, defaults, modelStartup]);
+  }, [key, props.assistantChat, timekeeping, defaults, modelStartup]);
   const selection = classPicker
     ? { model: classPicker.model, variant: classPicker.variant }
     : baseSelection;
@@ -103,7 +103,7 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
   };
   const select = (model: ModelRef) => {
     classPicker?.select(model);
-    if (props.assistantDate) assistant.onModelChange(model);
+    if (props.assistantChat) assistant.onModelChange(model);
     else {
       chooseSessionModel(model, selection.model.providerID === model.providerID && selection.model.modelID === model.modelID ? selection.variant : null, true);
       if (!props.timekeeping) props.onModelChange(model);
@@ -112,7 +112,7 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
   };
   const selectBehavior = (model: ModelRef, variant: string | null) => {
     if (classPicker) return classPicker.select(model, variant);
-    if (props.assistantDate) assistant.onSelectionChange({ model, variant });
+    if (props.assistantChat) assistant.onSelectionChange({ model, variant });
     else chooseSessionModel(model, variant, false);
   };
   const modelSettings: ModelSettings = {

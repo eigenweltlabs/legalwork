@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { locateEmbeddedServerPath } from "./embedded-server-path.mjs";
 import { createOfficeAddinManager } from "./office-addin-manager.mjs";
 import { createHostApprovalHandler } from "./host-approvals.mjs";
+import { PAIRING_FILE } from "./launcher/raycast-pairing.mjs";
 import { renderRisHtmlPdf } from "./ris-pdf.mjs";
 import { migrateLegacyWindowsOpenCodeConfig } from "./opencode-config-migration.mjs";
 import { downloadOpencodeBinary, opencodeRelease, opencodeReleaseTarget } from "./opencode-release.mjs";
@@ -263,6 +264,7 @@ function createLegalworkServerState() {
     child: null,
     childExited: true,
     inProcess: false,
+    instanceId: null,
     remoteAccessEnabled: false,
     host: null,
     port: null,
@@ -286,6 +288,7 @@ function snapshotLegalworkServerState(state) {
   const running = state.inProcess || Boolean(child && child.exitCode === null && !child.killed);
   return {
     running,
+    instanceId: state.instanceId,
     remoteAccessEnabled: state.remoteAccessEnabled,
     host: state.host,
     port: state.port,
@@ -608,9 +611,10 @@ function loadUserEnvFile() {
   }
 }
 
-export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths, recorder, onSidecarExit, getApprovalWindow, modelDownloadFetch, desktopSupport = undefined, opencodeCandidateBuild = undefined, serverProcess = null }) {
+export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths, recorder, onSidecarExit, onLegalworkServerReady = undefined, getApprovalWindow, presentApproval = undefined, modelDownloadFetch, desktopSupport = undefined, opencodeCandidateBuild = undefined, serverProcess = null }) {
   const requestHostApproval = createHostApprovalHandler({
     getWindow: getApprovalWindow,
+    presentInPanel: presentApproval,
     showMessageBox: async (window, options) => {
       const { dialog } = await import("electron");
       if (options.signal.aborted || window.isDestroyed()) return { response: 0, checkboxChecked: false };
@@ -768,6 +772,15 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
 
   async function loadOrCreateWorkspaceTokens(workspaceKey) {
     const store = await loadTokenStore();
+    const pairing = await readJsonFile(path.join(userDataDir, PAIRING_FILE), null);
+    // Version 1 exposed the workspace credential. Rotate only the token issued in that file.
+    if (pairing?.version === 1 && typeof pairing.token === "string") {
+      const legacy = Object.values(store.workspaces ?? {}).filter(tokens => tokens.clientToken === pairing.token);
+      if (legacy.length) {
+        for (const tokens of legacy) { tokens.clientToken = randomUUID(); tokens.updatedAt = nowMs(); }
+        await saveTokenStore(store);
+      }
+    }
     const normalized = normalizeWorkspaceKey(workspaceKey);
     if (store.workspaces?.[normalized]) {
       return store.workspaces[normalized];
@@ -1384,8 +1397,10 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
       if (!executable) throw new Error("Node.js is required for managed HTTP transport and image crops in desktop development.");
       return executable;
     };
+    let instanceId = randomUUID();
     const publishServerConnection = ({ port, url }) => {
       legalworkServerState.inProcess = true;
+      legalworkServerState.instanceId = instanceId;
       legalworkServerState.remoteAccessEnabled = false;
       legalworkServerState.host = host;
       legalworkServerState.port = port;
@@ -1466,7 +1481,9 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     const handle = await (serverProcess
       ? serverProcess.start(embeddedOptions, { serverDistDirectory: path.dirname(embeddedPath), onRestarted: async (restarted) => {
         await officeAddinManager.syncListenerPort(restarted.wordAddinPort);
+        instanceId = randomUUID();
         publishServerConnection(restarted);
+        await onLegalworkServerReady?.();
       } })
       : import(pathToFileURL(embeddedPath).href).then(({ startEmbeddedServer }) => startEmbeddedServer(embeddedOptions))).catch((error) => {
       legalworkServerState.inProcess = false;
@@ -1493,6 +1510,7 @@ export function createRuntimeManager({ app, desktopRoot, listLocalWorkspacePaths
     if (!portSelection.preferredPort || boundPort === portSelection.preferredPort) {
       await persistPreferredLegalworkPort(activeWorkspace, boundPort);
     }
+    await onLegalworkServerReady?.();
     return snapshotLegalworkServerState(legalworkServerState);
   }
 

@@ -8,6 +8,8 @@ Use this map when you know what you want to do but not where to start. The assis
 | --- | --- | --- |
 | Welcome | First-run account, folder, audio and integration setup, and the choice of what is in the sidebar | [Getting started](getting-started.md) |
 | Save logins for the in-app browser | Save your own logins for legal research websites so you and your agent can use them | [Research databases](integrations.md#research-databases) |
+| Mini-bar > New | Start a chat in the main window or mini-bar, or create a document, task or project | [Assistant](assistant.md#mini-bar-search-and-act-from-any-app) |
+| Mini-bar > Stopwatch | Start or stop the shared timer, optionally assign a matter and note, then review time in the app | [Stopwatch](assistant.md#stopwatch-and-time-tracking) |
 | Help above Settings | Open a blank chat in your last project or reach the support person on duty when signed in | [Get support in chat](troubleshooting.md#get-support-in-chat) |
 | Model dial in the message box | Choose a difficulty level or pick a model and its thinking level for this chat | [Model picker](models-fusion.md#choose-a-model-in-the-message-box) |
 | Home / New Chat | Start an assistant conversation, attach inputs and choose a model | [Chats](workspaces-chats.md) |
