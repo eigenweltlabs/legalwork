@@ -341,7 +341,20 @@ export type NativeMailDraftInput = {
   attachments: { name: string; data: Uint8Array }[];
 };
 
+export type LauncherAction =
+  | { kind: "assistant"; question: string }
+  | { kind: "result"; result: import("./search.js").ContentSearchResult }
+  | { kind: "recording"; id: string }
+  | { kind: "page"; page: "projects" | "tasks" | "recorder" | "calendar" | "time" | "home" | "settings" };
+export type LauncherShortcut = "CommandOrControl+Shift+Space" | "Control+F8" | "Alt+Space" | "";
+export type LauncherStatus = { shortcut: LauncherShortcut; registered: boolean };
+export type LauncherPanelState = { visible: boolean; pinned: boolean; moved: boolean };
+
 export type DesktopCommandMap = {
+  launcherStatus: { args: [shortcut?: LauncherShortcut]; result: LauncherStatus };
+  launcherControl: { args: [command: "show" | "state" | "pin" | "unpin" | "hide" | "reset"]; result: LauncherPanelState };
+  launcherOpen: { args: [action: LauncherAction, server: string]; result: void };
+  launcherTake: { args: [id: string]; result: { action: LauncherAction; server: string } | null };
   composeAppleMailDraft: { args: [draft: NativeMailDraftInput]; result: void };
   composeOutlookDraft: { args: [draft: NativeMailDraftInput]; result: void };
   // Native windows

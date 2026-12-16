@@ -5,6 +5,21 @@ import { projectTemplateStrings } from "@legalwork/types/workspace";
  */
 
 export default {
+  "launcher.title": "Quick search",
+  "launcher.description": "Choose a global shortcut to open quick search from any app while LegalWork is running.",
+  "launcher.conflict": "This shortcut is unavailable. Choose a different shortcut or open quick search here.",
+  "launcher.open": "Open quick search",
+  "launcher.placeholder": "Search LegalWork or draft a question…",
+  "launcher.recordings": "Recordings",
+  "launcher.pin": "Keep open",
+  "launcher.unpin": "Hide when focus changes",
+  "launcher.reset": "Reset position",
+  "launcher.draft": "Draft in Assistant",
+  "launcher.preserved": "Your question was not inserted. Copy it to use it later.",
+  "launcher.expression": "Check the calculation.",
+  "launcher.navigate": "↑ ↓ Select · ↵ Open · Tab Filter",
+  "launcher.partial": "Some results may be missing.",
+  "launcher.unavailable": "Quick search is unavailable. Reopen it and try again.",
   "timesheets.allocation_upgrade": "Split minutes and individual participant times require a firm server with time allocation support.",
   "timesheets.columns": "Columns",
   "timesheets.reset_columns": "Default view",

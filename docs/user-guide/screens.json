@@ -71,6 +71,12 @@
   ],
   "panels": [
     {
+      "id": "quick-search",
+      "guide": "workspaces-chats.md",
+      "source": "apps/app/src/react-app/launcher/launcher-entry.tsx",
+      "desktopOnly": true
+    },
+    {
       "id": "session-costs",
       "guide": "settings-privacy.md",
       "source": "apps/app/src/components/chat/cost-indicator.tsx"

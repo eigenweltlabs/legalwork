@@ -120,6 +120,18 @@ Reloading the LegalWork window keeps its browser pages and text you have entered
 
 Connect cloud storage and other services through **App library > Integrations**. Their account permissions apply separately from local folder permissions. A separately operated LegalWork server uses its own URL and access token and must remain reachable; its credentials and files belong to that server. Adding a remote agent as a workspace is no longer supported. Treat connection tokens as credentials.
 
+## Quick search from any app
+
+Keep the LegalWork desktop app running. Press `Cmd+Shift+Space` on macOS, `Ctrl+F8` on Windows or `Ctrl+Shift+Space` on Linux. You can also hover over the idle dictation bar and select **Open quick search**. No separate app or extension is required.
+
+- Start typing a project name. After two characters LegalWork also searches session and file contents, tasks and recording titles. Some documents may only be searchable by name.
+- Select a category or press `Tab` to cycle through them. You can also begin with `p ` for projects, `f ` for local files, `c ` for sessions, `t ` for tasks or `r ` for recordings. For example, type `f invoice` to search files.
+- Use the arrow keys and press `Enter` to open a result in LegalWork. Press `Esc` to close quick search. Select **Keep open** to keep it visible while working in another window. Drag the bottom edge to move it and use **Reset position** to center it again on that display.
+- To prepare a question, type it and select **Draft in Assistant** or press `Cmd/Ctrl+Enter`. Review the draft in your Assistant chat before sending. If you already have a draft, choose **Copy** in the notification to keep the new question without overwriting your work. Assistant access is required.
+- Type a calculation such as `200 + 15%` and press `Enter` to copy the answer. Calculations run locally.
+
+If the shortcut is already taken, go to **Settings > Customization > Quick search** and choose a different shortcut. Choose **Off** to disable the shortcut. **Open quick search** still works from that setting.
+
 ## Keyboard shortcuts
 
 To switch workspace tabs, press **Cmd+1** through **Cmd+8** on macOS (**Ctrl+1** through **Ctrl+8** on Windows/Linux) to select the first through eighth tab from left to right. **Cmd/Ctrl+9** selects the last tab, even when more than nine tabs are open. If that numbered tab does not exist, the current tab stays selected. After you reorder tabs, the shortcuts follow their new order.

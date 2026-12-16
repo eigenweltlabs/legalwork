@@ -22,7 +22,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse as parseYaml } from "yaml";
 
-import { app, autoUpdater, BaseWindow, BrowserWindow, WebContentsView, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain as electronIpcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, session, shell, systemPreferences, utilityProcess } from "electron";
+import { app, autoUpdater, BaseWindow, BrowserWindow, WebContentsView, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain as electronIpcMain, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
 import { createActaportConnection, prepareActaportRuntime } from "./actaport.mjs";
 import { notificationIcon, showNativeNotification } from "./desktop-notifications.mjs";
 import { CommunicationNotifications } from "./communication-notifications.mjs";
@@ -33,6 +33,8 @@ import { appendFeatures, isFeatureSwitch } from "./chromium-features.mjs";
 import { captureAuthStatus, openCapturePermissionSettings, requestCapturePermission } from "./audio/capture-permissions.mjs";
 import { DictationPermissions } from "./audio/dictation-permissions.mjs";
 import { AppAudioTap } from "./audio/app-audio.mjs";
+import { LauncherWindow } from "./launcher/launcher-window.mjs";
+import { LauncherService } from "./launcher/launcher-service.mjs";
 import { CallOverlay } from "./audio/call-overlay.mjs";
 import { requestHudStopwatch } from "./audio/hud-stopwatch.mjs";
 import { listenServerSyncEvents } from "./server-sync-events.mjs";
@@ -757,7 +759,24 @@ const callOverlay = new CallOverlay({
   onVisibilityChange: (visible) => recorderService().broadcast({ type: "overlay-visibility", visible }),
 });
 
+const launcherWindow = new LauncherWindow({
+  appRoot: APP_ROOT, startUrl: APP_START_URL, preloadPath: path.join(__dirname, "preload.cjs"),
+  icon: APP_ICON_IMAGE, userDataDir: app.getPath("userData"),
+  focusedDisplay: () => {
+    const focused = BrowserWindow.getFocusedWindow();
+    return focused ? screen.getDisplayMatching(focused.getBounds()).id : null;
+  },
+});
+const launcher = new LauncherService({
+  panel: launcherWindow, globalShortcut, userDataDir: app.getPath("userData"), openMain: () => createMainWindow(),
+  reserved: () => {
+    const status = systemDictation.status();
+    return status.enabled && status.accelerator ? [status.accelerator] : [];
+  },
+});
+
 const dictationHud = new DictationHud({
+  onAssistant: () => launcher.toggle(),
   stopwatchRequest: async (action, profileId, includeMatters) =>
     requestHudStopwatch(await runtimeManager.legalworkServerInfo(), action, profileId, includeMatters),
   watchServer: (onPoke, onLive) => listenServerSyncEvents(() => runtimeManager.legalworkServerInfo(), onPoke, { onLive }),
@@ -1855,6 +1874,23 @@ async function openAppWindow(event, route, title = "") {
 // typecheck:electron`.
 /** @type {import("@legalwork/types/desktop-ipc").DesktopCommandHandlers<import("electron").IpcMainInvokeEvent>} */
 const desktopCommandHandlers = {
+  "launcherStatus": async (_event, shortcut) => launcher.status(shortcut),
+  "launcherControl": async (event, command) => {
+    if (command === "show") return launcherWindow.show();
+    if (event.sender !== launcherWindow.webContents()) throw new Error("Launcher window required.");
+    if (command === "hide") return launcherWindow.hide();
+    if (command === "reset") return launcherWindow.resetPosition();
+    if (command === "pin" || command === "unpin") return launcherWindow.setPinned(command === "pin");
+    return launcherWindow.state();
+  },
+  "launcherOpen": async (event, action, server) => {
+    if (event.sender !== launcherWindow.webContents() || event.senderFrame !== event.sender.mainFrame) throw new Error("Launcher window required.");
+    return launcher.open(action, server);
+  },
+  "launcherTake": async (event, id) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return null;
+    return launcher.take(id);
+  },
   "composeAppleMailDraft": async (_event, draft) => composeAppleMailDraft(draft),
   "composeOutlookDraft": async (_event, draft) => composeOutlookDraft(draft),
   "__streamOpen": (event, id, url, headers) => eventStreams.open(event.sender, id, url, headers),
@@ -2662,6 +2698,7 @@ const desktopCommandHandlers = {
       try {
         return await systemDictation.setEnabled(Boolean(args[0]));
       } finally {
+        launcher.rebind();
         syncBackgroundPresence();
       }
   },
@@ -2669,6 +2706,7 @@ const desktopCommandHandlers = {
       try {
         return await systemDictation.setShortcut(String(args[0] ?? ""));
       } finally {
+        launcher.rebind();
         // The tray menu shows the shortcut.
         syncBackgroundPresence();
       }
@@ -3029,6 +3067,9 @@ async function createMainWindow(options = {}) {
   });
 
   mainWindow.on("closed", () => {
+    // A cached search panel must not keep the app alive after its last real window closes.
+    launcherWindow.release();
+    launcher.clear();
     browserPanel.destroy(mainWindow);
     mainWindow = null;
   });
@@ -3294,6 +3335,7 @@ if (!app.requestSingleInstanceLock()) {
     recorderServiceInstance?.dispose();
     appAudioTap.stop();
     callOverlay.destroy();
+    launcher.dispose();
     systemDictation.dispose();
     dictationHud.destroy();
     meetingMonitor.dispose();
@@ -3478,6 +3520,7 @@ if (!app.requestSingleInstanceLock()) {
       flushStorage();
     });
     await systemDictation.initialize();
+    await launcher.initialize();
     // The first meeting probe starts a PowerShell helper (up to 8 s on a busy
     // machine). The window does not need its answer; its status arrives through onChange.
     void meetingMonitor.initialize().catch((error) => console.warn("[meeting-monitor] initialize failed", error));
@@ -3500,16 +3543,20 @@ if (!app.requestSingleInstanceLock()) {
         recorderService().broadcast({ type: "power-suspend" });
       },
       onResume: async () => {
+        launcher.refresh();
         void meetingMonitor.poll();
         await systemDictation.refreshAfterResume();
         await recorderService().ensureTranscriberAfterWake();
       },
       onLockScreen: () => {
+        launcherWindow.hide();
+        launcher.clear();
         // No paste target exists behind the lock screen; call recordings
         // legitimately continue (locking during a call is normal).
         recorderService().broadcast({ type: "system-dictation-cancel" });
       },
       onUnlockScreen: async () => {
+        launcher.refresh();
         // The secure desktop swallows key-ups (Win+L is pressed to get
         // there) — rebuild key state even without a sleep in between.
         await systemDictation.refreshAfterResume();

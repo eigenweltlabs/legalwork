@@ -48,6 +48,7 @@ const translations = {
     slow: "Taking longer than usual…",
     "meeting-starting": "Starting recording…", "meeting-recording": "Recording meeting", "meeting-saving": "Saving meeting…", "meeting-error": "Recording needs attention",
     meetingStart: "Record meeting", meetingStop: "Stop and save meeting", meetingOpen: "Open recording in LegalWork", meetingDetected: "Meeting detected", meetingDescription: "Record microphone and meeting audio", meetingDismiss: "Not now", meetingRecord: "Record",
+    assistant: "Open quick search",
   },
   de: {
     stopwatchTitle: "Stoppuhr", stopwatchMatter: "Mandat (optional)", quickNote: "Kurznotiz", noMatches: "Keine passenden Mandate", noMatters: "Keine Mandate verfügbar",
@@ -61,6 +62,7 @@ const translations = {
     slow: "Dauert länger als üblich…",
     "meeting-starting": "Aufnahme wird gestartet…", "meeting-recording": "Besprechung wird aufgenommen", "meeting-saving": "Besprechung wird gespeichert…", "meeting-error": "Aufnahme braucht Aufmerksamkeit",
     meetingStart: "Besprechung aufnehmen", meetingStop: "Aufnahme beenden und speichern", meetingOpen: "Aufnahme in LegalWork öffnen", meetingDetected: "Besprechung erkannt", meetingDescription: "Mikrofon und Besprechungston aufnehmen", meetingDismiss: "Nicht jetzt", meetingRecord: "Aufnehmen",
+    assistant: "Schnellsuche öffnen",
   },
 };
 
@@ -238,6 +240,8 @@ bridge.onState((value) => {
   meetingStartNotice = labels.meetingStart;
   meetingStartedAt = value.meeting?.startedAt;
   document.body.dataset.meetingAvailable = "true";
+  document.getElementById("assistant").setAttribute("aria-label", labels.assistant);
+  document.getElementById("assistant-label").textContent = labels.assistant;
   document.getElementById("start").disabled = false;
   const detected = value.state === "idle" ? value.meeting?.detected : null;
   document.getElementById("meeting-prompt").hidden = !detected;
@@ -298,6 +302,7 @@ bridge.onLevel((level) => {
 });
 for (const action of ["start", "stop", "cancel", "dismiss"]) document.getElementById(action).addEventListener("click", () => bridge.action(action));
 for (const action of ["meeting-start", "meeting-stop", "meeting-open", "meeting-dismiss"]) document.getElementById(action).addEventListener("click", () => bridge.action(action));
+document.getElementById("assistant").addEventListener("click", event => { event.stopPropagation(); bridge.action("assistant-open"); });
 document.getElementById("meeting-record").addEventListener("click", () => bridge.action("meeting-start"));
 document.getElementById("meeting-close").addEventListener("click", () => bridge.action("meeting-dismiss"));
 setInterval(() => {
@@ -313,7 +318,7 @@ let pointerDrag = null;
 let suppressClick = false;
 function setHover(target) {
   bar.dataset.hovered = String((Boolean(target?.closest("#bar")) || !stopwatchPanel.hidden) && !pointerDrag?.moving);
-  for (const id of ["start", "meeting-start", "stopwatch"]) {
+  for (const id of ["start", "meeting-start", "stopwatch", "assistant"]) {
     document.getElementById(id).dataset.hovered = String(target?.closest("button")?.id === id && !pointerDrag?.moving);
   }
   if (currentState === "idle") notice.textContent = target?.closest("#meeting-start") ? meetingStartNotice : idleNotice;

@@ -1,5 +1,5 @@
 import type { DesktopActivitySample } from "@legalwork/types/time-capture";
-import type { SupportTicketConfirmation } from "@legalwork/types/desktop-ipc";
+import type { LauncherPanelState, SupportTicketConfirmation } from "@legalwork/types/desktop-ipc";
 import { openOfficeBrowserWindow } from "@/word-addin/office";
 import { nativeDeepLinkEvent } from "./deep-link-bridge";
 import { fetchDesktopText } from "./desktop-text-fetch";
@@ -59,6 +59,7 @@ export type ServerProcessStatus = { stopped: boolean };
 declare global {
   interface Window {
     __LEGALWORK_ELECTRON__?: {
+      onLauncherChanged?: (callback: (state: LauncherPanelState) => void) => () => void;
       invokeDesktop?: <C extends DesktopCommandName>(
         command: C,
         ...args: DesktopCommandArgs<C>

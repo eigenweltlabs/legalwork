@@ -15,6 +15,21 @@ import { projectTemplateStrings } from "@legalwork/types/workspace";
  */
 
 const de = {
+  "launcher.title": "Schnellsuche",
+  "launcher.description": "Wählen Sie ein globales Tastenkürzel, um die Schnellsuche aus jeder App zu öffnen, solange LegalWork läuft.",
+  "launcher.conflict": "Dieses Tastenkürzel ist nicht verfügbar. Wählen Sie ein anderes oder öffnen Sie die Schnellsuche hier.",
+  "launcher.open": "Schnellsuche öffnen",
+  "launcher.placeholder": "LegalWork durchsuchen oder eine Frage entwerfen…",
+  "launcher.recordings": "Aufnahmen",
+  "launcher.pin": "Geöffnet lassen",
+  "launcher.unpin": "Bei Fokuswechsel ausblenden",
+  "launcher.reset": "Position zurücksetzen",
+  "launcher.draft": "Entwurf im Assistenten",
+  "launcher.preserved": "Ihre Frage wurde nicht eingefügt. Kopieren Sie sie, um sie später zu verwenden.",
+  "launcher.expression": "Überprüfen Sie die Rechnung.",
+  "launcher.navigate": "↑ ↓ Auswählen · ↵ Öffnen · Tab Filtern",
+  "launcher.partial": "Einige Ergebnisse fehlen möglicherweise.",
+  "launcher.unavailable": "Schnellsuche nicht verfügbar. Öffnen Sie sie erneut und versuchen Sie es noch einmal.",
   "timesheets.allocation_upgrade": "Für getrennte Minuten oder individuelle Teilnehmerzeiten muss der Kanzleiserver die Zeitaufteilung unterstützen.",
   "timesheets.columns": "Spalten",
   "timesheets.reset_columns": "Standardansicht",

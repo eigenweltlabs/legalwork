@@ -58,6 +58,11 @@ function installMenuOverlayDismissListeners() {
 }
 
 contextBridge.exposeInMainWorld("__LEGALWORK_ELECTRON__", {
+  onLauncherChanged(callback) {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on("legalwork:launcher:event", listener);
+    return () => ipcRenderer.removeListener("legalwork:launcher:event", listener);
+  },
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("legalwork:desktop", command, ...args);
   },
@@ -315,3 +320,8 @@ if (!applyShellDocumentMarkers() && typeof document !== "undefined") {
 if (!installMenuOverlayDismissListeners() && typeof document !== "undefined") {
   document.addEventListener("DOMContentLoaded", installMenuOverlayDismissListeners, { once: true });
 }
+
+// Only the main window receives these IDs. Search text and file references stay out of URLs.
+ipcRenderer.on("legalwork:launcher:open", (_event, id) => {
+  if (typeof id === "string" && /^[a-f0-9-]{36}$/.test(id)) window.location.hash = "/home?launcher=" + id;
+});
