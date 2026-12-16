@@ -92,7 +92,7 @@ test("Installed lists what is on this computer in its groups, and not what the f
   expect(html).toContain('aria-label="1 app is waiting for you"');
 });
 
-test("LegalWork's apps stand together in one place, each on a tile of its own colour; the fixed sidebar entries are not among them", () => {
+test("LegalWork's apps stand together in one place, each on a tile of its own colour; the navigation shortcuts are not among them", () => {
   const shown = page(library("/apps?view=legalwork", { apps: [KYC], firm: FIRM }));
   expect(title(shown)).toBe("LegalWork");
   for (const entry of SYSTEM) expect(shown).toContain(en[entry.descriptionKey as keyof typeof en]);

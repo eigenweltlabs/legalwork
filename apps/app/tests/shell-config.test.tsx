@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppIdSchema } from "@legalwork/types/apps";
-import { DEFAULT_SHELL_CONFIG, ShellConfigProvider, isAppPinned, isFixedNavKey, pinApp, reorderRail, unpinApp, useShellConfig, type ShellConfig } from "../src/react-app/shell/shell-config";
+import { DEFAULT_SHELL_CONFIG, ShellConfigProvider, isAppPinned, pinApp, reorderRail, unpinApp, useShellConfig, type ShellConfig } from "../src/react-app/shell/shell-config";
 
 function readConfig(saved: object | null) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -163,13 +163,8 @@ test("the old full rail is compacted while custom pins survive", () => {
   });
 });
 
-test("Home, Workflows and Back Office are always on the rail, whatever a profile saved", () => {
-  const fixed = ["navHome", "navWorkflows", "navBackOffice"] as const;
-  expect(DEFAULT_SHELL_CONFIG.navOrder.filter(isFixedNavKey)).toEqual(["navHome", "navWorkflows", "navBackOffice"]);
-  // Switched off before they became fixed: back on, in their saved places; what is the member's choice stays theirs.
+test("unpinning default shortcuts survives a reload without changing their order", () => {
   const savedOrder = ["navBackOffice", ...DEFAULT_SHELL_CONFIG.navOrder.filter(key => key !== "navBackOffice")];
-  const config = readConfig({ navOrder: savedOrder, navHome: false, navProjects: false, navWorkflows: false, navScheduled: false, navBackOffice: false, navCalendar: false });
-  for (const key of fixed) expect(config?.[key]).toBe(true);
-  expect(config?.navCalendar).toBe(false);
-  expect(config?.navOrder).toEqual(savedOrder);
+  const saved = { ...DEFAULT_SHELL_CONFIG, navOrder: savedOrder, navHome: false, navWorkflows: false, navBackOffice: false };
+  expect(readConfig(saved)).toMatchObject(saved);
 });

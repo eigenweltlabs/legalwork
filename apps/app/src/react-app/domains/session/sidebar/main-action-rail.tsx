@@ -14,7 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { isAppPinned, isFixedNavKey, pinApp, reorderRail, unpinApp, useShellConfig, type RailKey, type ShellNavKey, type ShellWindowNavKey } from "../../../shell/shell-config";
+import { isAppPinned, pinApp, reorderRail, unpinApp, useShellConfig, type RailKey, type ShellNavKey, type ShellWindowNavKey } from "../../../shell/shell-config";
 import { AppIcon } from "../../apps/app-icon";
 import { useApps } from "../../apps/app-queries";
 import { appRailKey, isAppRailKey, railAppId } from "../../apps/app-rail";
@@ -122,12 +122,11 @@ function ReorderableRail({ items, onReorder, children }: {
   </div>;
 }
 
-function RailAction({ unpin, children }: { unpin?: () => void; children: ReactNode }) {
-  if (!unpin) return children;
+function RailAction({ unpin, children }: { unpin: () => void; children: ReactNode }) {
   return <ContextMenu>
     <ContextMenuTrigger className="flex">{children}</ContextMenuTrigger>
     <ContextMenuContent>
-      <ContextMenuItem onClick={unpin}><PinOff />{t("apps.sidebar_remove")}</ContextMenuItem>
+      <ContextMenuItem onClick={unpin}><PinOff />{t("sidebar.unpin_app")}</ContextMenuItem>
     </ContextMenuContent>
   </ContextMenu>;
 }
@@ -232,7 +231,7 @@ export function MainActionRail({ client, workspaceId, actions, onOpenSettings, s
         const { action, label, icon } = shown;
         const assistant = key === "navAssistant" ? actions.navAssistant : undefined;
         return (
-          <RailAction unpin={isFixedNavKey(key) ? undefined : () => togglePin(key)}>
+          <RailAction unpin={() => togglePin(key)}>
             <Tooltip>
               <TooltipTrigger render={<Button variant="ghost" size="icon"
                 className={cn(RAIL_BUTTON_CLASS, action.active && RAIL_BUTTON_ACTIVE_CLASS)}

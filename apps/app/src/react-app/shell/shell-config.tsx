@@ -15,16 +15,6 @@ export type RailKey = ShellNavKey | AppRailKey;
 
 export const DEFAULT_NAV_ORDER: ShellNavKey[] = ["navHome", "navAssistant", "navProjects", "navFiles", "navCalendar", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations", "navTimeTracking", "navBackOffice", "navRequests", "navStore"];
 
-/**
- * The entries that are always on the rail: the member moves them, and cannot
- * take them off. Everything else of LegalWork's own is an app they choose.
- */
-const FIXED_NAV = { navHome: true, navWorkflows: true, navBackOffice: true } as const satisfies Partial<Record<ShellNavKey, true>>;
-export type FixedNavKey = keyof typeof FIXED_NAV;
-export function isFixedNavKey(key: string): key is FixedNavKey {
-  return Object.hasOwn(FIXED_NAV, key);
-}
-
 export type ChatSectionKey = "navNewChat" | "sectionPinned" | "sectionPinnedProjects" | "sectionSharedProjects" | "sectionProjects" | "sectionRecent";
 export type ProjectNavKey = "projectCalendar" | "projectHome" | "projectReviews" | "projectTasks" | "projectFiles" | "projectSessions";
 const DEFAULT_CHAT_ORDER: ChatSectionKey[] = ["navNewChat", "sectionPinned", "sectionPinnedProjects", "sectionSharedProjects", "sectionProjects", "sectionRecent"];
@@ -246,8 +236,6 @@ export function readShellConfig(): ShellConfig {
     }
     return {
       ...next,
-      // A profile that switched one of them off before they became fixed gets it back.
-      ...FIXED_NAV,
       newWindowBehavior: next.newWindowBehavior === "empty" || next.newWindowBehavior === "copy" ? next.newWindowBehavior : "ask",
       navOrder: legacyRail ? [...DEFAULT_NAV_ORDER, ...navOrder.filter(isAppRailKey)] : navOrder,
       chatSectionOrder,
@@ -295,7 +283,7 @@ export function ShellConfigProvider({ children }: { children: ReactNode }) {
 
   const update = useCallback((patch: Partial<ShellConfig>) => {
     setConfig((prev) => {
-      const next: ShellConfig = { ...prev, ...patch, ...FIXED_NAV, projectSessions: true };
+      const next: ShellConfig = { ...prev, ...patch, projectSessions: true };
       writeShellConfig(next);
       return next;
     });

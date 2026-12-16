@@ -31,12 +31,12 @@ function render(stage: "mail" | "storage") {
   } finally { cache.clear(); }
 }
 
-test("mail and calendar have independent connection status for a shared Outlook account", () => {
+test("a saved Outlook account offers direct activation on the inactive calendar row", () => {
   const html = render("mail");
   for (const label of ["Gmail", "Google Calendar", "Outlook Email", "Outlook Calendar", "Continue"]) expect(html).toContain(label);
   const rows = html.split("</button>");
   expect(rows.find(row => row.includes("Outlook Email"))).toContain(">Connected<");
-  expect(rows.find(row => row.includes("Outlook Calendar"))).toContain(">Connect<");
+  expect(rows.find(row => row.includes("Outlook Calendar"))).toContain(">Activate<");
   expect(html).not.toContain("Google Drive");
 });
 

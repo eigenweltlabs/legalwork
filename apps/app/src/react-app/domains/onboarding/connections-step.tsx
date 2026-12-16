@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Cloud, FolderPlus, Loader2 } from "lucide-react";
 import { connectorDefinitions, connectorIsConnected } from "@legalwork/types/connectors";
-import type { StorageKind, StorageOAuthProvider } from "@legalwork/types/file-storage";
+import type { StorageKind, StorageOAuthProvider, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -26,10 +26,10 @@ function Brand({ slug }: { slug: string }) {
   return src ? <img src={src} alt="" className="size-5 object-contain" /> : <Cloud className="size-5" />;
 }
 
-function Status({ connected }: { connected: boolean }) {
+function Status({ connected, activate }: { connected: boolean; activate?: boolean }) {
   return connected
     ? <span className="inline-flex items-center gap-1 text-xs font-medium text-green-11"><Check className="size-3.5" />{t("connectors.connected")}</span>
-    : <span className="rounded-full bg-muted px-3 py-1.5 text-xs font-medium group-hover:bg-background">{t("catalog.connect")}</span>;
+    : <span className="rounded-full bg-muted px-3 py-1.5 text-xs font-medium group-hover:bg-background">{t(activate ? "onboarding.activate" : "catalog.connect")}</span>;
 }
 
 function ConnectionRow({ name, icon, onClick, detail, action, disabled }: {
@@ -56,6 +56,12 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
   </section>;
 }
 
+// Saving a detected disk changes its id and moves it to the saved roots on the server.
+// The mount path and display name stay the same throughout the transition.
+function driveKey(root: StorageRoot) {
+  return root.localPath || root.id;
+}
+
 function StorageSources({ client, workspaceId, children }: {
   client: LegalworkServerClient; workspaceId: string; children: ReactNode;
 }) {
@@ -71,7 +77,9 @@ function StorageSources({ client, workspaceId, children }: {
   const add = useAddDrive(client, workspaceId);
   const refresh = useStorageChanged();
   const locations = roots.data?.roots ?? [];
-  const drives = locations.filter(root => (root.kind === "disk" && root.localPath) || root.kind === "drive");
+  const drives = locations
+    .filter(root => (root.kind === "disk" && root.localPath) || root.kind === "drive")
+    .sort((a, b) => a.name.localeCompare(b.name) || driveKey(a).localeCompare(driveKey(b)));
   const extra = locations.filter(root => root.kind !== "disk" && root.kind !== "drive" && root.kind !== "linked" && root.kind !== "firm" && !root.id.startsWith("connector:"));
   const others = (providers.data?.providers ?? []).filter(provider => !connectorDefinitions.some(source => source.id === provider.id));
   const open = async (target: StorageChoice) => {
@@ -81,7 +89,7 @@ function StorageSources({ client, workspaceId, children }: {
     {roots.isLoading && <p role="status" className="mt-4 text-sm text-muted-foreground">{t("onboarding.find_drives")}</p>}
     {roots.isError && <p role="alert" className="mt-4 text-sm text-muted-foreground">{t("onboarding.drives_error")} <Button variant="link" onClick={() => void roots.refetch()}>{t("projects.templates.reload")}</Button></p>}
     {drives.length > 0 && <Group title={t("onboarding.on_device")}>
-      {drives.map(root => <ConnectionRow key={root.id} icon={<DriveMark root={root} />} name={driveName(root)} detail={driveHint(root)}
+      {drives.map(root => <ConnectionRow key={driveKey(root)} icon={<DriveMark root={root} />} name={driveName(root)} detail={driveHint(root)}
         disabled={add.isPending} action={add.isPending && add.variables.id === root.id ? <Loader2 className="size-4 animate-spin" /> : <Status connected={root.kind === "drive"} />}
         onClick={root.kind === "drive" ? undefined : async () => { if (await orgPolicyAllows("storage.allowPersonal")) add.mutate(root); }} />)}
     </Group>}
@@ -123,15 +131,37 @@ export function ConnectionsStep({ stage, client, workspaceId, progress, onBack, 
   const storageOff = useOrgPolicyForbids("storage.allowPersonal");
   const builtIn = useOrgPolicy("extensions.builtIn")?.value;
   const blocked = (id: string) => Object.entries(builtIn ?? {}).some(([key, enabled]) => key === id && enabled === false);
+  const activation = useMutation({
+    mutationFn: async ({ id, connectionId }: { id: string; connectionId: string }) => {
+      if (!client?.canApprove || blocked(id)) throw new Error(t("connectors.failed"));
+      const result = await client.connectorActivation(id, connectionId, true);
+      if (!result.active) throw new Error(t("connectors.failed"));
+    },
+    onSuccess: () => cache.removeQueries({ predicate: query => query.queryKey[0] === "calendar" &&
+      (query.queryKey.includes("connections") || query.queryKey.includes("connected-events")) }),
+    onSettled: async () => { await status.refetch(); },
+  });
+  const closeDialog = () => {
+    setSelected(null);
+    void status.refetch();
+    if (selected?.kind === "files") void refreshStorage();
+  };
   const rows = (kind: Source["kind"]) => connectorDefinitions.filter(source => source.kind === kind).map(source => {
     const saved = status.data?.connectors.find(item => item.id === source.id);
     const connected = Boolean(saved && connectorIsConnected(saved));
     const off = blocked(source.id);
+    const shared = source.id === "outlook" || source.id === "outlook-calendar";
+    const account = shared && saved && !connected && saved.connections.length === 1 && !saved.connections[0].needsReconnect
+      ? saved.connections[0] : null;
+    const pending = activation.isPending && activation.variables.id === source.id;
     return <ConnectionRow key={source.id} name={source.name} icon={<Brand slug={source.icon} />}
-      disabled={off || (!preview && !client?.canApprove)}
-      action={off ? <span className="text-xs text-muted-foreground">{t("mcp.builtins_blocked")}</span> : <Status connected={connected} />}
+      disabled={off || (shared && activation.isPending) || (!preview && !client?.canApprove)}
+      action={off ? <span className="text-xs text-muted-foreground">{t("mcp.builtins_blocked")}</span>
+        : pending ? <Loader2 className="size-4 animate-spin" /> : <Status connected={connected} activate={Boolean(account)} />}
       onClick={async () => {
         if (preview) return preview();
+        if (activation.isError) activation.reset();
+        if (account) return activation.mutate({ id: source.id, connectionId: account.id });
         if (kind !== "files" || await orgPolicyAllows("storage.allowPersonal")) setSelected(source);
       }} />;
   });
@@ -143,6 +173,9 @@ export function ConnectionsStep({ stage, client, workspaceId, progress, onBack, 
     {mail ? <>
       <Group title={t("onboarding.email")}>{rows("mail")}</Group>
       <Group title={t("onboarding.calendars")}>{rows("calendar")}</Group>
+      {activation.isError && <p role="alert" className="mt-2 text-sm text-destructive">
+        {t("onboarding.activation_failed", { name: connectorDefinitions.find(item => item.id === activation.variables.id)?.name ?? "" })}
+      </p>}
     </> : storageOff ? <p className="mt-5 text-sm">{t("org_policy.storage_off")}</p>
       : client?.canApprove && workspaceId ? <StorageSources client={client} workspaceId={workspaceId}>{rows("files")}</StorageSources>
       : <Group title={t("onboarding.online_storage")}>{rows("files")}</Group>}
@@ -155,16 +188,19 @@ export function ConnectionsStep({ stage, client, workspaceId, progress, onBack, 
       </div>
     </div>
     {selected && !blocked(selected.id) && !(selected.kind === "files" && storageOff) && <Dialog open onOpenChange={open => {
-      if (!open) {
-        setSelected(null);
-        void status.refetch();
-        if (selected.kind === "files") void refreshStorage();
-      }
+      if (!open) closeDialog();
     }}>
       <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader><DialogTitle className="flex items-center gap-2"><Brand slug={selected.icon} />{selected.name}</DialogTitle></DialogHeader>
+        {selected.id === "outlook" && !blocked("outlook-calendar") && !status.data?.connectors.find(item => item.id === "outlook")?.connections.length &&
+          <p className="text-sm text-muted-foreground">{t("onboarding.outlook_calendar")}</p>}
         <ConnectorConfig key={selected.id} id={selected.id} presentation="dialog" legalworkServerClient={client}
-          onExtensionConnectionChange={() => { void cache.invalidateQueries({ queryKey: connectorStatusQuery(client).queryKey }); }} />
+          onConnected={(account, reconnect) => {
+            closeDialog();
+            if (selected.id === "outlook" && !reconnect && account && !account.needsReconnect && !blocked("outlook-calendar")) {
+              activation.mutate({ id: "outlook-calendar", connectionId: account.id });
+            }
+          }} />
       </DialogContent>
     </Dialog>}
   </OnboardingCover>;

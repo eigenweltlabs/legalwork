@@ -38,11 +38,11 @@ Select the row for the app's own page, which opens inside the library. The arrow
 
 ## Choose what is in your sidebar
 
-Select **More apps** and choose an app by name to open it. Find installed apps with a page under **More apps > Your apps**. Use the pin beside an app or the App Store to move it from the menu to the rail. To return an app to the menu, right-click its icon and select **Remove from sidebar**. You can also choose **Add to sidebar** or **Remove from sidebar** on an app's page in the **App library**.
+Select **More apps** and choose an app by name to open it. Find installed apps with a page under **More apps > Your apps**. Use the pin beside an app or the App Store to move it from the menu to the rail. To return any app to the menu, right-click its icon and select **Unpin from sidebar**. This works for all five default apps too. You can also choose **Add to sidebar** or **Remove from sidebar** on an app's page in the **App library**.
 
 Taking one of LegalWork's apps out of the sidebar only hides its page. Everything behind it keeps working: without **Calendar** in the sidebar, deadlines still go into your connected calendar and the assistant still reads and creates appointments there; without **Tasks**, the assistant still files tasks. Open the app from the **App library** whenever you need its page.
 
-To reorder apps, drag an icon up or down the rail. Your order is saved automatically. You can also open **Customize navigation** and move entries under **Main actions** with the arrow keys. You can move **Home**, **Workflows** and **Back Office** anywhere in the list. These three entries stay visible.
+To reorder apps, drag an icon up or down the rail. Your order is saved automatically. You can also open **Customize navigation** and move entries under **Main actions** with the arrow keys.
 
 Open **More apps > Recorder** to set up recording. With an Eigenwelt account that includes cloud transcription, you can dictate into chat without opening Recorder. If transcription already works, LegalWork keeps your current choice.
 

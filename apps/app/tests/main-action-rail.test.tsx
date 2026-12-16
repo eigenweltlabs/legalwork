@@ -106,23 +106,17 @@ test("Customize lists LegalWork's entries and pinned apps as one list, and ends 
   expect(main.indexOf("Add apps…")).toBeGreaterThan(main.lastIndexOf("</ul>"));
 });
 
-test("Home, Workflows and Back Office stay on the rail and cannot be switched off in Customize", () => {
-  const saved = { ...DEFAULT_SHELL_CONFIG, navOrder: order, navHome: false, navBackOffice: false, navWikis: false };
-  const shown = entries(rail(saved)).map((entry) => entry.split(":")[0]);
-  for (const label of ["Home", "Workflows", "Back Office"]) expect(shown).toContain(label);
-  expect(shown).not.toContain("Wiki");
+test("every default app has a context menu and can be unpinned, leaving More apps available", () => {
+  const initial = rail({});
+  expect(initial.match(/data-slot="context-menu-trigger"/g)).toHaveLength(5);
+  const saved = { ...DEFAULT_SHELL_CONFIG, navHome: false, navWorkflows: false, navBackOffice: false, navFiles: false, navAssistant: false };
+  expect(entries(rail(saved))).toEqual(["More apps:false", "Settings:false"]);
   const html = render(saved, "/home", <SidebarCustomization client={client} workspaceId="project" onDone={noop} />);
-  const main = html.slice(html.indexOf("Main actions"), html.indexOf("Chat sidebar"));
-  const row = (label: string) => main.split("<button").find((part) => part.includes('role="checkbox"') && part.includes(`<span class="truncate">${label}</span>`)) ?? "";
-  for (const label of ["Home", "Workflows", "Back Office"]) {
-    expect(row(label)).toContain('aria-checked="true"');
-    expect(row(label)).toContain('aria-disabled="true"');
-    expect(row(label)).toContain('title="Always in the sidebar"');
-    // It still moves.
-    expect(main).toContain(`Reorder ${label}`);
+  for (const label of ["Home", "Workflows", "Back Office", "Files", "Your assistant"]) {
+    const row = html.split("<button").find(part => part.includes('role="checkbox"') && part.includes('>' + label + '</span>'));
+    expect(row).toContain('aria-checked="false"');
+    expect(row).not.toContain('aria-disabled="true"');
   }
-  expect(row("Wiki")).toContain('aria-checked="false"');
-  expect(row("Wiki")).not.toContain("aria-disabled");
 });
 
 test("the store can be pinned independently of More apps", () => {

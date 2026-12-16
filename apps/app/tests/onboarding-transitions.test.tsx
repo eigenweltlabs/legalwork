@@ -76,7 +76,7 @@ describe("onboarding transitions", () => {
     const html = plans("onboarding");
     expect(html).toContain('data-testid="ai-plans-overlay"');
     expect(html).not.toContain("fade-in");
-    // Welcome, sign-in, permissions, apps, the Recorder's two steps, Word, research, project.
+    // Welcome, sign-in, email and calendars, files, Office.
     expect(html).toContain('aria-valuemax="5"');
     expect(html).toContain('aria-valuenow="2"');
   });

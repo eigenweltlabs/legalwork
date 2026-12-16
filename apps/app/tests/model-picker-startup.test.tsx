@@ -87,14 +87,18 @@ function mount(cached: Awaited<ReturnType<LegalworkServerClient["eigenweltCached
   return { container, render, sent, retries: () => retries, picker };
 }
 
+async function enterDraft(container: HTMLElement) {
+  const { $getRoot, getNearestEditorFromDOMNode } = await import("lexical");
+  const editor = getNearestEditorFromDOMNode(container.querySelector('[contenteditable="true"]')!)!;
+  await act(async () => editor.update(() => $getRoot().selectEnd().insertText("Review the draft")));
+}
+
 test("Home keeps the draft and sends with the cached Default while the account refresh is pending", async () => {
   const { container, render, sent } = mount(live);
   await render();
   expect(container.querySelector('[aria-busy="true"].lw-model-pill')).not.toBeNull();
   expect(container.textContent).not.toContain("Eigenwelt Europe");
-  const { $getRoot, getNearestEditorFromDOMNode } = await import("lexical");
-  const editor = getNearestEditorFromDOMNode(container.querySelector('[contenteditable="true"]')!)!;
-  await act(async () => editor.update(() => $getRoot().selectEnd().insertText("Review the draft")));
+  await enterDraft(container);
   expect(container.querySelector<HTMLButtonElement>(".lw-home-send")?.disabled).toBe(true);
   await act(async () => { container.querySelector("form")!.dispatchEvent(new window.Event("submit", { cancelable: true, bubbles: true })); });
   expect(sent).toEqual([]);
@@ -243,7 +247,7 @@ test("Low follows the current firm's model for that level when the next chat sen
     ...live.modelRouting, [sol]: { tier: "medium", rank: 0, defaultFor: ["small"] },
   } });
   expect(home.picker()).toMatchObject({ index: 0, manual: false, model: { modelID: sol } });
-  await act(async () => home.container.querySelector<HTMLButtonElement>(".lw-task-card")!.click());
+  await enterDraft(home.container);
   await act(async () => home.container.querySelector<HTMLButtonElement>(".lw-home-send")!.click());
   expect(home.sent).toEqual([sol]);
 });
