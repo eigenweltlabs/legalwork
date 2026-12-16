@@ -117,7 +117,7 @@ export function useSessionScrollController(
   }, [options.containerRef, selectedSessionId]);
 
   const markScrollGesture = useCallback(
-    (target?: EventTarget | null) => {
+    (target?: EventTarget | null, wheelDeltaY?: number) => {
       const container = options.containerRef.current;
       if (!container) return;
 
@@ -125,9 +125,11 @@ export function useSessionScrollController(
       const nested = el?.closest("[data-scrollable]");
       if (nested && nested !== container) return;
 
-      lastGestureAtRef.current = Date.now();
+      // Downward momentum at the end must not suppress the last streamed
+      // update. There may be no further resize or scroll event to retry it.
+      lastGestureAtRef.current = wheelDeltaY !== undefined && wheelDeltaY > 0 && isStickyBottom(selectedSessionId) ? 0 : Date.now();
     },
-    [options.containerRef],
+    [options.containerRef, selectedSessionId],
   );
 
   const clearProgrammaticScrollReset = useCallback(() => {
@@ -194,7 +196,8 @@ export function useSessionScrollController(
       const settle = () => {
         settleFrameRef.current = undefined;
         const next = options.containerRef.current;
-        if (!next) {
+        // An upward gesture can arrive between any two settle frames.
+        if (!next || !programmaticScrollRef.current || !isStickyBottom(selectedSessionId) || hasScrollGesture()) {
           programmaticScrollRef.current = false;
           return;
         }
@@ -210,7 +213,7 @@ export function useSessionScrollController(
       };
       settleFrameRef.current = window.requestAnimationFrame(settle);
     },
-    [options.containerRef, options.emptyWelcome, refreshTopClippedMessage, releaseProgrammaticScrollSoon, selectedSessionId, setStickyBottom],
+    [hasScrollGesture, options.containerRef, options.emptyWelcome, refreshTopClippedMessage, releaseProgrammaticScrollSoon, selectedSessionId, setStickyBottom],
   );
 
   const saveScrollPosition = useCallback(

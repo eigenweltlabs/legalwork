@@ -2091,7 +2091,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
           ref={scrollRef}
           aria-hidden={props.realtimeVoiceActive || undefined}
           onWheel={(event) => {
-            sessionScroll.markScrollGesture(event.target);
+            sessionScroll.markScrollGesture(event.target, event.deltaY);
             const nested = event.target instanceof Element ? event.target.closest("[data-scrollable]") : null;
             if (nested && nested !== event.currentTarget) return;
             if (event.deltaY < 0 && event.currentTarget.scrollTop < 1) void history.load("older");
