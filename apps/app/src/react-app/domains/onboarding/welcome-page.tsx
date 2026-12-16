@@ -107,7 +107,7 @@ export function ProjectStep(props: ProjectStepProps) {
                 templateId,
                 templateLanguage: currentLocale(),
                 // A project with folder connections: the folder picked, or the default new folder.
-                ...(folder ? { folders: [folder.input] } : { folderMode: "default" }),
+                ...(folder ? { folders: [{ ...folder.input, private: true }] } : { folderMode: "default" }),
               });
             }}>
               <div className="space-y-2">

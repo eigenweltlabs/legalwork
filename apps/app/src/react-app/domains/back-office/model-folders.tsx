@@ -8,7 +8,7 @@ import { DirectorySelect } from "./twenty-controls";
 
 // Keep field edits separate from the creation rules on the object's Settings tab.
 export const folderOptions = FolderFieldSchema.pick({
-  visibility: true, storageId: true, root: true, pattern: true, multiple: true,
+  storageId: true, root: true, pattern: true, multiple: true,
 });
 type Options = ReturnType<typeof folderOptions.parse>;
 
@@ -28,19 +28,6 @@ export function FolderFieldOptions({ client, value, disabled, onChange }: {
     storage.push({ value: value.storageId, label: t("filing.unavailable"), disabled: true });
   return (
     <>
-      <label>
-        {t("filing.privacy")}
-        <DirectorySelect
-          label={t("filing.privacy")}
-          value={value.visibility}
-          disabled={disabled}
-          options={[
-            { value: "private", label: t("filing.private") },
-            { value: "inherited", label: t("filing.inherited") },
-          ]}
-          onChange={visibility => onChange({ ...value, visibility: FolderFieldSchema.shape.visibility.parse(visibility) })}
-        />
-      </label>
       <label>
         {t("filing.storage")}
         <DirectorySelect

@@ -18,7 +18,7 @@ import { Fragment, useContext, useEffect, useMemo, useRef, useState, type CSSPro
 import { Link } from "react-router-dom";
 import { useBackOfficeLocation, useBackOfficeNavigate, useBackOfficeSearchParams } from "./back-office-navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { z } from "@legalwork/types/back-office";
+import { folderFields, z } from "@legalwork/types/back-office";
 import {
   Archive,
   ArrowDownToLine,
@@ -810,9 +810,11 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               onClose={() => { setDetailId(null); setDraft(null); setFocusNameId(null); changeLinkedRecord(null); }}
               onSave={save}
               onOpen={openRecord}
-              // A task's sharing follows its project or its assignee, a calendar entry's its project's calendar: nothing to share by hand.
-              share={!pendingDetail && detail.revision > 0 && !memberWritten(detail.objectId) ? <RecordShareButton client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
-                model={data.model} userId={data.permissions.userId} /> : undefined}
+              // Tasks and other project-managed records can share links without editing their audience.
+              share={!pendingDetail && detail.revision > 0 && (!memberWritten(detail.objectId) ||
+                (data.model.templateVersion >= 14 && data.directoryId && !detail.archivedAt && folderFields(detailObject).length > 0)) ?
+                <RecordShareButton key={JSON.stringify([data.directoryId, data.permissions.userId])} client={client} team={team} record={detail} object={displayBackOfficeObject(detailObject)}
+                  model={data.model} userId={data.permissions.userId} directoryId={data.directoryId ?? undefined} foldersOnly={memberWritten(detail.objectId)} /> : undefined}
             >
               {detailObject.external && externalOf(detailObject, detail) && !pendingDetail && <ExternalRecordDetails client={client} team={team} record={detail} source={detailObject.external} />}
               {detail.objectId === "invoices" && !pendingDetail && source && <InvoicedEntries source={source} invoice={detail} onOpen={openRecord} />}

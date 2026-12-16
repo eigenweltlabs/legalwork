@@ -614,7 +614,7 @@ function ProjectShareDialog(props: {
     }
   };
 
-  // With no one else left, the owner's save ends the sharing: the project stays here. Folders switched go first, so the people get them.
+  // With no one else left, the owner's save ends the sharing: the project stays here.
   // Who has it goes through its record where the firm has one (the firm changes the project with it), else with the project's settings.
   const save = (scoped: ProjectSyncSettings) => {
     if (!data || !sharingNow || !base) return;
@@ -622,9 +622,17 @@ function ProjectShareDialog(props: {
     const stop = shared && isOwner && alone && peopleChanged;
     const next = record ? { ...data.settings, scope: scoped.scope } : withSharing(scoped, sharingNow);
     let left = false;
+    const changeFolder = async (folder: ProjectFolderStatus) => {
+      const { folders } = await props.client.shareProjectFolderConnection(props.workspaceId, folder.id, !folder.shared);
+      queryClient.setQueryData(connectionsKey(props.client, props.workspaceId), { layout: 2, folders });
+      void queryClient.invalidateQueries({ queryKey: ["back-office", props.client.baseUrl, "folder-fields"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-children"] });
+    };
     return run(async () => {
+      // Withdraw links before adding people. For an existing audience, wait for removals before publishing links.
+      const publishLater = shared && peopleChanged;
       for (const folder of changedFolders) {
-        queryClient.setQueryData(connectionsKey(props.client, props.workspaceId), { layout: 2, folders: (await props.client.shareProjectFolderConnection(props.workspaceId, folder.id, !folder.shared)).folders });
+        if (folder.shared || !publishLater) await changeFolder(folder);
       }
       if (record && peopleChanged && !stop) {
         await saveRecordSharing(props.client, record, sharingNow);
@@ -634,6 +642,9 @@ function ProjectShareDialog(props: {
         : !shared || scopeChanged || (!record && peopleChanged) ? await props.client.saveProjectSync(props.workspaceId,
           documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, notes: false, recordings: false } } : next)
         : data;
+      if (publishLater) {
+        for (const folder of changedFolders) if (!folder.shared) await changeFolder(folder);
+      }
       // Saved: who still can't open a shared folder keeps the dialog open, with Share folder… beside them.
       if (folders && !stop && peopleIds.length) {
         const check = await props.client.projectFolderAccess(props.workspaceId, peopleIds).catch(() => null);

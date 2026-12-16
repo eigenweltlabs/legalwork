@@ -551,8 +551,8 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
       throw new ApiError(400, "project_folder_not_copyable", "Only folders on this computer or in a cloud storage can be copied into LegalStorage.");
     const created = await (await requireLegalStorage(config)).createFolder({ parentId: input.parentId, name: input.name, unique: true });
     // While it copies, the connection keeps where it copies from: the folder here, or the connected storage folder.
-    // Copied to be shared, it goes with the project at once, like any LegalStorage folder.
-    const replaced: ProjectFolder = { id, kind: "legal-storage", name: created.name, folderId: created.id, ...(current.path ? { path: current.path } : {}), ...(current.remote ? { remote: current.remote } : {}), shared: true };
+    // Copying changes the storage location, preserving the connection’s sharing choice.
+    const replaced: ProjectFolder = { id, kind: "legal-storage", name: created.name, folderId: created.id, ...(current.path ? { path: current.path } : {}), ...(current.remote ? { remote: current.remote } : {}), shared: current.shared };
     const settled = await change(config, workspace, (folders) => folders.map((folder) => folder.id === id ? replaced : folder), [id]);
     copyNow(config, settled, replaced);
     return settled;

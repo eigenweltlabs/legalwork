@@ -21,9 +21,10 @@ Use this map when you know what you want to do but not where to start. The assis
 | Workspace tab bar > + > Back Office | Open the directory and its saved views in a workspace tab | [Back Office](back-office.md) |
 | Back Office > Create | Create a record with the same short form used in project and relation pickers | [Back Office](back-office.md) |
 | Back Office > Data model > object > Settings | Choose which fields appear immediately in short creation forms | [Short forms](back-office.md#choose-the-fields-in-short-forms) |
-| Back Office > Data model > object > New field > Folder | Add a folder field, or select an existing one in Fields to set its name, storage, path, naming pattern and link visibility | [Folder fields](back-office.md#add-or-edit-a-folder-field) |
+| Back Office > Data model > object > New field > Folder | Add a folder field, or select an existing one in Fields to set its name, storage, path and naming pattern | [Folder fields](back-office.md#add-or-edit-a-folder-field) |
 | Back Office > Data model > object > Settings > Folder creation | Configure automatic folder creation, hierarchy and client or matter requirements | [Folder creation](back-office.md#configure-folder-creation) |
 | Back Office > record > Folders | Open, add, reorder or remove private or shared folders | [Folder fields](back-office.md#folder-fields) |
+| Back Office > record > Share > What is shared > Folder connections | Share individual folder links with people who can see the record or keep them private | [Folder fields](back-office.md#folder-fields) |
 | Files > folder > Link to record… | Link to a Back Office record and follow its badge back to the record | [Folder links](files-documents.md#link-a-folder-to-a-client-or-matter) |
 | Back Office > record > Share | See and change who sees a record, with roles and following | [Who sees what](back-office.md#who-sees-what) |
 | Back Office > Data model > object > Settings > Who sees new … | Set who sees new records of a type; Apply to existing | [Who sees what](back-office.md#who-sees-what) |

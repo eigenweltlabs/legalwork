@@ -140,10 +140,12 @@ New people start with **Active** enabled and Type set to External contact when t
 
 ### Folder fields
 
-Open a client, matter or project in [Back Office](legalwork://app/back-office) and look for **Folders**. Select a path to open it in **Files**. A folder that exists only on this computer opens in the desktop file manager. **Folder unavailable** means the storage connection, account, permission or device needs attention. Reconnect the original storage before creating another folder.
+Open a client, matter, project or other record with a folder field in [Back Office](legalwork://app/back-office). Look for **Folders** or the name your firm gave the field. Select a path to open it in **Files**. A folder that exists only on this computer opens in the desktop file manager. **Folder unavailable** means the storage connection, account, permission or device needs attention. Reconnect the original storage before creating another folder.
 
-- Choose **Only me** to keep a link private, even when colleagues can see the record. A private connection to a supported provider follows your account when you sync. A path that exists only on one computer stays on that computer.
-- Choose **Shared with record** to show the link to people who can see the record. Each person still needs storage access. Sharing the record or a link never grants access to the files. A folder you create inside shared storage can inherit storage permissions even when your link is private.
+- New connections start as **Only me**, including links to automatically created folders. Existing connections keep their sharing settings.
+- Open **Share > What is shared > Folder connections** on the record. Turn on each link you want everyone with access to the record to see, then choose **Save**. The link now says **Shared with record**. Turn it off and save to keep it private again. **Cancel** discards your changes.
+- You can share your own links if you can edit the record. Folders only on this computer stay private. A private connection to a supported provider follows your account when you sync.
+- The storage provider controls who can open the folder. People who already have storage access may see the folder there even when the link is private. Sharing a link never grants file access.
 - Choose **Link existing folder** to browse, or **Create folder** to use the configured location. Use **Make main** to choose the first folder, the arrows to order additional folders and **Unlink** to remove a reference without deleting files. A link marked **Linked in storage** comes from an earlier folder marker. Change it in Files using the original client or matter action.
 - A project's **Folders** are its working folders. Open the project on this computer before changing those connections. Changing the main folder changes where the project puts new files.
 
@@ -151,7 +153,7 @@ Open a client, matter or project in [Back Office](legalwork://app/back-office) a
 
 Open **Back Office > Data model** and select a record type. In **Fields**, select **Folders** to edit the built-in field on Matters, Clients or Projects. To add a folder field to any record type, choose **New field > Folder** and give it a name.
 
-Choose the default **Link visibility** and **Default storage**. Enter an existing path relative to the top of that storage, for example `Casework/Active`, or leave it blank to start at the top. Set the **Folder name pattern**, choose whether to **Allow multiple folders** and select **Save**. Existing files and links keep their locations and visibility.
+Choose **Default storage**. Enter an existing path relative to the top of that storage, for example `Casework/Active`, or leave it blank to start at the top. Set the **Folder name pattern**, choose whether to **Allow multiple folders** and select **Save**. Existing files and links keep their locations and visibility.
 
 Use `{name}` for the record name, `{fileNumber}` for the matter number, and `{client.name}`, `{matter.name}` or `{project.name}` for a related name available during creation. For example, `{fileNumber} - {name}` gives **2026 42 - Lease** for matter number **2026/42**. If an unrelated file or folder already has that name, select the existing folder deliberately or use another name.
 

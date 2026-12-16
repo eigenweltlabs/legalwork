@@ -75,10 +75,10 @@ test("a private link on the new model keeps the existing client and writes only 
   modern = true;
   const dialog = await open("matters",{directoryId:"local:fixture",objectId:"clients",recordId:abc.id});
   expect(dialog.text).not.toContain("this replaces");
-  const select = document.querySelector<HTMLSelectElement>('select[aria-label="Link visibility"]')!;
-  await act(async()=>{select.value="private";select.dispatchEvent(new window.Event("change",{bubbles:true}));});
+  expect(document.querySelector('select[aria-label="Link visibility"]')).toBeNull();
+  expect(dialog.text).toContain("New folder links are private.");
   await act(async()=>dialog.options[0].click());
   await act(async()=>dialog.button("Link")?.click());
-  expect(requests).toEqual([{action:"attach",expectedUserId:"owner",directoryId:"local:fixture",recordId:lease.id,fieldId:"folders",visibility:"private",selection:{storageId:"firm",path:"Akten"}}]);
+  expect(requests).toEqual([{action:"attach",expectedUserId:"owner",directoryId:"local:fixture",recordId:lease.id,fieldId:"folders",selection:{storageId:"firm",path:"Akten"}}]);
   await dialog.close();
 });

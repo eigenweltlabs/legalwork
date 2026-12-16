@@ -183,7 +183,7 @@ export const BACK_OFFICE_EXTERNAL_CHANGE = "Connect or disconnect another system
 export const FolderFieldSchema = z.object({
   type: z.literal("folder").default("folder"),
   id: identifier, label: z.string().trim().min(1).max(120),
-  multiple: z.boolean().default(true), visibility: z.enum(["inherited", "private"]).default("inherited"),
+  multiple: z.boolean().default(true),
   automatic: z.boolean().default(false),
   storageId: z.string().min(1).max(500).refine(id => !/^(disk|project):/.test(id), "Choose a connected storage.").default("firm"),
   root: z.string().max(2048).refine(value => !value || (!/[\\\x00-\x1f\x7f]/.test(value) && !/^[a-z]:/i.test(value) &&

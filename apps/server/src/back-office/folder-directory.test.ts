@@ -98,8 +98,22 @@ for (const [layout, expected] of [
     expect(calls).toEqual([...expected]);
     expect(dir.list(matter.id)).toHaveLength(1);
     expect(dir.list(client.id)).toHaveLength(1);
+    expect(dir.list(client.id)[0].link.values.visibility).toBe("private");
+    expect(dir.list(matter.id)[0].link.values.visibility).toBe("private");
     expect(folderName("{client.name} - {name}", matter, client)).toBe("ABC - Lease");
   });
+test("a private matter reuses an existing shared client folder without changing its visibility", async () => {
+  const { store, dir, field } = await setup();
+  const client = store.saveRecord("firm", owner, { objectId: "clients", revision: 0, values: { name: "ABC" } });
+  const matter = store.saveRecord("firm", owner, { objectId: "matters", revision: 0, values: { name: "Appeal", clients: [client.id] } });
+  const { storage, calls } = provider();
+  await provision(dir, storage, client, dir.field(client), { visibility: "inherited" });
+  await provision(dir, storage, matter, field, {});
+  expect(calls).toEqual(["firm/ABC", "firm/ABC/Appeal"]);
+  expect(dir.list(client.id).map(item => item.link.values.visibility)).toEqual(["inherited"]);
+  expect(dir.list(matter.id).map(item => item.link.values.visibility)).toEqual(["private"]);
+});
+
 test("private client placement cannot be used for a shared matter and ambiguous clients need a choice", async () => {
   const { store, dir, field } = await setup();
   const clients = ["One", "Two"].map((name) => store.saveRecord("firm", owner, { objectId: "clients", revision: 0, values: { name } }));
@@ -112,7 +126,7 @@ test("private client placement cannot be used for a shared matter and ambiguous 
   const { storage, calls } = provider();
   await expect(provision(dir, storage, matter, field, {})).rejects.toThrow("filing client");
   expect(calls).toEqual([]);
-  await provision(dir, storage, matter, field, { clientId: clients[0].id });
+  await provision(dir, storage, matter, field, { clientId: clients[0].id, visibility: "inherited" });
   expect(calls).toEqual(["firm/One", "firm/One/Case"]);
 });
 test("custom records and two independent folder fields keep their own cardinality", async () => {

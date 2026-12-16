@@ -3,7 +3,7 @@ import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import type { BackOfficeDirectory } from "./api";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Folder, Lock, Star, Unlink } from "lucide-react";
 import { folderFields, type BackOfficeObject, type FolderField } from "@legalwork/types/back-office";
 import type { FolderFieldRequest, FolderFieldEntry } from "@legalwork/types/file-storage";
@@ -19,28 +19,6 @@ export function selectionOf(folder: PickedFolder) {
   if (folder.input.kind === "cloud") return { storageId: folder.input.connectionId, path: folder.input.path };
   if (folder.storagePath) return { storageId: "firm", path: folder.storagePath };
 }
-export function Visibility({
-  value,
-  onChange,
-  disabled,
-}: {
-  value: FolderField["visibility"];
-  onChange: (next: FolderField["visibility"]) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <select
-      className="max-w-full rounded border border-border bg-background px-2 py-1 text-xs"
-      aria-label={t("filing.privacy")}
-      value={value}
-      disabled={disabled}
-      onChange={(event) => onChange(event.target.value === "private" ? "private" : "inherited")}
-    >
-      <option value="private">{t("filing.private")}</option>
-      <option value="inherited">{t("filing.inherited")}</option>
-    </select>
-  );
-}
 type Props = {
   client: LegalworkServerClient;
   directoryId: string;
@@ -50,6 +28,19 @@ type Props = {
   clientChoices: { id: string; name: string }[];
   editable: boolean;
 };
+export function folderFieldQuery(
+  client: LegalworkServerClient,
+  workspaceId: string | null,
+  target: { directoryId: string; expectedUserId: string; recordId: string; fieldId: string },
+) {
+  const { directoryId, expectedUserId, recordId, fieldId } = target;
+  return queryOptions({
+    queryKey: ["back-office", client.baseUrl, "folder-fields", directoryId, expectedUserId, recordId, fieldId],
+    queryFn: () => client.folderFields(workspaceId!, { ...target, action: "list" }),
+    enabled: Boolean(workspaceId),
+    retry: false,
+  });
+}
 export function RecordFolders(props: Props) {
   return (
     <>
@@ -62,7 +53,6 @@ export function RecordFolders(props: Props) {
 function Field({ client, field, directoryId, userId, recordId, editable: recordEditable, clientChoices }: Props & { field: FolderField }) {
   const cache = useQueryClient();
   const [clientId, setClientId] = useState("");
-  const [requested, setVisibility] = useState(field.visibility);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const target = { directoryId, expectedUserId: userId, recordId, fieldId: field.id };
@@ -71,26 +61,19 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
     workspaceId: null,
     onPick: (folder) => {
       const selection = selectionOf(folder);
-      if (selection) void save({ ...target, action: "attach", visibility, selection });
+      if (selection) void save({ ...target, action: "attach", selection });
     },
   });
   const workspaceId = picker.places.workspaceId;
-  const queryKey = ["back-office", client.baseUrl, "folder-fields", directoryId, userId, recordId, field.id];
-  const query = useQuery({
-    queryKey,
-    refetchInterval: 30_000,
-    queryFn: () => client.folderFields(workspaceId!, { ...target, action: "list" }),
-    enabled: Boolean(workspaceId),
-    retry: false,
-  });
+  const options = folderFieldQuery(client, workspaceId, target);
+  const query = useQuery({ ...options, refetchInterval: 30_000 });
   const editable = recordEditable && query.data?.canShare === true;
-  const visibility = editable ? requested : "private";
   const save = async (input: FolderFieldRequest) => {
     if (!workspaceId || busy) return;
     setBusy(true);
     setError("");
     try {
-      cache.setQueryData(queryKey, await client.folderFields(workspaceId, input));
+      cache.setQueryData(options.queryKey, await client.folderFields(workspaceId, input));
       for (const key of ["storage-children", "record-folders"]) void cache.invalidateQueries({ queryKey: [key] });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("storage.failed"));
@@ -99,10 +82,10 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
       setBusy(false);
     }
   };
-  const change = (item: FolderFieldEntry, change: Extract<FolderFieldRequest, { action: "change" }>["change"]) =>
+  const change = (item: FolderFieldEntry, change: "remove" | "primary" | "up" | "down") =>
     void save({ ...target, action: "change", change, linkId: item.linkId, revision: item.revision });
   const entries = query.data?.entries ?? [];
-  const existing = entries.some((item) => item.visibility === visibility);
+  const existing = entries.length > 0;
   return (
     <section className="space-y-2 py-2 text-sm">
       <h3 className="font-medium">{folderFieldLabel(field)}</h3>
@@ -157,11 +140,7 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
               <span>{t("filing.unavailable")}</span>
             )}
             {item.primary && <span className="text-muted-foreground">{t("filing.main")}</span>}
-            <Visibility
-              value={item.visibility}
-              disabled={!editable || !item.owned || busy || item.deviceOnly || local || location?.storageId.startsWith("disk:")}
-              onChange={(next) => change(item, next)}
-            />
+            <span className="text-muted-foreground">{t(item.visibility === "private" ? "filing.private" : "filing.inherited")}</span>
             {modify && (
               <div className="flex items-center gap-2">
                 {!item.primary && (
@@ -186,7 +165,6 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
         );
       })}
       <div className="flex flex-wrap items-center gap-3 text-xs">
-        <Visibility value={visibility} onChange={setVisibility} disabled={busy || !editable} />
         <button
           type="button"
           className="hover:underline"
@@ -215,7 +193,7 @@ function Field({ client, field, directoryId, userId, recordId, editable: recordE
             type="button"
             className="hover:underline"
             disabled={busy || !workspaceId || (clientChoices.length > 1 && !clientId)}
-            onClick={() => void save({ ...target, action: "provision", visibility, clientId: clientId || undefined })}
+            onClick={() => void save({ ...target, action: "provision", clientId: clientId || undefined })}
           >
             {t("filing.create")}
           </button>

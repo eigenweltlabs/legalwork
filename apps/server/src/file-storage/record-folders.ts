@@ -221,7 +221,7 @@ export class RecordFolders {
         else if (input.change === "up" || input.change === "down") await moveConnection(config, workspace, current.id, input.change);
         else await setConnectionShared(config, workspace, current.id, input.change === "inherited");
       } else {
-        const visibility = input.visibility ?? field.visibility;
+        const visibility = input.visibility ?? "private";
         dir.check(parent, visibility);
         if (!field.multiple && folders.length) throw invalid("Remove the current connection first.");
         const selection =
@@ -289,7 +289,7 @@ export class RecordFolders {
           if (!isAbsolute(selected.localPath) || !(await stat(selected.localPath)).isDirectory()) throw invalid("Choose a local folder.");
           locator = dir.bind(await realpath(selected.localPath));
         } else locator = await this.capture(selected);
-        dir.attach(parent, field, locator, locator.kind === "device" ? "private" : (input.visibility ?? field.visibility));
+        dir.attach(parent, field, locator, locator.kind === "device" ? "private" : (input.visibility ?? "private"));
       }
       if (input.action === "provision") {
         const field = dir.field(parent, input.fieldId);

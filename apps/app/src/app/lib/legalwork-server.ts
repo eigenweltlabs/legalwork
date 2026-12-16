@@ -2791,7 +2791,11 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     writeStorageFile: (workspaceId: string, id: string, path: string, data: Blob | ArrayBuffer, contentType: string, version?: string) =>
       requestStorageUpload(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/content?${new URLSearchParams({ path, ...(version ? { version } : {}) })}`, data, contentType, token, hostToken, version ? "PUT" : "POST"),
     folderFields: (workspaceId: string, body: FolderFieldRequest) =>
-      requestJson<FolderFieldResult>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/folder-fields`, { token, hostToken, method: "POST", body, timeoutMs: 120_000 }),
+      requestJson<FolderFieldResult>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/folder-fields`, {
+        token, hostToken, method: "POST", timeoutMs: 120_000,
+        // Older desktop servers otherwise use the field's old sharing default.
+        body: body.action === "attach" || body.action === "provision" ? { visibility: "private", ...body } : body,
+      }),
     setStorageFolderLink: (workspaceId: string, id: string, path: string, record: FolderLink | null) =>
       requestJson<unknown>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/storage/${encodeURIComponent(id)}/folder-link`, { token, hostToken, method: "PUT", body: { path, record }, timeoutMs: 90_000 }),
     /** The folders that name a client or matter: in Legal storage, and on drives here. */

@@ -6,7 +6,7 @@ import { recordSharing } from "../../../server/src/back-office/sharing";
 import { memoryBackOfficeAuditStorage } from "../../../server/src/back-office/audit-storage";
 import { openSqlite } from "../../../server/src/runtime-db";
 import { defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing } from "@legalwork/types/back-office";
-import type { ProjectSyncSettings, ProjectSyncStatus } from "@legalwork/types/workspace";
+import type { ProjectFolderStatus, ProjectSyncSettings, ProjectSyncStatus } from "@legalwork/types/workspace";
 
 const window = new Window({ url: "http://localhost" });
 window.document.write("<!doctype html><html><head></head><body></body></html>");
@@ -49,18 +49,30 @@ let status: ProjectSyncStatus = {
   state: "synced", lastSyncAt: null, error: null, pendingChanges: 0, conflicts: [], skipped: [], pausedDeletions: 0, ownFolder: false, offer: null,
 };
 const saved: ProjectSyncSettings[] = [];
+const changes: string[] = [];
+let folders: ProjectFolderStatus[] = ["Archive", "Exhibits"].map(name => ({
+  id: crypto.randomUUID(), kind: "legal-storage", name, shared: name === "Archive", folderId: crypto.randomUUID(),
+  state: "ready", location: [name],
+}));
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   projectSyncStatus: async () => status,
   saveProjectSync: async (_id: string, settings: ProjectSyncSettings) => { saved.push(settings); return status; },
   getProjectDetails: async () => ({ version: 1, revision: 1, fields: [], projectId: project.id }),
   listTaskMembers: async () => ({ members: [{ userId: "anna", name: "Anna", email: null, role: "owner" }, { userId: "ben", name: "Ben", email: null, role: "member" }, { userId: "cleo", name: "Cleo", email: null, role: "member" }] }),
-  projectFolderConnections: async () => ({ layout: 2 as const, folders: [] }),
+  projectFolderConnections: async () => ({ layout: 2 as const, folders }),
+  projectFolderAccess: async () => ({ gaps: [] }),
+  shareProjectFolderConnection: async (_id: string, id: string, shared: boolean) => {
+    changes.push(shared ? "publish" : "withdraw");
+    folders = folders.map(folder => folder.id === id ? { ...folder, shared } : folder);
+    return { folders };
+  },
   storageRoots: async () => ({ roots: [] }),
   backOffice: async (path: string, options?: { method?: string; body?: unknown }) => {
     if (path.startsWith("?")) return { scope: "firm", directoryId: "firm:fixture", model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: true, cursor: 0, pending: 0, error: null } };
     if (path === `/records/${project.id}/sharing`) {
       if (options?.method === "PUT") {
+        changes.push("people");
         const body = Object(options.body), current = store.raw("firm", project.id);
         assert.ok(current);
         store.saveRecord("firm", actor, { id: project.id, objectId: "projects", revision: Reflect.get(body, "revision"), values: {}, sharing: Reflect.get(body, "sharing") });
@@ -116,10 +128,17 @@ try {
   assert.ok(dialog().includes("Also the people of its matters"), dialog());
   assert.ok(dialog().includes("Cleo") && dialog().includes("Through Acme ./. Beta"), dialog());
   assert.ok(dialog().includes("What is shared"), "What is shared stays");
-  // Ben may manage now: through the record, which the firm keeps as the project's sharing; nothing else is sent.
+  // Change two switches and Ben's role together. Link visibility is saved independently of the project content.
+  for (const name of ["Exhibits", "Archive"]) {
+    const control = [...document.querySelectorAll<HTMLElement>('[role="dialog"] [role="switch"]')].find(item => item.getAttribute("aria-label")?.includes(name));
+    assert.ok(control, dialog());
+    await click(control);
+  }
+  assert.deepEqual(changes, []);
   await click(button("Role of Ben"));
   await choose("Can manage");
   await click(button("Save"));
+  assert.deepEqual(changes, ["withdraw", "people", "publish"]);
   assert.deepEqual(store.raw("firm", project.id)?.sharing, { entries: [{ kind: "user", id: "ben", role: "manage" }], follows: true });
   assert.equal(saved.length, 0);
   // What is shared alone goes with the project's settings, its people as they were.

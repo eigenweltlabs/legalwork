@@ -137,14 +137,15 @@ export const projectFolderSchema = z.object({
 }).strict();
 export type ProjectFolder = z.infer<typeof projectFolderSchema>;
 
+/** Only a later Share action publishes a new project connection, including requests from older clients. */
 export const projectFolderInputSchema = z.discriminatedUnion("kind", [
-  z.object({ private: z.literal(true).optional(), kind: z.literal("legal-storage"), folderId: z.string().uuid() }).strict(),
-  z.object({ private: z.literal(true).optional(), kind: z.literal("legal-storage-new"), parentId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(255) }).strict(),
-  z.object({ private: z.literal(true).optional(), kind: z.literal("local"), path: z.string().min(1).max(4096) }).strict(),
+  z.object({ private: z.literal(true).default(true), kind: z.literal("legal-storage"), folderId: z.string().uuid() }).strict(),
+  z.object({ private: z.literal(true).default(true), kind: z.literal("legal-storage-new"), parentId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(255) }).strict(),
+  z.object({ private: z.literal(true).default(true), kind: z.literal("local"), path: z.string().min(1).max(4096) }).strict(),
   /** A folder of a connected cloud storage; the server builds the reference. */
-  z.object({ private: z.literal(true).optional(), kind: z.literal("cloud"), connectionId: z.string().min(1).max(200), path: z.string().max(4096) }).strict(),
+  z.object({ private: z.literal(true).default(true), kind: z.literal("cloud"), connectionId: z.string().min(1).max(200), path: z.string().max(4096) }).strict(),
 ]);
-export type ProjectFolderInput = z.infer<typeof projectFolderInputSchema>;
+export type ProjectFolderInput = z.input<typeof projectFolderInputSchema>;
 
 export type ProjectFolderStatus = ProjectFolder & {
   /** Where the agent reads it on this computer (local path or mirror); none for connected storage. */

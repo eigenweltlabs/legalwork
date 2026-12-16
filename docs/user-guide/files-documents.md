@@ -23,7 +23,7 @@ Projects are not folders here. A project connects to the folders it works with, 
 
 ### Link a folder to a client or matter
 
-In **Files**, right-click an accessible folder or open its **…** menu. Choose **Link to record…**, **Link to client…** or **Link to matter…**. Select a record type and, if it has several folder fields, the field. Choose **Only me** or **Shared with record**, search for the record, select it and choose **Link**. A folder can have several record badges. Select a badge in the list or in the open folder to open that record in Back Office. Manage individual connections in the record's [folder fields](back-office.md#folder-fields).
+In **Files**, right-click an accessible folder or open its **…** menu. Choose **Link to record…**, **Link to client…** or **Link to matter…**. Select a record type and, if it has several folder fields, the field. Search for the record, select it and choose **Link**. New links are private. To show one to everyone who can see the record, open the record in Back Office, choose **Share > What is shared > Folder connections**, turn on that link and choose **Save**. A folder can have several record badges. Select a badge in the list or in the open folder to open that record in Back Office. Manage individual connections in the record's [folder fields](back-office.md#folder-fields).
 
 The storage provider still controls who can open the folder. Older storage links remain visible. To remove an older marker, use its original **Link to client…** or **Link to matter…** action and choose **Remove link**. On a firm still using the earlier model, a single marker can name one client or matter at a time.
 

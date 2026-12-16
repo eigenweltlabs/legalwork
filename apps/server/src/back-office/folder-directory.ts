@@ -1,4 +1,4 @@
-import type { FolderLocation } from "@legalwork/types/file-storage";
+import type { FolderFieldEntry, FolderLocation } from "@legalwork/types/file-storage";
 import { randomUUID } from "node:crypto";
 import { ApiError } from "../errors.js";
 import { uuidV5 } from "./matter-projects.js";
@@ -14,7 +14,7 @@ import {
 } from "./schema.js";
 import type { BackOfficeStore } from "./store.js";
 
-export type LinkVisibility = FolderField["visibility"];
+export type LinkVisibility = FolderFieldEntry["visibility"];
 export type DirectoryLink = {
   link: BackOfficeRecord;
   folder: BackOfficeRecord;
@@ -196,15 +196,15 @@ export class FolderDirectory {
     this.check(parent, visibility);
     if (locator.kind === "device" && visibility !== "private") throw conflict("Folders on this computer are private.");
     const id = this.folderId(locator);
-    const matching = this.rows("record", parent.id).filter(
-      (row) => row.values.fieldId === field.id && row.values.visibility === visibility,
-    );
-    const existing = matching.find((item) => {
+    const linked = this.rows("record", parent.id).filter((row) => row.values.fieldId === field.id);
+    // Re-selecting a folder must not duplicate it or change a decision made in Share.
+    const existing = linked.find((item) => {
       const known = parseFolderLocator(this.read(String(item.values.folder))?.values.locator);
       return known && folderKey(known) === folderKey(locator);
     });
     if (existing) return existing;
-    if (!field.multiple && matching.length) throw conflict("Remove the current folder before choosing another.");
+    if (!field.multiple && linked.length) throw conflict("Remove the current folder before choosing another.");
+    const matching = linked.filter((row) => row.values.visibility === visibility);
     const stored = this.store.raw(this.scope, id);
     if (stored) {
       const known = parseFolderLocator(stored.values.locator);

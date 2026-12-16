@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Building2, Check, Loader2, Search, UserRound } from "lucide-react";
 import type { FolderLink, StorageRoot } from "@legalwork/types/file-storage";
-import { Visibility } from "../back-office/record-folders";
 import { folderFieldLabel } from "../back-office/labels";
-import {folderFields,isInternalBackOfficeObject,type FolderField,type BackOfficeRecord } from "@legalwork/types/back-office";
+import {folderFields,isInternalBackOfficeObject,type BackOfficeRecord } from "@legalwork/types/back-office";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -20,6 +20,7 @@ export function FolderLinkDialog(props: {
   client: LegalworkServerClient; workspaceId: string; root: StorageRoot; path: string; name: string;
   kind: FolderLink["objectId"] | "any"; current?: FolderLink; onClose: () => void; onSaved: () => void;
 }) {
+  const cache = useQueryClient();
   const directory = useProjectBackOffice(props.client);
   const model = directory.data?.model;
   const modern = Boolean(model && model.templateVersion>=14);
@@ -29,7 +30,6 @@ export function FolderLinkDialog(props: {
   const fields = types.find(o=>o.id===objectId);
   const options = fields ? folderFields(fields) : [];
   const field = options.find(f=>f.id===fieldId) ?? options[0];
-  const [visibility,setVisibility] = useState<FolderField["visibility"]>();
   const [query, setQuery] = useState("");
   // The folder's link of this kind; one of the other kind is replaced by the one chosen here.
   const current = props.current?.objectId === props.kind ? props.current : undefined;
@@ -52,7 +52,9 @@ export function FolderLinkDialog(props: {
     try {
       if (next && directoryId && modern && field) {
         await props.client.folderFields(props.workspaceId,{action:"attach",directoryId,expectedUserId:directory.data!.permissions.userId,recordId:next.id,fieldId:field.id,
-          selection:{storageId:props.root.id,path:props.path},visibility:visibility ?? field.visibility});
+          selection:{storageId:props.root.id,path:props.path}});
+        void cache.invalidateQueries({ queryKey: ["back-office", props.client.baseUrl, "folder-fields", directoryId] });
+        void cache.invalidateQueries({ queryKey: ["record-folders"] });
       } else {
         const link: FolderLink | null = next && directoryId && props.kind !== "any" ? { directoryId, objectId: props.kind, recordId: next.id } : null;
         if (next && !link) throw new Error(t("folders.place_no_back_office"));
@@ -76,12 +78,11 @@ export function FolderLinkDialog(props: {
       </DialogHeader>
       {modern && <div className="flex flex-wrap gap-2 text-sm">
         <select className="rounded border border-border bg-background p-1" aria-label={t("filing.record")} value={objectId}
-          onChange={event=>{setObjectId(event.target.value); setFieldId(""); setVisibility(undefined); setPicked(undefined); setSelected(null); setQuery("");}}>
+          onChange={event=>{setObjectId(event.target.value); setFieldId(""); setPicked(undefined); setSelected(null); setQuery("");}}>
           {types.map(type=><option key={type.id} value={type.id}>{type.plural}</option>)}
         </select>
-        {options.length>1 && <select className="bg-background" value={field?.id} aria-label={t("filing.field")} onChange={e=>{setFieldId(e.target.value);setVisibility(undefined);}}>
+        {options.length>1 && <select className="bg-background" value={field?.id} aria-label={t("filing.field")} onChange={e=>setFieldId(e.target.value)}>
           {options.map(f=><option key={f.id} value={f.id}>{folderFieldLabel(f)}</option>)}</select>}
-        {field && <Visibility value={props.root.kind==="disk"?"private":visibility ?? field.visibility} disabled={props.root.kind==="disk"} onChange={setVisibility}/>}
       </div>}
       <InputGroup className="h-10 rounded-lg">
         <InputGroupAddon><Search /></InputGroupAddon>

@@ -71,7 +71,7 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
   await act(async () => button(t("project_folders.add_drive_no")).click());
   assert.ok(host.textContent?.includes("Akten"), "The folder is chosen");
   await act(async () => button(t("welcome.project_create")).click());
-  assert.deepEqual(created.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten" }]);
+  assert.deepEqual(created.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten", private: true }]);
   await act(async () => root.unmount());
   cache.clear(); await window.happyDOM.close();
   console.log("Onboarding folder flow passed");

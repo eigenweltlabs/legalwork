@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import * as os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { DmsFolder, DmsRole } from "@legalwork/types/legal-storage";
-import type { ProjectField, ProjectFolderInput, ProjectRemoteFolder, ProjectSyncSettings } from "@legalwork/types/workspace";
+import { projectFolderInputSchema, type ProjectField, type ProjectFolderInput, type ProjectRemoteFolder, type ProjectSyncSettings } from "@legalwork/types/workspace";
 
 import { onSyncChange } from "./app-sync-events.js";
 import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
@@ -2290,6 +2290,15 @@ async function writeNote(path: string, text: string) {
 }
 
 describe("projects with folder connections (layout 2)", () => {
+  test("new connections start private even when older clients omit the flag", () => {
+    for (const input of [
+      { kind: "local", path: "/test" },
+      { kind: "legal-storage", folderId: crypto.randomUUID() },
+      { kind: "legal-storage-new", parentId: null, name: "Contracts" },
+      { kind: "cloud", connectionId: "test", path: "Cases" },
+    ]) expect(projectFolderInputSchema.parse(input)).toEqual({ ...input, private: true });
+  });
+
   test("a new project without a chosen folder gets its own folder on this computer, signed in to a firm or not; one in Legal storage is its main folder", async () => {
     const legal = fakeLegalStorage();
     const owner = await machine("user_anna", "Anna");
@@ -2434,8 +2443,7 @@ describe("projects with folder connections (layout 2)", () => {
     for (let tries = 0; tries < 50 && (await readProjectDetails(akte.path)).folders?.[0].path; tries++) await new Promise((done) => setTimeout(done, 20));
 
     const [copied] = (await readProjectDetails(akte.path)).folders ?? [];
-    // Copied to be shared, it goes with the project at once.
-    expect(copied).toMatchObject({ id: local.id, kind: "legal-storage", name: "Mandant", shared: true });
+    expect(copied).toMatchObject({ id: local.id, kind: "legal-storage", name: "Mandant", shared: false });
     expect(copied.path).toBeUndefined();
     expect(Object.fromEntries(legal.folders.get(copied.folderId ?? "")?.files ?? [])).toEqual({ "Vollmacht.txt": "Vollmacht", "Schriftsätze/Klage.txt": "Klage" });
     expect((await readdir(source)).sort()).toEqual([".DS_Store", ".hidden", "Schriftsätze", "Vollmacht.txt", "~$Klage.docx"]);
@@ -2697,7 +2705,7 @@ describe("projects with folder connections (layout 2)", () => {
     await copyToLegalStorage(owner.config, registered(owner.config, akte.id), remote.id, { parentId: null, name: "Akten" });
     for (let tries = 0; tries < 100 && (await readProjectDetails(akte.path)).folders?.[0].remote; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
     const [moved] = (await readProjectDetails(akte.path)).folders ?? [];
-    expect(moved).toMatchObject({ id: remote.id, kind: "legal-storage", name: "Akten" });
+    expect(moved).toMatchObject({ id: remote.id, kind: "legal-storage", name: "Akten", shared: true });
     expect(moved.remote).toBeUndefined();
     expect(copied).toHaveLength(1);
     expect(copied[0]).toMatchObject({ connectionId: "sharepoint", path: "Akten" });

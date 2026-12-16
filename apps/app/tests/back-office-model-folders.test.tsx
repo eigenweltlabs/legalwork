@@ -121,7 +121,7 @@ test("editing a matter folder and its settings keeps the same private link throu
   const link = dir.attach(matter, original, { kind: "legal-storage", folderId: crypto.randomUUID() }, "private");
   await click(row("Matters"));
   await click(row("Folders"));
-  expect(document.querySelector("#bo-field-form")?.textContent).toContain("Link visibility");
+  expect(document.querySelector("#bo-field-form")?.textContent).not.toContain("Link visibility");
   expect(document.querySelector("#bo-field-form")?.textContent).not.toContain("Required field");
   expect(document.querySelector("#bo-field-form")?.textContent).not.toContain("Folder hierarchy");
   await type(input("Name"), "Case files");
@@ -155,12 +155,13 @@ test("New field creates a searchable folder field and Settings controls each fie
   await click(find("button", "New field"));
   await click(find(".bo-type-grid button", "Folder"));
   await type(input("Name"), "Evidence");
-  await select("Link visibility", "Only me");
+  expect(document.querySelector("#bo-field-form")?.textContent).not.toContain("Link visibility");
   await type(input("Folder name pattern"), "{name} exhibits");
   await save();
   const [main, extra] = folderFields(matters());
   expect(main).toEqual(folderFields(before)[0]);
-  expect(extra).toMatchObject({ label: "Evidence", type: "folder", visibility: "private", automatic: false, pattern: "{name} exhibits" });
+  expect(extra).toMatchObject({ label: "Evidence", type: "folder", automatic: false, pattern: "{name} exhibits" });
+  expect(extra).not.toHaveProperty("visibility");
   expect(matters().fields).toEqual(before.fields);
   await type(document.querySelector<HTMLInputElement>('input[aria-label="Search a field"]')!, "evid");
   expect(document.querySelectorAll(".bo-field-list button")).toHaveLength(1);

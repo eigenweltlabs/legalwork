@@ -73,7 +73,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
   const [removing, setRemoving] = useState<ProjectFolderStatus | null>(null);
   const [copying, setCopying] = useState<ProjectFolderStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const picker = useFolderPicker({ client, workspaceId, onPick: (folder) => void change(() => client.addProjectFolderConnection(workspaceId, folder.input), t("project_folders.added")) });
+  const picker = useFolderPicker({ client, workspaceId, onPick: (folder) => void change(() => client.addProjectFolderConnection(workspaceId, { ...folder.input, private: true }), t("project_folders.added")) });
   // Until this computer's drives are known, no folder is called only on this computer, nor placed on one.
   const drives = picker.places.loading ? undefined : picker.places.drives;
   const chrome: Chrome = { headerTarget: local.headerTarget, onClose: local.onClose };

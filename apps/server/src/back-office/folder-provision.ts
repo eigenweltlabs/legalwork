@@ -53,51 +53,52 @@ export async function provision(
   const client = matter && clientId ? dir.parent(clientId) : undefined;
   if (client && (client.objectId !== "clients" || !clients.includes(client.id))) throw refuse("Choose a client linked to this matter.");
   if (matter && !client && (field.requireClient || clients.length > 1)) throw refuse("Select a filing client for this matter.");
-  const visibility = input.visibility ?? field.visibility;
-  const current = (row: RecordRow, spec: FolderField, scope: LinkVisibility) =>
-    dir.list(row.id, spec.id).find((item) => item.link.values.visibility === scope);
-  const ensure = async (row: RecordRow, spec: FolderField, base: FolderLocation, scope: LinkVisibility) => {
-    const linked = current(row, spec, scope);
+  const visibility = input.visibility ?? "private";
+  // A private link can use an existing shared folder. Never expose a private parent when filing a shared link.
+  const current = (row: RecordRow, spec: FolderField) => {
+    const links = dir.list(row.id, spec.id);
+    return links.find((item) => item.link.values.visibility === visibility) ?? links.find((item) => item.link.values.visibility === "inherited");
+  };
+  const ensure = async (row: RecordRow, spec: FolderField, base: FolderLocation) => {
+    const linked = current(row, spec);
     if (linked) {
       const place = await storage.locate(linked.locator);
       if (!place) throw refuse("The linked folder is unavailable on this computer.");
       return place;
     }
-    dir.check(row, scope);
+    dir.check(row, visibility);
     const made = await storage.create(base, folderName(spec.pattern, row, client, matter, input.projectName));
-    dir.attach(row, spec, made.locator, made.locator.kind === "device" ? "private" : scope);
+    dir.attach(row, spec, made.locator, made.locator.kind === "device" ? "private" : visibility);
     return made;
   };
   if (!client || !matter) {
-    await ensure(record, field, root(field), visibility);
+    await ensure(record, field, root(field));
     return;
   }
   const clientField = dir.field(client);
-  const clientScope = visibility === "private" ? "private" : clientField.visibility;
-  const linkedClient = current(client, clientField, clientScope);
-  if (!current(matter, field, visibility)) dir.check(matter, visibility);
-  const legacy = !linkedClient && clientScope === "inherited" ? await storage.existingClient?.(client.id) : undefined;
-  if (!linkedClient && !legacy && clientField.automatic) dir.check(client, clientScope);
+  const linkedClient = current(client, clientField);
+  if (!current(matter, field)) dir.check(matter, visibility);
+  const legacy = !linkedClient ? await storage.existingClient?.(client.id) : undefined;
+  if (!linkedClient && !legacy && clientField.automatic) dir.check(client, visibility);
   const clientFolder = (base: FolderLocation) =>
-    legacy ?? (linkedClient || clientField.automatic ? ensure(client, clientField, base, clientScope) : undefined);
+    legacy ?? (linkedClient || clientField.automatic ? ensure(client, clientField, base) : undefined);
   if (field.layout === "matter-client") {
-    const place = await ensure(matter, field, root(field), visibility);
+    const place = await ensure(matter, field, root(field));
     await clientFolder(place);
     return;
   }
   if (field.layout === "separate") {
     await clientFolder(root(clientField));
-    await ensure(matter, field, root(field), visibility);
+    await ensure(matter, field, root(field));
     return;
   }
-  if (current(matter, field, visibility)) return;
+  if (current(matter, field)) return;
   let base = root(field);
   if (field.layout === "project-client-matter" && !linkedClient && !legacy) {
     base = await storage.create(base, segment(input.projectName || text(matter.values.name)));
   } else if (field.layout === "client-matter" && !field.root && field.storageId === "firm") {
     base = root(clientField);
   }
-  // An inherited folder must never disclose a private parent path.
-  const nested = clientScope === visibility ? await clientFolder(base) : undefined;
-  await ensure(matter, field, nested ?? base, visibility);
+  const nested = await clientFolder(base);
+  await ensure(matter, field, nested ?? base);
 }

@@ -24,6 +24,7 @@ import { currentLocale, t } from "@/i18n";
 import { initialsOf, OptionText } from "../tasks/task-glyphs";
 import { useOrgPolicyStore } from "../connections/org-policy";
 import { displayBackOfficeField, displayBackOfficeObject } from "./labels";
+import { useRecordFolderSharing } from "./record-folder-sharing";
 
 /**
  * Who sees a record (docs/back-office.md, "Access"): one Share dialog for every
@@ -305,14 +306,17 @@ export function sharingNames(sharing: RecordSharing | undefined) {
   return names;
 }
 
-/** The Share action in a record's panel, with who sees the record beside it. */
-export function RecordShareButton(props: {
+type RecordShareProps = {
   client: LegalworkServerClient; team: boolean; record: BackOfficeRecord; object: BackOfficeObject; model: BackOfficeModel; userId: string;
-}) {
+  directoryId?: string; foldersOnly?: boolean;
+};
+
+/** The Share action in a record's panel, with who sees the record beside it. */
+export function RecordShareButton(props: RecordShareProps) {
   const [open, setOpen] = useState(false);
   return (
     <span className="bo-record-share">
-      {props.team ? <span className="bo-muted">{sharingHint(props.record, props.userId)}</span> : null}
+      {props.team && !props.foldersOnly ? <span className="bo-muted">{sharingHint(props.record, props.userId)}</span> : null}
       <Button variant="ghost" size="sm" className="gap-1.5 text-xs" aria-haspopup="dialog" onClick={() => setOpen(true)}>
         <UserPlus />{t("project_sync.share")}
       </Button>
@@ -321,13 +325,11 @@ export function RecordShareButton(props: {
   );
 }
 
-function RecordShareDialog(props: {
-  client: LegalworkServerClient; team: boolean; record: BackOfficeRecord; object: BackOfficeObject; model: BackOfficeModel; userId: string; onClose: () => void;
-}) {
+function RecordShareDialog(props: RecordShareProps & { onClose: () => void }) {
   const cache = useQueryClient();
   const unavailable = useSharingUnavailable(props.team);
-  const sharing = useRecordSharing(props.client, unavailable ? null : props.record.id, props.record.revision);
-  const members = useFirmMembers(props.client, !unavailable);
+  const sharing = useRecordSharing(props.client, unavailable || props.foldersOnly ? null : props.record.id, props.record.revision);
+  const members = useFirmMembers(props.client, !unavailable && !props.foldersOnly);
   const [draft, setDraft] = useState<BackOfficeSharing | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -335,17 +337,27 @@ function RecordShareDialog(props: {
   const data = sharing.data;
   const base: BackOfficeSharing | null = data ? { entries: data.entries.map(plainEntry), follows: data.follows } : null;
   const current = draft ?? base;
-  const dirty = Boolean(draft && base && !sameSharing(draft, base));
+  const folders = useRecordFolderSharing({
+    client: props.client, userId: props.userId, object: props.object, recordId: props.record.id, busy, foldersOnly: props.foldersOnly,
+    directoryId: !unavailable && props.model.templateVersion >= 14 && !props.record.archivedAt ? props.directoryId : undefined,
+  });
+  const peopleChanged = Boolean(draft && base && !sameSharing(draft, base));
+  const dirty = peopleChanged || folders.dirty;
   const name = String(props.record.values.name ?? "");
   const records = new Map(data?.followed.map(record => [record.id, record.name]) ?? []);
   const save = async () => {
-    if (!data || !draft || !base) return;
-    if (!confirming && removesViewer(base, draft, data.owner.id, props.userId)) { setConfirming(true); return; }
+    if (busy || !dirty || (!props.foldersOnly && !data)) return;
+    if (!confirming && data && base && draft && removesViewer(base, draft, data.owner.id, props.userId)) { setConfirming(true); return; }
     setBusy(true);
     setError(null);
     try {
-      await saveRecordSharing(props.client, data, draft);
-      await cache.invalidateQueries({ queryKey: ["back-office", props.client.baseUrl] });
+      await folders.save(async () => {
+        if (!peopleChanged || !data || !draft) return;
+        const saved = await saveRecordSharing(props.client, data, draft);
+        cache.setQueryData(["back-office-sharing", props.client.baseUrl, data.recordId, props.record.revision], saved);
+        setDraft(null);
+        await cache.invalidateQueries({ queryKey: ["back-office", props.client.baseUrl] });
+      });
       props.onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("back_office.save_failed"));
@@ -359,11 +371,11 @@ function RecordShareDialog(props: {
       <DialogContent className="max-h-[90vh] gap-6 overflow-y-auto rounded-3xl p-7 sm:max-w-lg sm:p-8 [&>*]:min-w-0" showCloseButton={!busy}>
         <DialogHeader>
           <DialogTitle className="text-2xl font-semibold tracking-tight">{t("project_sync.share_title", { name })}</DialogTitle>
-          <DialogDescription>{t("sharing.description", { object: inSentence(props.object.label) })}</DialogDescription>
+          <DialogDescription>{props.foldersOnly ? t("filing.share_hint") : t("sharing.description", { object: inSentence(props.object.label) })}</DialogDescription>
         </DialogHeader>
         {unavailable ? (
           <p className="rounded-xl bg-muted px-4 py-3 text-sm">{unavailable}</p>
-        ) : !data || !current ? (
+        ) : props.foldersOnly ? folders.section : !data || !current ? (
           <p className="text-sm text-muted-foreground">{sharing.isError ? t("sharing.failed") : t("projects.loading")}</p>
         ) : (
           <>
@@ -371,13 +383,14 @@ function RecordShareDialog(props: {
             <SharingPeople members={members.data ?? []} ownerId={data.owner.id} viewerId={props.userId} sharing={current} names={sharingNames(data)}
               onChange={data.canShare ? next => { setDraft(next); setConfirming(false); } : undefined} disabled={busy}
               follow={data.follow ? { label: followLabel(props.model, props.record.objectId, data.follow), followers: data.followers, recordName: id => records.get(id) || t("sharing.restricted") } : null} />
+            {folders.section}
           </>
         )}
         {confirming ? <p role="alert" className="rounded-xl bg-muted px-4 py-3 text-sm">{t("sharing.leave_confirm")}</p> : null}
         {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
           {dirty ? <Button variant="ghost" disabled={busy} onClick={props.onClose}>{t("common.cancel")}</Button> : null}
-          {dirty ? <Button disabled={busy} onClick={() => void save()}>{t(confirming ? "sharing.leave_save" : "common.save")}</Button>
+          {dirty || busy ? <Button disabled={busy} onClick={() => void save()}>{t(confirming ? "sharing.leave_save" : "common.save")}</Button>
             : <Button onClick={props.onClose}>{t("project_sync.done")}</Button>}
         </DialogFooter>
       </DialogContent>

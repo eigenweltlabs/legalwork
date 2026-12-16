@@ -1,6 +1,6 @@
 import { BackOfficeRecordSchema, folderFields, z } from "@legalwork/types/back-office";
 import { applySavedRecord, writeBackOfficeRecord } from "../back-office/api";
-import { selectionOf, Visibility } from "../back-office/record-folders";
+import { selectionOf } from "../back-office/record-folders";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { applyProjectTemplate, localizedTemplateFields, useProjectDefaultsStore } from "./project-defaults-store";
 import { useProjectTemplateCatalog } from "./project-template-catalog";
@@ -84,7 +84,6 @@ export function CreateProjectModal(props: {
   const matterField = settings("matters");
   const [preparing,setPreparing] = useState(false);
   const [automatic,setAutomatic] = useState<boolean>();
-  const [visibility,setVisibility] = useState<"private"|"inherited">();
   const [filingClients,setFilingClients] = useState<Record<string,ProjectRecordReference|null>>({});
   const templateFields = localizedTemplateFields(selectedTemplate?.fields ?? []);
   const fields = editedFields ?? templateFields;
@@ -266,7 +265,7 @@ export function CreateProjectModal(props: {
       setInitializeFromFolders(false);
       setTemplateError(null);
       setChosen([]);
-      setAutomatic(undefined); setVisibility(undefined); setFilingClients({});
+      setAutomatic(undefined); setFilingClients({});
       choosingClient.current=null;
       setPickedClient(undefined);
       filled.current = {};
@@ -290,7 +289,6 @@ export function CreateProjectModal(props: {
   const first = selectedIds[0];
   const defaultReady = matterField && picker.places.roots.some(r=>r.id===matterField.storageId&&r.writable);
   const shouldFile = automatic ?? Boolean(matterField?.automatic && (defaultReady || ownChoice));
-  const sharing = visibility ?? matterField?.visibility ?? "inherited";
   const canFile = Boolean(first && matterField && workspaceId && linkedMatters[0]?.recordId===first && answered[0]?.length===0);
   const filingClient = filingClients[first]?.recordIds[0] ?? (clientIds(first).length===1 ? clientIds(first)[0] : undefined);
   const clientField = settings("clients");
@@ -323,24 +321,23 @@ export function CreateProjectModal(props: {
           }
         }
         if (canFile && shouldFile && workspaceId) {
-          const target = {directoryId:state.directoryId,expectedUserId:state.permissions.userId,recordId:first,fieldId:matterField.id,visibility:sharing};
+          const target = {directoryId:state.directoryId,expectedUserId:state.permissions.userId,recordId:first,fieldId:matterField.id};
           const clientSelection = selectedClientFolder && selectionOf(selectedClientFolder);
           if (filingClient && clientField && clientSelection && !hasClientFolder) {
-            const linked=await props.client.folderFields(workspaceId,{...target,action:"attach",recordId:filingClient,
+            await props.client.folderFields(workspaceId,{...target,action:"attach",recordId:filingClient,
               fieldId:clientField.id,selection:clientSelection});
-            if (linked.entries.some(row=>row.deviceOnly) && !existing) target.visibility="private";
           }
           const selection = existing && selectionOf(existing);
           const result = await props.client.folderFields(workspaceId,selection ? {...target,action:"attach",selection}
             : {...target,action:"provision",clientId:filingClients[first]?.recordIds[0],projectName});
-          const main = result.entries.find(item=>item.visibility===target.visibility && item.primary) ?? result.entries[0];
+          const main = result.entries.find(item=>item.primary) ?? result.entries[0];
           if (!main?.folder) throw new Error(t("filing.unavailable"));
           inputs = [pickedFolder(main.folder).input,...(folders?.slice(1) ?? [])];
           void cache.invalidateQueries({queryKey:["storage-children"]});
         }
       }
       await props.onConfirm({name:projectName,templateId,...(editedFields!==null?{projectFields:editedFields}:{}),
-        templateLanguage:currentLocale(),initializeFromFolders:setup,...(inputs?{folders:inputs}:{folderMode:"default"})});
+        templateLanguage:currentLocale(),initializeFromFolders:setup,...(inputs ? { folders: inputs.map(input => ({ ...input, private: true })) } : { folderMode: "default" })});
     } catch (cause) {setTemplateError(cause instanceof Error?cause.message:t("storage.failed"));}
     finally {setPreparing(false);}
   };
@@ -417,7 +414,6 @@ export function CreateProjectModal(props: {
             <legend className="mb-2 text-sm font-medium">{t("project_folders.title")}</legend>
             {canFile && <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <label className="flex items-center gap-2"><input type="checkbox" checked={shouldFile} onChange={e=>setAutomatic(e.target.checked)}/>{t(existing?"filing.assign":"filing.automatic")}</label>
-              {shouldFile && <Visibility value={sharing} onChange={setVisibility}/>}
             </div>}
             {canFile && shouldFile && filingClient && clientField && !hasClientFolder && !clientFolders.isLoading && <div className="flex items-center gap-2 text-xs">
               <button type="button" className="truncate text-left hover:underline" onClick={()=>chooseFor(filingClient)}>
@@ -491,15 +487,11 @@ const folderKey = (folder: PickedFolder) => JSON.stringify(folder.input);
 
 /** A folder found for a matter, as if the user had chosen it in the folder dialog. */
 function pickedFolder(folder: RecordFolder): PickedFolder {
-  const privacy = folder.private ? { private:true as const } : {};
-  if (folder.kind === "local") {
-    const picked = computerFolder(folder.path);
-    return {...picked,input:{...picked.input,...privacy}};
-  }
-  if (folder.kind === "cloud") return {input:{kind:"cloud",connectionId:folder.connectionId,path:folder.path,...privacy},
+  if (folder.kind === "local") return computerFolder(folder.path);
+  if (folder.kind === "cloud") return {input:{kind:"cloud",connectionId:folder.connectionId,path:folder.path},
     kind:"cloud",name:folder.name,location:folder.path,readOnly:folder.readOnly};
   return {
-    input: { kind: "legal-storage", folderId: folder.folderId, ...privacy }, kind: "legal-storage", name: folder.name,
+    input: { kind: "legal-storage", folderId: folder.folderId }, kind: "legal-storage", name: folder.name,
     location: [t("files.legalwork_storage"), ...folder.path.split("/").slice(0, -1)].join(" › "), storagePath: folder.path,
     ...(folder.records ? { records: folder.records } : {}), ...(folder.readOnly ? { readOnly: true } : {}),
   };

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
+import type { FolderFieldRequest, FolderFieldResult } from "@legalwork/types/file-storage";
+import { FolderDirectory } from "../../../server/src/back-office/folder-directory";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
 import { answerRecordQuery } from "./back-office-query";
 import { accessRuleState, modelWithAccessRule, recordSharing } from "../../../server/src/back-office/sharing";
 import { memoryBackOfficeAuditStorage } from "../../../server/src/back-office/audit-storage";
 import { openSqlite } from "../../../server/src/runtime-db";
-import { defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing } from "@legalwork/types/back-office";
+import { BackOfficeObjectSchema, FolderFieldSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing } from "@legalwork/types/back-office";
 
 const window = new Window({ url: "http://localhost" });
 window.document.write("<!doctype html><html><head></head><body></body></html>");
@@ -47,12 +49,58 @@ const managed = record("companies", { name: "Beta GmbH" }, { entries: [{ kind: "
 const closed = record("clients", { name: "Geheime Mandantin" }, { entries: [], follows: false }, ben.userId);
 const named = record("matters", { name: "Akte mit Geheimnis", clients: [closed.id] }, firmWide);
 const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
-store.receive("firm", { protocol: 1, model: defaultBackOfficeModel(), records: [matter, project, viewOnly, managed, closed, named], views: [], cursor: 1, accepted: [], conflicts: [] }, anna);
+const model = defaultBackOfficeModel();
+model.objects.push(BackOfficeObjectSchema.parse({
+  id: "offices", label: "Office", plural: "Offices", fields: [{ id: "name", label: "Name", type: "text", required: true }],
+  folderFields: ["Contracts", "Leases"].map(label => FolderFieldSchema.parse({ id: label.toLowerCase(), label })),
+}));
+const office = record("offices", { name: "Berlin" }, firmWide);
+store.receive("firm", { protocol: 1, model, records: [matter, project, viewOnly, managed, closed, named, office], views: [], cursor: 1, accepted: [], conflicts: [] }, anna);
 
 let actor = anna, scope = "firm", applyAnswer: "count" | "old" = "count";
 const applied: boolean[] = [];
+const directory = new FolderDirectory(store, "firm", anna);
+const names = new Map<string, string>();
+function connect(row: BackOfficeRecord, name: string, visibility: "private" | "inherited", device = false, fieldId?: string) {
+  const locator = device ? directory.bind("/test/" + name) : { kind: "legal-storage" as const, folderId: crypto.randomUUID() };
+  const link = directory.attach(row, directory.field(row, fieldId), locator, visibility);
+  names.set(link.id, name);
+  return link.id;
+}
+const exhibits = connect(matter, "Exhibits", "private");
+const archive = connect(matter, "Archive", "inherited");
+connect(matter, "Desktop", "private", true);
+connect(viewOnly, "Personal", "private");
+const contracts = connect(office, "Berlin", "private", false, "contracts");
+const leases = connect(office, "Berlin", "private", false, "leases");
+const writes: string[] = [];
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
+  listWorkspaces: async () => ({ items: [{ id: "desktop", name: "Desktop", path: "/test", preset: "starter", workspaceType: "local" as const }] }),
+  storageRoots: async () => ({ roots: [{ id: "firm", name: "LegalStorage", kind: "firm" as const, writable: true }] }),
+  projectFolderSources: async () => ({ sources: [] }),
+  folderFields: async (_id: string, request: FolderFieldRequest): Promise<FolderFieldResult> => {
+    const dir = new FolderDirectory(store, "firm", actor);
+    const parent = dir.parent(request.recordId);
+    if (request.action === "change") {
+      dir.change(request.recordId, request.linkId, request.change, request.revision);
+      writes.push(request.change);
+    }
+    return {
+      canShare: dir.canShare(parent),
+      entries: dir.list(request.recordId, request.fieldId).map(({ link, locator }) => {
+        const name = names.get(link.id)!;
+        return {
+          fieldId: String(link.values.fieldId), linkId: link.id, revision: link.revision, owned: link.ownerId === actor.userId,
+          primary: link.values.primary === true, visibility: link.values.visibility === "private" ? "private" : "inherited",
+          deviceOnly: locator.kind === "device",
+          folder: locator.kind === "legal-storage" ? { kind: "legal-storage", folderId: locator.folderId, path: name, name }
+            : { kind: "local", name, path: "/test/" + name },
+          location: { storageId: "firm", path: name },
+        };
+      }),
+    };
+  },
   backOffice: async (path: string, options?: { method?: string; body?: unknown }) => {
     const body = options?.body === undefined ? {} : Object(options.body);
     if (path.startsWith("?")) return { scope, directoryId: `${scope}:fixture`, model: store.model("firm"), views: [], permissions: { ...actor, replicaId: "first" }, sync: { enabled: scope !== "local", cursor: 0, pending: 0, error: null } };
@@ -63,6 +111,7 @@ const client = {
     if (answer) return answer;
     const sharing = /^\/records\/([^/]+)\/sharing$/.exec(path);
     if (sharing && options?.method === "PUT") {
+      writes.push("people");
       const current = store.raw("firm", sharing[1]);
       assert.ok(current);
       store.saveRecord("firm", actor, { id: current.id, objectId: current.objectId, revision: Reflect.get(body, "revision"), values: {}, sharing: Reflect.get(body, "sharing") });
@@ -115,6 +164,13 @@ async function choose(label: string) {
 }
 const share = () => button("Share", document.querySelector("aside.bo-detail") ?? document);
 
+const switches = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"] [role="switch"]')];
+function folderSwitch(name: string) {
+  const control = switches().find(item => item.getAttribute("aria-label")?.includes(name));
+  assert.ok(control, "Missing folder switch for " + name + " in " + dialog());
+  return control;
+}
+
 try {
   // The matter is the whole firm's: the hint says so beside Share.
   await render(<BackOfficePage client={client} />, `/back-office/matters?record=${matter.id}`);
@@ -122,6 +178,28 @@ try {
   await click(share());
   assert.ok(dialog().includes("Anna (you)") && dialog().includes("Owner"), dialog());
   assert.ok(dialog().includes("Everyone in your firm") && dialog().includes("Can edit"));
+  assert.ok(dialog().includes("Folder connections") && dialog().includes("Desktop"), dialog());
+  assert.equal(switches().length, 2, "Device-only folders have no switch");
+  assert.equal(folderSwitch("Exhibits").getAttribute("aria-checked"), "false");
+  assert.equal(folderSwitch("Archive").getAttribute("aria-checked"), "true");
+  await click(folderSwitch("Exhibits"));
+  await click(button("Cancel"));
+  assert.deepEqual(writes, []);
+  await click(share());
+  assert.equal(folderSwitch("Exhibits").getAttribute("aria-checked"), "false");
+  await click(folderSwitch("Exhibits"));
+  await click(folderSwitch("Archive"));
+  await click(button("Save"));
+  await wait();
+  assert.deepEqual(writes, ["private", "inherited"], "Switches save independently without rewriting the audience");
+  assert.equal(store.raw("firm", exhibits)?.values.visibility, "inherited");
+  assert.equal(store.raw("firm", archive)?.values.visibility, "private");
+  assert.equal(store.raw("firm", matter.id)?.revision, 1);
+  await click(share());
+  assert.equal(folderSwitch("Archive").getAttribute("aria-checked"), "false");
+  assert.equal(folderSwitch("Exhibits").getAttribute("aria-checked"), "true");
+  await click(folderSwitch("Exhibits"));
+  await click(folderSwitch("Archive"));
   // Ben gets to view, the firm goes: only the two of them.
   await click(button("Add people"));
   await choose("Ben");
@@ -130,9 +208,20 @@ try {
   await click(button("Role of Everyone in your firm"));
   await choose("Remove");
   await click(button("Save"));
+  assert.deepEqual(writes.slice(-3), ["private", "people", "inherited"]);
   assert.deepEqual(store.raw("firm", matter.id)?.sharing, { entries: [{ kind: "user", id: "ben", role: "view" }], follows: false });
   for (let step = 0; step < 3; step++) await wait();
   assert.ok(panel().includes("2 people"), panel());
+
+  // A custom type can have two fields pointing to identically named folders.
+  await render(<BackOfficePage client={client} />, `/back-office/offices?record=${office.id}`);
+  await click(share());
+  const leaseSwitch = switches().find(item => item.closest("li")?.textContent?.includes("Leases"));
+  assert.ok(leaseSwitch && dialog().includes("Contracts"), dialog());
+  await click(leaseSwitch);
+  await click(button("Save"));
+  assert.equal(store.raw("firm", contracts)?.values.visibility, "private");
+  assert.equal(store.raw("firm", leases)?.values.visibility, "inherited");
 
   // The project follows its matter: who has the matter has it, and through which record.
   await render(<BackOfficePage client={client} />, `/back-office/projects?record=${project.id}`);
@@ -149,6 +238,8 @@ try {
   await click(share());
   assert.ok(dialog().includes("Only Ben, someone who can manage it, or a firm administrator can change who has access."), dialog());
   assert.ok(dialog().includes("Can view"));
+  assert.ok(dialog().includes("Personal"), dialog());
+  assert.equal(switches().length, 0, "A viewer cannot publish a private link");
   assert.ok(![...document.querySelectorAll("button")].some(item => item.textContent?.trim() === "Add people"));
 
   // Ben manages his client and takes Anna off: kept, the group too. Taking himself off a record he does not own asks once.
