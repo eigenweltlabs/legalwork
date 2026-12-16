@@ -12,6 +12,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Model dial in the message box | Choose a difficulty level or pick a model and its thinking level for this chat | [Model picker](models-fusion.md#choose-a-model-in-the-message-box) |
 | Home / New Chat | Start an assistant conversation, attach inputs and choose a model | [Chats](workspaces-chats.md) |
 | Chat and document tabs, View > Select Tab | Continue work, switch tabs with Cmd/Ctrl+1–9, respond to approvals, inspect files and use the terminal | [Chats](workspaces-chats.md), [Files](files-documents.md) |
+| Find in chat and the lines along the left edge of the chat | Find a passage with Cmd/Ctrl+F, move between matches or preview a prompt and jump to it | [Find in chat](workspaces-chats.md#find-in-chat) |
 | Shield icon in the top-right of a chat | Choose the chat's sandbox and network settings, restore inheritance or retry a status check | [Sandboxing](settings-privacy.md#sandboxing) |
 | Cost amount in the top-right of a chat or below a response | Inspect estimated prompt and conversation costs, model usage and token details; enable in Settings > Customization > Show costs | [Costs](settings-privacy.md#show-prompt-and-conversation-costs) |
 | Message queue above the composer | Edit or reorder pending messages; use Steer to send one at the next step without stopping the current work | [Steer with a queued message](workspaces-chats.md#steer-with-a-queued-message) |

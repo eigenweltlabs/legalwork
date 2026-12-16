@@ -1,0 +1,85 @@
+::highlight(lw-chat-hit) { background: rgb(250 204 21 / 38%); }
+::highlight(lw-chat-active) { background: #ffac42; color: #281500; }
+
+/* The first prompt can be right-aligned directly underneath the find bar. */
+[data-session-chat-content]:has(> .lw-chat-find) > .lw-session-transcript { top: 48px; }
+.lw-chat-find { width: min(340px, calc(100% - 24px)); }
+.lw-chat-find:focus-within { border-color: color-mix(in srgb, currentColor 32%, transparent); }
+.lw-chat-find > div > button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.lw-chat-find button svg { width: 16px; height: 16px; }
+.lw-chat-find button:disabled { opacity: .35; }
+.lw-chat-find button:enabled:hover { background: var(--muted); }
+
+.lw-turn-rail {
+  position: absolute;
+  z-index: 20;
+  top: 50%;
+  /* Stay beside the panel divider, clear of its resize handle. */
+  left: 8px;
+  transform: translateY(-50%);
+  /* Room for the animation without blocking text beside the resting markers. */
+  width: 36px;
+  pointer-events: none;
+  max-height: 65%;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
+.lw-turn-rail button {
+  pointer-events: auto;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  width: 24px;
+  height: 10px;
+  padding-left: 2px;
+  color: var(--foreground);
+  outline-offset: -2px;
+}
+.lw-turn-rail:hover button { width: 100%; }
+.lw-turn-rail span {
+  --base: var(--rest);
+  --ink: .2;
+  --proximity: 0;
+  width: 18px;
+  height: 2px;
+  flex: none;
+  pointer-events: none;
+  border-radius: 999px;
+  background: currentColor;
+  transform-origin: left center;
+  transform: scaleX(calc(var(--base) + (1 - var(--base)) * var(--proximity)));
+  opacity: calc(var(--ink) + (1 - var(--ink)) * var(--proximity));
+}
+.lw-turn-rail button[data-in-view] span { --ink: 1; }
+.lw-turn-preview {
+  top: 0;
+  left: 38px;
+  width: min(360px, calc(100% - 50px));
+  transform-origin: left center;
+  opacity: 0;
+  scale: .96;
+  visibility: hidden;
+  transition: opacity 100ms, scale 140ms var(--lw-ease-out), visibility 0s 140ms;
+}
+.lw-turn-preview[data-open] {
+  visibility: visible;
+  opacity: 1;
+  scale: 1;
+  transition-delay: 0s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lw-turn-preview { transition: none; }
+}
+@media (max-width: 767px) {
+  [data-session-chat-content]:has(> .lw-turn-rail) > .lw-session-transcript { padding-left: 24px; }
+  .lw-turn-rail button { width: 16px; height: 15px; }
+  .lw-turn-rail span { --base: min(.34, var(--rest)); }
+}

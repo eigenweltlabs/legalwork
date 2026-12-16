@@ -93,6 +93,7 @@ export function useSessionScrollController(
 
   const lastKnownScrollTopRef = useRef(0);
   const lastKnownScrollHeightRef = useRef(0);
+  const readingTarget = useRef(false);
   const programmaticScrollRef = useRef(false);
   const programmaticScrollResetRafARef = useRef<number | undefined>(undefined);
   const programmaticScrollResetRafBRef = useRef<number | undefined>(undefined);
@@ -125,6 +126,7 @@ export function useSessionScrollController(
       const nested = el?.closest("[data-scrollable]");
       if (nested && nested !== container) return;
 
+      readingTarget.current = false;
       // Downward momentum at the end must not suppress the last streamed
       // update. There may be no further resize or scroll event to retry it.
       lastGestureAtRef.current = wheelDeltaY !== undefined && wheelDeltaY > 0 && isStickyBottom(selectedSessionId) ? 0 : Date.now();
@@ -166,6 +168,7 @@ export function useSessionScrollController(
       const container = options.containerRef.current;
       if (!container) return;
 
+      readingTarget.current = false;
       setStickyBottom(selectedSessionId, null);
       programmaticScrollRef.current = true;
 
@@ -233,6 +236,11 @@ export function useSessionScrollController(
     (event) => {
       const container = event.currentTarget;
       const currentTop = container.scrollTop;
+      if (readingTarget.current) {
+        lastKnownScrollTopRef.current = currentTop;
+        setManualScroll(selectedSessionId, currentTop, latestMessageTopClippedId(container));
+        return;
+      }
       const previousTop = lastKnownScrollTopRef.current;
       const delta = currentTop - previousTop;
       const userGestured = hasScrollGesture();
@@ -325,6 +333,13 @@ export function useSessionScrollController(
     if (isStickyBottom(selectedSessionId)) scrollToBottom("auto");
   }, [scrollToBottom, selectedSessionId]);
 
+  const pauseFollow = useCallback(() => {
+    readingTarget.current = true;
+    programmaticScrollRef.current = false;
+    clearProgrammaticScrollReset();
+    setManualScroll(selectedSessionId, options.containerRef.current?.scrollTop ?? 0, null);
+  }, [clearProgrammaticScrollReset, options.containerRef, selectedSessionId, setManualScroll]);
+
   const jumpToMessage = useCallback((messageId: string, behavior: ScrollBehavior = "auto") => {
     const container = options.containerRef.current;
     if (!container) return false;
@@ -333,7 +348,7 @@ export function useSessionScrollController(
       // Not rendered yet in a virtual transcript: bring its row into range,
       // then align the message itself once it is mounted.
       if (!revealTranscriptMessage(container, messageId)) return false;
-      setManualScroll(selectedSessionId, container.scrollTop, messageId);
+      pauseFollow();
       window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
         const next = options.containerRef.current;
         const mounted = next ? messageElementById(next, messageId) : null;
@@ -341,10 +356,10 @@ export function useSessionScrollController(
       }));
       return true;
     }
-    setManualScroll(selectedSessionId, container.scrollTop, messageId);
+    pauseFollow();
     target.scrollIntoView({ behavior, block: "start" });
     return true;
-  }, [options.containerRef, selectedSessionId, setManualScroll]);
+  }, [options.containerRef, pauseFollow]);
 
   const jumpToStartOfMessage = useCallback((behavior: ScrollBehavior = "smooth") => {
     const messageId = readScrollState(selectedSessionId).topClippedMessageId;
@@ -428,6 +443,7 @@ export function useSessionScrollController(
   useEffect(() => {
     if (selectedSessionId === previousSessionIdRef.current) return;
     previousSessionIdRef.current = selectedSessionId;
+    readingTarget.current = false;
     if (!selectedSessionId) return;
 
     observedContentHeightRef.current = 0;
@@ -437,12 +453,14 @@ export function useSessionScrollController(
       const container = options.containerRef.current;
       if (!container) return;
 
+      if (readingTarget.current) return;
       const savedState = getSessionScrollState(useSessionScrollStore.getState().sessions, selectedSessionId);
       if (savedState.mode === "manual") {
         programmaticScrollRef.current = true;
         container.scrollTop = Math.min(savedState.scrollTop, Math.max(0, container.scrollHeight - container.clientHeight));
         lastKnownScrollTopRef.current = container.scrollTop;
         window.requestAnimationFrame(() => {
+          if (readingTarget.current) return;
           const next = options.containerRef.current;
           if (!next) {
             programmaticScrollRef.current = false;
@@ -477,6 +495,8 @@ export function useSessionScrollController(
 
   return {
     handleScroll,
+    readingTarget,
+    pauseFollow,
     markScrollGesture,
     scrollToBottom,
     jumpToLatest,
