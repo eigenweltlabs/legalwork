@@ -283,7 +283,10 @@ await ctx.tool.transform(editor=>{for(const name of ['cache_recovery_direct','ca
     expect(tools).toContain("Edit the contents of a file by finding");
     expect(tools).toContain("Run JavaScript in a confined Code Mode runtime");
     expect(tools).toContain("File or directory to read");
-    expect(tools).toContain("Images and PDFs are presented directly to the model.");
+    expect(tools).not.toContain("PDFs are presented directly to the model.");
+    expect(tools).toContain("Images are presented directly to the model.");
+    expect(tools).toContain("PDFs return embedded text by default");
+    expect(tools).toContain("zero-based character offset");
     if (desktop) {
       expect(JSON.stringify(initial.messages)).toContain("alex@example.test");
       expect(initialSystem).not.toContain("alex@example.test");
