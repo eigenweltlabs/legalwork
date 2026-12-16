@@ -12,14 +12,14 @@ import { filePinKey, toggleFilePin, useFilePins, type FilePin } from "./file-pin
 type Action = { label: string; icon?: ReactNode; onClick: () => void; disabled?: boolean; destructive?: boolean } | "separator";
 
 /** One action list serves both right-click and the visible, keyboard-accessible menu. */
-export function FileEntryActions({ children, name, actions, pin, source, className, toolbar = false, contextOnly = false }: {
-  children?: ReactNode; name: string; actions: Action[]; pin?: FilePin; source?: ProjectFileSource; className?: string; toolbar?: boolean; contextOnly?: boolean;
+export function FileEntryActions({ children, name, actions, pin, source, className, toolbar = false, contextOnly = false, eager = false }: {
+  children?: ReactNode; name: string; actions: Action[]; pin?: FilePin; source?: ProjectFileSource; className?: string; toolbar?: boolean; contextOnly?: boolean; eager?: boolean;
 }) {
   const [transfer, setTransfer] = useState<"copy" | "link" | null>(null);
-  // A list row's menu is mounted when the row is first pointed at or focused, not for every row scrolled past.
+  // Long lists defer mounting until hover or focus. Short lists can keep the trigger ready for the first tap.
   // A stand-in that took focus hands it to the real control.
   const element = useRef<HTMLDivElement>(null);
-  const [menuMounted, setMenuMounted] = useState(false);
+  const [menuMounted, setMenuMounted] = useState(eager);
   const focusTarget = useRef<string | null>(null);
   useEffect(() => {
     if (!menuMounted || !focusTarget.current) return;
