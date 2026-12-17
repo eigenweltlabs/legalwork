@@ -1981,9 +1981,9 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
         timeoutMs: timeouts.config,
       }),
     capabilities: () => requestJson<LegalworkServerCapabilities>(baseUrl, "/capabilities", { token, hostToken, timeoutMs: timeouts.capabilities }),
-    firstProjectSuggestions: (language: "de" | "en", signal: AbortSignal) =>
+    firstProjectSuggestions: (language: "de" | "en", signal: AbortSignal, source: "mail" | "files") =>
       requestJson<{ projects: FirstProjectSuggestion[] }>(baseUrl, "/onboarding/project-suggestions", {
-        token, hostToken, method: "POST", body: { language }, signal, timeoutMs: 28000,
+        token, hostToken, method: "POST", body: { language, source }, signal, timeoutMs: 28000,
       }),
     connectorSettings: (id: string) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, timeoutMs: timeouts.config }),
     connectorSavedStatus: (id?: string) => requestJson<ConnectorStatus>(baseUrl, id ? `/connectors/${encodeURIComponent(id)}/saved` : "/connectors/saved", { token, hostToken, timeoutMs: timeouts.status }),

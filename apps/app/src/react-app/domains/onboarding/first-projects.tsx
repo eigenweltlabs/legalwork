@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, FileText, FolderPlus, ListChecks, Loader2, PenLine, Plus, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowRight, Folder, Plus } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { connectorIsProjectSource } from "@legalwork/types/connectors";
 import type { FirstProjectSuggestion, ProjectField } from "@legalwork/types/workspace";
 import type { EigenweltEntitlementsView, LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { currentLocale, t } from "@/i18n";
 import { useOrgPolicyForbids, useOrgPolicy } from "../connections/org-policy";
+import { connectorStatusQuery } from "../settings/connector-status-query";
 import type { CreateProjectInput } from "../workspace/create-project-modal";
-
-export type FirstProjectState =
-  | { kind: "pending" }
-  | { kind: "projects"; projects: FirstProjectSuggestion[] }
-  | { kind: "actions"; projectId: string; actions: string[] };
+import { CoverBackButton, CoverSkipButton, OnboardingCover, StepDots } from "./onboarding-cover";
+import type { OnboardingProgress, OnboardingStage } from "./onboarding-steps";
 
 export function suggestedProjectInput(project: FirstProjectSuggestion): CreateProjectInput {
   // Names belong to this project only. Never create or guess shared Back Office records.
@@ -20,98 +21,115 @@ export function suggestedProjectInput(project: FirstProjectSuggestion): CreatePr
   return { name: project.name, templateLanguage: currentLocale(), folderMode: "default", projectFields };
 }
 
-/** A single request on leaving storage. Never replay it on Home visits, focus or reload. */
-export function useFirstProjects(client: LegalworkServerClient | null, view: EigenweltEntitlementsView | undefined, promptSuggestions = true) {
+// A drive connecting must never interrupt the mail request, or vice versa.
+function useReadyProjects(client: LegalworkServerClient | null, source: "mail" | "files", key: string | null, collecting: boolean) {
+  const [ready, setReady] = useState<{ key: string; projects: FirstProjectSuggestion[] } | null>(null);
+  const loaded = ready?.key === key;
+  useEffect(() => {
+    if (!key) {
+      setReady(null);
+      return;
+    }
+    if (!collecting || loaded || !client) return;
+    const controller = new AbortController();
+    const finish = (projects: FirstProjectSuggestion[]) => {
+      if (!controller.signal.aborted) setReady({ key, projects });
+    };
+    void client.firstProjectSuggestions(currentLocale(), controller.signal, source)
+      .then(result => finish(result.projects), () => finish([]));
+    return () => controller.abort();
+  }, [client, source, key, collecting, loaded]);
+  return loaded ? ready.projects : [];
+}
+
+export function useFirstProjects(client: LegalworkServerClient | null, view: EigenweltEntitlementsView | undefined,
+  stage: OnboardingStage | "done", promptSuggestions = true) {
   const personalOff = useOrgPolicyForbids("storage.allowPersonal");
+  const builtIn = useOrgPolicy("extensions.builtIn")?.value;
   const suggestionsOn = useOrgPolicy("chat.promptSuggestions")?.value ?? promptSuggestions;
   const available = Boolean(client?.hasHostAccess && view?.connected && view.account &&
     view.entitlements?.features.includes("premium_models") && suggestionsOn);
-  const scope = available ? JSON.stringify([client?.baseUrl, view?.account?.orgId, view?.account?.userId, personalOff]) : null;
   const [enabled, setEnabled] = useState(true);
-  const [result, setResult] = useState<{ scope: string; state: FirstProjectState } | null>(null);
-  const active = useRef<AbortController | null>(null);
-  const clear = () => {
-    active.current?.abort();
-    active.current = null;
-    setResult(null);
+  const collecting = stage === "mail" || stage === "storage" || stage === "office";
+  // Share the connection steps' saved-status query. Never poll for suggestions on Home.
+  const status = useQuery({ ...connectorStatusQuery(client), enabled: available && enabled && collecting });
+  const accounts = status.data?.connectors.filter(item => connectorIsProjectSource(item, !personalOff) &&
+    !Object.entries(builtIn ?? {}).some(([id, allowed]) => item.id === id && allowed === false));
+  const keyFor = (mail: boolean) => {
+    if (!available || !enabled || (!collecting && stage !== "projects")) return null;
+    const ids = accounts?.filter(item => (item.id === "gmail" || item.id === "outlook") === mail)
+      .map(item => JSON.stringify([item.id, item.connections[0].id])).sort();
+    return ids?.length ? JSON.stringify([client?.baseUrl, view?.account?.orgId, view?.account?.userId, currentLocale(), ids]) : null;
   };
-  useEffect(() => {
-    setResult(null);
-    return () => { active.current?.abort(); };
-  }, [scope]);
-  const prepare = async () => {
-    clear();
-    if (!client || !enabled || !scope) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setResult({ scope, state: { kind: "pending" } });
-    try {
-      const { projects } = await client.firstProjectSuggestions(currentLocale(), controller.signal);
-      if (!controller.signal.aborted) setResult(projects.length ? { scope, state: { kind: "projects", projects } } : null);
-    } catch { if (!controller.signal.aborted) setResult(null); }
-  };
-  return {
-    option: available ? { enabled, setEnabled } : undefined,
-    state: result && result.scope === scope ? result.state : null,
-    prepare, clear,
-    created: (projectId: string, actions: string[]) => {
-      active.current?.abort();
-      setResult(scope && actions.length ? { scope, state: { kind: "actions", projectId, actions } } : null);
-    },
-  };
+  const mail = useReadyProjects(client, "mail", keyFor(true), collecting);
+  const files = useReadyProjects(client, "files", keyFor(false), collecting);
+  const unique = new Map<string, FirstProjectSuggestion>();
+  for (const project of [...files, ...mail]) {
+    const key = project.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (!unique.has(key)) unique.set(key, project);
+  }
+  return { option: available ? { enabled, setEnabled } : undefined, projects: [...unique.values()].slice(0, 3) };
 }
 
-export type FirstProjectPanelProps = {
-  state: FirstProjectState;
+export function FirstProjectStep({ projects, progress, busy, error, onBack, onSkip, onCreate }: {
+  projects: FirstProjectSuggestion[];
+  progress: OnboardingProgress;
   busy?: boolean;
   error?: string | null;
-  onDismiss: () => void;
-  onChoose: (project: FirstProjectSuggestion) => void;
-};
-
-export function FirstProjectPanel({ state, busy, error, onDismiss, onChoose, onNew, onPrompt }: FirstProjectPanelProps & {
-  onNew: () => void; onPrompt: (text: string) => void;
+  onBack?: () => void;
+  onSkip: () => void;
+  onCreate: (project: FirstProjectSuggestion) => void;
 }) {
-  const title = t(state.kind === "actions" ? "onboarding.next_actions" : "welcome.project_title");
-  return <section className="mx-2 mt-6 sm:mx-4" aria-label={title}>
-    <div className="mb-1 flex items-center justify-between gap-3 text-xs font-medium text-muted-foreground">
-      {state.kind === "pending" ? <span className="inline-flex items-center gap-2" role="status">
-        <Loader2 className="size-3.5 animate-spin" />{t("onboarding.finding_projects")}
-      </span> : title}
-      <Button variant="ghost" size="icon-sm" className="size-7" disabled={busy} onClick={onDismiss} aria-label={t("onboarding.dismiss_projects")}><X className="size-4" /></Button>
+  const [manual, setManual] = useState(!projects.length);
+  const [name, setName] = useState("");
+  const [client, setClient] = useState("");
+  const [matter, setMatter] = useState("");
+  const form = manual || !projects.length;
+  const back = manual && projects.length ? () => setManual(false) : onBack;
+  return <OnboardingCover compact>
+    <StepDots {...progress} />
+    <h1 className="text-balance text-[32px] font-medium leading-[1.15] tracking-[-0.04em]">{t("welcome.project_title")}</h1>
+    <p className="mt-3 text-sm leading-relaxed text-dls-secondary">{t(form ? "onboarding.project_intro" : "onboarding.choose_matter")}</p>
+    {form ? <form className="mt-6 space-y-4" onSubmit={event => {
+      event.preventDefault();
+      if (!busy && name.trim()) onCreate({ name: name.trim(), client: client.trim() || null, matter: matter.trim() || null });
+    }}>
+      <label className="block text-sm font-medium">{t("projects.name")}
+        <Input className="mt-1.5 h-10" required autoFocus disabled={busy} value={name} onChange={event => setName(event.target.value)} />
+      </label>
+      <label className="block text-sm font-medium">{t("onboarding.client")}
+        <Input className="mt-1.5 h-10" disabled={busy} placeholder={t("welcome.project_optional")} value={client} onChange={event => setClient(event.target.value)} />
+      </label>
+      <label className="block text-sm font-medium">{t("onboarding.matter")}
+        <Input className="mt-1.5 h-10" disabled={busy} placeholder={t("welcome.project_optional")} value={matter} onChange={event => setMatter(event.target.value)} />
+      </label>
+      <Button type="submit" className="mt-2 h-11 w-full rounded-lg" disabled={busy || !name.trim()}>
+        {t(busy ? "welcome.project_creating" : "welcome.project_create")}
+      </Button>
+    </form> : <div className="mt-6 overflow-hidden rounded-xl border border-border">
+      {projects.slice(0, 3).map(project => {
+        const description = [project.client, project.matter].filter(value => value && value !== project.name).join(" · ");
+        return <button key={project.name} type="button" disabled={busy} onClick={() => onCreate(project)}
+          className="group flex min-h-16 w-full items-center gap-3 border-t border-border px-4 py-3 text-left first:border-0 enabled:hover:bg-muted/60 focus-visible:bg-muted/60 disabled:opacity-60">
+          <Folder className="size-[18px] shrink-0 text-muted-foreground" strokeWidth={1.7} />
+          <span className="min-w-0 flex-1 break-words text-sm font-medium">
+            {project.name}
+            {description && <span className="block text-[13px] font-normal text-muted-foreground">{description}</span>}
+          </span>
+          <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground group-hover:text-foreground">
+            {t("welcome.project_create")}<ArrowRight className="size-3.5" />
+          </span>
+        </button>;
+      })}
+      <button type="button" disabled={busy} onClick={() => setManual(true)}
+        className="flex min-h-14 w-full items-center gap-3 border-t border-border px-4 py-3 text-sm font-medium enabled:hover:bg-muted/60 focus-visible:bg-muted/60">
+        <Plus className="size-[18px] text-muted-foreground" />{t("onboarding.create_own")}
+      </button>
+    </div>}
+    {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+    <div className="mt-6 flex items-center justify-between">
+      {back && <CoverBackButton label={t("onboarding.back")} disabled={busy} onClick={back} />}
+      <CoverSkipButton label={t("onboarding.skip")} disabled={busy} onClick={onSkip} />
     </div>
-    {state.kind === "projects" && <ul className="-mx-2">
-      {state.projects.map(project => {
-        const description = [project.client, project.matter].filter(Boolean).join(" · ");
-        return <li key={project.name}>
-          <button type="button" className="group flex min-h-12 w-full items-center gap-3 rounded-xl px-2 py-2 text-left enabled:hover:bg-muted/70 focus-visible:bg-muted/70 disabled:opacity-60"
-            disabled={busy} onClick={() => onChoose(project)}>
-            <FolderPlus className="size-[18px] shrink-0 text-muted-foreground" strokeWidth={1.7} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[15px] font-medium">{project.name}</span>
-              {description && <span className="block truncate text-[13px] text-muted-foreground">{description}</span>}
-            </span>
-            <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground group-hover:text-foreground">
-              {t("welcome.project_create")}<ArrowUpRight className="size-3.5" />
-            </span>
-          </button>
-        </li>;
-      })}
-    </ul>}
-    {state.kind !== "actions" && <Button variant="ghost" onClick={onNew} disabled={busy} className="-ml-2 mt-1 gap-3 px-2 text-sm font-medium">
-      <Plus className="size-[18px]" />{t("onboarding.create_own")}
-    </Button>}
-    {state.kind === "actions" && <ul className="lw-task-list">
-      {state.actions.map((action, index) => {
-        const Icon = [FileText, PenLine, ListChecks][index];
-        return <li key={action} className="min-w-0 max-w-full">
-          <Button variant="ghost" className="lw-task-row" data-task-kind={["summary", "redline", "grid"][index]}
-            title={action} disabled={busy} onClick={() => onPrompt(action)}>
-            <Icon className="lw-task-row-icon shrink-0" strokeWidth={1.8} /><span className="truncate">{action}</span>
-          </Button>
-        </li>;
-      })}
-    </ul>}
-    {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
-  </section>;
+  </OnboardingCover>;
 }

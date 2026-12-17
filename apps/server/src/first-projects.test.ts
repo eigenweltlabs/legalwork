@@ -10,15 +10,14 @@ import { bootstrapRuntimeOpencodeConfig } from "./runtime-opencode-config-store.
 import { prepareConnectorStorage, writeConnectorConnections } from "./connectors/store.js";
 import type { ServerConfig } from "./types.js";
 
-const actions = ["Review the lease provisions", "Prepare a closing checklist", "Draft a client update"];
 const driveFile = { name: "Willow - Harbour lease.pdf", modifiedAt: 123 };
-const choice = { name: "Harbour lease", client: "Willow", matter: "Harbour lease", evidence: [1], actions };
+const choice = { name: "Harbour lease", client: "Willow", matter: "Harbour lease", evidence: [1] };
 const message = { subject: "Letter", body: "Whole message", date: 1, from: null, to: null };
 
 test("the endpoint rejects client-supplied filenames, paths and arbitrary input", () => {
-  expect(firstProjectInput.safeParse({ language: "en" }).success).toBe(true);
-  for (const payload of [{ files: [driveFile] }, { path: "/Documents" }, { messages: [message] }]) {
-    expect(firstProjectInput.safeParse({ language: "en", ...payload }).success).toBe(false);
+  expect(firstProjectInput.safeParse({ language: "en", source: "files" }).success).toBe(true);
+  for (const payload of [{ source: "local" }, { files: [driveFile] }, { path: "/Documents" }, { messages: [message] }]) {
+    expect(firstProjectInput.safeParse({ language: "en", source: "files", ...payload }).success).toBe(false);
   }
 });
 
@@ -35,19 +34,34 @@ test("combine sources newest first, cap both at 25, and omit oversized conversat
 });
 
 test("omit unsupported fields, invalid evidence, duplicate or invented projects and excess choices", () => {
-  const sources = projectEvidence([driveFile], []);
+  const sources = projectEvidence([driveFile, { name: "Atlas trademark.docx", modifiedAt: 12 },
+    { name: "Orchard acquisition.docx", modifiedAt: 10 }, { name: "Amberg divorce.pdf", modifiedAt: 9 }], []);
   const projects = readProposals(JSON.stringify({ projects: [
     { ...choice, evidence: [7] }, { ...choice, client: "Will" }, choice,
-    { ...choice, name: "Unknown", client: "", matter: null },
-    { name: "Willow renewal", evidence: [1], actions },
-    { ...choice, name: "Harbour closing", matter: "" }, { ...choice, name: "Willow agreement" },
+    { ...choice, name: "Willow renewal", matter: null },
+    { name: "Atlas trademark", evidence: [2] },
+    { name: "Orchard acquisition", evidence: [3] }, { name: "Amberg divorce", evidence: [4] },
   ] }), sources);
   expect(projects).toEqual([
-    { name: "Harbour lease", client: null, matter: "Harbour lease", actions },
-    { name: "Willow renewal", client: null, matter: null, actions },
-    { name: "Harbour closing", client: "Willow", matter: null, actions },
+    { name: "Harbour lease", client: null, matter: "Harbour lease" },
+    { name: "Atlas trademark", client: null, matter: null },
+    { name: "Orchard acquisition", client: null, matter: null },
   ]);
   expect(readProposals(JSON.stringify({ projects: [choice] }), [])).toEqual([]);
+});
+
+test("ignore account notifications, lone emails and action titles even when Luna proposes them", () => {
+  const subject = "Complete Partner Center profile verification";
+  const automatic = { ...message, subject, from: "sender@example.com" };
+  const proposal = (name: string) => JSON.stringify({ projects: [{ ...choice, name }] });
+  expect(projectEvidence([], [{ modifiedAt: 1, messages: [automatic, { ...message, from: "no-reply@example.com" }] }])).toEqual([]);
+  const human = { ...message, subject: "Harbour lease", body: "Willow", from: "a@example.com" };
+  const alone = projectEvidence([], [{ modifiedAt: 1, messages: [human] }]);
+  expect(readProposals(proposal(choice.name), alone)).toEqual([]);
+  const replies = projectEvidence([], [{ modifiedAt: 1, messages: [human, { ...human, from: "b@example.com" }] }]);
+  expect(readProposals(proposal("Review Harbour lease"), replies)).toEqual([]);
+  expect(readProposals(proposal("Harbour lease"), replies)).toEqual([{ name: choice.name, client: choice.client, matter: choice.matter }]);
+  expect(readProposals(proposal(subject), projectEvidence([{ name: subject, modifiedAt: 1 }], []))).toEqual([]);
 });
 
 test("only active cloud connections supply filenames to Luna and disconnects cancel inference", async () => {
@@ -83,7 +97,7 @@ test("only active cloud connections supply filenames to Luna and disconnects can
   try {
     await bootstrapRuntimeOpencodeConfig(config);
     await prepareConnectorStorage(config);
-    const run = () => suggestFirstProjects(config, { language: "en" }, AbortSignal.timeout(3000));
+    const run = () => suggestFirstProjects(config, { language: "en", source: "files" }, AbortSignal.timeout(3000));
     const baseURL = "https://luna.test/v1";
     const manifest = { apiKey: "test-subscription", baseURL, models: [{ id: "gpt-6-luna-eu", region: "EU" }] };
     await writeCachedEigenweltPaidManifest(config, manifest);
@@ -100,7 +114,9 @@ test("only active cloud connections supply filenames to Luna and disconnects can
     expect(await run()).toEqual([]);
     expect(requests).toHaveLength(0);
     await writeCachedEigenweltPaidManifest(config, manifest);
-    expect(await run()).toEqual([{ name: choice.name, client: choice.client, matter: choice.matter, actions }]);
+    expect(await suggestFirstProjects(config, { language: "en", source: "mail" }, AbortSignal.timeout(3000))).toEqual([]);
+    expect(reads).toBe(0);
+    expect(await run()).toEqual([{ name: choice.name, client: choice.client, matter: choice.matter }]);
     expect(requests).toHaveLength(1);
     expect(requests[0].path).toBe("/v1/chat/completions");
     expect(requests[0].auth).toBe("Bearer test-subscription");

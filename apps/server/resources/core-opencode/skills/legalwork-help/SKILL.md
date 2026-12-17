@@ -43,7 +43,7 @@ For an ordinary how-to question, read the matching page with `legalwork_skill_re
 | Chat shield icon, sandbox on/off, network settings or application-default inheritance | [settings-privacy.md](references/settings-privacy.md#sandboxing) |
 | Firm infrastructure region, EU/US hosting or account routing | [settings-privacy.md](references/settings-privacy.md#firm-infrastructure-region) |
 | Show costs, prompt or conversation cost, token breakdown, cached input or unavailable model pricing | [settings-privacy.md](references/settings-privacy.md#show-prompt-and-conversation-costs) |
-| First launch, connecting email, calendars and file storage, optional Office setup, first project suggestions and next steps on Home | [getting-started.md](references/getting-started.md) |
+| First launch, connecting email, calendars and file storage, optional Office setup, creating or skipping the first project in setup | [getting-started.md](references/getting-started.md) |
 | Support in chat, sending a ticket or attaching support logs | [troubleshooting.md](references/troubleshooting.md#get-support-in-chat) |
 | Errors, updates or recovery | [troubleshooting.md](references/troubleshooting.md) |
 

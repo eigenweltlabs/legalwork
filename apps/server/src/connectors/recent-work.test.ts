@@ -26,7 +26,11 @@ test("Outlook deduplicates conversation IDs, follows pages, and drops incomplete
   const paths: string[] = [];
   const result = await recentThreads("outlook", async (path, options) => {
     paths.push(path);
-    if (path.includes("$orderby")) return { value: ["one", "one", "incomplete"].map(conversationId => ({ conversationId })) };
+    if (path.includes("$orderby")) return { value: [
+      { conversationId: "notification", from: { emailAddress: { address: "noreply@example.com" } } },
+      { conversationId: "one", subject: "Newsletter" }, { conversationId: "one" }, { conversationId: "one" },
+      { conversationId: "incomplete" },
+    ] };
     if (!options?.headers?.Prefer) throw new Error("Missing text preference");
     if (path.includes("page=2")) return { value: [mail("Opening", "2026-01-01")] };
     return { value: [mail(body, date)], "@odata.nextLink": path.includes("incomplete")

@@ -1670,6 +1670,7 @@ export function SessionPage(props: SessionPageProps) {
                   ) : (
                     <WelcomeSurface replayKey={props.selectedWorkspaceId}>
                       <TaskSuggestionCards
+                        workspaceId={props.selectedWorkspaceId}
                         providerConnectedCount={providerCount}
                         onConnect={() => props.onOpenProviderAuth?.()}
                         onSelect={(prompt) => props.sidebar.onCreateChatWithPrompt?.(props.selectedWorkspaceId, prompt)}

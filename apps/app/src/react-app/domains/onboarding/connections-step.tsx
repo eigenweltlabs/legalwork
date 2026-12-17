@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Cloud, FolderPlus, Loader2 } from "lucide-react";
-import { connectorDefinitions, connectorIsConnected, connectorIsProjectSource } from "@legalwork/types/connectors";
+import { connectorDefinitions, connectorIsConnected } from "@legalwork/types/connectors";
 import type { StorageKind, StorageOAuthProvider, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
@@ -124,7 +124,7 @@ function StorageSources({ client, workspaceId, children }: {
 export function ConnectionsStep({ stage, client, workspaceId, progress, onBack, onDone, preview, suggestions }: {
   stage: "mail" | "storage"; client: LegalworkServerClient | null; workspaceId: string;
   suggestions?: { enabled: boolean; setEnabled: (enabled: boolean) => void };
-  progress: OnboardingProgress; onBack?: () => void; onDone: (suggestProjects: boolean) => void; preview?: () => void;
+  progress: OnboardingProgress; onBack?: () => void; onDone: () => void; preview?: () => void;
 }) {
   const [selected, setSelected] = useState<Source | null>(null);
   const cache = useQueryClient();
@@ -133,9 +133,6 @@ export function ConnectionsStep({ stage, client, workspaceId, progress, onBack, 
   const storageOff = useOrgPolicyForbids("storage.allowPersonal");
   const builtIn = useOrgPolicy("extensions.builtIn")?.value;
   const blocked = (id: string) => Object.entries(builtIn ?? {}).some(([key, enabled]) => key === id && enabled === false);
-  const showSuggestions = stage === "storage" && (preview || status.data?.connectors.some(
-    item => !blocked(item.id) && connectorIsProjectSource(item, !storageOff),
-  ));
   const activation = useMutation({
     mutationFn: async ({ id, connectionId }: { id: string; connectionId: string }) => {
       if (!client?.canApprove || blocked(id)) throw new Error(t("connectors.failed"));
@@ -185,7 +182,7 @@ export function ConnectionsStep({ stage, client, workspaceId, progress, onBack, 
       : client?.canApprove && workspaceId ? <StorageSources client={client} workspaceId={workspaceId}>{rows("files")}</StorageSources>
       : <Group title={t("onboarding.online_storage")}>{rows("files")}</Group>}
     {!preview && (!client?.canApprove || status.isError) && <p role="alert" className="mt-3 text-sm text-muted-foreground">{t("connectors.server_required")}</p>}
-    {showSuggestions && suggestions && <label className="mt-4 flex cursor-pointer items-start gap-4 py-1">
+    {suggestions && <label className="mt-4 flex cursor-pointer items-start gap-4 py-1">
       <span className="flex-1">
         <span className="block text-sm font-medium">{t("onboarding.suggest_projects")}</span>
         <span className="mt-1 block text-xs leading-5 text-muted-foreground">
@@ -195,7 +192,7 @@ export function ConnectionsStep({ stage, client, workspaceId, progress, onBack, 
       <Switch className="mt-0.5" checked={suggestions.enabled} onCheckedChange={suggestions.setEnabled} aria-label={t("onboarding.suggest_projects")} />
     </label>}
     <div className="sticky bottom-0 z-10 bg-background pb-3 pt-5">
-      <Button size="lg" className="h-11 w-full rounded-lg" onClick={() => onDone(Boolean(showSuggestions && suggestions?.enabled))}>{t("onboarding.continue")}</Button>
+      <Button size="lg" className="h-11 w-full rounded-lg" onClick={() => onDone()}>{t("onboarding.continue")}</Button>
       <div className="mt-3 flex items-center justify-center gap-4">
         {onBack && <CoverBackButton label={t("onboarding.back")} onClick={onBack} />}
         <p className="text-center text-xs text-muted-foreground">{t("onboarding.connect_later")}</p>

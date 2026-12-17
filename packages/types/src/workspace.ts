@@ -21,7 +21,6 @@ export type FirstProjectSuggestion = {
   name: string;
   client: string | null;
   matter: string | null;
-  actions: string[];
 };
 
 /** Read-only discriminator for archived records from versions with remote agent workspaces. */

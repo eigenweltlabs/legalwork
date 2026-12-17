@@ -60,7 +60,7 @@ async function click(label: string) {
   await settle();
 }
 
-async function setup(client: ReturnType<typeof fixture>["client"], stage: "mail" | "storage", run: () => Promise<void>, onDone: (suggest: boolean) => void = () => {}) {
+async function setup(client: ReturnType<typeof fixture>["client"], stage: "mail" | "storage", run: () => Promise<void>, onDone: () => void = () => {}) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -157,28 +157,22 @@ test("a detected network drive stays in its row after the server moves it to sav
   await setup(client, "storage", async () => {
     const order = () => document.body.textContent?.match(/Alpha|Beta/g);
     expect(order()).toEqual(["Alpha", "Beta"]);
-    expect(document.body.textContent).not.toContain("Suggest my first project");
     await click("Alpha");
     expect(order()).toEqual(["Alpha", "Beta"]);
     expect(document.body.textContent).toMatch(/Alpha.*Connected.*Beta/);
   });
 });
 
-test("only connected email or cloud storage makes the Home suggestion option available", async () => {
-  for (const id of ["", "outlook-calendar", "google-drive", "gmail"]) {
+test("offer the suggestion switch before connecting on both steps and continue immediately", async () => {
+  for (const stage of ["mail", "storage"] as const) {
     const { client } = fixture();
     client.storageRoots = async () => ({ roots: [] });
     client.storageOAuthProviders = async () => ({ providers: [] });
-    client.connectorSavedStatus = async () => ({
-      configured: true, requiresSignIn: false,
-      connectors: id ? [{ id, name: id, configured: true, active: true, connections: [account] }] : [],
-    });
-    const requested: boolean[] = [];
-    const eligible = id === "google-drive" || id === "gmail";
-    await setup(client, "storage", async () => {
-      expect(document.body.textContent?.includes("Suggest my first project")).toBe(eligible);
+    let count = 0;
+    await setup(client, stage, async () => {
+      expect(document.body.textContent).toContain("Suggest my first project");
       await click("Continue");
-    }, value => requested.push(value));
-    expect(requested).toEqual([eligible]);
+    }, () => { count++; });
+    expect(count).toBe(1);
   }
 });

@@ -1,5 +1,4 @@
-/** Only account and connection setup belongs to the first launch. */
-const STAGES = ["ai", "mail", "storage", "office"] as const;
+const STAGES = ["ai", "mail", "storage", "office", "projects"] as const;
 export type OnboardingStage = typeof STAGES[number];
 export type OnboardingProgress = { step: number; total: number };
 type Flow = { desktop: boolean };

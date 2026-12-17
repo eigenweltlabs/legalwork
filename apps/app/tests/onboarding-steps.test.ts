@@ -3,9 +3,9 @@ import { isOnboardingStage, nextOnboardingStage, onboardingProgress, onboardingS
 
 for (const desktop of [true, false]) {
   const flow = { desktop };
-  test("first launch only connects accounts and files, desktop=" + desktop, () => {
+  test("first launch ends with an optional project, desktop=" + desktop, () => {
     const stages = onboardingSteps(flow);
-    expect(stages).toEqual(["welcome", "ai", "mail", "storage", ...(desktop ? ["office"] : [])]);
+    expect(stages).toEqual(["welcome", "ai", "mail", "storage", ...(desktop ? ["office"] : []), "projects"]);
     stages.forEach((stage, index) => {
       expect(onboardingProgress(stage, flow)).toEqual({ step: index + 1, total: stages.length });
       if (stage === "welcome") return;

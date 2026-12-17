@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import { expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { RouteWorkspace } from "../src/react-app/shell/route-workspaces";
+import type { OnboardingStage } from "../src/react-app/domains/onboarding/onboarding-steps";
 import type { FirstProjectSuggestion, ProjectField } from "@legalwork/types/workspace";
 
 const window = new Window({ url: "http://localhost" });
@@ -15,10 +15,11 @@ for (const [key, value] of Object.entries({
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { createLegalworkServerClient } = await import("../src/app/lib/legalwork-server");
-const { FirstProjectPanel, suggestedProjectInput, useFirstProjects } = await import("../src/react-app/domains/onboarding/first-projects");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { FirstProjectStep, suggestedProjectInput, useFirstProjects } = await import("../src/react-app/domains/onboarding/first-projects");
 const { usageLimitFixture } = await import("../src/react-app/design-system/usage-limit-fixture");
 
-const choice = { name: "Harbour lease", client: "Willow", matter: "Lease renewal", actions: ["List the risks", "Draft terms", "Prepare questions"] };
+const choice = { name: "Harbour lease", client: "Willow", matter: "Lease renewal" };
 const noop = () => {};
 
 test("one choice fills only the supported names, with no records, folder links or action payload", () => {
@@ -31,108 +32,168 @@ test("one choice fills only the supported names, with no records, folder links o
   }
 });
 
-test("three choices and manual creation give way to three prompts without starting a chat", async () => {
+const progress = { step: 6, total: 6 };
+
+test("the last step shows up to three matters, a manual option and Skip", async () => {
   const box = document.createElement("div");
   const root = createRoot(box);
   const projects = [choice, { ...choice, name: "Second", client: null }, { ...choice, name: "Third", matter: null }];
-  const selected: FirstProjectSuggestion[] = [], prompts: string[] = [];
-  let manual = 0;
-  const props = { onDismiss: noop, onChoose: (project: FirstProjectSuggestion) => selected.push(project),
-    onNew: () => { manual++; }, onPrompt: (text: string) => prompts.push(text) };
+  const selected: FirstProjectSuggestion[] = [];
+  let skipped = 0;
   try {
-    await act(async () => root.render(<FirstProjectPanel {...props} state={{ kind: "projects", projects }} />));
-    expect(box.querySelectorAll("li")).toHaveLength(3);
+    await act(async () => root.render(<FirstProjectStep projects={projects} progress={progress}
+      onCreate={project => selected.push(project)} onSkip={() => { skipped++; }} onBack={noop} />));
+    expect(box.querySelector("h1")?.textContent).toBe("Create your first project");
+    expect(box.querySelector("[role=progressbar]")?.getAttribute("aria-valuenow")).toBe("6");
     expect(box.textContent).toContain("Willow · Lease renewal");
-    const own = Array.from(box.querySelectorAll("button")).find(el => el.textContent === "Create your own project");
-    await act(async () => { own?.click(); box.querySelector<HTMLButtonElement>("li button")?.click(); });
-    expect(manual).toBe(1);
+    expect(box.querySelectorAll("button")).toHaveLength(6);
+    expect(box.querySelector(".animate-spin")).toBeNull();
+    const click = (name: string) => act(async () => [...box.querySelectorAll("button")].find(b => b.textContent?.includes(name))?.click());
+    await click("Harbour lease");
     expect(selected).toEqual([choice]);
-    await act(async () => root.render(<FirstProjectPanel {...props} state={{ kind: "actions", projectId: "new", actions: choice.actions }} />));
-    expect(box.querySelectorAll("li")).toHaveLength(3);
-    expect(prompts).toEqual([]);
-    await act(async () => box.querySelector<HTMLButtonElement>("li button")?.click());
-    expect(prompts).toEqual([choice.actions[0]]);
+    await click("Create your own project");
+    expect(box.querySelectorAll("input")).toHaveLength(3);
+    await click("Back");
+    expect(box.textContent).toContain("Harbour lease");
+    await click("Skip");
+    expect(skipped).toBe(1);
   } finally { await act(async () => root.unmount()); }
 });
 
-test("suggestions run only on request, honor opt-out, and clear on sign-out or empty results", async () => {
+function setup() {
+  const cache = new QueryClient();
   const box = document.createElement("div");
+  document.body.append(box);
   const root = createRoot(box);
-  const requests: string[] = [];
   const view = usageLimitFixture("plus", true, "eigenwelt").entitlements;
-  const client = {
-    ...createLegalworkServerClient({ baseUrl: "http://127.0.0.1:1234", hostToken: "test" }),
-    firstProjectSuggestions: async (locale: string, signal: AbortSignal) => {
-      expect(signal).toBeInstanceOf(AbortSignal);
-      requests.push(locale);
-      return { projects: requests.length === 1 ? [choice] : [] };
+  const client = createLegalworkServerClient({ baseUrl: "http://127.0.0.1:1234", hostToken: "test" });
+  const selected: FirstProjectSuggestion[] = [];
+  const calls: { source: string; signal: AbortSignal; finish: (projects: FirstProjectSuggestion[]) => void }[] = [];
+  const status = (ids: string[]) => ({ configured: true, requiresSignIn: false, connectors: ids.map(id => ({
+    id, name: id, configured: true, active: true, connections: [{ id, createdAt: null, needsReconnect: false }],
+  })) });
+  client.connectorSavedStatus = async () => status([]);
+  client.firstProjectSuggestions = async (_language, signal, source) =>
+    new Promise(resolve => calls.push({ source, signal, finish: projects => resolve({ projects }) }));
+  let hook: ReturnType<typeof useFirstProjects>;
+  function Panel({ stage, signedIn }: { stage: OnboardingStage | "done"; signedIn: boolean }) {
+    hook = useFirstProjects(client, signedIn ? view : undefined, stage);
+    return stage === "projects" ? <FirstProjectStep progress={progress} projects={hook.projects} onSkip={noop}
+      onCreate={project => selected.push(project)} /> : <p>{hook.projects.map(row => row.name).join(",")}</p>;
+  }
+  return {
+    box, calls, selected,
+    render: (stage: OnboardingStage | "done", signedIn = true) => act(async () => root.render(
+      <QueryClientProvider client={cache}><Panel stage={stage} signedIn={signedIn} /></QueryClientProvider>)),
+    connect: (...ids: string[]) => act(async () => {
+      cache.setQueryData(["settings", "connector-accounts", client.baseUrl], status(ids));
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }),
+    enable: (value: boolean) => act(async () => hook.option?.setEnabled(value)),
+    close: async () => {
+      await act(async () => root.unmount());
+      box.remove();
+      cache.clear();
     },
   };
-  let hook: ReturnType<typeof useFirstProjects>;
-  function Panel({ signedIn }: { signedIn: boolean }) {
-    hook = useFirstProjects(client, signedIn ? view : undefined);
-    return <p>{hook.state?.kind ?? "empty"}</p>;
-  }
-  const render = (signedIn: boolean) => act(async () => root.render(<Panel signedIn={signedIn} />));
+}
+
+test("mail and files start independently on connection and never block the last step", async () => {
+  const { render, connect, box, calls, close } = setup();
   try {
-    await render(true);
-    expect(requests).toEqual([]);
-    await act(async () => hook.option?.setEnabled(false));
-    await act(async () => hook.prepare());
-    expect(requests).toEqual([]);
-    await act(async () => hook.option?.setEnabled(true));
-    await act(async () => hook.prepare());
-    expect(requests).toEqual(["en"]);
-    expect(box.textContent).toBe("projects");
-    await act(async () => hook.created("new", choice.actions));
-    expect(box.textContent).toBe("actions");
-    await render(false);
-    expect(box.textContent).toBe("empty");
-    await render(true);
-    await act(async () => hook.prepare());
-    expect(box.textContent).toBe("empty");
-    expect(requests).toHaveLength(2);
-  } finally {
-    await act(async () => root.unmount());
-  }
+    await render("mail");
+    await connect("outlook-calendar");
+    expect(calls).toHaveLength(0);
+    await connect("outlook", "outlook-calendar");
+    expect(calls.map(call => call.source)).toEqual(["mail"]);
+    await render("storage");
+    await connect("outlook", "google-drive");
+    expect(calls.map(call => call.source)).toEqual(["mail", "files"]);
+    expect(calls[0].signal.aborted).toBe(false);
+    await act(async () => calls[0].finish([choice]));
+    await render("office");
+    await render("projects");
+    expect(calls).toHaveLength(2);
+    expect(box.textContent).toContain("Harbour lease");
+    expect(calls[1].signal.aborted).toBe(true);
+    await act(async () => calls[1].finish([{ ...choice, name: "Too late" }]));
+    expect(box.textContent).not.toContain("Too late");
+    expect(box.querySelector(".animate-spin")).toBeNull();
+    await render("done");
+    expect(box.textContent).toBe("");
+    await connect("gmail");
+    expect(calls).toHaveLength(2);
+  } finally { await close(); }
 });
 
-test("Home shows the returned actions when the created project loads and keeps the selected prompt unsent", async () => {
-  const { AppHome } = await import("../src/react-app/domains/session/home/app-home");
-  const { MemoryRouter } = await import("react-router-dom");
-  const { WorkspaceProvider } = await import("../src/react-app/shell/workspace-provider");
-  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-  const { MotionConfig } = await import("motion/react");
-  const box = document.createElement("div");
-  document.body.appendChild(box);
-  const root = createRoot(box);
-  const cache = new QueryClient();
-  const project: RouteWorkspace = { id: "created", name: choice.name, displayNameResolved: choice.name, path: "", preset: "starter", workspaceType: "local" };
-  let sends = 0;
-  const render = (id: string, loading: boolean) => act(async () => root.render(
-    <QueryClientProvider client={cache}><MemoryRouter><MotionConfig isStatic>
-      <WorkspaceProvider client={null} opencodeBaseUrl="" selectedWorkspaceRoot="" workspaces={[project]} baseUrl="" token="" onOpenSession={noop}>
-        <AppHome workspaces={[project]} projectId={id} onProjectChange={noop} onCreateProject={noop}
-          firstProjects={{ state: { kind: "actions", projectId: project.id, actions: choice.actions }, onChoose: noop, onDismiss: noop }}
-          onSend={async () => { sends++; }} disabled={loading} providerConnectedCount={1} onConnect={noop}
-          selectedModel={null} modelLocked onModelChange={noop} modelVariant={null} modelVariantLabel=""
-          modelBehaviorOptions={[]} onModelVariantChange={noop} />
-      </WorkspaceProvider>
-    </MotionConfig></MemoryRouter></QueryClientProvider>,
-  ));
+test("no ready results opens an editable project immediately and ignores late replies", async () => {
+  const { render, connect, box, calls, selected, close } = setup();
   try {
-    await render("previous", true);
-    expect(box.textContent).not.toContain(choice.actions[0]);
-    await render(project.id, false);
-    expect(box.textContent).toContain("Suggested next steps");
-    const prompts = box.querySelectorAll<HTMLButtonElement>(".lw-task-row");
-    expect(Array.from(prompts, row => row.textContent)).toEqual(choice.actions);
-    await act(async () => prompts[1].click());
-    expect(box.querySelector('[contenteditable="true"]')?.textContent).toContain(choice.actions[1]);
-    expect(sends).toBe(0);
-  } finally {
-    await act(async () => root.unmount());
-    cache.clear();
-    box.remove();
-  }
+    await render("storage");
+    await connect("onedrive");
+    await render("projects");
+    expect(calls[0].signal.aborted).toBe(true);
+    expect(box.querySelector(".animate-spin, [role=status]")).toBeNull();
+    expect(box.querySelectorAll("input")).toHaveLength(3);
+    const input = box.querySelector("input");
+    if (!input) throw new Error("Missing name input");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, " My matter ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      calls[0].finish([choice]);
+    });
+    expect(box.textContent).not.toContain("Harbour lease");
+    expect(box.querySelector("input")).toBe(input);
+    await act(async () => { box.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(selected).toEqual([{ name: "My matter", client: null, matter: null }]);
+  } finally { await close(); }
+});
+
+test("opt-out, disconnect and sign-out discard earlier suggestions", async () => {
+  const { render, connect, box, calls, enable, close } = setup();
+  try {
+    await render("mail");
+    await enable(false);
+    await connect("gmail");
+    expect(calls).toHaveLength(0);
+    await enable(true);
+    await enable(false);
+    expect(calls[0].signal.aborted).toBe(true);
+    await enable(true);
+    await act(async () => calls[1].finish([choice]));
+    expect(box.textContent).toBe(choice.name);
+    await connect();
+    expect(box.textContent).toBe("");
+    await connect("gmail");
+    await act(async () => calls[2].finish([choice]));
+    await render("mail", false);
+    expect(box.textContent).toBe("");
+    await render("projects", false);
+    expect(box.querySelectorAll("input")).toHaveLength(3);
+  } finally { await close(); }
+});
+
+test("chat starters only appear in the new project and clicking one just fills the draft", async () => {
+  const { FirstProjectContext } = await import("../src/components/chat/chat-workspace-context");
+  const { TaskSuggestionCards } = await import("../src/components/chat/task-suggestions");
+  const box = document.createElement("div");
+  const root = createRoot(box);
+  const prompts: string[] = [];
+  const render = (workspaceId: string, variant?: "support") => act(async () => root.render(
+    <FirstProjectContext.Provider value="created">
+      <TaskSuggestionCards workspaceId={workspaceId} variant={variant} providerConnectedCount={1}
+        onConnect={noop} onSelect={text => prompts.push(text)} />
+    </FirstProjectContext.Provider>));
+  try {
+    await render("another");
+    expect(box.textContent).not.toContain("Draft a client update");
+    await render("created", "support");
+    expect(box.textContent).not.toContain("Draft a client update");
+    await render("created");
+    expect(box.querySelectorAll("li")).toHaveLength(3);
+    expect(prompts).toEqual([]);
+    const update = [...box.querySelectorAll("button")].find(button => button.textContent === "Draft a client update");
+    await act(async () => update?.click());
+    expect(prompts).toEqual(["Draft a client update"]);
+  } finally { await act(async () => root.unmount()); }
 });

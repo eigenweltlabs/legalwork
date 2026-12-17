@@ -8,8 +8,8 @@ Open in LegalWork: [Home](legalwork://app/home), [Account](legalwork://app/setti
 2. Sign in with Eigenwelt or connect your own model provider. Enter credentials only in the connection form.
 3. On **Connect email and calendars**, choose **Connect** beside Gmail, Outlook Email, Google Calendar or Outlook Calendar. After sign-in the dialog closes and the list shows **Connected**. Connecting Outlook Email here also activates Outlook Calendar if your firm allows it. For a saved Microsoft account, choose **Activate** beside an inactive service. Gmail and Google Calendar each require sign-in. Select **Continue** to move on.
 4. On **Connect your files**, choose a detected drive or sync folder, or connect Google Drive, OneDrive or SharePoint. **Other storage and folders** includes network shares and additional storage services. Agents in every chat can use connected storage with your permissions. Select **Continue**. You can also add connections later under **Settings > Integrations**.
-5. If LegalWork detects supported Microsoft Office apps, install the add-ins you want or skip this step. Setup ends on **Home**.
-6. Open **More apps** (the three dots) to open **Projects**, **Recorder** or **Wiki**. An empty Projects page offers to [create your first project](projects-sharing.md#create-and-set-up-a-project). Recorder guides you through audio setup when needed. Wiki offers [research database logins](integrations.md#research-databases). Use the pin beside an app to keep it in the [sidebar](apps.md).
+5. If LegalWork detects supported Microsoft Office apps, install the add-ins you want or skip this step. The [last step](#create-your-first-project) lets you create a project or skip to **Home**.
+6. Open **More apps** (the three dots) to open **Projects**, **Recorder** or **Wiki**. You can [create a project](projects-sharing.md#create-and-set-up-a-project) there at any time. Recorder guides you through audio setup when needed. Wiki offers [research database logins](integrations.md#research-databases). Use the pin beside an app to keep it in the [sidebar](apps.md).
 7. Choose a project for matter work. You can review approval and sandbox settings in **Settings > Tool Permissions**. Your firm's policies apply automatically.
 8. Choose **New Chat**, select an available model, and state the task. Attach a file or mention a workspace file with `@`. For example: "Read this agreement and identify the termination provisions, citing the clauses."
 9. Review the assistant's output and any permission request. Open output file links in the document panel. A chat response is not proof that a file was saved: check the named output and any tool errors.
@@ -24,15 +24,15 @@ After browser sign-in, LegalWork saves the firm's deployment with the account an
 
 Existing Eigenwelt sign-ins switch to the firm's assigned regional connection automatically after a successful account refresh. You do not need to sign out or choose the region again. Local drafts and connector connections stay with the same account. If you are offline, LegalWork keeps the saved connection and retries when it can reach the service. **Settings > Account** then shows **Offline** with your last known plan and usage; you stay signed in. When your computer reports that the network is back, LegalWork reconnects within a few seconds. Opening **Settings > Account**, pressing **Try again** there, or sending a message also tries at once. Otherwise LegalWork tries again after 10 seconds, then waits longer between attempts, at most a minute.
 
-## Create your first project on Home
+## Create your first project
 
-If you have no projects and your Eigenwelt subscription includes Luna, **Connect your files** offers **Suggest my first project**. You can turn it off before choosing **Continue**.
+On the last setup screen, choose a matter to create a project in one click. LegalWork fills in the project name and any known client and matter names. It leaves files and Back Office records untouched.
 
-With suggestions on, LegalWork sends Luna up to 25 recent complete conversations from connected Gmail or Outlook accounts and the names of up to 25 recently modified files from connected Google Drive, OneDrive or SharePoint accounts. LegalWork skips incomplete or oversized conversations and excludes attachments and file contents. It does not scan local folders. With no supported accounts connected, Home opens without suggestions.
+Choose **Create your own project** to enter a name yourself. Client and matter are optional. If no suggestions are ready, the form opens right away. Choose **Skip** to go straight to Home. You can create a project later using **Project** in the chat sidebar.
 
-On **Home**, choose one of up to three suggestions below the chat box to create the project immediately. LegalWork fills in the name and any supported client and matter names as text. It leaves files and Back Office records untouched. Choose **Create your own project** to enter details yourself. If there are no suggestions, you can still use the **Project** button in the chat sidebar.
+If your Eigenwelt subscription includes Luna, you can turn off **Suggest my first project** on either connection screen. With it on, LegalWork starts looking for matters as soon as a supported account is available. Luna can receive up to 25 complete Gmail or Outlook conversations and the names of up to 25 recently edited files from Google Drive, OneDrive or SharePoint. LegalWork skips incomplete and oversized threads, excludes attachments and file contents, and never scans local folders for suggestions.
 
-After you choose a suggested project, select a suggested next step to put it in the chat box. Review or edit it before sending. You can also dismiss the suggestions and start typing.
+In the new project's empty chat, you can choose a starter to put it in the chat box. Review or edit it before sending.
 
 ## Set up meeting recording
 

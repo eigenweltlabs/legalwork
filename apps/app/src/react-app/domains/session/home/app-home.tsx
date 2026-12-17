@@ -1,4 +1,3 @@
-import { FirstProjectPanel, type FirstProjectPanelProps } from "../../onboarding/first-projects";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, ChevronDown, Folder, Paperclip, Plus } from "lucide-react";
 import type { AssistantProfile } from "@legalwork/types/main-assistant";
@@ -26,7 +25,6 @@ import { useEngineStarting } from "@/react-app/shell/engine-readiness";
 import { OwDotTicker } from "@/react-app/shell/dot-ticker";
 
 export type AppHomeProps = {
-  firstProjects?: FirstProjectPanelProps;
   workspaces: WorkspaceInfo[];
   projectId: string | null;
   assistantProfile?: AssistantProfile;
@@ -205,10 +203,6 @@ export function AppHome(props: AppHomeProps) {
             <input ref={fileInput} className="sr-only" type="file" multiple tabIndex={-1} aria-label={t("home.add_files")} disabled={busy} onChange={(event) => { addAttachments(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
             {error ? <p role="alert" className="lw-home-error">{error}</p> : null}
           </form>
-          {props.firstProjects && !text.trim() && !attachments.length && !dictation.active &&
-            (props.firstProjects.state.kind !== "actions" || props.firstProjects.state.projectId === props.projectId) &&
-            <FirstProjectPanel {...props.firstProjects} busy={busy || props.firstProjects.busy}
-              onNew={props.onCreateProject} onPrompt={prompt => { setText(prompt); requestAnimationFrame(focusPrompt); }} />}
         </WelcomeSurface>
       </div>
     </div>

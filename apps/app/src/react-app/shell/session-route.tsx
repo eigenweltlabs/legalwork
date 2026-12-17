@@ -1,4 +1,4 @@
-import { workspaceFileRoot, type FirstProjectSuggestion } from "@legalwork/types/workspace";
+import { workspaceFileRoot } from "@legalwork/types/workspace";
 import { timePage } from "../domains/back-office/time-routes";
 import { useRequestsAccess } from "../domains/requests/requests-access";
 import { FirmRequestsPage } from "../domains/requests/firm-requests";
@@ -191,7 +191,8 @@ import { useServedModelsReload } from "@/react-app/domains/connections/use-serve
 import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay";
 import { EngineProjectRecovery } from "@/react-app/domains/workspace/engine-project-approval";
 import { SyncProviderSetup } from "@/react-app/domains/connections/provider-auth/sync-provider-setup";
-import { suggestedProjectInput, useFirstProjects } from "@/react-app/domains/onboarding/first-projects";
+import { FirstProjectContext } from "@/components/chat/chat-workspace-context";
+import { FirstProjectStep, suggestedProjectInput, useFirstProjects } from "@/react-app/domains/onboarding/first-projects";
 import { ConnectionsStep } from "@/react-app/domains/onboarding/connections-step";
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
 import { ResearchDatabasesStep } from "@/react-app/domains/onboarding/research-databases";
@@ -1026,7 +1027,6 @@ export function SessionRoute() {
   );
 
   const officeOff = useOrgPolicyForbids("officeAddins.allow");
-  const firstProjects = useFirstProjects(client, eigenweltEntitlementsQuery.data, local.prefs.promptSuggestions);
   const onboardingFlow = { desktop: isDesktopRuntime() && !officeOff };
   // Replay setup in development without updating the saved first-run state.
   const [previewStage, setPreviewStage] = useState<OnboardingStage | null>(null);
@@ -1042,6 +1042,9 @@ export function SessionRoute() {
     return () => window.removeEventListener("keydown", replay);
   }, [local.prefs.onboardingStage]);
   const onboardingStage = previewStage ?? resumeOnboardingStage(local.prefs.onboardingStage, onboardingFlow);
+  const firstProjects = useFirstProjects(client, eigenweltEntitlementsQuery.data,
+    !sidebarWorkspaces.length || previewStage ? onboardingStage : "done", local.prefs.promptSuggestions);
+  const [officeVisited, setOfficeVisited] = useState(false);
   const setOnboardingStage = useCallback((stage: OnboardingStage | "done") => {
     if (previewStage) {
       setPreviewStage(stage === "done" ? null : stage);
@@ -1054,12 +1057,12 @@ export function SessionRoute() {
     }));
   }, [local.setPrefs, previewStage]);
   const onboardingAiMethod = useRef<"connected" | "own_model" | "existing">("existing");
-  const continueOnboarding = (from: OnboardingStage) => {
+  const continueOnboarding = (from: OnboardingStage, projectId?: string) => {
     const next = nextOnboardingStage(from, onboardingFlow);
     setOnboardingStage(next);
     if (next === "done") {
       if (!previewStage) captureAnalyticsEvent("onboarding_completed", { ai: onboardingAiMethod.current });
-      navigate("/home", { replace: true });
+      navigate(projectId ? workspaceProjectRoute(projectId) : "/home", { replace: true });
     }
   };
   const backInOnboarding = (from: OnboardingStage) => {
@@ -2385,12 +2388,12 @@ export function SessionRoute() {
     }
   }, [baseUrl, client, hostToken, local, navigateToWorkspaceSession, showCreatedWorkspace, rememberPendingCreatedSession, token]);
 
-  // Keep the first project and research setup with the apps that use them.
+  const [firstProjectId, setFirstProjectId] = useState<string | null>(null);
   const [researchCountry, setResearchCountry] = useState(local.prefs.researchCountry);
   const finishProjectSetup = () => local.setPrefs(previous => ({ ...previous, projectSetupSeen: true }));
   const [firstProjectPhase, setFirstProjectPhase] = useState<ProjectCreatePhase | null>(null);
   const [firstProjectError, setFirstProjectError] = useState<string | null>(null);
-  const handleCreateFirstProject = async (input: CreateProjectInput, suggestion?: FirstProjectSuggestion) => {
+  const handleCreateFirstProject = async (input: CreateProjectInput) => {
     if (firstProjectPhase) return;
     setFirstProjectPhase("project");
     setFirstProjectError(null);
@@ -2410,11 +2413,12 @@ export function SessionRoute() {
       showCreatedWorkspace(created);
       captureAnalyticsEvent("workspace_created", { source: "onboarding", surface: analyticsSurface() });
       finishProjectSetup();
-      if (suggestion) {
-        firstProjects.created(id, suggestion.actions);
-        setHomeProjectId(id);
+      if (onboardingStage === "projects") {
+        setFirstProjectId(id);
+        continueOnboarding("projects", id);
+      } else {
+        navigate(homeRoute(id), { replace: true });
       }
-      navigate(homeRoute(id), { replace: true });
     } catch (error) {
       captureAppError("workspace_create", error);
       setFirstProjectError(projectErrorMessage(error, true));
@@ -2441,7 +2445,6 @@ export function SessionRoute() {
       local.setPrefs((prev) => ({ ...prev, hasCompletedOnboarding: true }));
       showCreatedWorkspace(created);
       setCreateWorkspaceOpen(false);
-      firstProjects.clear();
       if (selectCreatedProjectForHome && !input.initializeFromFolders) {
         setHomeProjectId(id);
         pendingHomeMessage.current = null;
@@ -2633,6 +2636,7 @@ export function SessionRoute() {
   };
 
   return (
+    <FirstProjectContext.Provider value={firstProjectId}>
     <WorkspaceProvider
       client={opencodeClient}
       opencodeBaseUrl={opencodeBaseUrl}
@@ -2661,22 +2665,33 @@ export function SessionRoute() {
     ) : null}
     {onboardingStage === "mail" || onboardingStage === "storage" ? (
       <ConnectionsStep key={onboardingStage} stage={onboardingStage}
-        suggestions={!sidebarWorkspaces.length || previewStage === "storage" ? firstProjects.option : undefined}
+        suggestions={!sidebarWorkspaces.length || previewStage ? firstProjects.option : undefined}
         client={selectedWorkspaceEndpoint?.client ?? client}
         workspaceId={selectedWorkspaceEndpoint?.workspaceId || selectedWorkspaceId}
         progress={stepProgress(onboardingStage)} onBack={backInOnboarding(onboardingStage)}
-        onDone={suggestProjects => {
-          if (suggestProjects) void firstProjects.prepare();
-          else firstProjects.clear();
-          continueOnboarding(onboardingStage);
-        }} />
+        onDone={() => continueOnboarding(onboardingStage)} />
     ) : null}
     {onboardingStage === "office" ? (
-      <OfficeStep progress={stepProgress("office")} onBack={backInOnboarding("office")}
+      <OfficeStep progress={stepProgress("office")} onBack={backInOnboarding("office")} autoAdvance={!officeVisited}
         onDone={result => {
+          setOfficeVisited(result !== "unavailable");
           if (!previewStage) captureAnalyticsEvent("onboarding_office_done", { result });
           continueOnboarding("office");
         }} />
+    ) : null}
+    {onboardingStage === "projects" ? (
+      <FirstProjectStep progress={stepProgress("projects")} projects={firstProjects.projects}
+        error={firstProjectError} busy={firstProjectPhase !== null}
+        onBack={() => {
+          setFirstProjectError(null);
+          setOnboardingStage(onboardingFlow.desktop && officeVisited ? "office" : "storage");
+        }}
+        onSkip={() => {
+          setFirstProjectError(null);
+          if (!previewStage) finishProjectSetup();
+          continueOnboarding("projects");
+        }}
+        onCreate={project => void handleCreateFirstProject(suggestedProjectInput(project))} />
     ) : null}
     {onboardingStage === "done" && showWikis && !effectiveLoading && !local.prefs.researchSetupSeen && !local.prefs.researchCountry ? (
       <ResearchDatabasesStep client={selectedWorkspaceEndpoint?.client ?? client}
@@ -2904,11 +2919,6 @@ export function SessionRoute() {
           <CalendarView client={client} projects={calendarSources} remoteSources={[]} />
         ) : homePage ? (
           <AppHome
-            firstProjects={onboardingStage === "done" && firstProjects.state && (firstProjects.state.kind === "actions" || !sidebarWorkspaces.length || import.meta.env.DEV) ? {
-              state: firstProjects.state, busy: Boolean(firstProjectPhase), error: firstProjectError,
-              onDismiss: firstProjects.clear,
-              onChoose: project => void handleCreateFirstProject(suggestedProjectInput(project), project),
-            } : undefined}
             workspaces={sidebarWorkspaces}
             assistantProfile={assistant.data?.profile}
             projectId={homeProjectId}
@@ -3278,5 +3288,6 @@ export function SessionRoute() {
     />
     {client ? <ProjectShareHost client={client} /> : null}
     </WorkspaceProvider>
+    </FirstProjectContext.Provider>
   );
 }

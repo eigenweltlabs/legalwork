@@ -2,11 +2,7 @@
 // Dev-only fixture, deliberately absent from production Vite inputs.
 // Uses the real onboarding steps without creating projects or changing device settings.
 import { StrictMode, useRef, useState } from "react";
-import { MemoryRouter } from "react-router-dom";
-import { WorkspaceProvider } from "@/react-app/shell/workspace-provider";
-import { AppHome } from "@/react-app/domains/session/home/app-home";
-import type { RouteWorkspace } from "@/react-app/shell/route-workspaces";
-import type { FirstProjectState } from "@/react-app/domains/onboarding/first-projects";
+import { FirstProjectStep } from "@/react-app/domains/onboarding/first-projects";
 import { createLegalworkServerClient, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -37,15 +33,15 @@ function OnboardingPreview() {
   const [suggest, setSuggest] = useState(!params.has("no-suggestions"));
   const [analytics, setAnalytics] = useState(true);
   const [phase, setPhase] = useState<ProjectCreatePhase | null>(null);
-  const [step, setStep] = useState<"welcome" | "projects" | OnboardingStage>(() => {
+  const [step, setStep] = useState<"welcome" | OnboardingStage>(() => {
     const requested = params.get("step");
-    return requested === "welcome" || requested === "projects" || isOnboardingStage(requested) ? requested : "welcome";
+    return requested === "welcome" || isOnboardingStage(requested) ? requested : "welcome";
   });
   const flow = { desktop: !params.has("web") };
   const progress = (stage: "welcome" | OnboardingStage) => onboardingProgress(stage, flow);
   const next = (from: OnboardingStage, options = flow) => {
     const stage = nextOnboardingStage(from, options);
-    if (stage === "done") setStep("projects");
+    if (stage === "done") setStep("welcome");
     else setStep(stage);
   };
   const back = (from: OnboardingStage) => {
@@ -56,7 +52,13 @@ function OnboardingPreview() {
   return (
     <>
       <div className="fixed right-6 top-5 z-50 rounded-full border border-border bg-background/90 px-3 py-1 text-[10px] text-muted-foreground">Preview · Simulated setup</div>
-      {step === "projects" ? <ProjectPreview suggest={suggest} previewAction={previewAction} />
+      {step === "projects" ? <FirstProjectStep progress={progress("projects")} onBack={back("projects")}
+        onSkip={() => next("projects")} onCreate={previewAction}
+        projects={suggest ? [
+          { name: "Riverside lease renewal", client: "Northbank Studio", matter: "Commercial lease" },
+          { name: "Alder supplier agreement", client: "Alder Works", matter: null },
+          { name: "Atlas trademark", client: null, matter: null },
+        ] : []} />
       : step === "ai" && params.has("sync-flow") ? <SyncFlowPreview />
       : step === "mail" || step === "storage" ? <ConnectionsStep key={step} stage={step} suggestions={{ enabled: suggest, setEnabled: setSuggest }} client={null} workspaceId="" preview={previewAction} progress={progress(step)} onBack={back(step)} onDone={() => next(step)} />
       : step === "office" ? <OfficeStep progress={progress("office")} onBack={back("office")} onDone={() => next("office")} />
@@ -98,45 +100,6 @@ function OnboardingPreview() {
       <Toaster />
     </>
   );
-}
-
-function ProjectPreview({ suggest, previewAction }: { suggest: boolean; previewAction: () => void }) {
-  const [first, setFirst] = useState<FirstProjectState | null>(suggest ? { kind: "projects", projects: [
-    { name: "Riverside lease renewal", client: "Northbank Studio", matter: "Commercial lease", actions: [
-      "Draft a lease renewal checklist for Northbank Studio",
-      "Prepare questions about the rent review clause",
-      "Outline negotiation points for the Riverside lease",
-    ] },
-    { name: "Supplier agreement review", client: "Alder Works", matter: null, actions: [
-      "List the terms to review in the supplier agreement",
-      "Draft a liability clause for Alder Works",
-      "Prepare a list of fallback positions for negotiations",
-    ] },
-    { name: "Atlas trademark filing", client: null, matter: null, actions: [
-      "Prepare a trademark filing checklist for Atlas",
-      "Draft questions about the intended use of the mark",
-      "Outline a timeline for filing and review",
-    ] },
-  ] } : null);
-  const [projectId, setProjectId] = useState<string | null>(null);
-  const workspaces: RouteWorkspace[] = first?.kind === "actions" ? [
-    { id: first.projectId, name: first.projectId, displayNameResolved: first.projectId, path: "", preset: "starter", workspaceType: "local" },
-  ] : [];
-  return <MemoryRouter>
-    <WorkspaceProvider client={null} opencodeBaseUrl="" selectedWorkspaceRoot="" workspaces={workspaces} baseUrl="" token="" onOpenSession={previewAction}>
-      <div className="h-dvh bg-background">
-        <AppHome workspaces={workspaces} projectId={projectId} onProjectChange={setProjectId}
-          firstProjects={first ? { state: first, onDismiss: () => setFirst(null), onChoose: project => {
-            setProjectId(project.name);
-            setFirst({ kind: "actions", projectId: project.name, actions: project.actions });
-          } } : undefined}
-          onCreateProject={previewAction} onSend={async () => previewAction()} disabled={false}
-          providerConnectedCount={1} onConnect={previewAction} selectedModel={{ providerID: "eigenwelt", modelID: "Luna" }}
-          modelLocked onModelChange={previewAction} modelVariant={null} modelVariantLabel=""
-          modelBehaviorOptions={[]} onModelVariantChange={previewAction} />
-      </div>
-    </WorkspaceProvider>
-  </MemoryRouter>;
 }
 
 // Explicit, local-only checkout/sign-in simulation. No account or payment API is called.

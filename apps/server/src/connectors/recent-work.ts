@@ -7,6 +7,14 @@ import type { ConnectorRequest } from "./request.js";
 export type RecentProjectFile = { name: string; modifiedAt: number };
 type Email = Awaited<ReturnType<typeof gmailThread>>[number];
 export type RecentThread = { modifiedAt: number; messages: Omit<Email, "html">[] };
+
+// Look for human correspondence before fetching Outlook bodies or converting HTML.
+// If a person replied, retain the whole conversation, including any automated message.
+export function isProjectMail(from?: string | null, subject?: string | null) {
+  return !/(?:^|[<\s.])(?:(?:do[-_.]?)?no(?:t)?[-_.]?reply|notifications?|newsletter|mailer-daemon|postmaster|alerts?)(?:[+_-][^@]*)?@/i.test(from ?? "") &&
+    !/\b(?:partner cent(?:er|re)|profile verification|verify your (?:email|account|identity)|sign[- ]in (?:code|alert)|security (?:code|alert)|password reset|one[- ]time (?:code|password)|newsletter|unsubscribe|bestätigungscode|anmeldecode|sicherheitscode|passwort zurücksetzen|konto bestätigen)\b/i.test(subject ?? "");
+}
+
 const outlookPage = z.object({
   value: z.array(z.object({
     subject: z.string().nullish(), from: z.object({ emailAddress: z.object({ address: z.string() }) }).nullish(),
@@ -41,9 +49,12 @@ export async function recentThreads(provider: string, request: ConnectorRequest,
   const ids = provider === "gmail"
     ? z.object({ threads: z.array(z.object({ id: z.string() })).default([]) }).parse(
       await request("/gmail/v1/users/me/threads?maxResults=25&fields=threads(id)", { signal })).threads.map(thread => thread.id)
-    : z.object({ value: z.array(z.object({ conversationId: z.string().nullish() })) }).parse(
-      await request("/v1.0/me/messages?$select=conversationId,receivedDateTime&$orderby=receivedDateTime%20desc&$top=75", { signal }))
-      .value.flatMap(item => item.conversationId ? [item.conversationId] : []);
+    : z.object({ value: z.array(z.object({
+      conversationId: z.string().nullish(), subject: z.string().nullish(),
+      from: z.object({ emailAddress: z.object({ address: z.string().nullish() }) }).nullish(),
+    })) }).parse(
+      await request("/v1.0/me/messages?$select=conversationId,receivedDateTime,from,subject&$orderby=receivedDateTime%20desc&$top=75", { signal }))
+      .value.flatMap(item => item.conversationId && isProjectMail(item.from?.emailAddress.address, item.subject) ? [item.conversationId] : []);
   const queue = [...new Set(ids)].slice(0, 25);
   const threads: RecentThread[] = [];
   async function worker() {
@@ -52,6 +63,7 @@ export async function recentThreads(provider: string, request: ConnectorRequest,
       if (!id) return;
       try {
         const raw = await (provider === "gmail" ? gmailThread : outlookThread)(request, id, signal);
+        if (!raw.some(mail => isProjectMail(mail.from, mail.subject))) continue;
         const messages = [];
         for (const { html, ...message } of raw.sort((a, b) => a.date - b.date)) {
           if (html) message.body = await convertHtml(message.body, "text", signal);
