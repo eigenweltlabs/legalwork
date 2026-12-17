@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import type { OnboardingStage } from "../src/react-app/domains/onboarding/onboarding-steps";
-import type { FirstProjectSuggestion, ProjectField } from "@legalwork/types/workspace";
+import type { FirstProjectSuggestion } from "@legalwork/types/workspace";
 
 const window = new Window({ url: "http://localhost" });
 window.document.write("<!doctype html><html><head></head><body></body></html>");
@@ -32,13 +32,10 @@ const fileProject: Required<FirstProjectSuggestion> = { ...choice, starters: [
 ] };
 const noop = () => {};
 
-test("one choice fills only the supported names, with no records, folder links or action payload", () => {
+test("only the chosen names go to Back Office, never text metadata, chat prompts or files", () => {
   for (const client of [null, choice.client]) for (const matter of [null, choice.matter]) {
     const input = suggestedProjectInput({ ...mailProject, client, matter });
-    const projectFields: ProjectField[] = [];
-    if (client) projectFields.push({ id: "client", type: "text", label: "Client", value: client });
-    if (matter) projectFields.push({ id: "matter", type: "text", label: "Matter", value: matter });
-    expect(input).toEqual({ name: choice.name, folderMode: "default", templateLanguage: "en", projectFields });
+    expect(input).toEqual({ name: choice.name, folderMode: "default", templateLanguage: "en", firstProjectRecords: { client, matter } });
   }
 });
 
@@ -55,7 +52,10 @@ test("the last step shows up to three matters, a manual option and Skip", async 
       onCreate={project => selected.push(project)} onSkip={() => { skipped++; }} onBack={noop} />));
     expect(box.querySelector("h1")?.textContent).toBe("Create your first project");
     expect(box.querySelector("[role=progressbar]")?.getAttribute("aria-valuenow")).toBe("6");
-    expect(box.textContent).toContain("Willow · Lease renewal");
+    expect(box.textContent).toContain("Client Willow");
+    expect(box.textContent).toContain("Matter Lease renewal");
+    expect(box.textContent).toContain("creates missing entries in Back Office");
+    expect(selected).toHaveLength(0);
     expect(box.querySelectorAll("button")).toHaveLength(6);
     expect(box.querySelector(".animate-spin")).toBeNull();
     const click = (name: string) => act(async () => [...box.querySelectorAll("button")].find(b => b.textContent?.includes(name))?.click());
@@ -213,6 +213,7 @@ test("manual creation is available immediately and preserves edits when results 
     expect(box.querySelector(".animate-spin, [role=status]")).toBeNull();
     expect(box.querySelectorAll("input")).toHaveLength(3);
     expect(box.textContent).toContain("Luna uses the names you enter");
+    expect(box.textContent).toContain("creates missing entries in Back Office");
     const input = box.querySelector("input");
     if (!input) throw new Error("Missing name input");
     await act(async () => {

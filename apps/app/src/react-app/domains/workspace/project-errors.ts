@@ -15,6 +15,8 @@ export function projectErrorMessage(error: unknown, creating = false): string {
     return t("projects.metadata_invalid");
   }
   if (error instanceof LegalworkServerError) {
+    if (error.code === "first_project_ambiguous") return t("onboarding.back_office_ambiguous");
+    if (error.code === "invalid_first_project" || (creating && error.code.startsWith("back_office_"))) return t("onboarding.back_office_failed");
     if (error.code === "project_templates_conflict") return t("projects.templates.conflict");
     if (error.code === "invalid_project_template") return t("projects.templates.invalid");
     if (error.code === "project_changed") return t("projects.conflict");

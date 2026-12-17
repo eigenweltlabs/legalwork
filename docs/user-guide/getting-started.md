@@ -26,7 +26,9 @@ Existing Eigenwelt sign-ins switch to the firm's assigned regional connection au
 
 ## Create your first project
 
-On the last setup screen, choose a matter to create a project in one click. LegalWork fills in the project name and any known client and matter names. It leaves files and Back Office records untouched.
+On the last setup screen, choose a matter to create a project in one click. LegalWork links the project to the matching client and matter in **Back Office**. It creates missing records when you create the project. If you provide both names, the matter belongs to that client. A matter with the same name for another client stays separate. You can open linked records from **Project Home**.
+
+Viewing suggestions or skipping this step creates no records. New entries require Back Office editing permission. If several records match, create the project with just its name and link the right records from **Project Home**.
 
 Choose **Create your own project** to enter a name yourself. Client and matter are optional. While **Finding projects** is visible, you can start your own project or skip ahead. The first suggestions appear as soon as they are ready. If none are found, the form opens automatically. Your edits stay in place if more suggestions arrive. Choose **Skip** to go straight to Home. You can create a project later using **Project** in the chat sidebar.
 

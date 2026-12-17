@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Folder, Loader2, Plus } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { connectorIsProjectSource } from "@legalwork/types/connectors";
-import type { FirstProjectSuggestion, ProjectField } from "@legalwork/types/workspace";
+import type { FirstProjectSuggestion } from "@legalwork/types/workspace";
 import type { EigenweltEntitlementsView, LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,12 +13,8 @@ import type { CreateProjectInput } from "../workspace/create-project-modal";
 import { CoverBackButton, CoverSkipButton, OnboardingCover, StepDots } from "./onboarding-cover";
 import type { OnboardingProgress, OnboardingStage } from "./onboarding-steps";
 
-export function suggestedProjectInput(project: FirstProjectSuggestion): CreateProjectInput {
-  // Names belong to this project only. Never create or guess shared Back Office records.
-  const projectFields: ProjectField[] = [];
-  if (project.client) projectFields.push({ id: "client", type: "text", label: t("onboarding.client"), value: project.client });
-  if (project.matter) projectFields.push({ id: "matter", type: "text", label: t("onboarding.matter"), value: project.matter });
-  return { name: project.name, templateLanguage: currentLocale(), folderMode: "default", projectFields };
+export function suggestedProjectInput({ name, client, matter }: FirstProjectSuggestion): CreateProjectInput {
+  return { name, templateLanguage: currentLocale(), folderMode: "default", firstProjectRecords: { client, matter } };
 }
 
 // A drive connecting must never interrupt the mail request, or vice versa.
@@ -137,10 +133,10 @@ export function FirstProjectStep({ projects, progress, pending, busy, error, sug
         <Input className="mt-1.5 h-10" required autoFocus disabled={busy} value={name} onChange={event => setName(event.target.value)} />
       </label>
       <label className="block text-sm font-medium">{t("onboarding.client")}
-        <Input className="mt-1.5 h-10" disabled={busy} placeholder={t("welcome.project_optional")} value={client} onChange={event => setClient(event.target.value)} />
+        <Input className="mt-1.5 h-10" disabled={busy} maxLength={120} placeholder={t("welcome.project_optional")} value={client} onChange={event => setClient(event.target.value)} />
       </label>
       <label className="block text-sm font-medium">{t("onboarding.matter")}
-        <Input className="mt-1.5 h-10" disabled={busy} placeholder={t("welcome.project_optional")} value={matter} onChange={event => setMatter(event.target.value)} />
+        <Input className="mt-1.5 h-10" disabled={busy} maxLength={120} placeholder={t("welcome.project_optional")} value={matter} onChange={event => setMatter(event.target.value)} />
       </label>
       <Button type="submit" className="mt-2 h-11 w-full rounded-lg" disabled={busy || !name.trim()}>
         {t(busy ? "welcome.project_creating" : "welcome.project_create")}
@@ -149,13 +145,15 @@ export function FirstProjectStep({ projects, progress, pending, busy, error, sug
       onPointerEnter={lockChoices} onFocusCapture={lockChoices}>
       {waiting && <ProjectSearchStatus />}
       {choices.map(project => {
-        const description = [project.client, project.matter].filter(value => value && value !== project.name).join(" · ");
         return <button key={project.name} type="button" disabled={busy} onClick={() => onCreate(project)}
           className="group flex min-h-16 w-full items-center gap-3 border-t border-border px-4 py-3 text-left first:border-0 enabled:hover:bg-muted/60 focus-visible:bg-muted/60 disabled:opacity-60">
           <Folder className="size-[18px] shrink-0 text-muted-foreground" strokeWidth={1.7} />
           <span className="min-w-0 flex-1 break-words text-sm font-medium">
             {project.name}
-            {description && <span className="block text-[13px] font-normal text-muted-foreground">{description}</span>}
+            {(project.client || project.matter) && <span className="mt-0.5 flex flex-wrap gap-x-3 text-[13px] font-normal">
+              {project.client && <span><span className="text-muted-foreground">{t("onboarding.client")}</span> {project.client}</span>}
+              {project.matter && <span><span className="text-muted-foreground">{t("onboarding.matter")}</span> {project.matter}</span>}
+            </span>}
           </span>
           <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground group-hover:text-foreground">
             {t("welcome.project_create")}<ArrowRight className="size-3.5" />
@@ -167,6 +165,8 @@ export function FirstProjectStep({ projects, progress, pending, busy, error, sug
         <Plus className="size-[18px] text-muted-foreground" />{t("onboarding.create_own")}
       </button>
     </div>}
+    {(form || choices.some(project => project.client || project.matter)) &&
+      <p className="mt-3 text-xs leading-5 text-muted-foreground">{t("onboarding.back_office_links")}</p>}
     {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
     <div className="mt-6 flex items-center justify-between">
       {back && <CoverBackButton label={t("onboarding.back")} disabled={busy} onClick={back} />}

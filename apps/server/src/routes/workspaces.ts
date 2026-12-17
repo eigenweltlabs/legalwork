@@ -3,6 +3,7 @@ import { z } from "zod";
 import { join } from "node:path";
 import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProject, projectHome, recoverLocalProject, workspaceContentPath } from "../project-storage.js";
 import { prepareManagedCoreLibrary } from "../managed-core-library.js";
+import { firstProjectFields, firstProjectSchema } from "../back-office/first-project.js";
 import { validateProjectReferences, projectReferenceOptions } from "../back-office/project-references.js";
 import type { registerProjectFolderRoutes } from "./project-folders.js";
 import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
@@ -365,6 +366,11 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       body.folderMode = "default";
       body.preset = "starter";
     }
+    const first = body.firstProjectRecords === undefined ? undefined : firstProjectSchema.safeParse(body);
+    if (first && (ctx.agentAccess || ctx.actor?.type !== "host"))
+      throw new ApiError(403, "forbidden", "Only the desktop owner can create onboarding records.");
+    if (first && !first.success)
+      throw new ApiError(400, "invalid_first_project", "Check the project, client and matter names.");
     // Layout 2: a record with folder connections (docs/projects-and-legal-storage.md). A folder chosen as the project becomes its main connection below.
     const layoutTwo = body.folders !== undefined || body.folderMode === "default";
     const folderInputs = z.array(projectFolderInputSchema).max(30).optional().safeParse(body.folders);
@@ -375,7 +381,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     if (body.fromRemoteFolder && !preparedFolders?.length) throw new ApiError(400, "project_folder_required", "Select a remote folder first.");
     if (body.projectFields !== undefined && body.templateId !== undefined)
       throw new ApiError(400, "invalid_project_template", "Choose either a template or explicit fields.");
-    let projectFields = body.projectFields === undefined
+    let projectFields = first ? [] : body.projectFields === undefined
       ? await projectFieldsFromTemplate(config, body) : parseProjectFields(body.projectFields);
     if (body.matters !== undefined) {
       const matters = projectRecordReferenceSchema.safeParse(body.matters);
@@ -408,6 +414,19 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     }
     if (!folderPath) {
       throw new ApiError(400, "invalid_payload", "folderPath is required");
+    }
+
+    if (first) {
+      // Only after the new project has a folder. On a directory error remove
+      // just the empty folders we reserved and leave the setup form open.
+      try {
+        projectFields = await firstProjectFields(config, first.data);
+        await validateProjectReferences(config, [], projectFields);
+      } catch (error) {
+        await rmdir(folderPath).catch(() => undefined);
+        if (newProjectId) await rmdir(projectHome(config, newProjectId)).catch(() => undefined);
+        throw error;
+      }
     }
 
     const registeredBefore = new Set(config.workspaces.map((entry) => entry.id));
