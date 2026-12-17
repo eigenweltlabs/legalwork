@@ -178,8 +178,11 @@ try {
   assert.deepEqual(submissions.at(-1), { name: "Internal", templateId: null, templateLanguage: "en", folderMode: "default" });
 
   await reopen(); await type("Project name", "ABC");
-  assert.ok(options()[0]?.textContent?.includes("Alpha"), text().slice(-650));
-  assert.ok(options()[1]?.textContent?.includes("ABC GmbH"), text().slice(-650));
+  const [matterOption, clientOption] = options();
+  assert.ok(matterOption.textContent?.includes("ABC GmbH · 2026/042"));
+  assert.ok(!matterOption.textContent?.includes("Matter"));
+  assert.ok(clientOption.textContent?.includes("ABC GmbH") && !clientOption.textContent.includes("Client"));
+  assert.equal(clientOption.querySelector('[role="img"]')?.getAttribute("aria-label"), "Client");
   await click(options()[0]); await settle(260);
   assert.equal(input("Project name").value, "Alpha");
   assert.ok(text().includes("ABC GmbH"));

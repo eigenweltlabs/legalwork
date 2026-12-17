@@ -10,7 +10,7 @@ A project is not a folder. It is connected to one or more folders: in **LegalSto
 
 Choose **+** beside **Projects**, type the **Project name** at the top of the dialog and choose **Create project**. The name alone is enough unless your firm requires a matter. To add details, click the **Matter**, **Client** or **Folders** row below the name.
 
-As you type the name, matching matters appear first, followed by clients and folders. Choose **Connect** on a result. Connecting a matter from these suggestions fills in the project name. If the matter already has a project, the suggested name ends in **– Project 2**, and so on. You can edit the name. Connecting a client or folder leaves the name you typed in place.
+As you type the name, matching matters appear first, followed by clients and folders. The icon identifies the type of result. Client names, file numbers and folder locations help distinguish similar matches. Choose **Connect** on a result. Connecting a matter from these suggestions fills in the project name. If the matter already has a project, the suggested name ends in **– Project 2**, and so on. You can edit the name. Connecting a client or folder leaves the name you typed in place.
 
 ### Create a matter or client along the way
 

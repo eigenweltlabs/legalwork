@@ -18,7 +18,7 @@ import { browserPlace, pickedAt, type PickedFolder, type Place, type useFolderPl
 
 export type SearchField = "title" | "matters" | "clients" | "folders";
 type Places = ReturnType<typeof useFolderPlaces>;
-type Option = { id: string; label: string; detail?: string; icon: ReactNode; create?: boolean; pick: () => void };
+type Option = { id: string; label: string; detail?: string; icon: ReactNode; iconLabel: string; create?: boolean; pick: () => void };
 const norm = (value: string) => value.trim().normalize("NFC").toLocaleLowerCase();
 const byName = (query: string, name: string) => norm(name) === norm(query) ? 0 : norm(name).startsWith(norm(query)) ? 1 : 2;
 
@@ -97,7 +97,7 @@ export function useProjectSuggestions(props: {
     rows.sort((a, b) => byName(query, recordName(a.record)) - byName(query, recordName(b.record)));
     for (const { record, clientNames, reference } of rows.slice(0, limit)) {
       options.push({ id: record.id, label: recordName(record), icon: <ObjectIcon id="matters" />,
-        detail: [t("back_office.matters.singular"), ...clientNames, reference].filter(Boolean).join(" · "),
+        iconLabel: t("back_office.matters.singular"), detail: [...clientNames, reference].filter(Boolean).join(" · "),
         pick: () => props.onMatter(record) });
     }
   }
@@ -106,18 +106,19 @@ export function useProjectSuggestions(props: {
       && words.every(word => norm(recordName(record)).includes(word)));
     rows.sort((a, b) => byName(query, recordName(a)) - byName(query, recordName(b)));
     for (const record of rows.slice(0, limit)) {
-      options.push({ id: record.id, label: recordName(record), detail: t("back_office.clients.singular"), icon: <Users />,
+      options.push({ id: record.id, label: recordName(record), iconLabel: t("back_office.clients.singular"), icon: <Users />,
         pick: () => props.onClient(record) });
     }
   }
   for (const folder of folders.matches.filter(item => !props.folderKeys.includes(folderKey(item))).slice(0, limit)) {
-    options.push({ id: folderKey(folder), label: folder.name, detail: folder.location, icon: <Folder />, pick: () => props.onFolder(folder) });
+    options.push({ id: folderKey(folder), label: folder.name, detail: folder.location, icon: <Folder />,
+      iconLabel: t("back_office.field_type.folder"), pick: () => props.onFolder(folder) });
   }
   const loading = Boolean(active && (!ready || matterSource && (matters.pending || matters.placeholder) || clientSource && (clients.pending || clients.placeholder) || folders.loading));
   const failed = Boolean(matterSource && matters.error || clientSource && clients.error);
   if (create && query && !loading && !failed && !options.some(item => norm(item.label) === norm(query))) {
     options.unshift({ id: "create", icon: <Plus />, label: query, create: true,
-      detail: t(active === "matters" ? "projects.new.matter" : "projects.new.client"), pick: () => create(query) });
+      iconLabel: t(active === "matters" ? "projects.new.matter" : "projects.new.client"), pick: () => create(query) });
   }
   return { options, loading, failed };
 }
@@ -151,10 +152,10 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, onCha
         <AutocompleteList className="max-h-64 overflow-y-auto">
           {options.map(item => <AutocompleteItem key={item.id} value={item.id} className="min-w-0 cursor-pointer gap-2.5 rounded-lg px-2.5 py-1.5"
             onClick={() => { onActive(); item.pick(); }}>
-            <span className="grid size-6 shrink-0 place-items-center text-muted-foreground [&_svg]:size-4">{item.icon}</span>
+            <span role="img" aria-label={item.iconLabel} className="grid size-6 shrink-0 place-items-center text-muted-foreground [&_svg]:size-4">{item.icon}</span>
             <span className="min-w-0 flex-1">
               <span className="block truncate font-medium">{item.label}</span>
-              <span className="block truncate text-xs text-muted-foreground">{item.detail}</span>
+              {item.detail && <span className="block truncate text-xs text-muted-foreground">{item.detail}</span>}
             </span>
             <span className="shrink-0 text-xs font-medium text-muted-foreground">{t(item.create ? "files.create" : "folders.connect_found")}</span>
           </AutocompleteItem>)}
