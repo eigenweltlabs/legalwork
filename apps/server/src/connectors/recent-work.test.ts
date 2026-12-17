@@ -16,7 +16,8 @@ test("Gmail uses full bodies for all replies without the snippet or attachment, 
     if (path.includes("maxResults=25")) return { threads: [{ id: "ok" }, { id: "missing" }] };
     return { messages: [reply("2", body), reply("1", path.includes("ok") ? "First" : "")] };
   }, signal);
-  expect(calls.slice(1).every(path => path.endsWith("?format=full"))).toBe(true);
+  expect(calls.filter(path => path.includes("labelIds=SENT"))).toHaveLength(1);
+  expect(calls.slice(2).every(path => path.endsWith("?format=full"))).toBe(true);
   expect(result).toHaveLength(1);
   expect(result[0].messages.map(mail => mail.body)).toEqual(["First", body]);
 });
@@ -36,9 +37,36 @@ test("Outlook deduplicates conversation IDs, follows pages, and drops incomplete
     return { value: [mail(body, date)], "@odata.nextLink": path.includes("incomplete")
       ? "https://other.invalid/v1.0/me/messages?page=2" : "https://graph.microsoft.com/v1.0/me/messages?page=2" };
   }, signal);
-  expect(paths).toHaveLength(4);
+  expect(paths).toHaveLength(5);
   expect(result).toHaveLength(1);
   expect(result[0].messages.map(mail => mail.body)).toEqual(["Opening", body]);
+});
+
+test("sent items get space alongside fresh mail and never increase the 25-thread budget", async () => {
+  const reads: string[] = [];
+  const result = await recentThreads("outlook", async path => {
+    if (path.includes("$orderby")) {
+      const prefix = path.includes("/sentitems/") ? "sent" : "inbox";
+      return { value: Array.from({ length: 25 }, (_, index) => ({ conversationId: index ? prefix + index : "shared" })) };
+    }
+    const filter = new URL(path, "https://graph.microsoft.com").searchParams.get("$filter") ?? "";
+    reads.push(filter);
+    return { value: [{ body: { content: "Entire email", contentType: "text" }, receivedDateTime: date }] };
+  }, signal);
+  expect(result).toHaveLength(25);
+  expect(reads).toHaveLength(25);
+  expect(new Set(reads).size).toBe(25);
+  expect(reads.some(value => value.includes("sent1"))).toBe(true);
+  expect(reads.some(value => value.includes("inbox1"))).toBe(true);
+});
+
+test("inbox threads still work if the sent list is unavailable", async () => {
+  const result = await recentThreads("outlook", async path => {
+    if (path.includes("/sentitems/")) throw new Error("Missing folder");
+    if (path.includes("$orderby")) return { value: [{ conversationId: "inbox" }] };
+    return { value: [{ body: { content: "Entire email", contentType: "text" }, receivedDateTime: date }] };
+  }, signal);
+  expect(result).toHaveLength(1);
 });
 
 test("Drive requests only recent metadata, excluding folders", async () => {

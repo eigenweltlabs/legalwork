@@ -44,18 +44,33 @@ async function outlookThread(request: ConnectorRequest, id: string, signal: Abor
   return messages;
 }
 
-/** One provider request per conversation, including replies outside the initial page. */
+const outlookHeaders = z.object({ value: z.array(z.object({
+  conversationId: z.string().nullish(), subject: z.string().nullish(),
+  from: z.object({ emailAddress: z.object({ address: z.string().nullish() }) }).nullish(),
+})) });
+
+async function threadIds(provider: string, request: ConnectorRequest, signal: AbortSignal, sent: boolean) {
+  if (provider === "gmail") {
+    const path = "/gmail/v1/users/me/threads?maxResults=25&fields=threads(id)" + (sent ? "&labelIds=SENT" : "");
+    const page = z.object({ threads: z.array(z.object({ id: z.string() })).default([]) }).parse(await request(path, { signal }));
+    return page.threads.map(thread => thread.id);
+  }
+  const folder = sent ? "mailFolders/sentitems/" : "";
+  const date = sent ? "sentDateTime" : "receivedDateTime";
+  const path = `/v1.0/me/${folder}messages?$select=conversationId,${date},from,subject&$orderby=${date}%20desc&$top=${sent ? 25 : 75}`;
+  const page = outlookHeaders.parse(await request(path, { signal }));
+  return page.value.flatMap(item => item.conversationId && isProjectMail(item.from?.emailAddress.address, item.subject)
+    ? [item.conversationId] : []);
+}
+
+/** Reserve part of the same 25 conversations for recent work the user participated in.
+ * The two header lists overlap. Deduplicate them before requesting any message bodies. */
 export async function recentThreads(provider: string, request: ConnectorRequest, signal: AbortSignal): Promise<RecentThread[]> {
-  const ids = provider === "gmail"
-    ? z.object({ threads: z.array(z.object({ id: z.string() })).default([]) }).parse(
-      await request("/gmail/v1/users/me/threads?maxResults=25&fields=threads(id)", { signal })).threads.map(thread => thread.id)
-    : z.object({ value: z.array(z.object({
-      conversationId: z.string().nullish(), subject: z.string().nullish(),
-      from: z.object({ emailAddress: z.object({ address: z.string().nullish() }) }).nullish(),
-    })) }).parse(
-      await request("/v1.0/me/messages?$select=conversationId,receivedDateTime,from,subject&$orderby=receivedDateTime%20desc&$top=75", { signal }))
-      .value.flatMap(item => item.conversationId && isProjectMail(item.from?.emailAddress.address, item.subject) ? [item.conversationId] : []);
-  const queue = [...new Set(ids)].slice(0, 25);
+  const [recent, sent] = await Promise.all([false, true].map(sent =>
+    threadIds(provider, request, signal, sent).catch(() => [])));
+  signal.throwIfAborted();
+  const participated = [...new Set(sent)];
+  const queue = [...new Set([...participated.slice(0, 12), ...recent, ...participated])].slice(0, 25);
   const threads: RecentThread[] = [];
   async function worker() {
     while (!signal.aborted) {

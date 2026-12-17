@@ -33,6 +33,19 @@ test("combine sources newest first, cap both at 25, and omit oversized conversat
   expect(projectEvidence([], [threads[0], large], 5000)).toEqual([{ id: 1, thread: threads[0].messages }]);
 });
 
+test("whole conversations take priority over one-way messages when context is limited", () => {
+  const incoming = { ...message, subject: "Riverside Mietvertrag", from: "client@example.com" };
+  const reply = { ...incoming, body: "Die Vertragsunterlagen", from: "lawyer@example.com" };
+  const sources = projectEvidence([], [
+    { modifiedAt: 2, messages: [{ ...message, body: "x".repeat(680) }] },
+    { modifiedAt: 1, messages: [incoming, reply] },
+  ], 4900);
+  expect(sources).toEqual([{ id: 1, thread: [incoming, reply] }]);
+  const proposal = (anchor: string) => JSON.stringify({ projects: [{ name: "Riverside lease", anchor, evidence: [1] }] });
+  expect(readProposals(proposal("Riverside Mietvertrag"), sources)).toEqual([{ name: "Riverside lease", client: null, matter: null }]);
+  expect(readProposals(proposal("Riverside Kaufvertrag"), sources)).toEqual([]);
+});
+
 test("omit unsupported fields, invalid evidence, duplicate or invented projects and excess choices", () => {
   const sources = projectEvidence([driveFile, { name: "Atlas trademark.docx", modifiedAt: 12 },
     { name: "Orchard acquisition.docx", modifiedAt: 10 }, { name: "Amberg divorce.pdf", modifiedAt: 9 }], []);

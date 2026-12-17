@@ -30,7 +30,7 @@ On the last setup screen, choose a matter to create a project in one click. Lega
 
 Choose **Create your own project** to enter a name yourself. Client and matter are optional. If no suggestions are ready, the form opens right away. Choose **Skip** to go straight to Home. You can create a project later using **Project** in the chat sidebar.
 
-If your Eigenwelt subscription includes Luna, you can turn off **Suggest my first project** on either connection screen. With it on, LegalWork starts looking for matters as soon as a supported account is available. Luna can receive up to 25 complete Gmail or Outlook conversations and the names of up to 25 recently edited files from Google Drive, OneDrive or SharePoint. LegalWork skips incomplete and oversized threads, excludes attachments and file contents, and never scans local folders for suggestions.
+If your Eigenwelt subscription includes Luna and prompt suggestions are enabled, LegalWork looks for external client matters in the background as soon as you connect a supported account. It checks subject lines and filenames for matching matter references. Luna can receive up to 25 complete Gmail or Outlook conversations, including recent threads you’ve replied to, and the names of up to 25 recently edited files from Google Drive, OneDrive or SharePoint. LegalWork skips incomplete and oversized threads, excludes attachments and file contents, and never scans local folders for suggestions.
 
 In the new project's empty chat, you can choose a starter to put it in the chat box. Review or edit it before sending.
 

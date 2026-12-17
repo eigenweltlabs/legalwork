@@ -75,21 +75,19 @@ function setup() {
   client.connectorSavedStatus = async () => status([]);
   client.firstProjectSuggestions = async (_language, signal, source) =>
     new Promise(resolve => calls.push({ source, signal, finish: projects => resolve({ projects }) }));
-  let hook: ReturnType<typeof useFirstProjects>;
-  function Panel({ stage, signedIn }: { stage: OnboardingStage | "done"; signedIn: boolean }) {
-    hook = useFirstProjects(client, signedIn ? view : undefined, stage);
+  function Panel({ stage, signedIn, prompts }: { stage: OnboardingStage | "done"; signedIn: boolean; prompts: boolean }) {
+    const hook = useFirstProjects(client, signedIn ? view : undefined, stage, prompts);
     return stage === "projects" ? <FirstProjectStep progress={progress} projects={hook.projects} onSkip={noop}
       onCreate={project => selected.push(project)} /> : <p>{hook.projects.map(row => row.name).join(",")}</p>;
   }
   return {
     box, calls, selected,
-    render: (stage: OnboardingStage | "done", signedIn = true) => act(async () => root.render(
-      <QueryClientProvider client={cache}><Panel stage={stage} signedIn={signedIn} /></QueryClientProvider>)),
+    render: (stage: OnboardingStage | "done", signedIn = true, prompts = true) => act(async () => root.render(
+      <QueryClientProvider client={cache}><Panel stage={stage} signedIn={signedIn} prompts={prompts} /></QueryClientProvider>)),
     connect: (...ids: string[]) => act(async () => {
       cache.setQueryData(["settings", "connector-accounts", client.baseUrl], status(ids));
       await new Promise(resolve => setTimeout(resolve, 10));
     }),
-    enable: (value: boolean) => act(async () => hook.option?.setEnabled(value)),
     close: async () => {
       await act(async () => root.unmount());
       box.remove();
@@ -149,17 +147,16 @@ test("no ready results opens an editable project immediately and ignores late re
   } finally { await close(); }
 });
 
-test("opt-out, disconnect and sign-out discard earlier suggestions", async () => {
-  const { render, connect, box, calls, enable, close } = setup();
+test("prompt preference, disconnect and sign-out discard earlier suggestions", async () => {
+  const { render, connect, box, calls, close } = setup();
   try {
-    await render("mail");
-    await enable(false);
+    await render("mail", true, false);
     await connect("gmail");
     expect(calls).toHaveLength(0);
-    await enable(true);
-    await enable(false);
+    await render("mail");
+    await render("mail", true, false);
     expect(calls[0].signal.aborted).toBe(true);
-    await enable(true);
+    await render("mail");
     await act(async () => calls[1].finish([choice]));
     expect(box.textContent).toBe(choice.name);
     await connect();

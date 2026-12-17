@@ -49,14 +49,13 @@ export function useFirstProjects(client: LegalworkServerClient | null, view: Eig
   const suggestionsOn = useOrgPolicy("chat.promptSuggestions")?.value ?? promptSuggestions;
   const available = Boolean(client?.hasHostAccess && view?.connected && view.account &&
     view.entitlements?.features.includes("premium_models") && suggestionsOn);
-  const [enabled, setEnabled] = useState(true);
   const collecting = stage === "mail" || stage === "storage" || stage === "office";
   // Share the connection steps' saved-status query. Never poll for suggestions on Home.
-  const status = useQuery({ ...connectorStatusQuery(client), enabled: available && enabled && collecting });
+  const status = useQuery({ ...connectorStatusQuery(client), enabled: available && collecting });
   const accounts = status.data?.connectors.filter(item => connectorIsProjectSource(item, !personalOff) &&
     !Object.entries(builtIn ?? {}).some(([id, allowed]) => item.id === id && allowed === false));
   const keyFor = (mail: boolean) => {
-    if (!available || !enabled || (!collecting && stage !== "projects")) return null;
+    if (!available || (!collecting && stage !== "projects")) return null;
     const ids = accounts?.filter(item => (item.id === "gmail" || item.id === "outlook") === mail)
       .map(item => JSON.stringify([item.id, item.connections[0].id])).sort();
     return ids?.length ? JSON.stringify([client?.baseUrl, view?.account?.orgId, view?.account?.userId, currentLocale(), ids]) : null;
@@ -68,7 +67,7 @@ export function useFirstProjects(client: LegalworkServerClient | null, view: Eig
     const key = project.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (!unique.has(key)) unique.set(key, project);
   }
-  return { option: available ? { enabled, setEnabled } : undefined, projects: [...unique.values()].slice(0, 3) };
+  return { available, projects: [...unique.values()].slice(0, 3) };
 }
 
 export function FirstProjectStep({ projects, progress, busy, error, onBack, onSkip, onCreate }: {

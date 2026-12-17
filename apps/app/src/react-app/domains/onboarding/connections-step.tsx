@@ -5,7 +5,6 @@ import { connectorDefinitions, connectorIsConnected } from "@legalwork/types/con
 import type { StorageKind, StorageOAuthProvider, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { t } from "@/i18n";
 import { resolveBrandIconSrc } from "../../design-system/extension-icon-src";
@@ -121,9 +120,9 @@ function StorageSources({ client, workspaceId, children }: {
   </>;
 }
 
-export function ConnectionsStep({ stage, client, workspaceId, progress, onBack, onDone, preview, suggestions }: {
+export function ConnectionsStep({ stage, client, workspaceId, progress, onBack, onDone, preview, suggestProjects }: {
   stage: "mail" | "storage"; client: LegalworkServerClient | null; workspaceId: string;
-  suggestions?: { enabled: boolean; setEnabled: (enabled: boolean) => void };
+  suggestProjects?: boolean;
   progress: OnboardingProgress; onBack?: () => void; onDone: () => void; preview?: () => void;
 }) {
   const [selected, setSelected] = useState<Source | null>(null);
@@ -182,15 +181,9 @@ export function ConnectionsStep({ stage, client, workspaceId, progress, onBack, 
       : client?.canApprove && workspaceId ? <StorageSources client={client} workspaceId={workspaceId}>{rows("files")}</StorageSources>
       : <Group title={t("onboarding.online_storage")}>{rows("files")}</Group>}
     {!preview && (!client?.canApprove || status.isError) && <p role="alert" className="mt-3 text-sm text-muted-foreground">{t("connectors.server_required")}</p>}
-    {suggestions && <label className="mt-4 flex cursor-pointer items-start gap-4 py-1">
-      <span className="flex-1">
-        <span className="block text-sm font-medium">{t("onboarding.suggest_projects")}</span>
-        <span className="mt-1 block text-xs leading-5 text-muted-foreground">
-          {t("onboarding.suggestions_cloud")}
-        </span>
-      </span>
-      <Switch className="mt-0.5" checked={suggestions.enabled} onCheckedChange={suggestions.setEnabled} aria-label={t("onboarding.suggest_projects")} />
-    </label>}
+    {suggestProjects && <p className="mt-4 text-xs leading-5 text-muted-foreground">
+      {t(mail ? "onboarding.suggestions_mail" : "onboarding.suggestions_files")}
+    </p>}
     <div className="sticky bottom-0 z-10 bg-background pb-3 pt-5">
       <Button size="lg" className="h-11 w-full rounded-lg" onClick={() => onDone()}>{t("onboarding.continue")}</Button>
       <div className="mt-3 flex items-center justify-center gap-4">

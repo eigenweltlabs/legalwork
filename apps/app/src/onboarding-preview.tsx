@@ -30,7 +30,7 @@ const delay = () => new Promise<void>((resolve) => window.setTimeout(resolve, 70
 const queryClient = new QueryClient();
 function OnboardingPreview() {
   const signInAttempt = useRef(0);
-  const [suggest, setSuggest] = useState(!params.has("no-suggestions"));
+  const suggest = !params.has("no-suggestions");
   const [analytics, setAnalytics] = useState(true);
   const [phase, setPhase] = useState<ProjectCreatePhase | null>(null);
   const [step, setStep] = useState<"welcome" | OnboardingStage>(() => {
@@ -60,7 +60,7 @@ function OnboardingPreview() {
           { name: "Atlas trademark", client: null, matter: null },
         ] : []} />
       : step === "ai" && params.has("sync-flow") ? <SyncFlowPreview />
-      : step === "mail" || step === "storage" ? <ConnectionsStep key={step} stage={step} suggestions={{ enabled: suggest, setEnabled: setSuggest }} client={null} workspaceId="" preview={previewAction} progress={progress(step)} onBack={back(step)} onDone={() => next(step)} />
+      : step === "mail" || step === "storage" ? <ConnectionsStep key={step} stage={step} suggestProjects={suggest} client={null} workspaceId="" preview={previewAction} progress={progress(step)} onBack={back(step)} onDone={() => next(step)} />
       : step === "office" ? <OfficeStep progress={progress("office")} onBack={back("office")} onDone={() => next("office")} />
       : step === "ai" ? <AiPlansOverlay
         progress={progress("ai")}

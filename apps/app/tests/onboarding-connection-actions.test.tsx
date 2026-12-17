@@ -68,7 +68,7 @@ async function setup(client: ReturnType<typeof fixture>["client"], stage: "mail"
   try {
     await act(async () => root.render(<QueryClientProvider client={cache}>
       <PlatformProvider value={{ platform: "web", openLink: () => {}, restart: async () => {}, notify: async () => {} }}>
-        <ConnectionsStep stage={stage} client={client} workspaceId="workspace" progress={{ step: 2, total: 4 }} onDone={onDone} suggestions={{ enabled: true, setEnabled: () => {} }} />
+        <ConnectionsStep stage={stage} client={client} workspaceId="workspace" progress={{ step: 2, total: 4 }} onDone={onDone} suggestProjects />
       </PlatformProvider>
     </QueryClientProvider>));
     await settle();
@@ -163,14 +163,16 @@ test("a detected network drive stays in its row after the server moves it to sav
   });
 });
 
-test("offer the suggestion switch before connecting on both steps and continue immediately", async () => {
+test("both connection steps explain the source without a switch or extra click", async () => {
   for (const stage of ["mail", "storage"] as const) {
     const { client } = fixture();
     client.storageRoots = async () => ({ roots: [] });
     client.storageOAuthProviders = async () => ({ providers: [] });
     let count = 0;
     await setup(client, stage, async () => {
-      expect(document.body.textContent).toContain("Suggest my first project");
+      expect(document.querySelector('[role="switch"]')).toBeNull();
+      expect(document.body.textContent).not.toContain("Suggest my first project");
+      expect(document.body.textContent).toContain(stage === "mail" ? "email threads" : "cloud filenames");
       await click("Continue");
     }, () => { count++; });
     expect(count).toBe(1);

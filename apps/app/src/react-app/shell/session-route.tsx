@@ -2665,7 +2665,7 @@ export function SessionRoute() {
     ) : null}
     {onboardingStage === "mail" || onboardingStage === "storage" ? (
       <ConnectionsStep key={onboardingStage} stage={onboardingStage}
-        suggestions={!sidebarWorkspaces.length || previewStage ? firstProjects.option : undefined}
+        suggestProjects={firstProjects.available && (!sidebarWorkspaces.length || Boolean(previewStage))}
         client={selectedWorkspaceEndpoint?.client ?? client}
         workspaceId={selectedWorkspaceEndpoint?.workspaceId || selectedWorkspaceId}
         progress={stepProgress(onboardingStage)} onBack={backInOnboarding(onboardingStage)}
