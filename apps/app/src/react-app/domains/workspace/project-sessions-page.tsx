@@ -4,6 +4,7 @@ import { Archive, ArrowUpRight, ChevronDown, GitBranch, MessageSquare, MoreHoriz
 import { matchesSearch } from "@legalwork/types/search";
 import type { WorkspaceSessionGroup } from "@/app/types";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
+import { formatRelativeTime } from "@/app/utils";
 import { SessionInboxIndicators, isSessionActivityStatus } from "@/components/chat/session-inbox-indicators";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -21,16 +22,50 @@ import { unreadSession, useSessionInboxStore } from "../session/sidebar/session-
 
 type SessionFilter = "recent" | "pinned" | "archived";
 
+function projectSessions(sessions: WorkspaceSessionGroup["sessions"] = [], filter: SessionFilter = "recent", pinnedIds: string[] = [], query = "", newestFirst = true) {
+  return sessions.filter(session =>
+    (filter === "archived" ? isSessionArchived(session) : !isSessionArchived(session)) &&
+    (filter !== "pinned" || pinnedIds.includes(session.id)) && (!query || matchesSearch(getDisplaySessionTitle(session.title), query)),
+  ).sort((a, b) => ((b.time?.updated ?? b.time?.created ?? 0) - (a.time?.updated ?? a.time?.created ?? 0)) * (newestFirst ? 1 : -1));
+}
+
 function SessionOverviewIndicators({ sessionId, status }: { sessionId: string; status?: string }) {
   const unread = useSessionInboxStore(state => unreadSession(state, sessionId));
   return <SessionInboxIndicators unread={unread} status={status} isStreaming={isStreamingSessionStatus(status)} isActive={isSessionActivityStatus(status) && status !== "idle"} />;
 }
 
-export function ProjectSessionsPage(props: {
-  workspaceId: string;
+type ProjectSessionListProps = {
   group?: WorkspaceSessionGroup;
   statuses?: Record<string, string>;
   onOpen: (id: string) => void;
+};
+
+export function ProjectSessionPreview({ group, statuses, onOpen }: ProjectSessionListProps) {
+  const recent = useMemo(() => projectSessions(group?.sessions).slice(0, 5), [group?.sessions]);
+  if (!recent.length) {
+    if (group?.status === "error") return <p role="alert" className="p-4 text-xs text-destructive">{group.error || t("projects.failed")}</p>;
+    if (group && group.status !== "ready") return <div className="space-y-2 p-4"><Skeleton className="h-6" /><Skeleton className="h-6 w-3/4" /></div>;
+    return <p className="m-auto p-4 text-center text-xs text-muted-foreground">{t("projects.no_sessions")}</p>;
+  }
+  return <ul className="p-2">
+    {recent.map(session => {
+      const title = getDisplaySessionTitle(session.title);
+      const updated = session.time?.updated ?? session.time?.created;
+      const Icon = session.parentID ? GitBranch : MessageSquare;
+      return <li key={session.id}>
+        <Button variant="ghost" className="h-11 w-full justify-start gap-2.5 rounded-lg px-2.5 text-left font-normal" title={title} onClick={() => onOpen(session.id)}>
+          <Icon className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate text-foreground">{title}</span>
+          <SessionOverviewIndicators sessionId={session.id} status={statuses?.[session.id]} />
+          {updated ? <time className="shrink-0 text-xs text-muted-foreground" dateTime={new Date(updated).toISOString()}>{formatRelativeTime(updated)}</time> : null}
+        </Button>
+      </li>;
+    })}
+  </ul>;
+}
+
+export function ProjectSessionsPage(props: ProjectSessionListProps & {
+  workspaceId: string;
   onNew: () => void;
   newDisabled: boolean;
   onRename?: (id: string) => void;
@@ -45,10 +80,7 @@ export function ProjectSessionsPage(props: {
   const pinnedIds = useSessionManagementStore(state => state.pinnedIds);
   const togglePin = useSessionManagementStore(state => state.togglePin);
   const groups = useSessionManagementStore(state => state.groupsByWorkspace[props.workspaceId]);
-  const sessions = useMemo(() => (props.group?.sessions ?? []).filter(session =>
-    (filter === "archived" ? isSessionArchived(session) : !isSessionArchived(session)) &&
-    (filter !== "pinned" || pinnedIds.includes(session.id)) && matchesSearch(getDisplaySessionTitle(session.title), query),
-  ).sort((a, b) => ((b.time?.updated ?? b.time?.created ?? 0) - (a.time?.updated ?? a.time?.created ?? 0)) * (newestFirst ? 1 : -1)), [props.group?.sessions, filter, pinnedIds, query, newestFirst]);
+  const sessions = useMemo(() => projectSessions(props.group?.sessions, filter, pinnedIds, query, newestFirst), [props.group?.sessions, filter, pinnedIds, query, newestFirst]);
   const loaded = props.group?.status === "ready" || Boolean(props.group?.sessions.length);
   const selection = useListSelection(sessions.map(session => session.id), `${props.workspaceId}:${filter}`);
   const allPinned = selection.ids.length > 0 && selection.ids.every(id => pinnedIds.includes(id));

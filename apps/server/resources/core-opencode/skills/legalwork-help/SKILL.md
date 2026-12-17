@@ -28,6 +28,7 @@ For an ordinary how-to question, read the matching page with `legalwork_skill_re
 | Chats, Find in chat, prompt previews, history, workspace tabs, keyboard shortcuts, folders or remote workers | [workspaces-chats.md](references/workspaces-chats.md) |
 | Model picker, dial, slider, thinking levels, automatic prices, providers, Fusion, OCR, cloud OCR through the Eigenwelt subscription or JEV | [models-fusion.md](references/models-fusion.md) |
 | Web search, AWS versus Exa, search costs, query length or search processing location | [models-fusion.md](references/models-fusion.md) |
+| Project Home, recent sessions, Folders & files or the project overview | [projects-sharing.md](references/projects-sharing.md) |
 | Tabular Review or review prompt sets | [reviews.md](references/reviews.md) |
 | Schedules that run the assistant | [scheduled-tasks.md](references/scheduled-tasks.md) |
 | Tasks, client requests, inbox or notifications | [tasks-intake.md](references/tasks-intake.md) |

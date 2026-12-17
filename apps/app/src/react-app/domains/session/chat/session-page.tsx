@@ -18,7 +18,7 @@ import { ProjectFileProvider } from "../../workspace/project-file-context";
 import { isSessionListed, useSessionListRevision } from "../sidebar/session-list-visibility";
 import { ProjectFilesPage } from "../../workspace/project-files-page";
 import { ProjectFoldersPanel } from "../../workspace/project-folders-panel";
-import { ProjectSessionsPage } from "../../workspace/project-sessions-page";
+import { ProjectSessionPreview, ProjectSessionsPage } from "../../workspace/project-sessions-page";
 import { workspaceViewRoute } from "../../../shell/workspace-routes";
 import { PanelTabDestinationProvider } from "../panel/panel-tab-destination";
 import { WorkspaceViewMenu } from "../panel/workspace-view-menu";
@@ -1210,6 +1210,16 @@ export function SessionPage(props: SessionPageProps) {
     onForget={props.sidebar.onForgetWorkspace}
     newChatDisabled={props.sidebar.newChatDisabled}
   /> : <WorkspaceHeaderTarget.Provider value={workspaceHeaderTarget}><EmbeddedWorkspaceChat.Provider value={props.selectEmbeddedWorkspace ? { workspaceId: props.runtimeWorkspaceId ?? "", selectWorkspace: props.selectEmbeddedWorkspace, render: renderChat, renderPanel: renderWorkspacePanel } : null}>{props.mainView}</EmbeddedWorkspaceChat.Provider></WorkspaceHeaderTarget.Provider>;
+  const projectSessionList = {
+    group: listedSessionGroups.find(group => group.workspace.id === props.selectedWorkspaceId),
+    statuses: props.sidebar.sessionStatusById,
+    onOpen: (id: string) => openSessionTab(props.selectedWorkspaceId, id),
+  };
+  const projectFileList = (active: boolean) => ({
+    client: props.legalworkServerClient, workspaceId: props.runtimeWorkspaceId, workspaceRoot: contentRoot,
+    projectName: props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name,
+    isRemoteWorkspace: false, active, onOpenFile: openWorkspaceFileEntry,
+  });
   const renderProjectTasks = (embedded: boolean, inWorkspace: boolean) => typeof props.projectTasksView === "function" ? props.projectTasksView(embedded, inWorkspace) : props.projectTasksView;
   const renderProjectTabAction = (view: ProjectView, review?: { id: string; name: string } | null, disabled = false) => {
     const label = t("workspace.open_overview_tab");
@@ -1241,13 +1251,11 @@ export function SessionPage(props: SessionPageProps) {
       projectName={props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name || props.selectedWorkspaceId}
     /> : <p className="lw-project-page-content lw-project-page-top text-muted-foreground">{t("projects.connecting")}</p>
   ) : view === "files" ? <ProjectFilesPage
-    local={{ client: props.legalworkServerClient, workspaceId: props.runtimeWorkspaceId, workspaceRoot: contentRoot, projectName: props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name, isRemoteWorkspace: false, active, onOpenFile: openWorkspaceFileEntry }}
+    local={projectFileList(active)}
     connected={{ client: props.legalworkServerClient, workspaceId: props.runtimeWorkspaceId, onOpenFile: openLegalMemoryFile, onOpenStorageFile: openStorageFile, onConnectStorage: props.sidebar.onShowFileStorage }}
   /> : view === "sessions" ? <ProjectSessionsPage
     workspaceId={props.selectedWorkspaceId}
-    group={listedSessionGroups.find(group => group.workspace.id === props.selectedWorkspaceId)}
-    statuses={props.sidebar.sessionStatusById}
-    onOpen={id => openSessionTab(props.selectedWorkspaceId, id)}
+    {...projectSessionList}
     onNew={() => props.sidebar.onCreateChatInWorkspace(props.selectedWorkspaceId)}
     newDisabled={props.sidebar.newChatDisabled}
     onRename={props.onRenameSession ? openRenameModal : undefined}
@@ -1278,6 +1286,10 @@ export function SessionPage(props: SessionPageProps) {
         ? props.onCreateProjectSession(shareRecording)
         : void props.sidebar.onCreateChatInWorkspace(props.selectedWorkspaceId)}
       tasksView={renderProjectTasks(true, inWorkspace)}
+      sessionsPreview={<ProjectSessionPreview {...projectSessionList} />}
+      filesPreview={<div data-file-explorer className="flex h-60 min-w-0 flex-col overflow-hidden">
+        <ProjectFoldersPanel previewLimit={5} local={{ ...projectFileList(active), uploadPlacement: "header" }} onOpenStorageFile={openStorageFile} />
+      </div>}
       onViewAllDeadlines={inWorkspace ? undefined : () => navigate(workspaceCalendarRoute(props.selectedWorkspaceId))}
       onRename={props.onRenameProject}
     /> : <p className="lw-project-page-content lw-project-page-top text-muted-foreground">{t("projects.connecting")}</p>

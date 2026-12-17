@@ -25,7 +25,7 @@ import { t } from "@/i18n";
 import { ArtifactIcon } from "../session/artifacts/artifact-icon";
 import { classifyOpenTarget } from "../session/artifacts/open-target";
 import { FileEntryActions } from "../session/panel/file-entry-actions";
-import { WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
+import { useWorkspaceDirectory, visibleWorkspaceEntry, WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
 import { ConnectFolderMenu, folderLocationLabel, folderLogo, useAnnounceConnectedFolders, useConnectSharedFolder, type FolderBrand } from "./connect-folder-menu";
 import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
@@ -37,6 +37,8 @@ type Opened = "list" | { kind: "main" } | { kind: "local"; id: string } | { kind
 type Chrome = { headerTarget?: HTMLElement | null; onClose?: () => void };
 
 type PanelProps = {
+  /** Project Home has a short list with the same folder navigation as Files. */
+  previewLimit?: number;
   local: ComponentProps<typeof WorkspaceFilesPanel>;
   onOpenStorageFile: (root: StorageRoot, file: StorageEntry) => void;
 };
@@ -48,14 +50,18 @@ type PanelProps = {
 export function ProjectFoldersPanel(props: PanelProps) {
   const { client, workspaceId } = props.local;
   const connections = useProjectFolderConnections(client, workspaceId, props.local.active);
-  if (client && workspaceId && connections.data?.layout === 2) return <FolderConnectionsPanel local={props.local} client={client} workspaceId={workspaceId} folders={connections.data.folders} onOpenStorageFile={props.onOpenStorageFile} />;
+  if (client && workspaceId && connections.data?.layout === 2) return <FolderConnectionsPanel previewLimit={props.previewLimit} local={props.local} client={client} workspaceId={workspaceId} folders={connections.data.folders} onOpenStorageFile={props.onOpenStorageFile} />;
   if (connections.data || withoutConnections(connections.error) || !client || !workspaceId) return <LegacyFoldersPanel {...props} />;
   return <div className="flex h-full min-h-0 flex-col bg-background/90">
-    <PanelHeader wrapActions headerTarget={props.local.headerTarget} title={t("project_folders.title")}><ClosePanelButton onClose={props.local.onClose} /></PanelHeader>
+    {!props.previewLimit && <PanelHeader wrapActions headerTarget={props.local.headerTarget} title={t("project_folders.title")}><ClosePanelButton onClose={props.local.onClose} /></PanelHeader>}
     {connections.error ? <PanelEmptyState icon={<AlertCircle />} title={t("workspace_files.open_failed_title")} description={projectErrorMessage(connections.error)}>
       <Button variant="outline" size="sm" onClick={() => void connections.refetch()}>{t("workspace_files.try_again")}</Button>
     </PanelEmptyState> : <div className="p-2"><ListSkeleton /></div>}
   </div>;
+}
+
+function canOpenFolder(folder: ProjectFolderStatus, index: number) {
+  return index === 0 || Boolean(folder.localPath || (folder.remote && !isDriveFolder(folder)));
 }
 
 /**
@@ -65,7 +71,7 @@ export function ProjectFoldersPanel(props: PanelProps) {
  * main folder, copies a folder only on this computer into Legal storage, or
  * removes it from the project.
  */
-function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenStorageFile }: { local: PanelProps["local"]; client: LegalworkServerClient; workspaceId: string; folders: ProjectFolderStatus[]; onOpenStorageFile: PanelProps["onOpenStorageFile"] }) {
+function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenStorageFile, previewLimit }: PanelProps & { client: LegalworkServerClient; workspaceId: string; folders: ProjectFolderStatus[] }) {
   const queries = useQueryClient();
   const navigate = useNavigate();
   const { change, busy } = useChangeProjectFolders(client, workspaceId);
@@ -73,7 +79,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
   const [removing, setRemoving] = useState<ProjectFolderStatus | null>(null);
   const [copying, setCopying] = useState<ProjectFolderStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const picker = useFolderPicker({ client, workspaceId, onPick: (folder) => void change(() => client.addProjectFolderConnection(workspaceId, folder.input), t("project_folders.added")) });
+  const picker = useFolderPicker({ client, workspaceId, enabled: !previewLimit, onPick: (folder) => void change(() => client.addProjectFolderConnection(workspaceId, folder.input), t("project_folders.added")) });
   // Until this computer's drives are known, no folder is called only on this computer, nor placed on one.
   const drives = picker.places.loading ? undefined : picker.places.drives;
   const chrome: Chrome = { headerTarget: local.headerTarget, onClose: local.onClose };
@@ -88,6 +94,11 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
   // A cloud folder without a copy here is browsed online, only that folder; a colleague's on a drive only where this computer has it.
   if (shown?.remote && !isDriveFolder(shown)) return <RemoteFolderView client={client} workspaceId={workspaceId} back={back} chrome={chrome} onOpenFile={onOpenStorageFile} base={shown.remote.folder.path}
     root={{ id: shown.remote.connectionId, name: shown.name, kind: "linked", writable: false, provider: folderProvider(shown) }} />;
+  if (previewLimit) return <HomeFolderList local={local} limit={previewLimit} folders={folders.slice(0, previewLimit).map((folder, index) => ({
+    id: folder.id, name: folder.name, detail: syncError(folder) ?? folderPlace(folder),
+    icon: <FolderKindIcon kind={folder.kind} provider={folderProvider(folder)} className="size-5" />,
+    onOpen: canOpenFolder(folder, index) ? () => setOpened(folder.id) : undefined,
+  }))} />;
   const refresh = async () => {
     setRefreshing(true);
     await client.syncProjectFolderConnections(workspaceId).catch(() => undefined);
@@ -121,7 +132,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
         <Button variant="outline" size="sm" disabled={!picker.available} onClick={() => void picker.choose()}><FolderPlus />{t("project_folders.add")}</Button>
       </PanelEmptyState> : folders.map((folder, index) => {
         // The main folder always opens, as the project's own folder; the others where this computer has them or online.
-        const openable = index === 0 || Boolean(folder.localPath || (folder.remote && !isDriveFolder(folder)));
+        const openable = canOpenFolder(folder, index);
         const drive = folderDrive(picker.places.drives, folder);
         const here = onlyHere(drives, folder);
         const placed = drives !== undefined || (folder.kind !== "local" && !isDriveFolder(folder));
@@ -155,10 +166,10 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
  * further folders on this computer and folders in connected storage. Each
  * opens in place. Whole storage connections are not part of a project.
  */
-function LegacyFoldersPanel({ local, onOpenStorageFile }: PanelProps) {
+function LegacyFoldersPanel({ local, onOpenStorageFile, previewLimit }: PanelProps) {
   const { client, workspaceId } = local;
   const queries = useQueryClient();
-  const sources = useRemoteFolderSources(client);
+  const sources = useRemoteFolderSources(client, !previewLimit);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -166,7 +177,7 @@ function LegacyFoldersPanel({ local, onOpenStorageFile }: PanelProps) {
   const folders = useQuery({ queryKey: ["project-folders", client?.baseUrl, workspaceId], queryFn: () => client!.projectFolders(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
   useAnnounceConnectedFolders(workspaceId, folders.data?.folders);
   // Same query as the project's sync notices: who removes a folder decides whether it leaves the project for everyone.
-  const sync = useQuery({ queryKey: ["project-sync", workspaceId], queryFn: () => client!.projectSyncStatus(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
+  const sync = useQuery({ queryKey: ["project-sync", workspaceId], queryFn: () => client!.projectSyncStatus(workspaceId!), enabled: Boolean(client && workspaceId && local.active && !previewLimit), retry: false });
   const role = sync.data?.mode === "synced" ? sync.data.role : undefined;
   const [confirming, setConfirming] = useState<{ name: string; run: () => Promise<unknown> } | null>(null);
   const remote = useQuery({ queryKey: ["project-remote-folders", workspaceId], queryFn: () => client!.projectRemoteFolders(workspaceId!), enabled: Boolean(client && workspaceId && local.active), retry: false });
@@ -194,7 +205,7 @@ function LegacyFoldersPanel({ local, onOpenStorageFile }: PanelProps) {
   const chrome: Chrome = { headerTarget: local.headerTarget, onClose: local.onClose };
   const others = (folders.data?.folders.length ?? 0) + (folders.data?.unconnected?.length ?? 0) + (remote.data?.folders.length ?? 0);
   // A project with only its own folder opens straight into it, as before.
-  const view = opened ?? (folders.data && remote.data && !others ? { kind: "main" } : "list");
+  const view = opened ?? (!previewLimit && folders.data && remote.data && !others ? { kind: "main" } : "list");
   const back = { label: t("folders.title"), onSelect: () => setOpened("list") };
   const connect = client && workspaceId ? <ConnectFolderMenu align="end" disabled={busy}
     trigger={local.headerTarget
@@ -219,6 +230,24 @@ function LegacyFoldersPanel({ local, onOpenStorageFile }: PanelProps) {
   }
 
   const main = folders.data?.main;
+  if (previewLimit) {
+    if (folders.isPending || remote.isPending) return <ListSkeleton />;
+    if (folders.error) return <p role="alert" className="p-4 text-xs text-destructive">{projectErrorMessage(folders.error)}</p>;
+    const items: HomeFolder[] = [];
+    if (main) items.push({ id: "main", name: main.name, detail: folderLocationLabel(main.location),
+      icon: <FolderIcon className="size-5" />, onOpen: () => setOpened({ kind: "main" }) });
+    for (const folder of folders.data.folders) {
+      if (items.length >= previewLimit) break;
+      items.push({ id: `local:${folder.id}`, name: folder.name, detail: folder.available ? folderLocationLabel(folder.location) : t("folders.unavailable"),
+        icon: <FolderIcon className="size-5" />, onOpen: folder.available ? () => setOpened({ kind: "local", id: folder.id }) : undefined });
+    }
+    for (const { location, status } of remote.data?.folders ?? []) {
+      if (items.length >= previewLimit) break;
+      items.push({ id: `remote:${location.id}`, name: location.folder.name, detail: location.connectionName, icon: <FolderIcon className="size-5" cloud />,
+        onOpen: status === "available" ? () => setOpened({ kind: "remote", id: location.id }) : undefined });
+    }
+    return <HomeFolderList local={local} limit={previewLimit} folders={items} />;
+  }
   return <div className="flex h-full min-h-0 flex-col bg-background/90">
     {picker}
     <PanelHeader wrapActions headerTarget={chrome.headerTarget} title={t("folders.title")}>
@@ -270,6 +299,32 @@ function LegacyFoldersPanel({ local, onOpenStorageFile }: PanelProps) {
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  </div>;
+}
+
+type HomeFolder = { id: string; name: string; detail: string; icon: ReactNode; onOpen?: () => void };
+
+/** Connections come first. Fill any space left with recently modified files in the main folder. */
+function HomeFolderList({ local, folders, limit }: { local: PanelProps["local"]; folders: HomeFolder[]; limit: number }) {
+  const remaining = limit - folders.length;
+  const { listing } = useWorkspaceDirectory({ ...local, active: local.active && remaining > 0 && folders.length > 0 }, "");
+  if (!folders.length) return <p className="m-auto p-4 text-center text-xs text-muted-foreground">{t("project_folders.empty_title")}</p>;
+  const files = remaining ? listing.data?.entries.filter(entry => entry.kind === "file" && visibleWorkspaceEntry(entry))
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, remaining) : [];
+  return <div className="min-w-0 overflow-auto p-2">
+    {folders.map((folder, index) => <FileBrowserRow key={folder.id} icon={folder.icon} className="h-11" title={folder.detail}
+      disabled={!folder.onOpen} muted={!folder.onOpen} onClick={folder.onOpen}
+      trailing={folder.onOpen && <ChevronRight className="size-3.5 text-muted-foreground" />}>
+      <span className="flex items-center gap-2"><span className="truncate">{folder.name}</span>
+        {index === 0 && folders.length > 1 && <Badge variant="secondary" className="shrink-0 text-[11px] font-normal">{t("project_folders.main")}</Badge>}
+      </span>
+      <span className="block truncate text-xs text-muted-foreground">{folder.detail}</span>
+    </FileBrowserRow>)}
+    {files?.map(file => <FileBrowserRow key={file.path} className="h-11" title={file.name}
+      icon={<ArtifactIcon type={classifyOpenTarget(file.name, "file")} className="size-5" />} onClick={() => local.onOpenFile(file, true)}>
+      {file.name}
+    </FileBrowserRow>)}
+    {remaining > 0 && listing.isError && <p role="alert" className="px-2 py-1 text-xs text-destructive">{projectErrorMessage(listing.error)}</p>}
   </div>;
 }
 

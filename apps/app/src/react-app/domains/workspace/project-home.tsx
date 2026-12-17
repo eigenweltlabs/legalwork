@@ -6,7 +6,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { AudioRecordingMeta } from "@legalwork/types/audio";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, MessageSquare, Mic, Pin, Plus, RefreshCw, Settings2, Square, SquareCheck, SquarePen, Star, StickyNote, WandSparkles } from "lucide-react";
+import { ArrowUpRight, ChevronDown, ChevronRight, Mic, Pin, Plus, RefreshCw, Settings2, Square, SquareCheck, SquarePen, StickyNote, TableProperties, WandSparkles } from "lucide-react";
 import { LegalworkServerError, type LegalworkServerClient, type LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -29,6 +29,9 @@ import { UpcomingDeadlines } from "../calendar/upcoming-deadlines";
 import { ProjectRecordings } from "./project-recordings";
 import { recordingTranscriptTab } from "../recorder/recording-transcript-tabs";
 import { useRequestPanelTab } from "../session/panel/panel-tab-destination";
+import { projectViewTab } from "../session/panel/panel-tab-store";
+import { projectViewLabel } from "../session/panel/project-view";
+import { ProjectHomeReviews } from "./project-home-reviews";
 import { ProjectFilesDropzone } from "./project-files-dropzone";
 import { useRecorderStore } from "../recorder/recorder-store";
 import { ProjectNoteTile } from "./project-note-tile";
@@ -74,6 +77,20 @@ async function saveProjectField(client: LegalworkServerClient, workspaceId: stri
   }
 }
 
+function ProjectHomeList({ title, children, onViewAll }: { title: string; children: ReactNode; onViewAll: () => void }) {
+  return <section className="flex min-w-0" aria-label={title}>
+    <Surface className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border-border/60 shadow-none">
+      <SectionHeading title={title} className="min-h-14 items-center border-b border-border/50 px-4 py-3" />
+      <div className="flex min-h-36 min-w-0 flex-1 flex-col">{children}</div>
+      <footer className="mt-auto border-t border-border/50">
+        <Button variant="ghost" className="h-10 w-full justify-between rounded-none px-4 text-xs text-muted-foreground" onClick={onViewAll}>
+          {t("projects.view_all")}<ArrowUpRight className="size-3.5" />
+        </Button>
+      </footer>
+    </Surface>
+  </section>;
+}
+
 export function ProjectHome(props: {
   client: LegalworkServerClient;
   workspaceId: string;
@@ -87,6 +104,8 @@ export function ProjectHome(props: {
   onBeforeDeleteNote: (entry: LegalworkWorkspaceDirectoryEntry) => boolean;
   onNewSession: (shareRecording: boolean) => void | Promise<void>;
   tasksView: ReactNode;
+  sessionsPreview: ReactNode;
+  filesPreview: ReactNode;
   onViewAllDeadlines?: () => void;
   onRename?: (name: string) => Promise<boolean>;
 }) {
@@ -106,6 +125,7 @@ export function ProjectHome(props: {
   const savedDefaults = useProjectDefaultsStore(defaultProjectFields);
   const queryClient = useQueryClient();
   const [noteOpen, setNoteOpen] = useState(false);
+  const [creatingReview, setCreatingReview] = useState(false);
   const [deletingNote, setDeletingNote] = useState<LegalworkWorkspaceDirectoryEntry | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
@@ -187,6 +207,7 @@ export function ProjectHome(props: {
                 </DropdownMenuContent>
               </DropdownMenu> : null}
             </div>
+            <Button variant="ghost" className="h-10 gap-1.5 rounded-xl px-3 text-xs" onClick={() => setCreatingReview(true)}><TableProperties />{t("projects.new_tabular_review")}</Button>
             <Button variant="ghost" className="h-10 gap-1.5 rounded-xl px-3 text-xs" onClick={() => setNoteOpen(true)}><StickyNote />{t("projects.add_note")}</Button>
             <Button variant="ghost" className="h-10 gap-1.5 rounded-xl px-3 text-xs" onClick={() => setTaskOpen(true)}><SquareCheck />{t("tasks.new_task")}</Button>
             <Button variant="ghost" className="h-10 gap-1.5 rounded-xl px-3 text-xs" disabled={recordingStarting || recordingFinalizing} onClick={props.onStartRecording}>{recordingActive ? <Square className="text-red-9" fill="currentColor" /> : <Mic />}{recordLabel}</Button>
@@ -194,6 +215,7 @@ export function ProjectHome(props: {
         </ContextMenuTrigger>
         <ContextMenuContent>
           <ContextMenuItem disabled={sessionStarting || recordingFinalizing} onClick={() => { void newSession(recordingActive); }}><SquarePen strokeWidth={1.5} />{t("projects.new_chat")}</ContextMenuItem>
+          <ContextMenuItem onClick={() => setCreatingReview(true)}><TableProperties />{t("projects.new_tabular_review")}</ContextMenuItem>
           <ContextMenuItem onClick={() => setNoteOpen(true)}><StickyNote />{t("projects.add_note")}</ContextMenuItem>
           <ContextMenuItem onClick={() => setTaskOpen(true)}><SquareCheck />{t("tasks.new_task")}</ContextMenuItem>
           <ContextMenuItem disabled={recordingStarting || recordingFinalizing} onClick={props.onStartRecording}><Mic />{recordLabel}</ContextMenuItem>
@@ -261,6 +283,17 @@ export function ProjectHome(props: {
           <div className="min-w-0">{props.tasksView}</div>
           <UpcomingDeadlines onViewAll={props.onViewAllDeadlines} client={client} workspaceId={workspaceId} projectId={props.projectId} projectName={props.name} />
         </div>
+
+        <div className="grid grid-cols-1 items-stretch gap-4 @min-[640px]/project-page:grid-cols-2">
+          <ProjectHomeList title={t("projects.sessions")} onViewAll={() => requestTab(projectViewTab("sessions", projectViewLabel("sessions")))}>
+            {props.sessionsPreview}
+          </ProjectHomeList>
+          <ProjectHomeList title={t("projects.folders_files")} onViewAll={() => requestTab(projectViewTab("files", projectViewLabel("files")))}>
+            {props.filesPreview}
+          </ProjectHomeList>
+        </div>
+
+        <ProjectHomeReviews client={client} workspaceId={workspaceId} projectId={props.projectId} active={props.active} creating={creatingReview} onCreatingChange={setCreatingReview} />
 
         <ContextMenu>
         <ContextMenuTrigger render={<section aria-label={t("projects.notes")} />}>

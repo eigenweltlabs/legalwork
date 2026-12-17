@@ -76,6 +76,52 @@ function parentFolder(path: string): string {
   return index < 0 ? "" : path.slice(0, index);
 }
 
+// Keep the Files browser and Project Home in sync, including files changed outside LegalWork.
+export function useWorkspaceDirectory({ client, workspaceId, active }: Pick<WorkspaceFilesPanelProps, "client" | "workspaceId" | "active">, path: string) {
+  const refreshInterval = useFilesRefreshInterval(client?.baseUrl, active);
+
+  // The server watches this project's folder while the panel is shown and announces changes ("files").
+  const watching = useLiveWatch(active && client && workspaceId ? { kind: "files", workspaceId } : null);
+  const live = useSyncEventsLive(state => state.live);
+  React.useEffect(() => {
+    if (!active || !workspaceId) return;
+    return onSyncPoke(poke => {
+      const cache = getReactQueryClient();
+      const files = scopesOf(poke, "files");
+      const shown = files !== null && (files.length === 0 || files.some(scope => scope.workspaceId === workspaceId && (scope.path === undefined || scope.path === path || parentFolder(scope.path) === path)));
+      // Reconnected: one catch-up read of what is shown.
+      // Hidden window: read once when it is shown again, not on every change.
+      const refetchType = refetchWhileShown();
+      if (poke.resync || shown) void cache.invalidateQueries({ queryKey: ["workspace-files", workspaceId, path], refetchType });
+      if (poke.resync || poke.views || shown) void cache.invalidateQueries({ queryKey: ["workspace-view-files", client?.baseUrl, workspaceId], refetchType });
+    });
+  }, [active, workspaceId, path, client?.baseUrl]);
+
+  const listing = useQuery<LegalworkWorkspaceDirectoryList>({
+    queryKey: ["workspace-files", workspaceId, path, client?.baseUrl] as const,
+    queryFn: async () => {
+      if (!client || !workspaceId) {
+        throw new Error(t("workspace_files.not_connected"));
+      }
+      return client.listWorkspaceDirectory(workspaceId, path);
+    },
+    enabled: Boolean(active && client && workspaceId),
+    staleTime: 15_000,
+    // Agent scripts and external apps can add files without engine events: the server's
+    // folder watch announces them. With the sync line but no working watch, poll the visible
+    // folder every 10 s; without the line, at the files fallback interval.
+    refetchInterval: !active || watching ? false : live ? 10_000 : refreshInterval,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: "always",
+  });
+  return { listing, live };
+}
+
+// Hidden as Finder and Explorer hide them: dot files and a folder's icon.
+export function visibleWorkspaceEntry(entry: LegalworkWorkspaceDirectoryEntry) {
+  return !entry.name.startsWith(".") && !["desktop.ini", "icon\r"].includes(entry.name.toLowerCase());
+}
+
 export function WorkspaceFilesPanel(props: WorkspaceFilesPanelProps) {
   React.useEffect(preloadFileEditors, []);
   return <WorkspaceFilesPanelContent key={`${props.client?.baseUrl}:${props.workspaceId}`} {...props} />;
@@ -129,42 +175,8 @@ function WorkspaceFilesPanelContent({
   const listRef = React.useRef<HTMLDivElement>(null);
   const headerRef = React.useRef<HTMLDivElement>(null);
   const entriesRef = React.useRef<HTMLDivElement>(null);
-  const refreshInterval = useFilesRefreshInterval(client?.baseUrl, active);
-
-  // The server watches this project's folder while the panel is shown and announces changes ("files").
-  const watching = useLiveWatch(active && client && workspaceId ? { kind: "files", workspaceId } : null);
-  const live = useSyncEventsLive(state => state.live);
-  React.useEffect(() => {
-    if (!active || !workspaceId) return;
-    return onSyncPoke(poke => {
-      const cache = getReactQueryClient();
-      const files = scopesOf(poke, "files");
-      const shown = files !== null && (files.length === 0 || files.some(scope => scope.workspaceId === workspaceId && (scope.path === undefined || scope.path === path || parentFolder(scope.path) === path)));
-      // Reconnected: one catch-up read of what is shown.
-      // Hidden window: read once when it is shown again, not on every change.
-      const refetchType = refetchWhileShown();
-      if (poke.resync || shown) void cache.invalidateQueries({ queryKey: ["workspace-files", workspaceId, path], refetchType });
-      if (poke.resync || poke.views || shown) void cache.invalidateQueries({ queryKey: ["workspace-view-files", client?.baseUrl, workspaceId], refetchType });
-    });
-  }, [active, workspaceId, path, client?.baseUrl]);
-
-  const { data, error, isError, isLoading, isFetching, refetch } = useQuery<LegalworkWorkspaceDirectoryList>({
-    queryKey: ["workspace-files", workspaceId, path, client?.baseUrl] as const,
-    queryFn: async () => {
-      if (!client || !workspaceId) {
-        throw new Error(t("workspace_files.not_connected"));
-      }
-      return client.listWorkspaceDirectory(workspaceId, path);
-    },
-    enabled: Boolean(active && client && workspaceId),
-    staleTime: 15_000,
-    // Agent scripts and external apps can add files without engine events: the server's
-    // folder watch announces them. With the sync line but no working watch, poll the visible
-    // folder every 10 s; without the line, at the files fallback interval.
-    refetchInterval: !active || watching ? false : live ? 10_000 : refreshInterval,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: "always",
-  });
+  const { listing: directory, live } = useWorkspaceDirectory({ client, workspaceId, active }, path);
+  const { data, error, isError, isLoading, isFetching, refetch } = directory;
 
   const savedViews = useQuery({
     queryKey: ["workspace-view-files", client?.baseUrl, workspaceId],
@@ -191,8 +203,7 @@ function WorkspaceFilesPanelContent({
 
   const visibleEntries = React.useMemo(() => {
     const entries = data?.entries ?? [];
-    // Hidden as Finder and Explorer hide them: dot files, and a folder's icon (desktop.ini, macOS's "Icon\r").
-    return showHidden ? entries : entries.filter((entry) => !entry.name.startsWith(".") && !["desktop.ini", "icon\r"].includes(entry.name.toLowerCase()));
+    return showHidden ? entries : entries.filter(visibleWorkspaceEntry);
   }, [data?.entries, showHidden]);
 
   const hiddenCount = (data?.entries.length ?? 0) - visibleEntries.length;
