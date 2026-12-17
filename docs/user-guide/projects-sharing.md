@@ -29,7 +29,7 @@ Under **Matter folder**, choose how to file the matter.
 - **Choose existing** opens the folder list on the same screen. Select a folder or open it with its arrow and choose **Use this folder**. Go back from the top level to switch storage.
 - **No folder** leaves the matter without a folder, even when automatic filing is on. A client required only for filing is optional here.
 
-Choose **Continue** to review the project. Use **Edit** to reopen a new matter. LegalWork starts saving your choices when you choose **Create project**. If creation fails after some records or folders have been saved, retry in the same dialog to reuse them. Closing a project draft lets you **Keep editing** or **Discard draft**.
+Choose **Continue** to review the project. Use **Edit** to reopen a new matter. LegalWork starts saving your choices when you choose **Create project**. If creation fails after some records or folders have been saved, retry in the same dialog to reuse them. Closing **Create a project** immediately discards unsaved changes. Use **Back** to keep your draft while you change an earlier choice.
 
 ### Choose project folders
 

@@ -295,7 +295,8 @@ try {
   assert.ok(text().includes("Legal storage / New group / Draft"), text().slice(-500));
   await next();
   assert.equal(input("Project name").value, "Draft");
-  await click(t("common.close")); await click("Discard draft");
+  await click(t("common.close"));
+  assert.ok(!text().includes("Discard this draft?"));
   assert.equal(closeRequests, 1); assert.equal(recordWrites, before + 2);
   assert.equal(filing.length, 2);
 
