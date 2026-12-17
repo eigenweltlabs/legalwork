@@ -22,7 +22,7 @@ export function suggestedProjectInput(project: FirstProjectSuggestion): CreatePr
 }
 
 // A drive connecting must never interrupt the mail request, or vice versa.
-function useReadyProjects(client: LegalworkServerClient | null, source: "mail" | "files", key: string | null, collecting: boolean) {
+function useReadyProjects(client: LegalworkServerClient | null, source: "mail" | "files", key: string | null) {
   const [ready, setReady] = useState<{ key: string; projects: FirstProjectSuggestion[] } | null>(null);
   const loaded = ready?.key === key;
   useEffect(() => {
@@ -30,7 +30,7 @@ function useReadyProjects(client: LegalworkServerClient | null, source: "mail" |
       setReady(null);
       return;
     }
-    if (!collecting || loaded || !client) return;
+    if (loaded || !client) return;
     const controller = new AbortController();
     const finish = (projects: FirstProjectSuggestion[]) => {
       if (!controller.signal.aborted) setReady({ key, projects });
@@ -38,7 +38,7 @@ function useReadyProjects(client: LegalworkServerClient | null, source: "mail" |
     void client.firstProjectSuggestions(currentLocale(), controller.signal, source)
       .then(result => finish(result.projects), () => finish([]));
     return () => controller.abort();
-  }, [client, source, key, collecting, loaded]);
+  }, [client, source, key, loaded]);
   return loaded ? ready.projects : [];
 }
 
@@ -49,25 +49,28 @@ export function useFirstProjects(client: LegalworkServerClient | null, view: Eig
   const suggestionsOn = useOrgPolicy("chat.promptSuggestions")?.value ?? promptSuggestions;
   const available = Boolean(client?.hasHostAccess && view?.connected && view.account &&
     view.entitlements?.features.includes("premium_models") && suggestionsOn);
-  const collecting = stage === "mail" || stage === "storage" || stage === "office";
+  // Keep the connection requests alive on the final step, even if the user
+  // continued before a provider returned. Skip, sign-out and completion cancel them.
+  const collecting = available && (stage === "mail" || stage === "storage" || stage === "office" || stage === "projects");
   // Share the connection steps' saved-status query. Never poll for suggestions on Home.
-  const status = useQuery({ ...connectorStatusQuery(client), enabled: available && collecting });
+  const status = useQuery({ ...connectorStatusQuery(client), enabled: collecting });
   const accounts = status.data?.connectors.filter(item => connectorIsProjectSource(item, !personalOff) &&
     !Object.entries(builtIn ?? {}).some(([id, allowed]) => item.id === id && allowed === false));
   const keyFor = (mail: boolean) => {
-    if (!available || (!collecting && stage !== "projects")) return null;
+    if (!collecting) return null;
     const ids = accounts?.filter(item => (item.id === "gmail" || item.id === "outlook") === mail)
       .map(item => JSON.stringify([item.id, item.connections[0].id])).sort();
     return ids?.length ? JSON.stringify([client?.baseUrl, view?.account?.orgId, view?.account?.userId, currentLocale(), ids]) : null;
   };
-  const mail = useReadyProjects(client, "mail", keyFor(true), collecting);
-  const files = useReadyProjects(client, "files", keyFor(false), collecting);
+  const mail = useReadyProjects(client, "mail", keyFor(true));
+  const files = useReadyProjects(client, "files", keyFor(false));
   const unique = new Map<string, FirstProjectSuggestion>();
-  for (const project of [...files, ...mail]) {
+  const priority = (project: FirstProjectSuggestion) => Number(Boolean(project.client)) + Number(Boolean(project.matter));
+  for (const project of [...mail, ...files].sort((a, b) => priority(b) - priority(a))) {
     const key = project.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (!unique.has(key)) unique.set(key, project);
   }
-  return { available, projects: [...unique.values()].slice(0, 3) };
+  return { available, projects: [...unique.values()] };
 }
 
 export function FirstProjectStep({ projects, progress, busy, error, onBack, onSkip, onCreate }: {
@@ -79,7 +82,14 @@ export function FirstProjectStep({ projects, progress, busy, error, onBack, onSk
   onSkip: () => void;
   onCreate: (project: FirstProjectSuggestion) => void;
 }) {
-  const [manual, setManual] = useState(!projects.length);
+  const [manual, setManual] = useState(false);
+  const [lockedNames, setLockedNames] = useState<string[]>([]);
+  // Keep the same choice under the pointer or keyboard focus if another source finishes.
+  // Refer only to current results so a disconnected source disappears immediately.
+  const locked = lockedNames.flatMap(name => projects.filter(project => project.name === name));
+  const choices = [...locked, ...projects.filter(project => !lockedNames.includes(project.name))].slice(0, 3);
+  const lockChoices = () => setLockedNames(choices.map(project => project.name));
+  const keepForm = () => setManual(true);
   const [name, setName] = useState("");
   const [client, setClient] = useState("");
   const [matter, setMatter] = useState("");
@@ -89,7 +99,8 @@ export function FirstProjectStep({ projects, progress, busy, error, onBack, onSk
     <StepDots {...progress} />
     <h1 className="text-balance text-[32px] font-medium leading-[1.15] tracking-[-0.04em]">{t("welcome.project_title")}</h1>
     <p className="mt-3 text-sm leading-relaxed text-dls-secondary">{t(form ? "onboarding.project_intro" : "onboarding.choose_matter")}</p>
-    {form ? <form className="mt-6 space-y-4" onSubmit={event => {
+    {form ? <form className="mt-6 space-y-4" onPointerDownCapture={keepForm} onKeyDownCapture={keepForm}
+      onChangeCapture={keepForm} onCompositionStartCapture={keepForm} onSubmit={event => {
       event.preventDefault();
       if (!busy && name.trim()) onCreate({ name: name.trim(), client: client.trim() || null, matter: matter.trim() || null });
     }}>
@@ -105,8 +116,9 @@ export function FirstProjectStep({ projects, progress, busy, error, onBack, onSk
       <Button type="submit" className="mt-2 h-11 w-full rounded-lg" disabled={busy || !name.trim()}>
         {t(busy ? "welcome.project_creating" : "welcome.project_create")}
       </Button>
-    </form> : <div className="mt-6 overflow-hidden rounded-xl border border-border">
-      {projects.slice(0, 3).map(project => {
+    </form> : <div className="mt-6 overflow-hidden rounded-xl border border-border"
+      onPointerEnter={lockChoices} onFocusCapture={lockChoices}>
+      {choices.map(project => {
         const description = [project.client, project.matter].filter(value => value && value !== project.name).join(" · ");
         return <button key={project.name} type="button" disabled={busy} onClick={() => onCreate(project)}
           className="group flex min-h-16 w-full items-center gap-3 border-t border-border px-4 py-3 text-left first:border-0 enabled:hover:bg-muted/60 focus-visible:bg-muted/60 disabled:opacity-60">

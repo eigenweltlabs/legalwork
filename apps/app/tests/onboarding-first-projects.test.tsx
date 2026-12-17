@@ -113,9 +113,9 @@ test("mail and files start independently on connection and never block the last 
     await render("projects");
     expect(calls).toHaveLength(2);
     expect(box.textContent).toContain("Harbour lease");
-    expect(calls[1].signal.aborted).toBe(true);
-    await act(async () => calls[1].finish([{ ...choice, name: "Too late" }]));
-    expect(box.textContent).not.toContain("Too late");
+    expect(calls[1].signal.aborted).toBe(false);
+    await act(async () => calls[1].finish([{ ...choice, name: "Atlas trademark" }]));
+    expect(box.textContent).toContain("Atlas trademark");
     expect(box.querySelector(".animate-spin")).toBeNull();
     await render("done");
     expect(box.textContent).toBe("");
@@ -124,13 +124,55 @@ test("mail and files start independently on connection and never block the last 
   } finally { await close(); }
 });
 
-test("no ready results opens an editable project immediately and ignores late replies", async () => {
+test("a slower source can populate an untouched last step and skipping cancels unfinished work", async () => {
+  const { render, connect, box, calls, close } = setup();
+  try {
+    await render("mail");
+    await connect("gmail", "google-drive");
+    await render("projects");
+    expect(calls).toHaveLength(2);
+    expect(box.querySelectorAll("input")).toHaveLength(3);
+    expect(calls.some(call => call.signal.aborted)).toBe(false);
+    await act(async () => calls[1].finish([choice]));
+    expect(box.textContent).toContain(choice.name);
+    expect(box.querySelector("form")).toBeNull();
+    await render("done");
+    expect(calls[0].signal.aborted).toBe(true);
+    await act(async () => calls[0].finish([choice]));
+    expect(box.textContent).toBe("");
+  } finally { await close(); }
+});
+
+test("more than three results prioritize known clients and keep the focused choice stable", async () => {
+  const { render, connect, box, calls, close } = setup();
+  try {
+    await render("mail");
+    await connect("gmail", "google-drive");
+    const files = ["A", "B", "C"].map(name => ({ name: name + " lease", client: null, matter: null }));
+    await act(async () => calls[1].finish(files));
+    await render("projects");
+    const first = box.querySelector("button");
+    await act(async () => first?.focus());
+    await act(async () => calls[0].finish([choice, { ...choice, name: "Keller divorce" }]));
+    expect(box.querySelector("button")).toBe(first);
+    expect(box.textContent).toContain("A lease");
+    await render("storage");
+    await render("projects");
+    expect(box.querySelector("button")?.textContent).toContain(choice.name);
+    expect(box.textContent).toContain("Keller divorce");
+    expect(box.textContent).toContain("A lease");
+    expect(box.textContent).not.toContain("B lease");
+    expect(calls).toHaveLength(2);
+  } finally { await close(); }
+});
+
+test("no ready results opens an editable project immediately and preserves edits when results arrive", async () => {
   const { render, connect, box, calls, selected, close } = setup();
   try {
     await render("storage");
     await connect("onedrive");
     await render("projects");
-    expect(calls[0].signal.aborted).toBe(true);
+    expect(calls[0].signal.aborted).toBe(false);
     expect(box.querySelector(".animate-spin, [role=status]")).toBeNull();
     expect(box.querySelectorAll("input")).toHaveLength(3);
     const input = box.querySelector("input");

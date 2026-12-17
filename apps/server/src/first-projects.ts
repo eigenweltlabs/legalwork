@@ -185,12 +185,21 @@ Cite only supporting source IDs. In anchor copy a short exact phrase from the so
   const response = await fetch(current.url, {
     method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(16000)]),
     headers: { Authorization: "Bearer " + current.key, "Content-Type": "application/json" },
-    body: JSON.stringify({ model: current.model.id, stream: false, max_tokens: 500,
+    body: JSON.stringify({ model: current.model.id, stream: false, max_tokens: 1200,
+      ...(current.model.variants?.none && !current.model.variants.none.disabled ? { reasoning_effort: "none" } : {}),
       messages: [{ role: "system", content: prompt }, { role: "user", content: JSON.stringify(sources) }] }),
   });
-  if (!response.ok) { await response.body?.cancel(); return []; }
+  if (!response.ok) {
+    if (process.env.LEGALWORK_DEV_MODE === "1") console.info("[onboarding] %s Luna HTTP %d", input.source, response.status);
+    await response.body?.cancel();
+    return [];
+  }
   const answer = completion.parse(await response.json()).choices[0];
-  const projects = answer.finish_reason === "length" ? [] : readProposals(answer.message.content, sources);
+  if (answer.finish_reason === "length") {
+    if (process.env.LEGALWORK_DEV_MODE === "1") console.info("[onboarding] %s Luna response truncated", input.source);
+    return [];
+  }
+  const projects = readProposals(answer.message.content, sources);
   if (process.env.LEGALWORK_DEV_MODE === "1") {
     const end = performance.now();
     console.info("[onboarding] %s Luna %dms, total %dms, %d suggestions", input.source,

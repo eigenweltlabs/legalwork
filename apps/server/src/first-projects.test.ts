@@ -135,7 +135,7 @@ test("only active cloud connections supply filenames to Luna and disconnects can
     await prepareConnectorStorage(config);
     const run = () => suggestFirstProjects(config, { language: "en", source: "files" }, AbortSignal.timeout(3000));
     const baseURL = "https://luna.test/v1";
-    const manifest = { apiKey: "test-subscription", baseURL, models: [{ id: "gpt-6-luna-eu", region: "EU" }] };
+    const manifest = { apiKey: "test-subscription", baseURL, models: [{ id: "gpt-6-luna-eu", region: "EU", variants: { none: { reasoningEffort: "none" } } }] };
     await writeCachedEigenweltPaidManifest(config, manifest);
     expect(await run()).toEqual([]);
     await writeEigenweltConnection(config, {
@@ -157,6 +157,8 @@ test("only active cloud connections supply filenames to Luna and disconnects can
     expect(requests[0].path).toBe("/v1/chat/completions");
     expect(requests[0].auth).toBe("Bearer test-subscription");
     expect(requests[0].body).toContain('"model":"gpt-6-luna-eu"');
+    expect(requests[0].body).toContain('"reasoning_effort":"none"');
+    expect(requests[0].body).toContain('"max_tokens":1200');
     expect(requests[0].body).toContain("Prioritize external client matters");
     expect(requests[0].body).toContain("Check email subjects first");
     expect(requests[0].body).toContain(driveFile.name);
