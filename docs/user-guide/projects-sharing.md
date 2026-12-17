@@ -28,11 +28,11 @@ Only selected suggestions count. **Create project** saves your choices. If a lat
 
 Folders from your selected matters appear in **Folders**. Shared folders appear once and private links stay private. Use **×** to leave a folder out of this project. The original folder and its matter link stay intact. **Restore matter folders** brings back omitted links. If folders fail to load, retry or choose **Continue without matter folders**.
 
-When your firm's [filing settings](back-office.md) enable automatic creation, a missing matter folder appears with **New** beside the proposed path. Choose a client first if the path needs one. Click the pencil to change the folder name or location, or **×** to skip it. LegalWork creates the folder when you choose **Create project**. If the suggested folder already exists, choose **+** and **Connect** to use it.
+When your firm's [filing settings](back-office.md) enable automatic creation, a missing matter folder appears with **New** beside the proposed path. Choose a client first if the path needs one. Click the pencil to change the folder name or location, or **×** to skip it. LegalWork creates the folder when you choose **Create project**. If the suggested folder already exists, open the folder list and click **+** beside its name.
 
 To add more folders, type a folder or storage name in the **Folders** row or click **+**. The list opens below the row. You can also choose a suggested client folder here.
 
-- Select a storage location, such as **LegalStorage** or **Nextcloud**. Use the arrow beside a folder to see its subfolders and the path at the top to go back. Choose **Connect** to add a folder. **This computer** opens your computer's folder chooser.
+- Select a storage location, such as **LegalStorage** or **Nextcloud**. Click a folder name to see its subfolders and use the path at the top to go back. Click **+** beside a folder to add it, or open it and choose **Use this folder**. **This computer** opens your computer's folder chooser.
 - Type at least two characters to search unopened folders. Search checks a limited number of folders at a time. Choose **Show more** to continue or open a location to narrow the search.
 - In a writable location, choose **New folder**, enter the name and select **Use this location**. If the folder exists, select **Choose folder** to use it. Escape closes the list and discards any unconfirmed path edit.
 

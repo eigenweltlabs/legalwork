@@ -3442,6 +3442,7 @@ export default {
   "projects.new.locations": "Locations",
   "projects.new.recent_folders": "Recent folders",
   "projects.new.folder_results": "Search results",
+  "projects.new.add_folder": "Add folder “{name}”",
   "projects.new.remove_folder": "Remove folder {name}",
   "projects.new.close_folders": "Close folder suggestions",
   "projects.new.partial_search": "Some folders could not be searched.",

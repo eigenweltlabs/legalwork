@@ -153,8 +153,7 @@ const create = async () => {
 const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
 const choose = async (label: string, match: string, cta = "Connect") => {
   await type(label, match);
-  const option = options().find(item => item.textContent?.includes(match) && item.textContent.includes(cta));
-  const el = label === "Folders" ? option?.querySelector("button") : option;
+  const el = options().find(item => item.textContent?.includes(match) && item.textContent.includes(cta));
   assert.ok(el, `${match} / ${cta}: ${text().slice(-800)}`);
   await click(el); await settle(260);
 };
@@ -163,6 +162,7 @@ const byLabel = (label: string) => {
   const el = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(el => el.getAttribute("aria-label") === label);
   assert.ok(el, label + ": " + text().slice(-600)); return el;
 };
+const addFolder = (name: string) => click(byLabel(t("projects.new.add_folder", { name })));
 const removeFolder = (name: string) => click(byLabel(t("projects.new.remove_folder", { name })));
 const openFolders = async () => {
   await click(byLabel(t("project_folders.add")));
@@ -232,14 +232,14 @@ try {
   assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
 
   await reopen(); await type("Project name", "Advisory"); await choose("Client name", "ABC GmbH");
-  await openFolders(); await folderOption("Clients"); await create();
+  await openFolders(); await addFolder("Clients"); await create();
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }]);
   assert.equal(submissions.at(-1)?.name, "Advisory");
   recordFolders.clear();
 
   await reopen(); await choose("Project name", "Clients");
   assert.equal(input("Project name").value, "Clients");
-  await choose("Folders", "Akten");
+  await type("Folders", "Akten"); await addFolder("Akten");
   await click(Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter(el =>
     el.getAttribute("aria-label") === t("projects.new.edit_path")).at(-1)!);
   await click(t("filing.make_main")); await create();
@@ -353,7 +353,7 @@ try {
 
   exists = true;
   await reopen(); await select("Alpha");
-  await openFolders(); await folderOption("Alpha"); await create();
+  await openFolders(); await addFolder("Alpha"); await create();
   assert.equal(filing.at(-1)?.action, "attach");
   exists = false; rejectProject = true;
   await reopen(); await select("Alpha"); await settle(260);
@@ -393,11 +393,14 @@ try {
   ]);
   await reopen(); await type("Project name", "Billing"); await type("Folders", "Nextcloud");
   await click("Nextcloud");
-  await click(byLabel(t("folders.open_named", { name: "Akten" })));
+  assert.equal(options().find(item => item.textContent?.includes("Akten"))?.textContent, "Akten");
+  await click("Akten");
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
-  await click(byLabel(t("projects.new.close_folders")));
+  assert.equal(input("Folders").getAttribute("aria-expanded"), "true");
+  await addFolder("Invoices"); await create();
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten/Invoices" }]);
   await reopen(); await type("Project name", "Billing"); await type("Folders", "Invoices"); await settle(100);
-  await folderOption("Invoices"); await create();
+  await addFolder("Invoices"); await create();
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten/Invoices" }]);
   automatic = false;
   const beforeManual = filing.length;

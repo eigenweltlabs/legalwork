@@ -3444,6 +3444,7 @@ const de = {
   "projects.new.locations": "Speicherorte",
   "projects.new.recent_folders": "Zuletzt geöffnete Ordner",
   "projects.new.folder_results": "Suchergebnisse",
+  "projects.new.add_folder": "Ordner „{name}“ hinzufügen",
   "projects.new.remove_folder": "Ordner „{name}“ entfernen",
   "projects.new.close_folders": "Ordnervorschläge schließen",
   "projects.new.partial_search": "Einige Ordner konnten nicht durchsucht werden.",

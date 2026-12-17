@@ -19,7 +19,7 @@ import {
 
 type Editor = { key?: string; source?: FolderSource; path: string; name: string | null };
 type Action = {
-  label: string; detail?: string; icon: ReactNode; hint?: string;
+  label: string; detail?: string; icon: ReactNode; kind?: "folder" | "edit";
   select: () => void; browse?: () => void; group?: string;
 };
 type Offer = { key: string; name: string; preview?: Preview };
@@ -102,8 +102,8 @@ export function ProjectFolderInputRow(props: Props) {
     setEditor({ source, path, key: row?.key, name: name ?? null });
     setQuery(""); setError(""); setHighlight(-1);
   };
-  const go = (next?: FolderSource, path = "") => {
-    setEditor({ key: editor?.key, source: next, path, name: legacy ? editor?.name ?? null : null });
+  const go = (next?: FolderSource, path = "", key = editor?.key) => {
+    setEditor({ key, source: next, path, name: legacy ? editor?.name ?? null : null });
     setQuery(""); setError(""); setHighlight(-1); focus();
   };
   useEffect(() => {
@@ -179,7 +179,7 @@ export function ProjectFolderInputRow(props: Props) {
       row.destination?.storageId === location.storageId && row.destination.path === location.path)) return;
     seen.add(key);
     actions.push({ group, label: folder.name, detail: !source || text ? folder.location : undefined,
-      icon: <Folder />, hint: t("folders.connect_found"), select: () => connect(folder),
+      icon: <Folder />, kind: "folder", select: () => connect(folder),
       browse: place && location ? () => go(place, location.path) : undefined });
   };
   if (editor && (!source || text)) {
@@ -196,9 +196,11 @@ export function ProjectFolderInputRow(props: Props) {
       const plan = item.preview?.plan;
       if (item.preview && !plan) continue;
       const found = plan?.status === "folder";
+      const place = found && sources.find(source => source.storageId === plan.location.storageId);
       actions.push({ group: t("projects.new.matter_folder"), label: plan ? folderCrumbs(plan.location.path).at(-1)?.name ?? item.name
         : t("projects.new.create_matter_folder"), detail: plan ? pathLabel(places, plan.location) : item.name,
-        icon: found ? <Folder /> : <FolderPlus />, hint: t(found ? "folders.connect_found" : "projects.new.edit_path"),
+        icon: found ? <Folder /> : <FolderPlus />, kind: found ? "folder" : "edit",
+        browse: place && plan ? () => go(place, plan.location.path, item.key) : undefined,
         select: () => {
           if (found && plan && item.preview?.workspaceId) {
             accept({ mode: "existing", existing: { selection: plan.location, workspaceId: item.preview.workspaceId, private: plan.privateParent } }, item.key);
@@ -233,7 +235,10 @@ export function ProjectFolderInputRow(props: Props) {
     } else if (key === "Enter") {
       event.preventDefault();
       if (!editor) open();
-      else if (!loading || highlight >= 0) actions[Math.max(highlight, 0)]?.select();
+      else if (!loading || highlight >= 0) {
+        const action = actions[Math.max(highlight, 0)];
+        if (action) (action.browse ?? action.select)();
+      }
     } else if (key === "ArrowRight" && actions[highlight]?.browse) {
       event.preventDefault(); actions[highlight].browse?.();
     } else if ((key === "ArrowLeft" || key === "Backspace") && !query && source) {
@@ -278,17 +283,20 @@ export function ProjectFolderInputRow(props: Props) {
           <div role="option" aria-selected={highlight === index} id={`${listId}-${index}`}
             className={cn("flex min-w-0 items-center rounded-md pe-1 hover:bg-muted", highlight === index && "bg-muted")}>
             <button type="button" className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left"
-              onClick={action.select}>
+              aria-label={action.browse ? t("folders.open_named", { name: action.label }) : undefined}
+              onClick={action.browse ?? action.select}>
               <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-4">{action.icon}</span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{action.label}</span>
                 {action.detail && <span className="block truncate text-xs text-muted-foreground" title={action.detail}>{action.detail}</span>}
               </span>
-              {action.hint ? <span className="shrink-0 text-xs text-muted-foreground">{action.hint}</span>
-                : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />}
+              {action.kind === "edit" && <span className="shrink-0 text-xs text-muted-foreground">{t("projects.new.edit_path")}</span>}
+              {!action.kind && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />}
             </button>
-            {action.browse && <Button type="button" size="icon-xs" variant="ghost"
-              aria-label={t("folders.open_named", { name: action.label })} onClick={action.browse}><ChevronRight /></Button>}
+            {action.kind === "folder" && <Button type="button" size="icon-xs" variant="ghost"
+              className="shrink-0 text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+              title={t("project_folders.add")} aria-label={t("projects.new.add_folder", { name: action.label })}
+              onClick={action.select}><Plus /></Button>}
           </div>
         </Fragment>)}
         {loading && <Loader2 role="status" className="mx-auto my-2 size-4 animate-spin text-muted-foreground" />}
