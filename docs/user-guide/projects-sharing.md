@@ -84,7 +84,7 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 Hover over a project in the sidebar and click the house icon (**Project overview**) to open **Project Home**. Below **Tasks** and **Upcoming deadlines**, you’ll find two lists.
 
 - **Sessions** shows the five most recently updated chats that haven’t been archived. Click a chat to resume it. Choose **View all** to open the **Sessions** tab, where you can search and filter the full list.
-- **Folders & files** shows up to five items. Connected folders come first, followed by recently changed files at the top level of the main folder. Click a folder to browse it here or a file to open it. Choose **View all** to open the project’s **Files** tab.
+- **Folders & files** shows up to five items. Connected folders come first, followed by recently changed files at the top level of the main folder. Click a folder to browse it here or a file to open it. Use the **Back** arrow beside **Project Files** to go up one level or return to the folder list. Choose **View all** to open the project’s **Files** tab.
 
 Under **Tabular Reviews**, select a card to open that review in its own tab. Choose **View all** to open the review list. To start a review, choose **New Tabular Review** beside **New Chat**, enter a name and choose **Create review**. See [Tabular Review](reviews.md#create-and-run-a-review).
 

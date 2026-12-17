@@ -9,7 +9,7 @@ import { scopesOf } from "@legalwork/types/sync-events";
 import { useLiveWatch } from "@/react-app/kernel/live-subscriptions";
 import { onSyncPoke, refetchWhileShown, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
-import { AlertCircle, Pin, ChevronRight, Eye, EyeOff, PanelRightClose, RotateCw, Search, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, Pin, ChevronRight, Eye, EyeOff, PanelRightClose, RotateCw, Search, X } from "lucide-react";
 
 import type {
   LegalworkServerClient,
@@ -120,6 +120,13 @@ export function useWorkspaceDirectory({ client, workspaceId, active }: Pick<Work
 // Hidden as Finder and Explorer hide them: dot files and a folder's icon.
 export function visibleWorkspaceEntry(entry: LegalworkWorkspaceDirectoryEntry) {
   return !entry.name.startsWith(".") && !["desktop.ini", "icon\r"].includes(entry.name.toLowerCase());
+}
+
+export function FolderBackButton({ onBack }: { onBack?: () => void }) {
+  if (!onBack) return null;
+  return <Button type="button" variant="ghost" size="icon-sm" className="-ms-2" onClick={onBack} aria-label={t("common.back")} title={t("common.back")}>
+    <ArrowLeft />
+  </Button>;
 }
 
 export function WorkspaceFilesPanel(props: WorkspaceFilesPanelProps) {
@@ -277,7 +284,8 @@ function WorkspaceFilesPanelContent({
       <ProjectFileDropTarget projectId={projectId ?? ""} folder={path} className="flex h-full min-h-0 flex-1 flex-col">
       <ProjectFilesDropzone projectId={workspaceId ?? ""} workspaceId={workspaceId ?? ""} isRemoteWorkspace={isRemoteWorkspace || !client || !workspaceId} destinationPath={path}>
       <div className="flex h-full min-h-0 flex-col bg-background/90">
-        <PanelHeader wrapActions headerTarget={headerTarget} title={t("workspace_files.files")}>
+        <PanelHeader wrapActions headerTarget={headerTarget} title={t("workspace_files.files")}
+          icon={<FolderBackButton onBack={path ? () => navigateTo(parentFolder(path)) : parentCrumb?.onSelect} />}>
           {uploadPlacement === "header" && client && workspaceId && <WorkspaceUploadButton workspaceId={workspaceId} isRemoteWorkspace={isRemoteWorkspace} folderPath={path} compact />}
           <WorkspaceEntryMenu client={client} workspaceId={workspaceId} workspaceRoot={workspaceRoot} isRemoteWorkspace={isRemoteWorkspace}
             folderPath={path} onRefresh={() => void refetch()} toolbar />
@@ -326,7 +334,7 @@ function WorkspaceFilesPanelContent({
         </PanelHeader>
 
         {searchable && <div className="shrink-0 border-b border-border/70 px-3 py-2"><div className="relative"><Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><input maxLength={512} className="h-8 w-full rounded-lg border border-input bg-background pl-8 pr-8 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40" placeholder={t("project_browser.search_files")} aria-label={t("project_browser.search_files")} value={query} onChange={event => setQuery(event.target.value)} />{query && <Button variant="ghost" size="icon-xs" className="absolute right-1 top-1/2 -translate-y-1/2" onClick={() => setQuery("")} aria-label={t("legalmemory.clear_search")}><X className="size-3.5" /></Button>}</div></div>}
-        {/* At the top level the trail is only the project name; it appears once inside a folder. */}
+        {/* The toolbar still leads back to the folder list when the root trail is hidden. */}
         <nav
           ref={breadcrumbsRef}
           hidden={crumbs.length <= 1}

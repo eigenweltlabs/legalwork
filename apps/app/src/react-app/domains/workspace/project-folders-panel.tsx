@@ -25,7 +25,7 @@ import { t } from "@/i18n";
 import { ArtifactIcon } from "../session/artifacts/artifact-icon";
 import { classifyOpenTarget } from "../session/artifacts/open-target";
 import { FileEntryActions } from "../session/panel/file-entry-actions";
-import { useWorkspaceDirectory, visibleWorkspaceEntry, WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
+import { FolderBackButton, useWorkspaceDirectory, visibleWorkspaceEntry, WorkspaceFilesPanel } from "../session/panel/workspace-files-panel";
 import { ConnectFolderMenu, folderLocationLabel, folderLogo, useAnnounceConnectedFolders, useConnectSharedFolder, type FolderBrand } from "./connect-folder-menu";
 import { projectErrorMessage } from "./project-errors";
 import { RemoteFolderPicker, useRemoteFolderSources } from "./remote-folder-picker";
@@ -379,7 +379,8 @@ type Listed = { kind: "file" | "folder"; name: string; path: string; size?: numb
 /** The same header, breadcrumbs and rows as the project folder's own list. */
 function FolderListing(props: { crumbs: { label: string; onSelect: () => void }[]; entries?: Listed[]; loading: boolean; error: unknown; fetching: boolean; onRefresh: () => void; onOpen: (entry: Listed) => void; footer?: ReactNode; chrome: Chrome }) {
   return <div className="flex h-full min-h-0 flex-col bg-background/90">
-    <PanelHeader wrapActions headerTarget={props.chrome.headerTarget} title={t("workspace_files.files")}>
+    <PanelHeader wrapActions headerTarget={props.chrome.headerTarget} title={t("workspace_files.files")}
+      icon={<FolderBackButton onBack={props.crumbs.at(-2)?.onSelect} />}>
       <Button variant="ghost" size="icon-sm" aria-label={t("workspace_files.refresh_folder")} disabled={props.fetching} onClick={props.onRefresh}><RotateCw className={cn(props.fetching && "animate-spin")} /></Button>
       <ClosePanelButton onClose={props.chrome.onClose} />
     </PanelHeader>

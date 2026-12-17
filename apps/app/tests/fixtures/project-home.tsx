@@ -59,6 +59,7 @@ const client: LegalworkServerClient = {
   ] }),
   listWorkspaceDirectory: async (id, path) => {
     assert.equal(id, workspaceId);
+    if (path === "/exhibits") return { path, truncated: false, entries: [{ kind: "dir", name: "Photos", path: "/exhibits/Photos" }] };
     return { path, truncated: false, entries: path ? [] : ["old.pdf", "third.pdf", "second.pdf", "first.pdf", ".hidden", "desktop.ini"].map((name, updatedAt) => ({ kind: "file", name, path: name, updatedAt })) };
   },
   listReviews: async id => {
@@ -84,8 +85,9 @@ const bySection = (label: string) => {
   return section;
 };
 const click = async (label: string, area: ParentNode = document) => {
-  const button = [...area.querySelectorAll("button")].find(item => item.textContent?.trim() === label || item.title === label);
-  assert.ok(button, `Missing button ${label}`);
+  const button = [...area.querySelectorAll("button")].find(item => !item.disabled && !item.closest("[hidden]") &&
+    (item.textContent?.trim() === label || item.title === label || item.getAttribute("aria-label") === label));
+  assert.ok(button, `Missing visible button ${label}`);
   await act(async () => button.click());
 };
 const settle = async () => {
@@ -113,13 +115,25 @@ try {
   assert.doesNotMatch(folders.textContent ?? "", /old\.pdf|hidden|desktop\.ini/);
   await click("first.pdf", folders);
   assert.deepEqual(files, ["first.pdf"]);
-  const mainFolder = [...folders.querySelectorAll("button")].find(button => button.textContent?.includes("Case documents"));
-  assert.ok(mainFolder);
-  await act(async () => mainFolder.click());
-  await settle();
-  await click(t("project_folders.title"), folders);
+  const openFolder = async (name: string) => {
+    const row = [...folders.querySelectorAll("button")].find(button => button.textContent?.includes(name));
+    assert.ok(row);
+    await act(async () => row.click());
+    await settle();
+  };
+  await openFolder("Case documents");
+  await click(t("common.back"), folders);
   await settle();
   assert.ok(folders.textContent?.includes("first.pdf"));
+  await openFolder("Exhibits");
+  await click("Photos", folders);
+  await settle();
+  assert.ok(folders.textContent?.includes(t("workspace_files.empty_title")));
+  await click(t("common.back"), folders);
+  await settle();
+  assert.ok(folders.querySelector('button[title="Photos"]'));
+  await click(t("common.back"), folders);
+  assert.ok(folders.textContent?.includes("Case documents"));
   await click(t("projects.view_all"), folders);
   const reviewSection = bySection(t("projects.tabular_reviews"));
   await click(t("projects.view_all"), reviewSection);
@@ -138,6 +152,11 @@ try {
   await settle();
   assert.ok(folders.textContent?.includes("Original folder"));
   assert.ok(folders.textContent?.includes("first.pdf"));
+  await act(async () => { cache.setQueryData(["workspace-files", workspaceId, "", client.baseUrl], { path: "", entries: [], truncated: false }); });
+  await openFolder("Original folder");
+  assert.ok(folders.textContent?.includes(t("workspace_files.empty_title")));
+  await click(t("common.back"), folders);
+  assert.ok(folders.textContent?.includes("Original folder"));
   console.log("Project Home passed");
 } finally {
   await act(async () => root.unmount());
