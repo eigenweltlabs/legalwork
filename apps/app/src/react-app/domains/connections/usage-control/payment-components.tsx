@@ -4,8 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Check, CreditCard, Loader2, Plus } from "lucide-react";
 import type {
   BillingPaymentDetails,
+  HostedTopUp,
   SavedCard,
   TopUpResult,
+  UsageControlView,
 } from "@legalwork/types/usage-control";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,11 +19,11 @@ import {
   DialogDescription,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import type { Run, Text, UsageTextKey, UsageTransport } from "./transport";
-import { parseTopUpResult } from "./top-up-result";
+import { responseUrl, type Run, type Text, type UsageTextKey, type UsageTransport } from "./transport";
+import { parseHostedTopUp, parseTopUpResult } from "./top-up-result";
 import { confirmSavedCardTopUp } from "./confirm-saved-card-top-up";
 import { usageBlockMessageKey } from "./usage-block";
-import { CHECKING_TOP_UP, checkConfirmedTopUp, type TopUpRecovery } from "./usage-recovery";
+import { CHECKING_TOP_UP, checkConfirmedTopUp, checkFulfilledTopUp, usageIsAvailable, type TopUpRecovery } from "./usage-recovery";
 import type { UsageLimitDetails } from "@legalwork/types/provider-usage-limit";
 import { requestUsageBlockReason } from "./usage-recovery";
 import { usageRequestMessageKey } from "./usage-block";
@@ -151,6 +153,8 @@ export function CardTopUp(props: Props & {
   returnLabel?: UsageTextKey;
   readyHint?: UsageTextKey;
   onRecoveryChange?: (recovery: TopUpRecovery) => void;
+  /** Usage read while deciding whether another payment is needed. */
+  onUsage?: (view: UsageControlView) => void;
   limit?: UsageLimitDetails | null;
 }) {
   const [open, setOpen] = useState(false);
@@ -160,7 +164,19 @@ export function CardTopUp(props: Props & {
   const [checked, setChecked] = useState<{ operationId: string; recovery: TopUpRecovery } | null>(null);
   const [checking, setChecking] = useState(false);
   const recovery = checked?.operationId === paidOperationId ? checked.recovery : CHECKING_TOP_UP;
-  const { transport, onRecoveryChange } = props;
+  // A purchase on Stripe's hosted page. Until it is paid, this dialog follows it
+  // instead of offering a new payment; once paid it shares the card confirmation.
+  const [hosted, setHosted] = useState<HostedTopUp | null>(null);
+  const [tracking, setTracking] = useState(false);
+  const [hostedAttempt, setHostedAttempt] = useState(0);
+  const [hostedChecking, setHostedChecking] = useState(false);
+  const [hostedFailed, setHostedFailed] = useState(false);
+  const [stillOpen, setStillOpen] = useState(false);
+  const [another, setAnother] = useState<{ amountCents: number; recent: boolean } | null>(null);
+  const [lastAmountCents, setLastAmountCents] = useState<number | null>(null);
+  const hostedOperationId = hosted && hosted.status !== "none" ? hosted.operationId : null;
+  const awaitingPayment = hosted?.status === "open" || hosted?.status === "processing";
+  const { transport, onRecoveryChange, onUsage, limit } = props;
   useEffect(() => {
     if (!paidOperationId) return;
     const operationId = paidOperationId;
@@ -170,12 +186,17 @@ export function CardTopUp(props: Props & {
     setChecked({ operationId, recovery: CHECKING_TOP_UP });
     async function check() {
       setChecking(true);
-      const next = await checkConfirmedTopUp(
-        operationId,
-        async () => detailsSchema.parse(await transport.write({ action: "paymentDetails" })),
-        transport.read,
-        props.limit,
-      );
+      const next = operationId === hostedOperationId
+        ? await checkFulfilledTopUp(async () => {
+          const status = parseHostedTopUp(await transport.write({ action: "checkoutStatus", operationId }));
+          return status.status !== "paid" || !status.credited;
+        }, transport.read, limit)
+        : await checkConfirmedTopUp(
+          operationId,
+          async () => detailsSchema.parse(await transport.write({ action: "paymentDetails" })),
+          transport.read,
+          limit,
+        );
       if (!active) return;
       setChecked({ operationId, recovery: next });
       if (next.status === "checking" && !next.refreshFailed && Date.now() - started < 30_000)
@@ -184,32 +205,144 @@ export function CardTopUp(props: Props & {
     }
     void check();
     return () => { active = false; clearTimeout(timer); };
-  }, [paidOperationId, attempt, transport, props.limit]);
+  }, [paidOperationId, attempt, transport, limit, hostedOperationId]);
   useEffect(() => {
     if (paidOperationId) onRecoveryChange?.(recovery);
   }, [paidOperationId, recovery, onRecoveryChange]);
+  // While the buyer pays in the browser: check at once, on every return to the
+  // app, and on a slowing schedule. Checks only read; they never start a payment.
+  const followPayment = awaitingPayment && (open || tracking);
+  useEffect(() => {
+    if (!followPayment || !hostedOperationId) return;
+    const operationId = hostedOperationId;
+    let active = true, inFlight = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const started = Date.now();
+    async function check(returned: boolean) {
+      if (inFlight) return;
+      inFlight = true;
+      clearTimeout(timer);
+      setHostedChecking(true);
+      let next: HostedTopUp | null = null;
+      try {
+        next = parseHostedTopUp(await transport.write({ action: "checkoutStatus", operationId }));
+      } catch { /* Shown below; the next check retries. */ }
+      inFlight = false;
+      if (!active) return;
+      setHostedChecking(false);
+      setHostedFailed(!next);
+      if (next) setHosted(next);
+      if (next?.status === "paid") setPaidOperationId(next.operationId);
+      if (returned && next?.status === "open") setStillOpen(true);
+      if (next && next.status !== "open" && next.status !== "processing") return;
+      const delay = hostedCheckDelay(Date.now() - started);
+      if (delay !== null) timer = setTimeout(() => void check(false), delay);
+    }
+    void check(hostedAttempt > 0);
+    const returned = () => void check(true);
+    window.addEventListener("focus", returned);
+    return () => { active = false; clearTimeout(timer); window.removeEventListener("focus", returned); };
+  }, [followPayment, hostedOperationId, hostedAttempt, transport]);
+  // Restores a purchase still under way after switching chats or restarting LegalWork.
+  useEffect(() => {
+    if (props.hideTrigger || props.trialUsage) return;
+    let active = true;
+    void transport.write({ action: "checkoutStatus" }).then((value) => {
+      const latest = parseHostedTopUp(value);
+      if (!active || latest.status === "none" || !hostedInProgress(latest)) return;
+      setHosted(current => current ?? latest);
+      if (latest.status === "paid") setPaidOperationId(current => current ?? latest.operationId);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [transport, props.hideTrigger, props.trialUsage]);
+  async function startCheckout(amountCents: number, confirmAdditional?: boolean) {
+    const operationId = crypto.randomUUID();
+    setLastAmountCents(amountCents);
+    const result = await props.run({ action: "checkout", amountCents, operationId, confirmAdditional });
+    let next: HostedTopUp;
+    try {
+      next = parseHostedTopUp(result);
+    } catch {
+      // A server without purchase tracking returns only the payment page.
+      await transport.open(responseUrl(result));
+      return;
+    }
+    if (next.status === "none") throw new Error("response");
+    setAnother(null);
+    setStillOpen(false);
+    setHostedFailed(false);
+    // Instead of charging again, the server answers with a purchase paid moments ago.
+    if (next.status === "paid" && next.operationId !== operationId) {
+      setAnother({ amountCents, recent: true });
+      void transport.read().then(view => onUsage?.(view)).catch(() => {});
+      return;
+    }
+    setHosted(next);
+    setTracking(true);
+    if (next.status === "paid") setPaidOperationId(next.operationId);
+    if (next.status === "open") await transport.open(next.url);
+  }
+  async function cancelHosted(operationId: string) {
+    try {
+      const next = parseHostedTopUp(await props.run({ action: "cancelCheckout", operationId }));
+      setHosted(next);
+      setStillOpen(false);
+      if (next.status === "paid") setPaidOperationId(next.operationId);
+    } catch { setHostedFailed(true); }
+  }
+  // Try again: the earlier purchase may have completed meanwhile, and credits
+  // may have arrived another way. Only then does the payment form return.
+  async function retryHosted(operationId: string) {
+    setHostedChecking(true);
+    setHostedFailed(false);
+    try {
+      const previous = parseHostedTopUp(await transport.write({ action: "checkoutStatus", operationId }));
+      if (previous.status !== "failed" && previous.status !== "canceled") {
+        setHosted(previous);
+        if (previous.status === "paid") setPaidOperationId(previous.operationId);
+        return;
+      }
+      const view = await transport.read();
+      onUsage?.(view);
+      setHosted(null);
+      if (usageIsAvailable(view, limit)) setAnother({ amountCents: previous.amountCents, recent: false });
+    } catch {
+      setHostedFailed(true);
+    } finally {
+      setHostedChecking(false);
+    }
+  }
   const waiting = recovery.status === "checking";
   const recoveryBody = recovery.status === "ready" ? props.t(props.readyHint ?? "limits.topup_ready_hint")
     : recovery.status === "blocked" && recovery.view
-      ? props.t(props.limit ? usageRequestMessageKey(requestUsageBlockReason(recovery.view, props.limit), recovery.view.isAdmin) : usageBlockMessageKey(recovery.view.me.blockedReason, recovery.view.isAdmin))
+      ? props.t(limit ? usageRequestMessageKey(requestUsageBlockReason(recovery.view, limit), recovery.view.isAdmin) : usageBlockMessageKey(recovery.view.me.blockedReason, recovery.view.isAdmin))
       : props.t(recovery.refreshFailed ? "limits.topup_refresh_error" : "limits.topup_paid_hint");
   return (
     <Dialog
       open={open}
       onOpenChange={(value) => {
         if (props.busy || confirming) return;
-        if (value && !waiting) setPaidOperationId(null);
+        if (value && !waiting) {
+          setPaidOperationId(null);
+          setAnother(null);
+          if (!hostedInProgress(hosted)) setHosted(null);
+        }
         setOpen(value);
       }}
     >
       {!props.hideTrigger && <DialogTrigger render={<Button size={props.triggerSize} variant={props.triggerVariant} className="self-start" />}>
-        {paidOperationId && waiting ? <CreditCard /> : <Plus />}
-        {props.t(paidOperationId && waiting ? "limits.check_credits" : "limits.topup")}
+        {paidOperationId && waiting || awaitingPayment ? <CreditCard /> : <Plus />}
+        {props.t(paidOperationId && waiting ? "limits.check_credits" : hosted?.status === "open" ? "limits.complete_payment"
+          : hosted?.status === "processing" ? "limits.check_payment" : "limits.topup")}
       </DialogTrigger>}
       <DialogContent className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{props.t(paidOperationId ? waiting ? "limits.topup_paid" : "limits.credits_added" : "limits.topup")}</DialogTitle>
-          <DialogDescription>{props.t(paidOperationId ? "limits.topup_confirmed_hint" : props.trialUsage ? "limits.trial_topup_hint" : "limits.topup_hint")}</DialogDescription>
+          <DialogTitle>{props.t(paidOperationId ? waiting ? "limits.topup_paid" : "limits.credits_added"
+            : another ? "limits.topup_again_title" : hosted && hosted.status !== "none" ? HOSTED_TEXT[hosted.status].title : "limits.topup")}</DialogTitle>
+          <DialogDescription>{props.t(paidOperationId ? "limits.topup_confirmed_hint"
+            : another ? another.recent ? "limits.topup_again_recent" : "limits.topup_again_available"
+            : hosted && hosted.status !== "none" ? HOSTED_TEXT[hosted.status].hint
+            : props.trialUsage ? "limits.trial_topup_hint" : "limits.topup_hint")}</DialogDescription>
         </DialogHeader>
         {open && (paidOperationId ? <div className="space-y-4">
           <div role="status" className="flex items-start gap-3 rounded-xl border bg-muted/30 p-4">
@@ -221,14 +354,86 @@ export function CardTopUp(props: Props & {
           </div>
           {waiting && !checking && <Button variant="outline" className="w-full" onClick={() => setAttempt(value => value + 1)}>{props.t("limits.check_credits")}</Button>}
           <Button className="w-full" onClick={() => setOpen(false)}>{props.t(props.returnLabel ?? "limits.done")}</Button>
-        </div> : <TopUpForm {...props} busy={props.busy || confirming} onConfirming={setConfirming} onPaid={setPaidOperationId} />)}
+        </div> : another ? <div className="space-y-3">
+          <Button className="w-full" onClick={() => setOpen(false)}>{props.t(props.returnLabel ?? "limits.done")}</Button>
+          <Button variant="outline" className="h-auto min-h-9 w-full whitespace-normal py-2" disabled={props.busy}
+            onClick={() => void startCheckout(another.amountCents, true).catch(() => setHostedFailed(true))}>
+            {props.t("limits.add_another")} · {money(another.amountCents)}
+          </Button>
+          {hostedFailed && <p role="alert" className="text-sm text-destructive">{props.t("limits.action_error")}</p>}
+        </div> : hosted && hosted.status !== "none" ? <HostedTopUpView hosted={hosted} t={props.t} busy={props.busy}
+          checking={hostedChecking} failed={hostedFailed} stillOpen={stillOpen}
+          onCheck={() => setHostedAttempt(value => value + 1)}
+          onOpenPage={url => void transport.open(url)}
+          onCancel={() => void cancelHosted(hosted.operationId)}
+          onRetry={() => void retryHosted(hosted.operationId)}
+          onClose={() => setOpen(false)} returnLabel={props.returnLabel ?? "limits.done"} />
+        : <TopUpForm {...props} busy={props.busy || confirming} onConfirming={setConfirming} onPaid={setPaidOperationId}
+          onCheckout={startCheckout} initialAmountCents={lastAmountCents} />)}
       </DialogContent>
     </Dialog>
   );
 }
-function TopUpForm({ t, run, busy, transport, onPaid, trialUsage, onConfirming }: Props & { onPaid: (operationId: string) => void; onConfirming: (value: boolean) => void }) {
+/** Purchases that may still charge or add credits: no new payment starts beside them. */
+function hostedInProgress(hosted: HostedTopUp | null) {
+  return hosted?.status === "open" || hosted?.status === "processing" || hosted?.status === "paid" && !hosted.credited;
+}
+/** Often while the buyer is likely paying, then less often; a return to the app checks at once. */
+function hostedCheckDelay(elapsed: number) {
+  return elapsed < 60_000 ? 2000 : elapsed < 5 * 60_000 ? 5000 : elapsed < 15 * 60_000 ? 15_000 : null;
+}
+const HOSTED_TEXT = {
+  open: { title: "limits.hosted_open_title", hint: "limits.hosted_open_hint" },
+  processing: { title: "limits.hosted_processing_title", hint: "limits.hosted_processing_hint" },
+  paid: { title: "limits.topup_paid", hint: "limits.topup_paid_hint" },
+  failed: { title: "limits.hosted_failed_title", hint: "limits.hosted_failed_hint" },
+  canceled: { title: "limits.hosted_canceled_title", hint: "limits.hosted_canceled_hint" },
+} satisfies Record<Exclude<HostedTopUp["status"], "none">, { title: UsageTextKey; hint: UsageTextKey }>;
+function HostedTopUpView({ hosted, t, busy, checking, failed, stillOpen, onCheck, onOpenPage, onCancel, onRetry, onClose, returnLabel }: {
+  hosted: Exclude<HostedTopUp, { status: "none" }>;
+  t: Text;
+  busy: boolean;
+  checking: boolean;
+  failed: boolean;
+  stillOpen: boolean;
+  onCheck: () => void;
+  onOpenPage: (url: string) => void;
+  onCancel: () => void;
+  onRetry: () => void;
+  onClose: () => void;
+  returnLabel: UsageTextKey;
+}) {
+  const waiting = hosted.status === "open" || hosted.status === "processing" || hosted.status === "paid";
+  return (
+    <div className="space-y-4">
+      <div role="status" className="flex items-start gap-3 rounded-xl border bg-muted/30 p-4">
+        {waiting && checking ? <Loader2 className="mt-0.5 size-5 shrink-0 animate-spin" /> : <CreditCard className="mt-0.5 size-5 shrink-0 text-muted-foreground" />}
+        <div className="space-y-1">
+          <p className="text-sm font-medium">{t("limits.usable_credits")} · {money(hosted.amountCents)}</p>
+          {hosted.status === "open" && stillOpen && !checking &&
+            <p className="text-sm leading-relaxed text-muted-foreground">{t("limits.hosted_not_received")}</p>}
+        </div>
+      </div>
+      {failed && <p role="alert" className="text-sm text-destructive">{t("limits.hosted_check_error")}</p>}
+      {hosted.status === "open" && <Button className="w-full" disabled={busy} onClick={() => onOpenPage(hosted.url)}>{t("limits.open_payment_page")}</Button>}
+      {(hosted.status === "failed" || hosted.status === "canceled") &&
+        <Button className="w-full" disabled={busy || checking} onClick={onRetry}>{t("limits.try_payment_again")}</Button>}
+      {waiting && <Button variant="outline" className="w-full" disabled={busy || checking} onClick={onCheck}>{t("limits.check_payment")}</Button>}
+      {hosted.status === "open" ? <>
+        <Button variant="ghost" className="w-full" disabled={busy} onClick={onCancel}>{t("limits.cancel_topup")}</Button>
+        <p className="text-xs text-muted-foreground">{t("limits.cancel_topup_hint")}</p>
+      </> : <Button variant={waiting ? "default" : "outline"} className="w-full" onClick={onClose}>{t(returnLabel)}</Button>}
+    </div>
+  );
+}
+function TopUpForm({ t, run, busy, transport, onPaid, trialUsage, onConfirming, onCheckout, initialAmountCents }: Props & {
+  onPaid: (operationId: string) => void;
+  onConfirming: (value: boolean) => void;
+  onCheckout: (amountCents: number) => Promise<void>;
+  initialAmountCents: number | null;
+}) {
   const { details, failed, reload } = usePaymentDetails(transport);
-  const [value, setValue] = useState(trialUsage ? "20" : "100"),
+  const [value, setValue] = useState(initialAmountCents ? String(initialAmountCents / 100) : trialUsage ? "20" : "100"),
     [operationId, setOperationId] = useState(() => crypto.randomUUID()),
     [submitted, setSubmitted] = useState(false),
     [error, setError] = useState("");
@@ -290,13 +495,13 @@ function TopUpForm({ t, run, busy, transport, onPaid, trialUsage, onConfirming }
     try {
       if (await checkPayment()) return;
       setResult(null);
-      await run({ action: "checkout", amountCents });
+      await onCheckout(amountCents);
     } catch (err) {
       if (err instanceof Error && err.message.includes("top_up_pending")) {
         try {
           if (await checkPayment()) return;
           setResult(null);
-          await run({ action: "checkout", amountCents });
+          await onCheckout(amountCents);
           return;
         } catch { /* Show the payment error below. */ }
       }
