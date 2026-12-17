@@ -181,7 +181,7 @@ export type PlannedProjectFolder = Pick<PickedFolder, "name" | "location" | "kin
   resolve: (folder: BrowserChoice["folder"]) => PickedFolder;
 };
 
-function pickedAt(place: Place, location: FolderBrowserPlace, { folder, info, made }: BrowserChoice): PickedFolder {
+export function pickedAt(place: Place, location: FolderBrowserPlace, { folder, info, made }: BrowserChoice): PickedFolder {
   const selection = { storageId: location.storageId, path: folder.path };
   const parents = [location.name, ...folderCrumbs(folder.path).slice(0, -1).map(crumb => crumb.name)].join(" › ");
   const common = { selection, name: folder.name, location: parents, ...(made && { made: selection }) };

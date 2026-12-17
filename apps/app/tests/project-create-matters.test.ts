@@ -28,7 +28,7 @@ test("custom selection rules and single-record constraints stay in effect", () =
   expect(() => projectFieldsSchema.parse(withProjectMatters(fields, value))).toThrow("Choose one record");
 });
 
-test("project creation offers both matter paths and keeps records and folders in the draft until submission", () => {
+test("one project form suggests records and folders and saves selected links on submission", () => {
   const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL("./fixtures/project-create-matters.tsx", import.meta.url))], {
     cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe",
   });

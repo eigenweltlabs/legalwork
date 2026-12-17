@@ -1,22 +1,17 @@
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUp, Check, Eye, Folder, Loader2, Pencil, X } from "lucide-react";
+import { ArrowUp, Eye, Pencil, X } from "lucide-react";
 import type { FolderField } from "@legalwork/types/back-office";
 import type { FolderLocation, RecordFolder } from "@legalwork/types/file-storage";
-import { pickDirectory } from "@/app/lib/desktop";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/i18n";
 import type { BackOfficeDirectory } from "../back-office/api";
-import { RecordFolderPicker } from "../back-office/record-folder-picker";
 import { useDebounced } from "../back-office/record-pages";
 import { checkFolderPlan, folderCrumbs, folderError, type FilingDecision, type FolderTarget } from "../files/folder-plan";
-import { StorageFolderPicker, useStorageFolder, type FolderCrumb } from "../files/storage-folder-picker";
 import { recordName, type RecordChoice } from "./project-creation-record-picker";
 import {
-  browserPlace, computerFolder, driveOf, FolderKindIcon, FolderPlaces, LEGAL_STORAGE,
+  computerFolder, driveOf, FolderKindIcon, LEGAL_STORAGE,
   type PickedFolder, type PlannedProjectFolder, type useFolderPlaces,
 } from "./project-folder-picker";
 
@@ -105,95 +100,6 @@ export function useProjectFiling(
 }
 
 type Preview = ReturnType<typeof useProjectFiling>;
-
-function ExistingFolder({ client, places, field, value, onChange }: {
-  client: LegalworkServerClient; places: Places; field: FolderField; value?: Existing; onChange: (choice?: Existing) => void;
-}) {
-  const location = value && "storageId" in value.selection ? value.selection : undefined;
-  const initial = location?.storageId ?? field.storageId;
-  const source = places.sources.find(item => item.connectionId === initial);
-  const root = places.roots.find(item => item.id === initial);
-  const [place, setPlace] = useState(() => (source || root) && !(value && "localPath" in value.selection) ? {
-    storageId: initial, workspaceId: source?.sourceWorkspaceId ?? places.workspaceId ?? "", name: source?.name ?? root?.name ?? initial,
-  } : null);
-  const [trail, setTrail] = useState<FolderCrumb[]>(() => location ? folderCrumbs(location.path).slice(0, -1) : []);
-  const [error, setError] = useState("");
-  const here = trail.at(-1)?.path;
-  const listing = useStorageFolder(client, place?.workspaceId ?? "", place?.storageId ?? "", here ?? "", Boolean(place && here));
-  const select = (path: string) => {
-    if (place) onChange({ workspaceId: place.workspaceId, selection: { storageId: place.storageId, path } });
-  };
-  const computer = async () => {
-    try {
-      const path = await pickDirectory({ title: t("folders.choose_on_computer") });
-      if (typeof path === "string" && path && places.workspaceId) onChange({ workspaceId: places.workspaceId, selection: { localPath: path } });
-    } catch (cause) { setError(folderError(cause)); }
-  };
-  return <div className="space-y-2">
-    {place ? <StorageFolderPicker client={client} workspaceId={place.workspaceId} storageId={place.storageId} name={place.name}
-      trail={trail} selected={location?.path} onChange={next => { setTrail(next); onChange(); }}
-      onSelect={folder => select(folder.path)} onLeave={() => { setPlace(null); onChange(); }}
-      action={here && listing.data && !listing.data.pages[0]?.folder?.limited &&
-        <Button type="button" size="sm" variant="ghost" onClick={() => select(here)}>{t("folders.use_folder")}</Button>} />
-      : <FolderPlaces places={places} onComputer={() => void computer()} onPlace={item => {
-        setPlace(browserPlace(item, places.workspaceId)); setTrail([]); setError(""); onChange();
-      }} />}
-    {value && <p className="flex items-start gap-2 break-all text-xs text-muted-foreground" role="status">
-      <Check className="size-4 shrink-0" />{"localPath" in value.selection ? value.selection.localPath : pathLabel(places, value.selection)}
-    </p>}
-    {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-  </div>;
-}
-
-export function MatterFolderFields({ client, field, places, filing, preview, onChange }: {
-  client: LegalworkServerClient; field: FolderField; places: Places; filing: Filing;
-  preview: Preview; onChange: (filing: Filing) => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const { target, plan, error, missingClient, workspaceId } = preview;
-  const select = (selection: Existing["selection"], workspaceId: string, privateLink?: boolean) =>
-    onChange({ ...filing, mode: "existing", existing: { selection, workspaceId, private: privateLink } });
-  return <div className="space-y-2">
-    <div className="text-sm font-medium">{t("projects.new.matter_folder")}</div>
-    <Tabs value={filing.mode} onValueChange={mode => {
-      if (mode === "none" || mode === "create" || mode === "existing") onChange({ ...filing, mode });
-    }}>
-      <TabsList className="w-full" aria-label={t("projects.new.matter_folder")}>
-        <TabsTrigger value="create">{t("projects.new.create_folder")}</TabsTrigger>
-        <TabsTrigger value="existing">{t("projects.new.existing_folder")}</TabsTrigger>
-        <TabsTrigger value="none">{t("projects.new.no_folder")}</TabsTrigger>
-      </TabsList>
-      <TabsContent value="create" className="space-y-2">
-        {plan && <div className="flex items-center gap-2 rounded-xl border border-border px-3 py-2">
-          <Folder className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 break-words text-sm">{pathLabel(places, plan.location)}</span>
-          <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(true)}>{t("projects.new.edit_path")}</Button>
-        </div>}
-        {preview.checking && <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="size-4 animate-spin" />{t("filing.checking")}</p>}
-        {!target && !missingClient && <p className="text-xs text-muted-foreground">{t("projects.new.enter_name")}</p>}
-        {target && !workspaceId && !places.loading && <p role="alert">{t("filing.unavailable")}</p>}
-        {error && <div className="flex items-center justify-between gap-2 text-sm"><p role="alert" className="text-destructive">{error}</p>
-          <Button type="button" size="sm" variant="ghost" onClick={() => void preview.retry()}>{t("back_office.history.retry")}</Button></div>}
-        {plan?.status === "folder" && workspaceId && <div className="flex items-center justify-between gap-2 text-sm">
-          <span role="status">{t("filing.folder_exists")}</span>
-          <Button type="button" variant="outline" size="sm" onClick={() => select(plan.location, workspaceId, plan.privateParent)}>{t("folders.choose_folder")}</Button>
-        </div>}
-      </TabsContent>
-      <TabsContent value="existing">
-        <ExistingFolder client={client} field={field} places={places} value={filing.existing}
-          onChange={existing => onChange({ ...filing, existing })} />
-      </TabsContent>
-      <TabsContent value="none" />
-    </Tabs>
-    {missingClient && filing.mode !== "none" && <p className="text-xs text-muted-foreground">{t("filing.client_missing")}</p>}
-    {editing && target && <RecordFolderPicker client={client} places={places} target={target} draft={{ destination: filing.destination }} busy={false} error="" clearError={() => {}}
-      onClose={() => setEditing(false)} onSave={(request, id) => {
-        if (request.action === "attach") select(request.selection, id, request.visibility === "private");
-        else onChange({ ...filing, workspaceId: id, destination: request.destination });
-        setEditing(false);
-      }} />}
-  </div>;
-}
 
 export function filingLocation(filing: Filing, preview: Preview) {
   return filing.mode === "existing" ? filing.existing?.selection : filing.mode === "create" ? preview.plan?.location : undefined;

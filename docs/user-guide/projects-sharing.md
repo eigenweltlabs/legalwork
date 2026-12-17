@@ -8,34 +8,28 @@ A project is not a folder. It is connected to one or more folders: in **LegalSto
 
 ## Create and set up a project
 
-Choose **+** beside **Projects** to open **Create a project**. The first step is **Matter**.
+Choose **+** beside **Projects** to open **Create a project**. Enter a **Project name** and choose **Create project**. The name alone is enough unless your firm requires a matter.
 
-- Choose **Continue without a matter** at the top to go straight to the project name and folders. This option is available unless your firm requires a matter.
-- Under **Connect a matter**, search by matter name, client or file number, select a result and choose **Continue**. You can also choose **New matter**.
-
-In the **Project** step, enter or edit **Project name**. For a matter with no project yet, LegalWork suggests the matter name. If the matter already has a project, enter a name for the new one. Review **Folders** and choose **Create project**. You can leave the folders empty even when you connect a matter.
-
-Use **Back** to return to the matter picker. The name you typed and any folders you added separately stay in the draft. You can add further matter links later in **Project Home > Project details**.
+As you type the name, matching matters appear first, followed by clients and folders. Choose **Connect** on a result. Connecting a matter from these suggestions fills in the project name. If the matter already has a project, the suggested name ends in **– Project 2**, and so on. You can edit the name. Connecting a client or folder leaves the name you typed in place.
 
 ### Create a matter or client along the way
 
-In the **Matter** step, choose **New matter**. In the new dialog, check **Matter name** and fill in any fields your firm requires. If you already entered a project name, it can be used as the starting name for the matter.
+Use **Matter** to search separately and keep the project name you entered. To start a new matter, click the field and choose **Create** beside the suggested project name, or type another name and choose **Create**. Fill in any extra fields your firm requires.
 
-Use **Choose client** to find a client. For a new one, choose **New client**, enter **Client name** and choose **Continue** to return to the matter. If the name already exists, choose **Use existing client**.
+In **Client**, search for a client and choose **Connect**, or enter a new name and choose **Create**. You can link clients directly to the project without a matter.
 
-Under **Matter folder**, choose how to file the matter.
+- If the matter has clients, they appear automatically. Adding more clients here links them only to the project.
+- If the matter has no clients, the first client you add is linked to both the matter and the project. Additional clients are linked only to the project.
 
-- **Create new** suggests a path based on the filing settings in [Back Office](back-office.md). If a client is needed, select or create one above. **Edit path** lets you change the name or destination. If the folder exists, choose **Choose folder** to reuse it.
-- **Choose existing** opens the folder list on the same screen. Select a folder or open it with its arrow and choose **Use this folder**. Go back from the top level to switch storage.
-- **No folder** leaves the matter without a folder, even when automatic filing is on. A client required only for filing is optional here.
-
-Choose **Continue** to review the project. Use **Edit** to reopen a new matter. LegalWork starts saving your choices when you choose **Create project**. If creation fails after some records or folders have been saved, retry in the same dialog to reuse them. Closing **Create a project** immediately discards unsaved changes. Use **Back** to keep your draft while you change an earlier choice.
+Only selected suggestions count. **Create project** saves your choices. If a later step fails, retry in the same dialog to reuse records or folders already saved. Closing the dialog discards unsaved changes.
 
 ### Choose project folders
 
-A linked matter's accessible folders appear under **Folders**. Private links stay private. A matter folder is optional. If you leave all project folders empty, LegalWork uses a private folder on this computer without changing the matter’s folder links. If the matter has no folder, choose **Create matter folder** to set one up, or go straight to **Create project**. If storage is unavailable, you can retry or choose **Continue without matter folders**.
+A connected matter's accessible folders appear under **Folders**. Private links stay private. Suggested client folders are optional. Choose **Connect** to include one.
 
-In the **Folders** panel, choose **Add folder…** or **Add another folder…** below the list for folders that belong to this project only. Choose LegalStorage, a connected storage, a network drive, a sync folder or a folder on this computer. If only local folders are available, your computer's folder picker opens directly. Select a folder by name or double-click to browse inside it. Where you can create folders, choose **New folder**, enter its name and choose **Use this location**.
+When a matter has no folder, LegalWork can suggest a path using your firm's [filing settings](back-office.md). Select a client first if the path requires one. Choose **Create** to include the suggested folder, **Connect** if it already exists, or **Edit path** to change the destination. You can also leave the suggestion alone and create the project without a matter folder. If the matter's folders fail to load, retry or choose **Continue without matter folders**.
+
+Search **Folders** for a folder by name or choose **Browse** to explore deeper paths, connected storage and folders on this computer. Repeat to add more folders. If you leave the list empty, LegalWork uses a private folder on this computer and leaves the matter's folder links unchanged.
 
 The first folder is **Main**, where new files go. Use **Make main** to change it. Removing a folder with × leaves the original folder and any existing matter link intact. **Restore matter folders** brings omitted folders back.
 

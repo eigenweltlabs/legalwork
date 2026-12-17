@@ -142,16 +142,19 @@ async function click(element: HTMLElement | string) {
 async function reopen() {
   await render(false); cache.clear(); await render(); await settle();
 }
-const next = () => click(t("common.continue"));
 const create = async () => {
   const count = submissions.length;
   await click(t("projects.create"));
   if (!rejectProject) assert.equal(submissions.length, count + 1, text().slice(-800));
 };
-const select = async (id: string) => {
-  const row = document.getElementById("pick-" + id); assert.ok(row, text().slice(-650));
-  await click(row); await next(); await settle();
+const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+const choose = async (label: string, match: string, cta = "Connect") => {
+  await type(label, match);
+  const el = options().find(item => item.textContent?.includes(match) && item.textContent.includes(cta));
+  assert.ok(el, `${match} / ${cta}: ${text().slice(-800)}`);
+  await click(el); await settle(260);
 };
+const select = async (matter: string) => choose("Matter name", matter);
 const byLabel = (label: string) => {
   const el = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(el => el.getAttribute("aria-label") === label);
   assert.ok(el, label + ": " + text().slice(-600)); return el;
@@ -161,164 +164,136 @@ try {
   await reopen();
   const title = () => document.querySelector('[data-slot="dialog-title"]')?.textContent;
   assert.equal(title(), "Create a project");
-  assert.ok(text().includes("Connect a matter"));
-  const skip = button("Continue without a matter");
-  assert.ok(skip.compareDocumentPosition(input(t("projects.matters.search"))) & Node.DOCUMENT_POSITION_FOLLOWING);
-  assert.ok(button("New matter"));
-  assert.ok(!text().includes("How do you want to create your project?"));
-  assert.equal(document.querySelector('input[aria-label="Project name"]'), null);
-  assert.ok(button("Continue").disabled);
-  assert.ok(!text().includes("Archived case"));
-  assert.ok(!text().includes("Template"));
-  assert.ok(!text().includes("Set up from existing files"));
-  await click("Continue without a matter");
-  assert.ok(!document.querySelector('input[aria-label="' + t("projects.matters.search") + '"]'));
+  assert.ok(input("Project name") && input("Matter name") && input("Client name") && input("Folders"));
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
+  assert.ok(button("Create project").disabled);
   await type("Project name", "Internal");
+  assert.equal(input("Matter name").placeholder, "Create “Internal”");
   await create();
   assert.deepEqual(submissions.at(-1), { name: "Internal", templateId: null, templateLanguage: "en", folderMode: "default" });
 
-  // An existing matter needs neither a client nor a matter folder. Extra project folders stay independent.
-  await reopen(); await select(beta.id);
-  assert.equal(input("Project name").value, "Beta");
-  assert.ok(!text().includes("The project gets its own folder on this computer."));
+  await reopen(); await type("Project name", "ABC");
+  assert.ok(options()[0]?.textContent?.includes("Alpha"), text().slice(-650));
+  assert.ok(options()[1]?.textContent?.includes("ABC GmbH"), text().slice(-650));
+  await click(options()[0]); await settle(260);
+  assert.equal(input("Project name").value, "Alpha");
+  assert.ok(text().includes("ABC GmbH"));
   await create();
-  assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [beta.id]);
-  assert.equal(submissions.at(-1)?.folderMode, "default");
-  assert.equal(filing.length, 0);
-  assert.equal(recordWrites, 0);
-
-  folderLoadError = true;
-  await reopen(); await select(beta.id);
-  assert.ok(text().includes(t("projects.new.load_folders")));
-  await click(t("projects.new.skip_folders"));
-  await create();
-  assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [beta.id]);
-  assert.equal(submissions.at(-1)?.folderMode, "default");
-  folderLoadError = false;
-
-  await reopen(); await select(beta.id); await click(t("project_folders.add_first"));
-  await click(t("files.legalwork_storage") + t("project_folders.legal_storage_hint"));
-  await click(t("files.new_folder"));
-  await type(t("folders.new_folder_name"), "Project only");
-  await click(t("projects.new.use_path"));
-  assert.equal(madeFolders.size, 0);
-  assert.ok(!text().includes("New folders and links will be saved when you create the project."));
-  await create();
-  assert.equal(madeFolders.get("")?.length, 1);
-  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Project only" }]);
-  assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [beta.id]);
+  assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id]);
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
   assert.equal(recordWrites, 0); assert.equal(filing.length, 0);
 
-  recordFolders.set(alpha.id, [
-    { kind: "legal-storage", name: "Clients", path: "Clients", folderId: clientsFolderId },
-    { kind: "local", name: "Alpha", path: "/Users/test/Nextcloud/Akten/Alpha", private: true },
-  ]);
-  await reopen(); await select(alpha.id);
-  await click(t("project_folders.add_another"));
-  await click(t("files.legalwork_storage") + t("project_folders.legal_storage_hint"));
-  await click("Project only");
-  await click(t("folders.use_named", { name: "Project only" }));
-  await click("Back"); await click("Continue without a matter");
-  assert.equal(input("Project name").value, "");
-  assert.ok(!text().includes("Clients"));
-  await type("Project name", "Separate");
+  await reopen(); await select("Beta");
+  assert.equal(input("Project name").value, "Beta");
+  await create();
+  assert.equal(submissions.at(-1)?.folderMode, "default");
+  assert.equal(recordWrites, 0); assert.equal(filing.length, 0);
+  const firstFolder: RecordFolder = { kind: "legal-storage", name: "Clients", path: "Clients", folderId: clientsFolderId };
+  recordFolders.set(abc.id, [firstFolder]);
+  await reopen(); await type("Project name", "ABC");
+  await click(options().find(item => item.textContent?.startsWith("ABC GmbH"))!); await settle();
+  assert.equal(input("Project name").value, "ABC");
+  assert.ok(text().includes("Client folder"));
   await create();
   assert.equal(submissions.at(-1)?.matters, undefined);
-  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Project only" }]);
+  assert.equal(submissions.at(-1)?.folderMode, "default", "A suggested client folder requires an explicit connection");
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
 
-  await reopen();
-  await type(t("projects.matters.search"), "ABC 042");
-  assert.ok(text().includes("ABC GmbH · Ref. 2026/042"), text().slice(-400));
-  await select(alpha.id);
-  assert.equal(input("Project name").value, "Alpha");
-  await type("Project name", "Negotiation");
-  await click("Back"); await next();
-  assert.equal(input("Project name").value, "Negotiation");
-  await click(byLabel(t("filing.make_main")));
-  await create();
-  assert.deepEqual(submissions.at(-1)?.matters, { directoryId: "local:fixture", recordIds: [alpha.id] });
+  await reopen(); await type("Project name", "Advisory"); await choose("Client name", "ABC GmbH");
+  await click("Connect"); await create();
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }]);
+  assert.equal(submissions.at(-1)?.name, "Advisory");
+  recordFolders.clear();
+
+  await reopen(); await choose("Project name", "Clients");
+  assert.equal(input("Project name").value, "Clients");
+  await choose("Folders", "Akten");
+  await click(byLabel(t("filing.make_main"))); await create();
   assert.deepEqual(submissions.at(-1)?.folders, [
-    { kind:"local", path:"/Users/test/Nextcloud/Akten/Alpha", private: true },
-    { kind:"legal-storage", folderId:clientsFolderId },
+    { kind:"local", path:"/Users/test/Nextcloud/Akten" }, { kind:"legal-storage", folderId:clientsFolderId },
   ]);
+  assert.equal(recordWrites, 0);
+
+  const other = store.saveRecord("local", actor, { objectId: "clients", revision: 0, values: { name: "Another client" } });
+  recordFolders.set(alpha.id, [firstFolder, { kind:"local", path:"/Users/test/Nextcloud/Akten/Alpha", name:"Alpha", private:true }]);
+  await reopen(); await select("Alpha"); await choose("Client name", "Another client");
+  assert.ok(text().includes("Clients"));
+  await create();
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id, other.id] });
+  assert.deepEqual(store.raw("local", alpha.id)?.values.clients, [abc.id]);
+  assert.equal(recordWrites, 0);
+  assert.deepEqual(submissions.at(-1)?.folders, [
+    { kind:"legal-storage", folderId:clientsFolderId }, { kind:"local", path:"/Users/test/Nextcloud/Akten/Alpha", private:true },
+  ]);
+  recordFolders.clear();
   store.saveRecord("local", actor, { objectId: "projects", revision: 0, values: { name: "Beta's project", matters: [beta.id] } });
-  await reopen(); await select(beta.id);
-  assert.equal(input("Project name").value, "");
-  assert.ok(button(t("projects.create")).disabled);
+  await reopen(); await choose("Project name", "Beta");
+  assert.equal(input("Project name").value, "Beta – Project 2");
   await type("Project name", "Second project");
-  await click("Create matter folder");
-  assert.ok(button("Continue").disabled, "An unfiled matter needs a client only when filing");
-  assert.equal(title(), "Matter folder");
-  assert.ok(!document.querySelector('input[aria-label="Project name"]'));
-  await click(byLabel(t("filing.select_client")));
-  assert.ok(Array.from(document.querySelectorAll('[data-slot="dialog-title"]')).some(el => el.textContent === "Choose client"));
-  const abcOption = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent?.includes("ABC GmbH"));
-  assert.ok(abcOption, text().slice(-500)); await click(abcOption);
-  await settle(260); await next();
+  await choose("Client name", "ABC GmbH");
   assert.equal(recordWrites, 0); assert.equal(filing.length, 0);
+  await click("Create"); await settle(260);
+  assert.ok(text().includes(t("projects.new.to_create")));
   await create();
   assert.deepEqual(store.raw("local", beta.id)?.values.clients, [abc.id]);
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
+  assert.equal(submissions.at(-1)?.name, "Second project");
   assert.equal(filing.at(-1)?.action, "provision");
-  assert.equal(filing.at(-1)?.recordId, beta.id);
   const before = recordWrites;
 
-  await reopen(); await click("New matter"); await type("Matter name", "Appeal"); await type("Required detail", "Civil");
-  await click("Choose existing");
-  assert.equal(document.querySelectorAll('[role="dialog"]').length, 1, "The storage browser stays on the matter step");
-  assert.equal(input("Matter name").value, "Appeal");
-  await click("Clients");
-  await click("No folder"); await click("Choose existing");
-  assert.ok(text().includes("Legal storage / Clients"), text().slice(-700));
-  await click("New client");
-  assert.equal(title(), "New client");
-  assert.ok(!document.querySelector('input[aria-label="Matter name"]'));
-  await type("Client name", "Forest GmbH"); await next();
-  assert.equal(title(), "New matter");
-  assert.equal(input("Matter name").value, "Appeal");
-  assert.ok(text().includes("Legal storage / Clients"));
-  assert.equal(recordWrites, before);
-  await next();
-  assert.equal(input("Project name").value, "Appeal");
+  await reopen(); await type("Project name", "Appeal");
+  await act(async () => { input("Matter name").focus(); }); await settle(260); await settle();
+  assert.ok(options()[0]?.textContent?.includes("Appeal"), text().slice(-440));
+  await click(options()[0]); await type("Required detail", "Civil");
+  await choose("Client name", "Forest GmbH", "Create");
+  assert.ok(text().includes("Legal storage / Forest GmbH / Appeal"), text().slice(-500));
+  assert.equal(recordWrites, before); assert.equal(filing.length, 1);
   await create();
-  const id = submissions.at(-1)?.matters?.recordIds[0]; assert.ok(id, text().slice(-680));
+  const id = submissions.at(-1)?.matters?.recordIds[0]; assert.ok(id);
   const row = store.raw("local", id);
-  assert.equal(row?.values.name, "Appeal");
-  assert.equal(row?.values.requiredDetail, "Civil");
+  assert.equal(row?.values.name, "Appeal"); assert.equal(row?.values.requiredDetail, "Civil");
   const ids = row?.values.clients;
   assert.ok(Array.isArray(ids) && typeof ids[0] === "string");
   assert.equal(store.raw("local", ids[0])?.values.name, "Forest GmbH");
-  assert.equal(filing.at(-1)?.action, "attach");
-  assert.equal(recordWrites, before + 2);
-
-  await reopen(); await click("New matter"); await type("Matter name", "Draft"); await type("Required detail","Tax");
-  await click("New client"); await type("Client name","New group"); await next(); await settle(250);
-  assert.ok(text().includes("Legal storage / New group / Draft"), text().slice(-500));
-  await next();
-  assert.equal(input("Project name").value, "Draft");
-  await click(t("common.close"));
-  assert.ok(!text().includes("Discard this draft?"));
-  assert.equal(closeRequests, 1); assert.equal(recordWrites, before + 2);
-  assert.equal(filing.length, 2);
-
-  await reopen(); await click("New matter"); await type("Matter name", "Research"); await type("Required detail","Research");
-  await click("No folder"); await next();
-  assert.ok(!text().includes("The project gets its own folder on this computer."));
-  await click("Back");
-  assert.ok(text().includes("Research"));
-  await next(); await create();
-  const researchId = submissions.at(-1)?.matters?.recordIds[0];
-  assert.ok(researchId);
-  assert.equal(store.raw("local", researchId)?.values.name, "Research");
+  assert.equal(recordWrites, before + 2); assert.equal(filing.length, 1);
   assert.equal(submissions.at(-1)?.folderMode, "default");
-  assert.equal(filing.length, 2);
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: ids });
 
-  recordFolders.clear(); exists = true;
-  await reopen(); await select(alpha.id); await click("Create matter folder"); await settle(250);
-  assert.ok(text().includes(t("filing.folder_exists")), text().slice(-480));
-  await click(t("folders.choose_folder")); await next(); await create();
+  await reopen(); await type("Project name", "Draft"); await choose("Matter name", "Draft", "Create");
+  await choose("Client name", "New group", "Create"); await click(t("common.close"));
+  assert.equal(closeRequests, 1); assert.equal(recordWrites, before + 2); assert.equal(filing.length, 1);
+
+  // A suggested path for a new matter can be edited before any record or folder exists.
+  await reopen(); await choose("Matter name", "Original", "Create"); await type("Required detail", "Civil");
+  await choose("Client name", "ABC GmbH");
+  assert.ok(text().includes("ABC GmbH / Original"));
+  await click(byLabel(t("projects.new.edit_path"))); await settle(260);
+  await type(t("folders.new_folder_name"), "Different");
+  await click(t("projects.new.use_path")); await settle(270);
+  assert.ok(text().includes("Different"), text().slice(-440));
+  await click(byLabel(t("projects.new.edit_path"))); await settle(260);
+  assert.equal(input(t("folders.new_folder_name")).value, "Different");
+  await click("Cancel");
+  assert.equal(recordWrites, before + 2); assert.equal(filing.length, 1);
+  await create();
+  const provision = filing.at(-1);
+  assert.ok(provision?.action === "provision");
+  assert.deepEqual(provision.destination, { storageId: "firm", path: "ABC GmbH/Different" });
+  assert.equal(recordWrites, before + 3);
+
+  await reopen(); await type("Project name", "Project only"); await click("Browse");
+  await click(t("files.legalwork_storage") + t("project_folders.legal_storage_hint"));
+  await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Project only");
+  await click(t("projects.new.use_path")); assert.equal(madeFolders.size, 0);
+  await create();
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Project only" }]);
+
+  exists = true;
+  await reopen(); await select("Alpha");
+  await click("Connect"); await create();
   assert.equal(filing.at(-1)?.action, "attach");
   exists = false; rejectProject = true;
-  await reopen(); await select(alpha.id); await click("Create matter folder"); await settle(250); await next();
+  await reopen(); await select("Alpha"); await click("Create"); await settle(260);
   const count = filing.length;
   await create(); await settle();
   assert.ok(text().includes("Workspace unavailable"), text().slice(-500));
@@ -327,43 +302,16 @@ try {
   assert.equal(filing.length, count + 1);
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: madeFolderId }]);
 
-  // Editing a proposed path stages it, and reopening it starts at the edited path.
   recordFolders.clear();
-  await reopen(); await click("New matter"); await type("Matter name", "Original"); await type("Required detail", "Civil");
-  await click("Back"); await click("New matter");
-  assert.equal(input("Matter name").value, "Original");
-  await click("New client"); await type("Client name", "ABC GmbH");
-  await click(t("projects.new.use_client")); await settle(260);
-  assert.ok(text().includes("ABC GmbH / Original"));
-  await type("Matter name", "Renamed");
-  assert.ok(text().includes("ABC GmbH / Renamed"));
-  const writes = recordWrites, filed = filing.length;
-  await click("Edit path");
-  await type(t("folders.new_folder_name"), "Different");
-  await click(t("projects.new.use_path")); await settle(270);
-  assert.ok(text().includes("ABC GmbH / Different"), text().slice(-440));
-  await click("Edit path"); await settle(260);
-  assert.equal(input(t("folders.new_folder_name")).value, "Different");
-  await click("Cancel"); await next();
-  assert.equal(input("Project name").value, "Renamed");
-  assert.equal(recordWrites, writes); assert.equal(filing.length, filed);
-  await create();
-  const provision = filing.at(-1);
-  assert.ok(provision?.action === "provision");
-  assert.deepEqual(provision.destination, { storageId: "firm", path: "ABC GmbH/Different" });
-  assert.equal(recordWrites, writes + 1);
-
-  required = true; await reopen();
-  assert.ok(!text().includes("Continue without a matter"));
-  await select(alpha.id);
-  const linksBefore = filing.length;
-  await create();
-  assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id]);
+  folderLoadError = true;
+  await reopen(); await select("Alpha");
+  assert.ok(text().includes(t("projects.new.load_folders")));
+  await click(t("projects.new.skip_folders")); await create();
   assert.equal(submissions.at(-1)?.folderMode, "default");
-  assert.equal(filing.length, linksBefore);
-  required = false; modern = false; await reopen();
-  await select(alpha.id);
-  assert.ok(text().includes("Alpha"));
+  folderLoadError = false; required = true;
+  await reopen(); await type("Project name", "Title"); assert.ok(button("Create project").disabled);
+  await select("Alpha"); assert.equal(input("Project name").value, "Title"); await create();
+  required = false; modern = false; await reopen(); await select("Alpha");
   await click("Create matter folder");
   await click("Nextcloud" + t("files.sync_folder_hint", { service: "Nextcloud" }));
   await settle(260);

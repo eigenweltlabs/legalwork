@@ -7,22 +7,22 @@ import { creatableRecordObject } from "../back-office/record-creation-values";
 import { folderMatch, offerClientFolder, type FilingDecision } from "../files/folder-plan";
 import { clientIds, pickedFolder, type ProjectMatter, type useProjectFiling } from "./project-creation-folders";
 import type { PlannedProjectFolder } from "./project-folder-picker";
+import type { RecordChoice } from "./project-creation-record-picker";
 
-export function withClient(matter: ProjectMatter) {
-  const { record, client } = matter;
-  if (!client || (!matter.fresh && clientIds(matter).length)) return record;
-  return { ...record, values: { ...record.values, clients: [client.record.id] } };
-}
-
-/** Commit new records together, in dependency order. Keep each confirmed step on a later provider/workspace error. */
+/** Only the first explicitly selected client fills a vacant matter link. Extra clients belong to the project. */
 export async function saveProjectRecords(
-  client: LegalworkServerClient, cache: QueryClient, directory: BackOfficeDirectory, matter: ProjectMatter,
-  onSaved: (saved: ProjectMatter) => void,
+  client: LegalworkServerClient, cache: QueryClient, directory: BackOfficeDirectory, matter: ProjectMatter | undefined,
+  clients: RecordChoice[], onSaved: (matter: ProjectMatter | undefined, clients: RecordChoice[]) => void,
 ) {
-  const row = withClient(matter);
-  const records = [matter.client?.fresh ? matter.client.record : undefined, matter.fresh ? row : undefined]
-    .flatMap(record => record ? [{ id: record.id, objectId: record.objectId, values: record.values }] : []);
+  const first = clients[0];
+  const assign = matter && !clientIds(matter).length && first;
+  const row = matter && assign
+    ? { ...matter.record, values: { ...matter.record.values, clients: [assign.record.id] } }
+    : matter?.record;
+  const records = clients.filter(item => item.fresh).map(item => item.record);
+  if (matter?.fresh && row) records.push(row);
   let saved = matter;
+  const savedClients = clients.map(item => ({ ...item, fresh: false }));
   if (records.length) {
     for (const record of records) {
       const object = creatableRecordObject(directory, record.objectId);
@@ -31,21 +31,20 @@ export async function saveProjectRecords(
     }
     await client.backOffice("/records/batch", { method: "POST", body: {
       directoryId: directory.directoryId, expectedUserId: directory.permissions.userId,
-      expectedPrincipalKey: directory.permissions.principalKey, records,
+      expectedPrincipalKey: directory.permissions.principalKey,
+      records: records.map(({ id, objectId, values }) => ({ id, objectId, values })),
     } });
-    saved = {
-      ...matter, fresh: false, record: matter.fresh ? row : matter.record,
-      client: matter.client && { ...matter.client, fresh: false },
-    };
-    onSaved(saved);
+    if (matter && row) saved = { ...matter, fresh: false, record: matter.fresh ? row : matter.record,
+      client: matter.client && { ...matter.client, fresh: false } };
+    onSaved(saved, savedClients);
     void cache.invalidateQueries({ queryKey: ["back-office", client.baseUrl] });
   }
-  if (!matter.fresh && matter.client && !clientIds(matter).length) {
+  if (matter && !matter.fresh && assign) {
     const result = z.object({ record: BackOfficeRecordSchema }).parse(await writeBackOfficeRecord(client, directory, {
-      id: row.id, objectId: "matters", revision: row.revision, values: { clients: row.values.clients },
+      id: matter.record.id, objectId: "matters", revision: matter.record.revision, values: { clients: [assign.record.id] },
     }));
-    saved = { ...saved, record: result.record };
-    onSaved(saved);
+    saved = { ...matter, record: result.record, client: savedClients[0] };
+    onSaved(saved, savedClients);
     await applySavedRecord(cache, client.baseUrl, directory, result.record);
   }
   return saved;

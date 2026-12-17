@@ -41,11 +41,9 @@ Use this map when you know what you want to do but not where to start. The assis
 | Project Home > Tabular Reviews | Create a review or reopen a saved table in its own tab | [Tabular Review](reviews.md#create-and-run-a-review) |
 | Back Office > More > Projects | See and edit every project's fields as a table; open a project from its record | [Back Office](back-office.md#projects-in-back-office) |
 | Back Office > a matter or client > Projects | See and open the projects linked to that matter or client | [Back Office](back-office.md#projects-in-back-office) |
-| Create a project > Matter | Search under **Connect a matter**, choose **New matter** or **Continue without a matter** | [Projects](projects-sharing.md#create-and-set-up-a-project) |
-| Connect a matter > New matter | Choose or create a client and decide how to file the matter | [Projects](projects-sharing.md#create-a-matter-or-client-along-the-way) |
-| New matter > Choose client or New client | Select a client or enter a new one and return to the matter | [Projects](projects-sharing.md#create-a-matter-or-client-along-the-way) |
-| Create a project > Project | Review the name, connected matter and folders before creating the project | [Projects](projects-sharing.md#create-and-set-up-a-project) |
-| Create a project > Folders | Review matter folders, add project folders or continue without a folder | [Projects](projects-sharing.md#choose-project-folders) |
+| Create a project > Project name | Create by name alone or connect suggested matters, clients and folders | [Projects](projects-sharing.md#create-and-set-up-a-project) |
+| Create a project > Matter and Client | Find or create records and review the matter's clients | [Projects](projects-sharing.md#create-a-matter-or-client-along-the-way) |
+| Create a project > Folders | Review suggested paths, search or browse for more folders, or leave the list empty | [Projects](projects-sharing.md#choose-project-folders) |
 | Project Home > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
 | Project Files | Local files and linked storage, with import and document panels | [Files](files-documents.md), [Storage](connected-storage.md) |
 | Files | Browse connected storage, share LegalStorage folders, see a file's versions and restore from Trash | [Files page](files-documents.md#the-files-page), [LegalStorage](files-documents.md#legalstorage) |

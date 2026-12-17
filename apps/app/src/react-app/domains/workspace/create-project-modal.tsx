@@ -1,25 +1,26 @@
 import { useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Briefcase, Check, FolderPlus, Loader2, Plus, Undo2 } from "lucide-react";
-import { folderFields, validateBackOfficeValues, type BackOfficeRecord } from "@legalwork/types/back-office";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Folder, FolderOpen, FolderPlus, Loader2, Pencil, Undo2, Users } from "lucide-react";
+import { folderFields } from "@legalwork/types/back-office";
 import type { FolderLink } from "@legalwork/types/file-storage";
-import type { FirstProjectDetails, ProjectFolderInput, ProjectRecordReference } from "@legalwork/types/workspace";
+import type { FirstProjectDetails, ProjectField, ProjectFolderInput, ProjectRecordReference } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { RecordFolderPicker } from "../back-office/record-folder-picker";
 import { currentLocale, t } from "@/i18n";
 import { ObjectIcon } from "../back-office/object-icon";
 import { creatableRecordObject } from "../back-office/record-creation-values";
-import { queryRecords, useDebounced, useRecordPages } from "../back-office/record-pages";
+import { queryRecords, useRecordsById } from "../back-office/record-pages";
 import { folderError } from "../files/folder-plan";
 import { rememberMatter } from "./matter-picker-options";
-import { ClientPicker, DraftFields, MatterSearch, draftRecord, recordName } from "./project-creation-record-picker";
+import { RequiredFields, draftRecord, recordName, type RecordChoice } from "./project-creation-record-picker";
+import { ConnectedRecord, ProjectSearchInput, useProjectSuggestions, type SearchField } from "./project-creation-suggestions";
 import {
-  clientIds, filingLocation, filingRow, folderKey, matchesFiling, MatterFolderFields, pickedFolder, ProjectFolderRow, projectFolderRow, useProjectFiling,
+  clientIds, filingLocation, filingRow, folderKey, matchesFiling, pathLabel, pickedFolder, ProjectFolderRow, projectFolderRow, useProjectFiling,
   type ProjectFolderChoice, type ProjectMatter,
 } from "./project-creation-folders";
-import { fileMatterFolder, makeProjectFolder, saveProjectRecords, withClient } from "./project-creation-save";
+import { fileMatterFolder, makeProjectFolder, saveProjectRecords } from "./project-creation-save";
 import { folderNameFrom, FolderPickerDialog, useFolderPicker, type PickedFolder, type PlannedProjectFolder } from "./project-folder-picker";
 import { useProjectBackOffice } from "./project-record-field";
 
@@ -29,6 +30,7 @@ export type CreateProjectInput = {
   firstProjectRecords?: Pick<FirstProjectDetails, "client" | "matter">;
   templateLanguage: "en" | "de";
   matters?: ProjectRecordReference;
+  projectFields?: ProjectField[];
   useMatterProject?: boolean;
   folders?: ProjectFolderInput[];
   folderMode?: "default";
@@ -44,9 +46,6 @@ type Props = {
   onConfirm: (input: CreateProjectInput) => Promise<void>;
 };
 
-type Step = "connect" | "matter" | "filing" | "client" | "project";
-type Editor = { draft: ProjectMatter; from: "project" | "connect" };
-
 export function CreateProjectModal(props: Props) {
   return props.open ? <ProjectForm {...props} /> : null;
 }
@@ -56,10 +55,13 @@ function ProjectForm(props: Props) {
   const state = directory.data;
   const scope = JSON.stringify([props.client?.baseUrl, state?.directoryId, state?.permissions.userId,
     state?.permissions.principalKey, state?.permissions.replicaId]);
-  return <ProjectSteps key={scope} {...props} directory={directory} scope={scope} />;
+  // Keep what was typed before the first directory response, reset when the account changes.
+  const [initial, setInitial] = useState<string>();
+  if (state && !initial) setInitial(scope);
+  return <ProjectFormFields key={!initial || scope === initial ? "initial" : scope} {...props} directory={directory} scope={scope} />;
 }
 
-function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props & {
+function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: Props & {
   directory: ReturnType<typeof useProjectBackOffice>; scope: string;
 }) {
   const cache = useQueryClient();
@@ -75,13 +77,12 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
   const field = settings("matters");
   const matterObject = creatableRecordObject(state, "matters");
   const clientObject = creatableRecordObject(state, "clients");
-  const available = Boolean(directoryId && model?.objects.some(object => object.id === "matters" && !object.archived));
-  const [step, setStep] = useState<Step>("connect");
-  const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState<BackOfficeRecord>();
+  const [active, setActive] = useState<SearchField>();
+  const [search, setSearch] = useState({ matters: "", clients: "", folders: "" });
   const [linked, setLinked] = useState<ProjectMatter>();
-  const [editor, setEditor] = useState<Editor>();
-  const [newClient, setNewClient] = useState<BackOfficeRecord>();
+  const [clients, setClients] = useState<RecordChoice[]>([]);
+  const [filingClientId, setFilingClientId] = useState("");
+  const [editPath, setEditPath] = useState(false);
   const [customName, setCustomName] = useState<string>();
   const [extras, setExtras] = useState<ProjectFolderChoice[]>([]);
   const [skipFolders, setSkipFolders] = useState(false);
@@ -96,38 +97,40 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
   const lock = useRef(false);
   const created = useRef(new Set<PlannedProjectFolder>());
   const busy = saving || props.submitting;
-  const edit = editor?.draft;
-  const go = (next: Step) => { setError(""); setStep(next); };
-  const update = (patch: Partial<ProjectMatter>) => {
-    if (editor) setEditor({ ...editor, draft: { ...editor.draft, ...patch } });
+  const chooseMatter = (next?: ProjectMatter) => {
+    if (next && (active === "title" || !customName?.trim())) setCustomName(undefined);
+    if (!next) setCustomName(name);
+    setLinked(next);
+    setSearch(prev => ({ ...prev, matters: "" }));
+    setFilingClientId("");
+    setOmitted([]); setSkipFolders(false); setFiled(undefined); setLegacyFolder(undefined);
+    if (!extras.some(folder => folderKey(folder) === main)) setMain("");
     setError("");
   };
-  const link = (next?: ProjectMatter) => {
-    if (next?.record.id !== linked?.record.id) {
-      setSkipFolders(false); setOmitted([]); setFiled(undefined); setLegacyFolder(undefined);
-      if (!extras.some(folder => folderKey(folder) === main)) setMain("");
-      if (!customName?.trim()) setCustomName(undefined);
-    }
-    setSearch("");
-    setEditor(undefined);
-    setNewClient(undefined);
-    setLinked(next);
-    setSelected(next?.record);
-    go("project");
+  const clearFiling = () => {
+    if (linked) setLinked({ ...linked, filing: { mode: "none" } });
+    if (main === "filing") setMain("");
+    setError("");
   };
-  const connect = () => {
-    if (!selected) return;
-    if (linked?.record.id === selected.id) link(linked);
-    else link({ record: selected, fresh: false, filing: { mode: "none" } });
+  const related = linked ? clientIds(linked) : [];
+  const relatedRecords = useRecordsById(source, "clients", related);
+  const loadingClients = related.length > 0 && (relatedRecords.isLoading || relatedRecords.isPlaceholderData);
+  const clientLoadFailed = related.length > 0 && relatedRecords.isError;
+  const inheritedClients = related.flatMap(id => {
+    const record = relatedRecords.data?.records.find(item => item.id === id);
+    return record ? [record] : [];
+  });
+  const direct = clients.filter(choice => !related.includes(choice.record.id));
+  const projectClients = [...inheritedClients.map(record => record.id), ...direct.map(choice => choice.record.id)];
+  const filingClient = inheritedClients.find(record => record.id === filingClientId);
+  const addClient = (choice: RecordChoice) => {
+    if (!related.length && !direct.length) clearFiling();
+    setClients([...clients, choice]);
+    setSearch(prev => ({ ...prev, clients: "" }));
+    setError("");
   };
-  const close = () => {
-    if (busy) return;
-    if (step === "client") { setNewClient(undefined); back(); return; }
-    if (step === "matter" || step === "filing") { setEditor(undefined); setNewClient(undefined); back(); return; }
-    props.onClose();
-  };
-
   const addFolder = (item: ProjectFolderChoice) => {
+    setSearch(prev => ({ ...prev, folders: "" }));
     const key = folderKey(item);
     if (matchesFiling(item, proposedLocation) || rows.some(row => row.key === key)) { setError(t("filing.duplicate")); return; }
     if (inherited.some(folder => folderKey(folder) === key)) setOmitted(omitted.filter(id => id !== key));
@@ -162,14 +165,21 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
   const inherited = skipFolders ? [] : (folders.data?.folders ?? []).map(pickedFolder);
   if (filed && !inherited.some(item => folderKey(item) === folderKey(filed))) inherited.unshift(filed);
   const includes = inherited.filter(item => !omitted.includes(folderKey(item)));
-  const suggested = linked && (linked.fresh || projects.data?.total === 0) ? recordName(linked.record).slice(0, 120) : "";
+  const suffix = projects.data?.total && !linked?.fresh
+    ? t("projects.new.project_number", { number: String(projects.data.total + 1) }) : "";
+  const suggested = linked ? recordName(linked.record).slice(0, 120 - suffix.length) + suffix : "";
   const name = customName ?? suggested;
   const projectName = name.trim();
-  const editing = step === "matter" || step === "filing" || step === "client";
-  const active = editing ? edit : step === "project" ? linked : undefined;
-  const preview = useProjectFiling(client, state, field, places, active,
-    editing && active?.fresh ? customName?.trim() || recordName(active.record) : projectName);
+  const canFile = Boolean(field && places.workspaceId && picker.available);
+  const legacyStorage = places.legalStorage && state?.scope !== "local";
+  const canFileLegacy = Boolean(model && model.templateVersion < 14 && places.workspaceId && (legacyStorage || places.drives.length));
   const pending = linked && linked.filing.mode !== "none" && !filed;
+  const offer = linked && !skipFolders && !waiting && !folderLoadFailed && !inherited.length && !pending && !legacyFolder;
+  const matter = linked && { ...linked, client: !related.length ? direct[0]
+    : filingClient ? { record: filingClient, fresh: false } : undefined };
+  // Preview is advisory until the user accepts a path. Filing must never block a plain project.
+  const candidate: ProjectMatter | undefined = matter && offer && canFile ? { ...matter, filing: { mode: "create" } } : matter;
+  const preview = useProjectFiling(client, state, field, places, candidate, projectName);
   const proposed = pending ? filingRow(linked.filing, preview, places) : undefined;
   const proposedLocation = pending ? filingLocation(linked.filing, preview) : undefined;
   const chosen = [...includes, ...(legacyFolder ? [legacyFolder] : []), ...extras.filter(item =>
@@ -177,33 +187,8 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
   const rows = [...proposed ? [proposed] : [], ...chosen.map(folder => projectFolderRow(folder, places))];
   const primary = rows.findIndex(item => item.key === main);
   if (primary > 0) rows.unshift(...rows.splice(primary, 1));
-  const clientName = newClient ? recordName(newClient) : "";
-  const term = useDebounced(clientName, 180);
-  const matches = useRecordPages(source, { objectId: "clients", query: term, limit: 50 }, step === "client" && Boolean(term));
-  const duplicate = matches.rows.find(item => recordName(item).toLocaleLowerCase() === clientName.toLocaleLowerCase());
-  const canFile = Boolean(field && places.workspaceId && picker.available);
-  const legacyStorage = places.legalStorage && state?.scope !== "local";
-  const canFileLegacy = Boolean(model && model.templateVersion < 14 && places.workspaceId && (legacyStorage || places.drives.length));
-  const createMatter = () => {
-    if (!matterObject || !state) return;
-    if (editor?.from === "connect" && edit?.fresh && edit.record.id !== linked?.record.id) {
-      go("matter");
-      return;
-    }
-    setNewClient(undefined);
-    const automatic = field?.automatic && (places.loading || canFile && places.roots.some(root => root.id === field.storageId && root.writable));
-    setEditor({ from: "connect", draft: { record: draftRecord(state, matterObject, search.trim() || customName?.trim() || ""), fresh: true,
-      useMatterProject: matterObject.createProjects, filing: { mode: automatic ? "create" : "none" } } });
-    go("matter");
-  };
-  const review = (start = false) => {
-    if (!linked) return;
-    setNewClient(undefined);
-    setEditor({ from: "project", draft: start ? { ...linked, filing: { ...linked.filing, mode: "create" } } : linked });
-    go(linked.fresh ? "matter" : "filing");
-  };
   const remove = (key: string) => {
-    if (key === "filing" && linked) setLinked({ ...linked, client: linked.fresh ? linked.client : undefined, filing: { mode: "none" } });
+    if (key === "filing") clearFiling();
     else {
       if (legacyFolder && folderKey(legacyFolder) === key) setLegacyFolder(undefined);
       if (inherited.some(folder => folderKey(folder) === key)) setOmitted([...omitted, key]);
@@ -212,23 +197,60 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
     if (key === main) setMain("");
     setError("");
   };
-  const back = () => {
-    if (step === "client") go(edit?.fresh ? "matter" : "filing");
-    else if (editing) go(editor?.from ?? "connect");
-    else go("connect");
-  };
 
+  const keys = rows.map(row => row.key);
+  const clientFolders = useQueries({ queries: projectClients.filter(id => !direct.some(choice => choice.fresh && choice.record.id === id)).map(recordId => {
+    const ref: FolderLink = { directoryId: directoryId!, recordId, objectId: "clients" };
+    return {
+      queryKey: ["record-folders", client?.baseUrl, places.workspaceId, state?.permissions.userId, ref],
+      enabled: Boolean(client && directoryId && places.workspaceId), retry: false, staleTime: 30_000,
+      queryFn: () => client!.recordFolders(places.workspaceId!, ref),
+    };
+  }) });
+  const suggestedFolders = new Map<string, PickedFolder>();
+  for (const result of clientFolders) {
+    for (const folder of result.data?.folders ?? []) {
+      const item = pickedFolder(folder);
+      const key = folderKey(item);
+      if (!keys.includes(key) && !omitted.includes(key)) suggestedFolders.set(key, item);
+    }
+  }
+
+  const createMatter = (value: string) => {
+    if (state && matterObject) chooseMatter({ record: draftRecord(state, matterObject, value), fresh: true,
+      useMatterProject: matterObject.createProjects, filing: { mode: "none" } });
+  };
+  const createClient = (value: string) => {
+    if (state && clientObject) addClient({ record: draftRecord(state, clientObject, value), fresh: true });
+  };
+  const term = active === "title" ? projectName : active === "matters" ? search.matters || projectName : active ? search[active] : "";
+  const results = useProjectSuggestions({
+    active, source, scope, client, places, term, hasMatter: !!linked, clientIds: projectClients, folderKeys: keys,
+    roots: [field, settings("clients")].flatMap(item => item?.root ? [item] : []),
+    onMatter: record => chooseMatter({ record, fresh: false, filing: { mode: "none" } }),
+    onClient: record => addClient({ record, fresh: false }), onFolder: addFolder,
+    create: active === "matters" && matterObject ? createMatter : active === "clients" && clientObject &&
+      ![...inheritedClients, ...direct.map(item => item.record)].some(item => recordName(item).toLocaleLowerCase() === term.trim().toLocaleLowerCase())
+      ? createClient : undefined,
+  });
+  const searchProps = { active, onActive: setActive, results };
+  const updateQuery = (key: "matters" | "clients" | "folders", value: string) => {
+    setSearch(prev => ({ ...prev, [key]: value })); setError("");
+  };
+  const disabled = busy || !client || !projectName || directory.isLoading || (requireMatter && !linked) ||
+    (!!lookup && customName === undefined && projects.isLoading) || waiting || folderLoadFailed ||
+    (pending && !preview.ready) || rows.length > 30 || loadingClients || clientLoadFailed;
   const submit = async () => {
-    if (!client || busy || lock.current || !projectName || (requireMatter && !linked) || !preview.ready || waiting || folderLoadFailed || rows.length > 30) return;
-    lock.current = true; setSaving(true); setError("");
+    if (!client || disabled || lock.current) return;
+    lock.current = true; setSaving(true); setError(""); setActive(undefined);
     try {
       const prepared = new Map<string, PickedFolder>();
-      if (linked) {
+      if (matter || direct.length) {
         if (!directoryId || !state) throw new Error(t("back_office.write.account_unavailable"));
-        const saved = await saveProjectRecords(client, cache, state, linked, row => {
-          setCustomName(projectName); setLinked(row); setSelected(row.record); setEditor(undefined);
+        const saved = await saveProjectRecords(client, cache, state, matter, direct, (row, savedClients) => {
+          setCustomName(projectName); setLinked(row); setClients(savedClients);
         });
-        if (pending) {
+        if (pending && saved) {
           const folder = await fileMatterFolder(client, cache, saved, preview);
           prepared.set("filing", folder);
           setFiled(folder);
@@ -261,6 +283,10 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
       await props.onConfirm({
         name: projectName, templateId: null, templateLanguage: currentLocale(),
         ...(linked && directoryId && { matters: { directoryId, recordIds: [linked.record.id] } }),
+        ...(projectClients.length && directoryId ? { projectFields: [{
+          id: "client", label: t("back_office.clients.singular"), labelSource: "suggested", type: "backoffice",
+          objectId: "clients", multiple: true, value: { directoryId, recordIds: projectClients },
+        }] } : {}),
         ...(linked?.useMatterProject && { useMatterProject: true }),
         ...(inputs.size ? { folders: [...inputs.values()] } : { folderMode: "default" }),
       });
@@ -270,170 +296,152 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
       if (pending && linked.filing.mode === "create") void preview.retry();
     } finally { lock.current = false; setSaving(false); }
   };
-  const disabled = busy || !client || directory.isLoading || (step === "connect" ? !selected :
-    step === "client" ? !clientName || term !== clientName || matches.fetching :
-    editing ? !edit || !recordName(edit.record) || !preview.ready :
-    !projectName || waiting || folderLoadFailed || !preview.ready || (requireMatter && !linked) || rows.length > 30);
-  const advance = () => {
-    if (disabled) return;
-    setError("");
-    try {
-      if (step === "connect") connect();
-      else if (step === "client" && newClient && clientObject) {
-        const record = { ...newClient, values: { ...newClient.values, name: clientName } };
-        if (!duplicate) validateBackOfficeValues(clientObject, record.values);
-        update({ client: { record: duplicate ?? record, fresh: !duplicate }, filing: { mode: edit?.filing.mode ?? "none", existing: edit?.filing.existing } });
-        setNewClient(undefined);
-        back();
-      } else if (editing && edit) {
-        if (edit.fresh && matterObject) validateBackOfficeValues(matterObject, withClient(edit).values);
-        link(!edit.fresh && edit.filing.mode === "none" ? { ...edit, client: undefined } : edit);
-      } else if (step === "project") void submit();
-    } catch (cause) { setError(folderError(cause)); }
-  };
 
-  const canAdd = picker.available && rows.length < 30;
-  const canCreateMatterFolder = linked && !waiting && !folderLoadFailed && !skipFolders && !inherited.length &&
-    !pending && !legacyFolder && (canFile || canFileLegacy);
-  const title = step === "client" ? t("projects.new.client")
-    : step === "matter" ? t(editor?.from === "project" ? "projects.new.edit_matter" : "projects.new.matter")
-    : step === "filing" ? t("projects.new.matter_folder") : t("projects.new.title");
-  const ids = edit && !edit.fresh ? clientIds(edit) : [];
+  const { plan } = preview;
+  const path = plan && pathLabel(places, plan.location);
+  const title = t("projects.new.title");
+  const connectionError = !directory.isLoading && !source;
   return <>
-    <Dialog key={step} open onOpenChange={open => { if (!open) close(); }}>
-      <DialogContent className="max-h-[calc(100dvh-3rem)] gap-6 overflow-y-auto rounded-3xl p-7 sm:max-w-xl sm:p-8" showCloseButton={!busy}>
-        <DialogHeader className="gap-5 pr-7">
-          {(step === "connect" || step === "project") && <ol className="flex items-center gap-2 text-xs font-medium">
-            <li aria-current={step === "connect" ? "step" : undefined} className="flex items-center gap-2 text-muted-foreground aria-[current=step]:text-foreground">
-              <span className="grid size-5 place-items-center rounded-full bg-primary text-primary-foreground">
-                {step === "project" ? <Check className="size-3.5" /> : 1}
-              </span>
-              {t("back_office.matters.singular")}
-            </li>
-            <li aria-hidden className="h-px w-6 bg-border" />
-            <li aria-current={step === "project" ? "step" : undefined} className="flex items-center gap-2 text-muted-foreground aria-[current=step]:text-foreground">
-              <span className="grid size-5 place-items-center rounded-full border border-border aria-[current=step]:border-primary aria-[current=step]:bg-primary aria-[current=step]:text-primary-foreground"
-                aria-current={step === "project" ? "step" : undefined}>2</span>
-              {t("projects.project")}
-            </li>
-          </ol>}
+    <Dialog open onOpenChange={open => { if (!open && !busy) props.onClose(); }}>
+      <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)] gap-6 rounded-3xl p-7 sm:max-w-xl sm:p-8" showCloseButton={!busy}>
+        <DialogHeader>
           <DialogTitle className="text-2xl font-semibold tracking-tight">{title}</DialogTitle>
-          <DialogDescription className={step === "filing" ? "" : "sr-only"}>
-            {step === "filing" && edit ? recordName(edit.record) : t("projects.create")}
-          </DialogDescription>
+          <DialogDescription className="sr-only">{t("project_folders.create_description")}</DialogDescription>
         </DialogHeader>
-        <form className="min-w-0 space-y-5" aria-busy={busy} onSubmit={event => {
+        <form className="flex min-h-0 min-w-0 flex-col gap-6" aria-busy={busy} onSubmit={event => {
           if (event.target !== event.currentTarget) return;
-          event.preventDefault(); advance();
+          event.preventDefault();
+          void submit();
         }}>
-          <div className="min-w-0 space-y-5" inert={busy}>
-            {step === "connect" && !requireMatter && <Button type="button" variant="outline"
-              className="h-12 w-full justify-start gap-3 rounded-xl px-4" disabled={directory.isLoading || busy} onClick={() => link()}>
-              <Briefcase className="size-4 text-muted-foreground" />
-              {t("projects.new.skip")}
-              <ArrowRight className="ml-auto size-4" />
-            </Button>}
-            {step === "connect" && <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-medium">{t("projects.new.connect")}</h3>
-                {matterObject && <Button type="button" size="sm" variant="outline" onClick={createMatter}><Plus />{t("projects.new.matter")}</Button>}
-              </div>
-              {directory.isLoading ? <Loader2 className="mx-auto my-6 size-5 animate-spin text-muted-foreground" />
-                : source && available ? <MatterSearch source={source} scope={scope} query={search} selected={selected} draft={linked?.fresh ? linked.record : undefined}
-                  onQuery={value => { setSearch(value); setSelected(undefined); }} onSelect={setSelected} />
-                : <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
-                  <p role="status">{t(requireMatter ? "projects.connections.unavailable" : "projects.matters.unavailable")}</p>
-                  <Button type="button" variant="outline" size="sm" onClick={() => void directory.refetch()}>{t("back_office.history.retry")}</Button>
-                </div>}
-              {requireMatter && <p className="text-xs text-muted-foreground">{t("filing.matter_missing")}</p>}
-            </div>}
-            {step === "client" && newClient && source && clientObject && <>
-              <DraftFields object={clientObject} record={newClient} source={source} onChange={record => { setNewClient(record); setError(""); }} />
-              {duplicate && <p role="status" className="text-sm text-muted-foreground">{t("projects.new.duplicate_client")}</p>}
-            </>}
-            {(step === "matter" || step === "filing") && edit && source && <>
-              {edit.fresh && matterObject && <DraftFields object={matterObject} source={source} record={edit.record} onChange={record => update({ record })} />}
-              {ids.length !== 1 && <ClientPicker source={source} allowed={ids} value={edit.client}
-                onChange={choice => update({ client: choice, filing: { mode: edit.filing.mode, existing: edit.filing.existing } })}
-                onNew={clientObject && state ? initial => { setNewClient(current => current ?? draftRecord(state, clientObject, initial)); go("client"); } : undefined} />}
-              {field && client && (canFile || edit.filing.mode !== "none") && <MatterFolderFields client={client} field={field} places={places} preview={preview}
-                filing={edit.filing} onChange={filing => update({ filing })} />}
-            </>}
-            {step === "project" && <>
+          <div className="-mx-1 min-w-0 space-y-5 overflow-y-auto p-1" inert={busy}>
+            <ProjectSearchInput {...searchProps} field="title" label={t("projects.name")} placeholder={t("projects.name")}
+              value={name} onChange={value => { setCustomName(value); setError(""); }} />
+            {connectionError ? <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+              <p role="status">{t("projects.matters.unavailable")}</p>
+              <Button type="button" variant="outline" size="sm" onClick={() => void directory.refetch()}>{t("back_office.history.retry")}</Button>
+            </div> : <>
               <div className="space-y-2">
-                <InputGroup className="h-12 rounded-xl bg-background">
-                  <InputGroupAddon className="h-full border-r border-border px-4 text-foreground"><Briefcase className="size-5" /></InputGroupAddon>
-                  <InputGroupInput autoFocus required maxLength={120} aria-label={t("projects.name")} placeholder={t("projects.name")}
-                    value={name} className="h-full px-4 text-base" onChange={event => { setCustomName(event.target.value); setError(""); }} />
-                </InputGroup>
-                {lookup && !projectName && !linked?.useMatterProject && Boolean(projects.data?.total) && <p className="text-xs text-muted-foreground">{t("projects.new.already_linked")}</p>}
+                <div className="text-sm font-medium">{t("back_office.matters.singular")}{requireMatter && " *"}</div>
+                {linked ? <>
+                  <ConnectedRecord name={recordName(linked.record)} icon={<ObjectIcon id="matters" />} fresh={linked.fresh} onRemove={() => chooseMatter()} />
+                  {linked.fresh && source && matterObject && <RequiredFields object={matterObject} source={source} record={linked.record}
+                    onChange={record => { setLinked({ ...linked, record }); setError(""); }} />}
+                </> : <ProjectSearchInput {...searchProps} field="matters" label={t("projects.new.matter_name")} value={search.matters}
+                  placeholder={projectName && matterObject ? t("projects.new.suggest_matter", { name: projectName }) : t("projects.new.find_matter")}
+                  onChange={value => updateQuery("matters", value)} />}
+                {requireMatter && !linked && <p className="text-xs text-muted-foreground">{t("filing.matter_missing")}</p>}
               </div>
-              {linked && <div className="space-y-2">
-                <div className="text-sm font-medium">{t("back_office.matters.singular")}</div>
-                <div className="flex min-w-0 items-center gap-2 rounded-xl border border-border py-2 pl-4 pr-2">
-                  <ObjectIcon id="matters" className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate text-sm">{recordName(linked.record)}</span>
-                  {linked.fresh && <Button variant="ghost" type="button" size="sm" onClick={() => review()}>{t("common.edit")}</Button>}
-                  <Button type="button" variant="ghost" size="sm" onClick={() => go("connect")}>{t("projects.new.change")}</Button>
-                </div>
-              </div>}
-              <fieldset className="min-w-0 space-y-2">
-                <legend className="mb-2 text-sm font-medium">{t("project_folders.title")}</legend>
-                {waiting || folderLoadFailed ? <div className="flex flex-wrap items-center gap-2 text-sm">
-                  {waiting ? <Loader2 className="mr-auto size-4 animate-spin text-muted-foreground" /> : <>
-                    <p role="alert" className="mr-auto text-destructive">{t("projects.new.load_folders")}</p>
-                    <Button type="button" size="sm" variant="outline" onClick={() => void folders.refetch()}>{t("back_office.history.retry")}</Button>
-                  </>}
-                  <Button type="button" size="sm" variant="ghost" onClick={() => setSkipFolders(true)}>{t("projects.new.skip_folders")}</Button>
-                </div> : null}
-                {pending && !preview.ready && <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
-                  <span role="status">{preview.checking ? t("filing.checking") : preview.error || (preview.plan?.status === "folder" ? t("filing.folder_exists") : t("filing.unavailable"))}</span>
-                  <Button type="button" variant="outline" size="sm" onClick={() => review()}>{t("filing.review")}</Button>
+              <div className="space-y-2">
+                <div className="text-sm font-medium">{t("back_office.clients.singular")}</div>
+                {!!(related.length || direct.length) && <div className="flex flex-wrap gap-1.5">
+                  {loadingClients && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+                  {clientLoadFailed && <div role="alert" className="flex items-center gap-2 text-sm text-muted-foreground">
+                    {t("projects.connections.unavailable")}
+                    <Button type="button" size="sm" variant="outline" onClick={() => void relatedRecords.refetch()}>{t("back_office.history.retry")}</Button>
+                  </div>}
+                  {inheritedClients.map(record => <ConnectedRecord key={record.id} name={recordName(record)} icon={<Users />} />)}
+                  {direct.map(choice => <ConnectedRecord key={choice.record.id} name={recordName(choice.record)} icon={<Users />} fresh={choice.fresh}
+                    onRemove={() => {
+                      if (!related.length && direct[0] === choice) clearFiling();
+                      setClients(items => items.filter(item => item !== choice));
+                    }} />)}
                 </div>}
-                <div className="overflow-hidden rounded-xl border border-border">
-                  {rows.length > 0 && <ul className="divide-y divide-border">
-                    {rows.map((row, index) => <ProjectFolderRow key={row.key} item={row} main={!index && rows.length > 1}
-                      onEdit={row.key === "filing" ? () => review() : undefined}
-                      onMain={index ? () => setMain(row.key) : undefined} onRemove={() => remove(row.key)} />)}
-                  </ul>}
-                  {(!rows.length || canAdd || canCreateMatterFolder || skipFolders || !!omitted.length) &&
-                    <div className={rows.length ? "border-t border-border p-3" : "flex min-h-36 flex-col justify-center gap-4 p-5"}>
-                      {!rows.length && <p className="text-center text-sm text-muted-foreground">
-                        {t(canAdd || canCreateMatterFolder ? "project_folders.add_hint" : "projects.choose_folder")}
-                      </p>}
-                      <div className="flex flex-wrap justify-center gap-2">
-                        {canCreateMatterFolder && <Button type="button" variant="secondary" size="sm" className="rounded-full"
-                          onClick={() => canFileLegacy ? setLegacyPicker(true) : review(true)}>
-                          <FolderPlus />{t("projects.new.create_matter_folder")}
-                        </Button>}
-                        {canAdd && <Button type="button" variant="secondary" size="sm" className="rounded-full"
-                          onClick={() => void picker.choose().catch(cause => setError(folderError(cause)))}>
-                          <Plus />{t(rows.length ? "project_folders.add_another" : "project_folders.add_first")}
-                        </Button>}
-                        {(skipFolders || !!omitted.length) && <Button type="button" size="sm" variant="ghost" className="rounded-full"
-                          onClick={() => { setSkipFolders(false); setOmitted([]); }}>
-                          <Undo2 />{t("projects.new.restore")}
-                        </Button>}
-                      </div>
-                    </div>}
-                </div>
-                {rows.length > 1 && <p className="text-xs text-muted-foreground">{t("project_folders.main_hint")}</p>}
-                {rows.length > 30 && <p role="alert" className="text-sm text-destructive">{t("projects.new.limit")}</p>}
-              </fieldset>
+                {direct.map(choice => choice.fresh && clientObject && source &&
+                  <RequiredFields key={choice.record.id} object={clientObject} record={choice.record} source={source}
+                    onChange={record => { setClients(items => items.map(item => item === choice ? { ...item, record } : item)); setError(""); }} />)}
+                <ProjectSearchInput {...searchProps} field="clients" label={t("projects.new.client_name")}
+                  placeholder={t(projectClients.length ? "projects.new.add_client" : "projects.new.find_client")} value={search.clients}
+                  onChange={value => updateQuery("clients", value)} />
+                {linked && !linked.fresh && !related.length && direct[0] &&
+                  <p className="text-xs text-muted-foreground">{t("projects.new.link_client", { name: recordName(direct[0].record) })}</p>}
+              </div>
             </>}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-sm font-medium">{t("project_folders.title")}</div>
+                {(skipFolders || !!omitted.length) && <Button type="button" size="sm" variant="ghost"
+                  onClick={() => { setSkipFolders(false); setOmitted([]); }}><Undo2 />{t("projects.new.restore")}</Button>}
+              </div>
+              {rows.length > 0 && <ul className="divide-y divide-border rounded-xl border border-border">
+                {rows.map((row, index) => <ProjectFolderRow key={row.key} item={row} main={!index && rows.length > 1}
+                  onEdit={row.key === "filing" ? () => setEditPath(true) : undefined}
+                  onMain={index ? () => setMain(row.key) : undefined} onRemove={() => remove(row.key)} />)}
+              </ul>}
+              {waiting || folderLoadFailed ? <div className="flex flex-wrap items-center gap-2 text-sm">
+                {waiting ? <Loader2 className="mr-auto size-4 animate-spin text-muted-foreground" /> : <>
+                  <p role="alert" className="mr-auto text-destructive">{t("projects.new.load_folders")}</p>
+                  <Button type="button" size="sm" variant="outline" onClick={() => void folders.refetch()}>{t("back_office.history.retry")}</Button>
+                </>}
+                <Button type="button" size="sm" variant="ghost" onClick={() => setSkipFolders(true)}>{t("projects.new.skip_folders")}</Button>
+              </div> : null}
+              {picker.available && rows.length < 30 && <ProjectSearchInput {...searchProps} field="folders" label={t("project_folders.title")}
+                value={search.folders} placeholder={t("projects.new.find_folder")} onChange={value => updateQuery("folders", value)}
+                action={<Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => {
+                  setActive(undefined); void picker.choose().catch(cause => setError(folderError(cause)));
+                }}><FolderOpen />{t("projects.browse")}</Button>} />}
+              {offer && canFileLegacy && <Button type="button" size="sm" variant="outline" onClick={() => setLegacyPicker(true)}>
+                <FolderPlus />{t("projects.new.create_matter_folder")}
+              </Button>}
+              {offer && canFile && related.length > 1 && <select className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm"
+                aria-label={t("filing.choose_client")} value={filingClientId} onChange={event => setFilingClientId(event.target.value)}>
+                <option value="">{t("filing.choose_client")}</option>
+                {inheritedClients.map(record => <option key={record.id} value={record.id}>{recordName(record)}</option>)}
+              </select>}
+              {offer && canFile && plan && (preview.ready || plan.status === "folder") && path && <div className="flex items-center gap-2 rounded-xl border border-dashed border-border px-3 py-2">
+                <FolderPlus className="size-4 shrink-0 text-muted-foreground" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs text-muted-foreground">{t("projects.new.matter_folder")}</div>
+                  <div className="truncate text-sm" title={path}>{path}</div>
+                </div>
+                <Button type="button" size="icon-sm" variant="ghost" aria-label={t("projects.new.edit_path")} onClick={() => setEditPath(true)}><Pencil /></Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => {
+                  if (!linked || !preview.workspaceId) return;
+                  setLinked({ ...linked, filing: plan.status === "folder"
+                    ? { mode: "existing", existing: { selection: plan.location, workspaceId: preview.workspaceId, private: plan.privateParent } }
+                    : { mode: "create", destination: plan.location, workspaceId: preview.workspaceId } });
+                  setError("");
+                }}>{t(plan.status === "folder" ? "folders.connect_found" : "files.create")}</Button>
+              </div>}
+              {pending && !preview.ready && <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <span className="mr-auto" role="status">{preview.checking ? t("filing.checking") : preview.error || t("filing.path_changed")}</span>
+                <Button type="button" variant="ghost" size="sm" onClick={clearFiling}>{t("common.remove")}</Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => setEditPath(true)}>{t("filing.review")}</Button>
+              </div>}
+              {offer && canFile && preview.error && <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="mr-auto">{preview.error}</span>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setEditPath(true)}>{t("projects.new.edit_path")}</Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => void preview.retry()}>{t("back_office.history.retry")}</Button>
+              </div>}
+              {rows.length < 30 && [...suggestedFolders.values()].slice(0,4).map(folder =>
+                <div key={folderKey(folder)} className="flex items-center gap-2 rounded-xl border border-dashed border-border px-3 py-2">
+                  <Folder className="size-4 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs text-muted-foreground">{t("projects.new.client_folder")}</div>
+                    <div className="truncate text-sm" title={folder.location}>{folder.name}</div>
+                  </div>
+                  <Button type="button" size="sm" variant="outline" onClick={() => addFolder(folder)}>{t("folders.connect_found")}</Button>
+                </div>)}
+              {rows.length > 30 && <p role="alert" className="text-sm text-destructive">{t("projects.new.limit")}</p>}
+            </div>
           </div>
-          {(error || step === "project" && props.error) && <p role="alert" className="text-sm text-destructive">{error || props.error}</p>}
-          <DialogFooter className="mx-0 mb-0 mt-7 gap-3 border-0 bg-transparent p-0">
-            {step !== "connect" && <Button type="button" variant="ghost" disabled={busy} onClick={back}>{t("common.back")}</Button>}
+          {(error || props.error) && <p role="alert" className="text-sm text-destructive">{error || props.error}</p>}
+          <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
+            <Button type="button" variant="ghost" disabled={busy} onClick={props.onClose}>{t("common.cancel")}</Button>
             <Button type="submit" disabled={disabled}>
-              {busy && <Loader2 className="animate-spin" />}
-              {step === "project" ? t(busy ? "projects.creating" : "projects.create")
-                : step === "client" && duplicate ? t("projects.new.use_client") : t("common.continue")}
+              {busy && <Loader2 className="animate-spin" />}{t(busy ? "projects.creating" : "projects.create")}
             </Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
+    {editPath && linked && client && preview.target && <RecordFolderPicker client={client} places={places} target={preview.target}
+      draft={{ destination: linked.filing.destination }} busy={false} error="" clearError={() => setError("")}
+      onClose={() => setEditPath(false)} onSave={(request, id) => {
+        setLinked({ ...linked, filing: request.action === "attach"
+          ? { mode: "existing", existing: { selection: request.selection, workspaceId: id, private: request.visibility === "private" } }
+          : { mode: "create", workspaceId: id, destination: request.destination } });
+        setEditPath(false);
+      }} />}
     {picker.dialog}
     {legacyPicker && linked && client && <FolderPickerDialog client={client} newFolder={folderNameFrom(recordName(linked.record))}
       places={{ ...places, computer: false, sources: [], legalStorage: legacyStorage }}

@@ -19,31 +19,6 @@
       "source": "apps/app/src/react-app/domains/connections/usage-control/payment-components.tsx"
     },
     {
-      "id": "project-connect-matter",
-      "guide": "projects-sharing.md",
-      "source": "apps/app/src/react-app/domains/workspace/create-project-modal.tsx"
-    },
-    {
-      "id": "project-new-matter",
-      "guide": "projects-sharing.md",
-      "source": "apps/app/src/react-app/domains/workspace/create-project-modal.tsx"
-    },
-    {
-      "id": "project-choose-client",
-      "guide": "projects-sharing.md",
-      "source": "apps/app/src/react-app/domains/workspace/project-creation-record-picker.tsx"
-    },
-    {
-      "id": "project-new-client",
-      "guide": "projects-sharing.md",
-      "source": "apps/app/src/react-app/domains/workspace/create-project-modal.tsx"
-    },
-    {
-      "id": "project-matter-folder",
-      "guide": "projects-sharing.md",
-      "source": "apps/app/src/react-app/domains/workspace/create-project-modal.tsx"
-    },
-    {
       "id": "project-creation",
       "guide": "projects-sharing.md",
       "source": "apps/app/src/react-app/domains/workspace/create-project-modal.tsx"
@@ -194,6 +169,11 @@
       "id": "billing-members",
       "guide": "time-tracking.md",
       "source": "apps/app/src/react-app/domains/back-office/billing-members-setting.tsx"
+    },
+    {
+      "id": "project-creation-suggestions",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/domains/workspace/project-creation-suggestions.tsx"
     },
     {
       "id": "project-creation-records",
