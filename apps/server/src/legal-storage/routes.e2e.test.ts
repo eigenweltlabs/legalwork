@@ -324,12 +324,27 @@ test("a connected local drive uses its configured base, stays private and never 
   const {folderFields}=await import("../back-office/schema.js");
   store.saveModel(scope,actor,{...model,objects:model.objects.map(o=>o.id!=="matters"?o:{...o,
     folderFields:folderFields(o).map(field=>({...field,storageId,root:"Work"}))})},model.revision);
-  const client=store.saveRecord(scope,actor,{objectId:"clients",revision:0,values:{name:"North"}});
-  const matter=store.saveRecord(scope,actor,{objectId:"matters",revision:0,values:{name:"Tax",clients:[client.id]}});
+  const clientId = crypto.randomUUID(), recordId = crypto.randomUUID();
+  const draft = { action: "preview", directoryId, recordId, clientId, fieldId: "folders", expectedUserId: actor.userId,
+    draftMatter: { name: "Tax", client: { id: clientId, name: "North" } } };
+  const draftPreview = (body: object) => fetch(base + "/folder-fields", { method: "POST", headers, body: JSON.stringify(body) });
+  expect((await draftPreview({ ...draft, expectedUserId: "different-user" })).status).toBe(409);
+  // A write must resolve a persisted record, even if the request contains draft data.
+  expect((await draftPreview({ ...draft, action: "provision" })).status).toBe(404);
+  const proposed = await draftPreview(draft);
+  expect(proposed.status).toBe(200);
+  const suggestion = (await proposed.json()).preview;
+  expect(suggestion.locations[suggestion.targetIndex]).toEqual({ storageId, path: "Work/North/Tax" });
+  expect(store.raw(scope, recordId)).toBeFalsy();
+  expect(store.raw(scope, clientId)).toBeFalsy();
+  await expect(access(join(drive, "Work", "North"))).rejects.toThrow();
+  const client=store.saveRecord(scope,actor,{id:clientId,create:true,objectId:"clients",revision:0,values:{name:"North"}});
+  const matter=store.saveRecord(scope,actor,{id:recordId,create:true,objectId:"matters",revision:0,values:{name:"Tax",clients:[client.id]}});
   const call=async(expectedUserId:string,action="provision",expectedPlan?:string)=>fetch(base+"/folder-fields",{method:"POST",headers,body:JSON.stringify({action,expectedPlan,
     directoryId,expectedUserId,recordId:matter.id,fieldId:"folders"})});
   expect((await call("different-user")).status).toBe(409);
   const {preview}=await (await call(actor.userId,"preview")).json();
+  expect(preview.token).toBe(suggestion.token);
   expect(preview.locations).toEqual([{storageId,path:"Work/North"},{storageId,path:"Work/North/Tax"}]);
   await expect(access(join(drive,"Work","North"))).rejects.toThrow();
   const one=await (await call(actor.userId,"provision",preview.token)).json();

@@ -578,7 +578,7 @@ export function folderFields(object: Pick<BackOfficeObject, "id" | "folderFields
   if (!["matters", "clients", "projects"].includes(object.id)) return [];
   return [FolderFieldSchema.parse({ id: "folders", label: "Folders", automatic: object.id !== "projects",
     pattern: object.id === "matters" ? "{fileNumber} - {name}" : "{name}",
-    layout: "client-matter", requireMatter: object.id === "projects", requireClient: object.id === "matters" })];
+    layout: "client-matter", requireClient: object.id === "matters" })];
 }
 export const folderEntity = (id: string) => id === "folderLinks" || id === "folders";
 export const folderParentRelation = (objectId: string, fieldId: string) => objectId === "folderLinks" && fieldId === "record";

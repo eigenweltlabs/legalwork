@@ -20,7 +20,7 @@ import { announceSyncChange } from "../app-sync-events.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "../back-office/access.js";
 import { pendingLocalRecord } from "../back-office/first-sync.js";
 import { FolderDirectory, portableFolder } from "../back-office/folder-directory.js";
-import { folderCreationPlan, folderDestination, folderName, provision } from "../back-office/folder-provision.js";
+import { folderCreationPlan, folderDestination, folderName, previewDraftMatter, provision } from "../back-office/folder-provision.js";
 import type { FolderLocator } from "../back-office/schema.js";
 import { backOfficeStore } from "../back-office/store.js";
 import { scheduleBackOfficeSync } from "../back-office/sync.js";
@@ -314,6 +314,8 @@ export class RecordFolders {
   async execute(input: FolderFieldRequest): Promise<FolderFieldResult> {
     const { dir } = this;
     if ((dir.pending ?? dir).actor.userId !== input.expectedUserId || Boolean(input.localCopy) !== Boolean(dir.pending)) throw invalid("Back Office changed. Reopen this record.");
+    if (input.action === "preview" && input.draftMatter)
+      return { entries: [], preview: await previewDraftMatter(dir, this, input) };
     const parent = dir.parent(input.recordId);
     try {
       if (parent.objectId === "projects" && (input.fieldId ?? "folders") === "folders") {

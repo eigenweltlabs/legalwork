@@ -37,8 +37,10 @@ Use this map when you know what you want to do but not where to start. The assis
 | Project Home | Link matters, clients, people or organisations directly; fill in the fields your firm added to projects; see each linked matter's file number and clients, notes and upcoming deadlines | [Projects](projects-sharing.md) |
 | Back Office > More > Projects | See and edit every project's fields as a table; open a project from its record | [Back Office](back-office.md#projects-in-back-office) |
 | Back Office > a matter or client > Projects | See and open the projects linked to that matter or client | [Back Office](back-office.md#projects-in-back-office) |
-| Create project > Template | Choose which quick actions and project details are available | [Projects](projects-sharing.md) |
-| Project Home / Create project > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
+| New project > Connect a matter | Search for a matter or continue without one | [Projects](projects-sharing.md#create-and-set-up-a-project) |
+| New project > New matter > New client | Create a matter, choose or create a client and choose how to file the matter | [Projects](projects-sharing.md#create-a-matter-or-client-along-the-way) |
+| Create project > Folders | Review matter folders, add project folders or continue without a folder | [Projects](projects-sharing.md#choose-project-folders) |
+| Project Home > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
 | Project Files | Local files and linked storage, with import and document panels | [Files](files-documents.md), [Storage](connected-storage.md) |
 | Files | Browse connected storage, share LegalStorage folders, see a file's versions and restore from Trash | [Files page](files-documents.md#the-files-page), [LegalStorage](files-documents.md#legalstorage) |
 | Files > Add | Open Integrations, with a prompt to connect new drives or sync folders if detected | [Add file storage](files-documents.md#add-file-storage), [Connected storage](connected-storage.md) |

@@ -331,6 +331,7 @@ export function registerStorageRoutes({
     const run = async () => {
       const service = await filing(ctx,input.directoryId,input.localCopy);
       const data = await service.execute(input);
+      if (input.action === "preview" && input.draftMatter) return data;
       const parent = service.dir.parent(input.recordId);
       const result = {...data, canShare:service.dir.canShare(parent)};
       if (input.action === "preview") return result;

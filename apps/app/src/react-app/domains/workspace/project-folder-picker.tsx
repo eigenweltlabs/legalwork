@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Laptop, Loader2 } from "lucide-react";
-import type { StorageFolder, StorageRoot } from "@legalwork/types/file-storage";
+import type { FolderLocation, StorageFolder, StorageRoot } from "@legalwork/types/file-storage";
 import { SHARED_FOLDER_CONNECTION, type ProjectFolder, type ProjectFolderInput, type ProjectFolderStatus } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { pickDirectory } from "@/app/lib/desktop";
@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { t } from "@/i18n";
 import { FolderBrowser, type BrowserChoice, type FolderCheck, type FolderFiling } from "../files/folder-browser";
-import { folderCrumbs, validFolderName } from "../files/folder-plan";
+import { folderCrumbs, folderError, validFolderName } from "../files/folder-plan";
 export { validFolderName } from "../files/folder-plan";
 import { PlaceRow, useAddDrive } from "../files/storage-folder-picker";
 import { DriveMark, LegalStorageMark, driveHint, driveName } from "../files/drive-mark";
@@ -148,7 +148,7 @@ export function useFolderPlaces(client: LegalworkServerClient | null, workspaceI
  * connected cloud storages and this computer, or straight away the computer's
  * own window when there is nothing else.
  */
-export function useFolderPicker(props: { client: LegalworkServerClient | null; workspaceId: string | null; enabled?: boolean; linked?: FolderCheck; onPick: (folder: PickedFolder) => void }) {
+export function useFolderPicker(props: { client: LegalworkServerClient | null; workspaceId: string | null; enabled?: boolean; linked?: FolderCheck; onPlan?: (plan: PlannedProjectFolder) => void; onPick: (folder: PickedFolder) => void }) {
   const places = useFolderPlaces(props.client, props.workspaceId, props.enabled);
   const [open, setOpen] = useState(false);
   // A name to make a new folder of: the dialog starts naming it in the place the user opens.
@@ -160,17 +160,58 @@ export function useFolderPicker(props: { client: LegalworkServerClient | null; w
     if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
   };
   const dialog = open && props.client ? <FolderPickerDialog client={props.client} places={places} newFolder={newFolder} linked={props.linked}
+    onPlan={props.onPlan && (plan => { setOpen(false); props.onPlan?.(plan); })}
     onClose={() => setOpen(false)} onPick={(folder) => { setOpen(false); props.onPick(folder); }} /> : null;
   return { choose, dialog, places, available: places.legalStorage || places.drives.length > 0 || places.sources.length > 0 || places.computer };
 }
 
-type Place = { kind: "legal-storage" } | { kind: "drive"; root: StorageRoot } | { kind: "cloud"; source: FolderSource };
+export type Place = { kind: "legal-storage" } | { kind: "drive"; root: StorageRoot } | { kind: "cloud"; source: FolderSource };
 
 export type FolderBrowserPlace = { storageId: string; workspaceId: string; name: string };
-function browserPlace(place: Place, workspaceId: string | null): FolderBrowserPlace {
+export function browserPlace(place: Place, workspaceId: string | null): FolderBrowserPlace {
   if (place.kind === "cloud") return { storageId: place.source.connectionId, workspaceId: place.source.sourceWorkspaceId, name: place.source.name };
   if (place.kind === "drive") return { storageId: place.root.id, workspaceId: workspaceId ?? "", name: driveName(place.root) };
   return { storageId: LEGAL_STORAGE, workspaceId: workspaceId ?? "", name: t("files.legalwork_storage") };
+}
+
+/** A proposed project folder. Only the final confirmation may create it. */
+export type PlannedProjectFolder = Pick<PickedFolder, "name" | "location" | "kind"> & {
+  workspaceId: string;
+  destination: FolderLocation;
+  resolve: (folder: BrowserChoice["folder"]) => PickedFolder;
+};
+
+function pickedAt(place: Place, location: FolderBrowserPlace, { folder, info, made }: BrowserChoice): PickedFolder {
+  const selection = { storageId: location.storageId, path: folder.path };
+  const parents = [location.name, ...folderCrumbs(folder.path).slice(0, -1).map(crumb => crumb.name)].join(" › ");
+  const common = { selection, name: folder.name, location: parents, ...(made && { made: selection }) };
+  if (place.kind === "drive" && place.root.localPath) {
+    const separator = place.root.localPath.includes("\\") ? "\\" : "/";
+    const path = [place.root.localPath.replace(/[\\/]+$/, ""), ...folder.path.split("/")].join(separator);
+    const picked = { ...computerFolder(info?.localPath ?? path), ...common };
+    return picked;
+  } else if (place.kind === "cloud") {
+    return { ...common, input: { kind: "cloud", connectionId: location.storageId, path: folder.path }, kind: "cloud", provider: place.source.provider };
+  } else if (place.kind === "legal-storage" && folder.id) {
+    return { ...common, input: { kind: "legal-storage", folderId: folder.id }, kind: "legal-storage",
+      records: info?.records, storagePath: folder.path, ...(info?.permission === "viewer" && { readOnly: true }) };
+  }
+  throw new Error(t("filing.unavailable"));
+}
+
+export function FolderPlaces({ places, onPlace, onComputer }: {
+  places: ReturnType<typeof useFolderPlaces>;
+  onPlace: (place: Place) => void;
+  onComputer: () => void;
+}) {
+  return places.loading ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
+    : <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+      {places.legalStorage && <PlaceRow icon={<LegalStorageMark />} name={t("files.legalwork_storage")} detail={t("project_folders.legal_storage_hint")} onClick={() => onPlace({ kind: "legal-storage" })} />}
+      {places.drives.map((root) => <PlaceRow key={root.id} icon={<DriveMark root={root} />} name={driveName(root)} detail={driveHint(root)} onClick={() => onPlace({ kind: "drive", root })} />)}
+      {places.sources.map((source) => <PlaceRow key={`${source.sourceWorkspaceId}:${source.connectionId}`} icon={<FolderLocationIcon kind="storage" brand={{ provider: source.provider }} className="size-5 text-muted-foreground" />}
+        name={source.name} detail={t("project_folders.cloud_hint")} onClick={() => onPlace({ kind: "cloud", source })} />)}
+      {places.computer && <PlaceRow icon={<Laptop className="size-5 text-muted-foreground" />} name={t("folders.choose_on_computer")} detail={t("folders.on_computer_hint")} onClick={() => onComputer()} />}
+    </div>;
 }
 
 export function FolderPickerDialog(props: {
@@ -179,6 +220,7 @@ export function FolderPickerDialog(props: {
   client: LegalworkServerClient;
   places: ReturnType<typeof useFolderPlaces>;
   newFolder?: string;
+  onPlan?: (plan: PlannedProjectFolder) => void;
   /** Filing starts in a suggested place, with the same storage chooser one level above it. */
   filing?: FolderFiling;
   linked?: FolderCheck;
@@ -192,12 +234,14 @@ export function FolderPickerDialog(props: {
   const [customName, setName] = useState<string | null | undefined>();
   const [creating, setCreating] = useState(false);
   const [offer, setOffer] = useState<PickedFolder>();
+  const [pickError, setPickError] = useState("");
   const busy = creating || props.filing?.busy || props.reconnect?.busy;
-  const leave = () => { props.filing?.clearError(); setPlace(null); };
-  const suggestion = props.filing?.initial.location;
+  const leave = () => { props.filing?.clearError(); setPickError(""); setPlace(null); };
+  const [resetCount, setResetCount] = useState(0);
+  const draft = resetCount === 0 ? props.filing?.draft?.destination : undefined;
+  const suggestion = draft ?? props.filing?.initial.location;
   const initial = suggestion?.storageId;
   const name = customName !== undefined ? customName : (suggestion ? folderCrumbs(suggestion.path).at(-1)?.name : props.newFolder) ?? null;
-  const [resetCount, setResetCount] = useState(0);
   const reset = () => {
     props.filing?.clearError();
     props.filing?.retry();
@@ -219,27 +263,28 @@ export function FolderPickerDialog(props: {
     moved.current = true;
   }, [place]);
   const fromComputer = async () => {
-    const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
-    if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
+    setPickError("");
+    try {
+      const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
+      if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
+    } catch (cause) { setPickError(folderError(cause)); }
   };
-  const pick = ({ folder, info, made }: BrowserChoice) => {
+  const pick = (choice: BrowserChoice) => {
     if (!place || !location) return;
-    const selection = { storageId: location.storageId, path: folder.path };
-    const parents = [location.name, ...folderCrumbs(folder.path).slice(0, -1).map(crumb => crumb.name)].join(" › ");
-    const common = { selection, name: folder.name, location: parents, ...(made && { made: selection }) };
-    if (place.kind === "drive" && place.root.localPath) {
-      const separator = place.root.localPath.includes("\\") ? "\\" : "/";
-      const path = [place.root.localPath.replace(/[\\/]+$/, ""), ...folder.path.split("/")].join(separator);
-      const picked = { ...computerFolder(info?.localPath ?? path), ...common };
-      if (!props.reconnect && place.root.kind === "disk") setOffer(picked);
-      else props.onPick(picked);
-    } else if (place.kind === "cloud") {
-      props.onPick({ ...common, input: { kind: "cloud", connectionId: location.storageId, path: folder.path }, kind: "cloud", provider: place.source.provider });
-    } else if (folder.id) {
-      props.onPick({ ...common, input: { kind: "legal-storage", folderId: folder.id }, kind: "legal-storage",
-        records: info?.records, storagePath: folder.path, ...(info?.permission === "viewer" && { readOnly: true }) });
-    }
+    if (place.kind === "legal-storage" && !choice.folder.id) { setPickError(t("filing.unavailable")); return; }
+    setPickError("");
+    const picked = pickedAt(place, location, choice);
+    if (!props.reconnect && !props.onPlan && place.kind === "drive" && place.root.kind === "disk") setOffer(picked);
+    else props.onPick(picked);
   };
+  const defer = props.onPlan && place && location ? (name: string, path: string) => {
+    props.onPlan?.({
+      name, location: [location.name, ...folderCrumbs(path).slice(0, -1).map(crumb => crumb.name)].join(" › "),
+      kind: place.kind === "drive" ? "local" : place.kind, workspaceId: location.workspaceId,
+      destination: { storageId: location.storageId, path },
+      resolve: folder => pickedAt(place, location, { folder, made: true }),
+    });
+  } : undefined;
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) props.onClose(); }}>
     <DialogContent className="max-h-[calc(100dvh-3rem)] gap-5 overflow-y-auto rounded-3xl p-7 sm:max-w-lg sm:p-8" showCloseButton={!busy}>
       <DialogHeader>
@@ -247,6 +292,7 @@ export function FolderPickerDialog(props: {
         <DialogDescription>{props.reconnect ? t("filing.reconnect_hint") : t("project_folders.choose_description")}</DialogDescription>
         {props.reconnect?.error && <p role="alert" className="text-sm text-destructive">{props.reconnect.error}</p>}
       </DialogHeader>
+      {pickError && <p role="alert" className="text-sm text-destructive">{pickError}</p>}
       <div inert={props.reconnect?.busy} ref={body} className="contents">
         {props.content ?? (offer && place?.kind === "drive" && location ?
           <AddDrive client={props.client} workspaceId={location.workspaceId} root={place.root} onDone={() => props.onPick(offer)} onBack={() => setOffer(undefined)} />
@@ -255,16 +301,9 @@ export function FolderPickerDialog(props: {
             writable={!props.reconnect && places.roots.find(item => item.id === location.storageId)?.writable}
             startPath={place === undefined ? suggestion?.path.split("/").slice(0, -1).join("/") : undefined}
             name={name} onName={setName} filing={props.filing} linked={props.linked}
-            onReset={suggestion ? reset : undefined} onBusy={setCreating} onLeave={leave} onClose={props.onClose} onPick={pick} />
+            onReset={suggestion ? reset : undefined} onBusy={setCreating} onLeave={leave} onClose={props.onClose} onPick={pick} onPlan={defer} />
           : <>
-            {places.loading ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
-              : <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
-                {places.legalStorage && <PlaceRow icon={<LegalStorageMark />} name={t("files.legalwork_storage")} detail={t("project_folders.legal_storage_hint")} onClick={() => setPlace({ kind: "legal-storage" })} />}
-                {places.drives.map((root) => <PlaceRow key={root.id} icon={<DriveMark root={root} />} name={driveName(root)} detail={driveHint(root)} onClick={() => setPlace({ kind: "drive", root })} />)}
-                {places.sources.map((source) => <PlaceRow key={`${source.sourceWorkspaceId}:${source.connectionId}`} icon={<FolderLocationIcon kind="storage" brand={{ provider: source.provider }} className="size-5 text-muted-foreground" />}
-                  name={source.name} detail={t("project_folders.cloud_hint")} onClick={() => setPlace({ kind: "cloud", source })} />)}
-                {places.computer && <PlaceRow icon={<Laptop className="size-5 text-muted-foreground" />} name={t("folders.choose_on_computer")} detail={t("folders.on_computer_hint")} onClick={() => void fromComputer()} />}
-              </div>}
+            <FolderPlaces places={places} onPlace={next => { setPickError(""); setPlace(next); }} onComputer={fromComputer} />
             {suggestion && <Button type="button" variant="ghost" onClick={reset}>{t("filing.reset")}</Button>}
             {props.chooserError && <p role="alert" className="text-sm text-destructive">{props.chooserError}</p>}
             <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">

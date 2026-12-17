@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProject, projectHome, recoverLocalProject, workspaceContentPath } from "../project-storage.js";
 import { prepareManagedCoreLibrary } from "../managed-core-library.js";
 import { validateProjectReferences, projectReferenceOptions } from "../back-office/project-references.js";
-import { archiveProjectRecord, projectToOpen, saveProjectRecordEdit, syncProjectRecord } from "../back-office/project-records.js";
+import { archiveProjectRecord, projectForNewMatter, projectToOpen, saveProjectRecordEdit, syncProjectRecord } from "../back-office/project-records.js";
 import type { registerProjectFolderRoutes } from "./project-folders.js";
 import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
@@ -385,9 +385,12 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     // Fields filled in at creation come as projectFields; templateId still names the template (the record's project type).
     const templateFields = await projectFieldsFromTemplate(config, body);
     let projectFields = body.projectFields === undefined ? templateFields : parseProjectFields(body.projectFields);
+    let forMatter: Awaited<ReturnType<typeof projectForNewMatter>>;
     if (body.matters !== undefined) {
       const matters = projectRecordReferenceSchema.safeParse(body.matters);
       if (!matters.success) throw new ApiError(400, "invalid_project_metadata", "Choose available matters for the project.");
+      if (body.useMatterProject === true && layoutTwo && !opened && !newProjectOnly)
+        forMatter = await projectForNewMatter(config, matters.data);
       projectFields = parseProjectFields(withProjectMatters(projectFields, matters.data, body.templateLanguage === "de" ? "de" : "en"));
     }
     await validateProjectReferences(config, [], projectFields);
@@ -420,7 +423,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
 
     const registeredBefore = new Set(config.workspaces.map((entry) => entry.id));
     let { workspace, persisted } = await registerLocalProject(config, { folderPath, id: newProjectId, name, preset, projectFields });
-    if (opened) await ensureProjectId(workspace.path, opened.projectId);
+    const existingId = opened?.projectId ?? forMatter?.automatic.id;
+    if (existingId) await ensureProjectId(workspace.path, existingId);
     if (layoutTwo) {
       const cloud = options.projectFolders?.reference;
       workspace = await createProjectConnections(config, workspace, folderInputs.data ?? [], cloud && ((target, connectionId, path) => cloud(target, connectionId, path, ctx)))
@@ -430,7 +434,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
           throw error;
         });
       // At the firm from the start, private to its owner: its notes and reviews live there too. Opened: as its record is shared.
-      await recordProject(config, workspace, opened?.sharing);
+      await recordProject(config, workspace, opened?.sharing ?? forMatter?.sharing);
     }
     if (preparedFolders?.length || initializeFromFolders)
       await options.projectFolders?.attach(workspace, preparedFolders ?? [], initializeFromFolders);
@@ -449,7 +453,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     // The app's project list takes it up as it takes up one that arrived from the firm.
     if (opened) noteProjectArrived(config);
     // Its record, with the details it was made with (and the template's project type).
-    await syncProjectRecord(config, workspace, { templateId: body.templateId });
+    await syncProjectRecord(config, workspace, { templateId: body.templateId, automatic: forMatter?.automatic });
 
     await recordAudit(workspace.path, {
       id: shortId(),

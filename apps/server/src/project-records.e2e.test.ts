@@ -125,6 +125,21 @@ test("a new matter can open its automatic project without loading its tasks or d
       values: { name: "Acme ./. Beta GmbH", matters: [matter.id], projectType: "Legal Matter" }, sharing: { entries: [], follows: true } });
     expect(linked.parse(await json(await request(`/back-office/linked-projects/${before.id}`))).projects).toEqual([]);
 
+    // Creating a matter in New project reuses its automatic project, even without any selected folders.
+    const fromDialog = imported[0];
+    const created = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/local", {
+      name: "Custom project name", templateId: null, folderMode: "default", useMatterProject: true,
+      matters: { directoryId, recordIds: [fromDialog] },
+    })));
+    expect((await projects()).filter(row => Array.isArray(row.values.matters) && row.values.matters.some(id => id === fromDialog))).toMatchObject([{
+      id: matterProjectId(fromDialog), values: { name: "Custom project name", matters: [fromDialog] }, sharing: { follows: true },
+    }]);
+    expect(linked.parse(await json(await request(`/back-office/linked-projects/${fromDialog}`))).projects)
+      .toEqual([{ id: matterProjectId(fromDialog), name: "Custom project name", workspaceId: created.activeId, canOpen: false }]);
+
+    const query = new URLSearchParams({ directoryId, objectId: "matters", recordId: fromDialog });
+    expect(await json(await request(`/workspace/${created.activeId}/storage/record-folders?${query}`))).toEqual({ folders: [] });
+
     // The matter lists it, not on this computer, to open.
     const projectId = matterProjectId(matter.id);
     expect(linked.parse(await json(await request(`/back-office/linked-projects/${matter.id}`)))).toEqual({

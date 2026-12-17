@@ -658,8 +658,11 @@ export function registerBackOfficeRoutes(options: {
     return { ok: true };
   }, true);
   route("POST", "/records/batch", async (ctx, store, { scope, actor }) => {
-    const { directoryId, records } = BackOfficeCreateBatchSchema.parse(await input(ctx));
-    if (directoryId !== await directoryIdentity(options.config, scope, store))
+    const { expectedUserId, expectedPrincipalKey, ...batch } = await input(ctx);
+    const { directoryId, records } = BackOfficeCreateBatchSchema.parse(batch);
+    if ((expectedUserId !== undefined && actor.userId !== expectedUserId) ||
+        (expectedPrincipalKey !== undefined && actor.principalKey !== expectedPrincipalKey) ||
+        directoryId !== await directoryIdentity(options.config, scope, store))
       throw new ApiError(409, "back_office_directory_changed", "The active Back Office directory changed.");
     await holdLinkedBilling(options.config, store, scope, actor, records);
     const ids = new Set<string>();

@@ -187,10 +187,10 @@ test("the project requirement lives in Settings and stays separate from the matt
   await click(find("button", "Settings"));
   expect(host.textContent).not.toContain("Folder hierarchy");
   expect(host.textContent).not.toContain("Require a client when filing a matter");
-  await toggle("Require a matter for legal projects");
+  await toggle("Require a matter for new projects");
   await save();
   const { objects } = store.model("local");
-  expect(folderFields(objects.find(item => item.id === "projects")!)[0].requireMatter).toBe(false);
+  expect(folderFields(objects.find(item => item.id === "projects")!)[0].requireMatter).toBe(true);
   expect(folderFields(objects.find(item => item.id === "matters")!)[0].requireClient).toBe(true);
 });
 

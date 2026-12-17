@@ -379,7 +379,14 @@ export const folderFieldRequest = z.discriminatedUnion("action", [
   recordTarget.extend({ action: z.literal("reconnect"), linkId: z.uuid(), revision: z.number().int().nonnegative(), selection: folderSelection }),
   recordTarget.extend({ action: z.literal("attach"), selection: folderSelection,
     visibility: z.enum(["private","inherited"]).optional() }),
-  folderCreation.extend({ action: z.literal("preview"), clientDestination: folderLocation.optional() }),
+  folderCreation.extend({
+    action: z.literal("preview"), clientDestination: folderLocation.optional(),
+    // Preview only. A draft can never be used in place of a stored record for a write.
+    draftMatter: z.object({
+      name: z.string().trim().min(1).max(500), fileNumber: z.string().max(500).optional(),
+      client: z.object({ id: z.uuid(), name: z.string().trim().min(1).max(500) }).strict().optional(),
+    }).strict().optional(),
+  }),
   folderCreation.extend({ action: z.literal("provision"), expectedPlan: z.string().length(64).optional() }),
   recordTarget.extend({ action: z.literal("change"), linkId: z.uuid(), revision: z.number().int().nonnegative(),
     change: z.enum(["primary","remove","up","down","private","inherited"]) }),

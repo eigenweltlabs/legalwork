@@ -82,7 +82,7 @@ export function useSearchedRecords(source: RecordSource | undefined, input: Reco
   return {
     rows: useMemo(() => query.data?.records ?? [], [query.data]),
     linked: useMemo(() => query.data?.links.map(linkRecord) ?? [], [query.data]),
-    pending: query.isPending && Boolean(source),
+    pending: query.isPending && Boolean(source), error: query.error, retry: query.refetch,
   };
 }
 

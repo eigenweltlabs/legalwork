@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { FolderCreationPlan, FolderLocation, StorageEntry } from "@legalwork/types/file-storage";
+import type { FolderCreationPlan, FolderFieldRequest, FolderLocation, StorageEntry } from "@legalwork/types/file-storage";
 import { ApiError } from "../errors.js";
 import { storagePath } from "../file-storage/common.js";
 import type { BackOfficeRecord, FolderField, FolderLocator } from "./schema.js";
@@ -141,6 +141,7 @@ async function planFolders(
   field: FolderField,
   input: FilingInput,
   requested: LinkVisibility | undefined,
+  draft?: { matter: RecordRow; client?: RecordRow },
 ) {
   const steps: FolderStep[] = [];
   const add = (base: Destination, name: string, link?: FolderStep["link"]) => {
@@ -152,7 +153,7 @@ async function planFolders(
   const clients =
     matter && Array.isArray(matter.values.clients) ? matter.values.clients.filter((v): v is string => typeof v === "string") : [];
   const clientId = input.clientId ?? (clients.length === 1 ? clients[0] : undefined);
-  const client = matter && clientId ? dir.parent(clientId) : undefined;
+  const client = draft?.client ?? (matter && clientId ? dir.parent(clientId) : undefined);
   // The project form can preview a client choice before the relation is saved.
   if (client && (client.objectId !== "clients" || (!clients.includes(client.id) && !(input.action === "preview" && clients.length === 0)))) throw refuse("Choose a client linked to this matter.");
   if (matter && !client && field.requireClient && !clients.length)
@@ -161,6 +162,7 @@ async function planFolders(
   // Reuse a previous choice, including an explicitly private folder. An explicit request to publish
   // must never reuse a private parent or reveal its path through a newly created child.
   const current = (row: RecordRow, spec: FolderField) => {
+    if (row === draft?.matter || row === draft?.client) return undefined;
     const links = dir.list(row.id, spec.id);
     const preferred = requested ?? "inherited";
     return links.find(item => item.link.values.visibility === preferred) ?? (input.visibility !== "inherited" ? links[0] : undefined);
@@ -183,7 +185,7 @@ async function planFolders(
   const linkedClient = current(client, clientField);
   if (input.visibility && !current(matter, field)) dir.check(matter, input.visibility);
   const previewClient = input.action === "preview" && input.clientDestination;
-  const legacy = !linkedClient ? (previewClient || await storage.existingClient?.(client.id)) : undefined;
+  const legacy = !linkedClient && client !== draft?.client ? (previewClient || await storage.existingClient?.(client.id)) : undefined;
   if (input.visibility && !linkedClient && !legacy && clientField.automatic) dir.check(client, input.visibility);
   const clientFolder = (base: Destination) =>
     legacy ?? (linkedClient || clientField.automatic ? ensure(client, clientField, base) : undefined);
@@ -207,6 +209,32 @@ async function planFolders(
   const nested = await clientFolder(base);
   await ensure(matter, field, nested ?? base);
   return steps;
+}
+
+/** Preview the same provider paths as provision without saving a client, matter or link. */
+export async function previewDraftMatter(
+  dir: FolderDirectory, storage: FilingStorage, input: Extract<FolderFieldRequest, { action: "preview" }>,
+) {
+  const values = input.draftMatter;
+  if (!values || dir.pending || !dir.actor.edit || input.visibility || input.clientDestination)
+    throw refuse("Choose an editable matter in the current directory.");
+  const now = new Date().toISOString();
+  const draft = (objectId: string, id: string, name: string): RecordRow => {
+    const object = dir.model.objects.find(item => item.id === objectId && !item.archived);
+    if (!object || object.external) throw refuse("This record type cannot be created here.");
+    return { objectId, id, sourceId: null, values: { name }, ownerId: dir.actor.userId, access: "org", members: [],
+      revision: 0, schemaRevision: dir.model.revision, createdAt: now, updatedAt: now, archivedAt: null };
+  };
+  const matter = draft("matters", input.recordId, values.name);
+  if (values.fileNumber) matter.values.fileNumber = values.fileNumber;
+  const client = values.client && draft("clients", values.client.id, values.client.name);
+  if (client && client.id !== input.clientId) throw refuse("Choose one client for this matter.");
+  if (input.clientId) matter.values.clients = [input.clientId];
+  const steps = await planFolders(dir, storage, matter, dir.field(matter, input.fieldId), input, undefined, { matter, client });
+  const result = await folderCreationPlan(storage, steps, steps.findIndex(step => step.link?.row === matter), input);
+  dir.requireAccount();
+  if (input.clientId && !client) dir.parent(input.clientId);
+  return result.preview;
 }
 
 export async function provision(

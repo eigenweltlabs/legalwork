@@ -1,122 +1,161 @@
-import { useEffect, useState } from "react";
-import { Check, Plus, X } from "lucide-react";
-import { matchesProjectReferenceFilters, type ProjectField, type ProjectRecordReference } from "@legalwork/types/workspace";
-import type { BackOfficeRecord } from "@legalwork/types/back-office";
-import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { useState } from "react";
+import { Check, ChevronDown, Loader2, Plus, Search, X } from "lucide-react";
+import { BackOfficeRecordSchema, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "@legalwork/types/back-office";
 import { Button } from "@/components/ui/button";
 import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { t } from "@/i18n";
-import { RecordCreateForm } from "../back-office/record-create-form";
-import { creatableRecordObject } from "../back-office/record-creation-values";
+import type { BackOfficeDirectory } from "../back-office/api";
+import { CellEditor } from "../back-office/cell-editor";
 import { displayBackOfficeObject } from "../back-office/labels";
-import { BackOfficeTheme } from "../back-office/twenty-controls";
 import { ObjectIcon } from "../back-office/object-icon";
-import { ProjectRecordScope, projectReferenceObjects } from "./project-record-field";
-import { pageRecords, useDebounced, useRecordsById, useSearchedRecords, type RecordSource } from "../back-office/record-pages";
-import { projectQuickActionLabel, relatedRecords } from "./project-connections";
-import { matterPickerOptions, recentMatterIds, rememberMatter } from "./matter-picker-options";
+import { recordCreationValues } from "../back-office/record-creation-values";
+import {
+  pageRecords, RecordSourceContext, useDebounced, useRecordPages, useRecordsById, useSearchedRecords, type RecordSource,
+} from "../back-office/record-pages";
+import { BackOfficeTheme } from "../back-office/twenty-controls";
+import { matterPickerOptions, recentMatterIds } from "./matter-picker-options";
 
-export function ProjectCreationRecordPicker({ client, source, field, disabled, suggestedName, onChange, onSelected, onCreatingChange }: {
-  client: LegalworkServerClient | null;
-  source?: RecordSource;
-  field: Extract<ProjectField, { type: "backoffice" }>;
-  disabled: boolean;
-  /** The name a record created here starts with while nothing is searched for. */
-  suggestedName?: string;
-  onChange: (value: ProjectRecordReference | null) => void;
-  /** The user picked, created or removed a record here: those now selected (by name, in order), the one just created marked. */
-  onSelected?: (records: { id: string; name: string; created: boolean }[]) => void;
-  onCreatingChange: (fieldId: string, creating: boolean) => void;
+export type RecordChoice = { record: BackOfficeRecord; fresh: boolean };
+export const recordName = (record: BackOfficeRecord) => String(record.values.name ?? "").trim();
+
+export function draftRecord(state: BackOfficeDirectory, object: BackOfficeObject, name: string) {
+  const now = new Date().toISOString();
+  return BackOfficeRecordSchema.parse({
+    id: crypto.randomUUID(), objectId: object.id, values: recordCreationValues(object, name),
+    revision: 0, schemaRevision: state.model.revision, ownerId: state.permissions.userId,
+    createdAt: now, updatedAt: now, archivedAt: null,
+  });
+}
+
+/** Keep the short form short, including any extra fields the firm's model actually requires. */
+export function DraftFields({ record, source, object, onChange }: {
+  record: BackOfficeRecord; object: BackOfficeObject; source: RecordSource; onChange: (record: BackOfficeRecord) => void;
 }) {
-  const data = source?.directory;
-  const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [creating, setCreating] = useState(false);
-  const [recent, setRecent] = useState<{ scope: string; ids: string[] }>({ scope: "", ids: [] });
-  const scope = JSON.stringify([client?.baseUrl, data?.directoryId, data?.permissions.userId, data?.permissions.principalKey, data?.permissions.replicaId]);
-  useEffect(() => {
-    onCreatingChange(field.id, open && creating);
-    return () => onCreatingChange(field.id, false);
-  }, [field.id, open, creating, onCreatingChange]);
-  const object = projectReferenceObjects(data).find(object => object.id === field.objectId);
-  const creatable = creatableRecordObject(data, field.objectId);
-  const selected = field.value?.recordIds ?? [];
-  const currentDirectory = field.value === null || field.value.directoryId === data?.directoryId;
-  const isMatter = field.objectId === "matters";
-  // The first page of the type, searched as you type (and only what the field's rules allow); the chosen and recent ones by id.
-  const searched = useDebounced(query.trim()), rules = field.filters?.conditions.length ? field.filters : null;
-  const found = useSearchedRecords(open ? source : undefined, { objectId: field.objectId, query: searched, ...rules ? { filterCriteria: rules } : {} }, isMatter);
-  const chosen = pageRecords(useRecordsById(currentDirectory ? source : undefined, field.objectId, selected).data);
-  const recentPage = useRecordsById(open && isMatter && !searched ? source : undefined, "matters", recent.scope === scope ? recent.ids : []).data;
-  const records = [...new Map([...searched ? [] : recentPage?.records ?? [], ...found.rows].map(record => [record.id, record])).values()];
-  const label = object?.label ?? field.label;
-  const searchLabel = isMatter ? t("projects.matters.search") : t("back_office.create.search", { name: object?.plural ?? field.label });
-  const options = isMatter ? matterPickerOptions(records, searched, recent.scope === scope ? recent.ids : [], [...found.linked, ...pageRecords(recentPage)])
-    : records.map(record => ({ record, clientNames: [], reference: "" }));
-  const matches = object ? options.filter(({ record }) => matchesProjectReferenceFilters(record, object, field.filters)) : [];
-  const setSelection = (ids: string[], created?: BackOfficeRecord) => {
-    if (!data?.directoryId) return;
-    onChange(ids.length ? { directoryId: data.directoryId, recordIds: ids } : null);
-    onSelected?.(ids.flatMap(id => {
-      const name = [created, ...chosen, ...records].find(record => record?.id === id)?.values.name;
-      return typeof name === "string" ? [{ id, name, created: id === created?.id }] : [];
-    }));
-  };
-  return <ProjectRecordScope client={client} source={source}>
-    <div className={selected.length ? "w-full space-y-2" : "space-y-2"}>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {selected.map(id => {
-          const record = currentDirectory ? [...chosen, ...records].find(record => record.id === id) : undefined;
-          const name = record?.values.name;
-          // A matter's clients, read-only: they belong to the matter.
-          const clients = isMatter && record ? relatedRecords(record.values.clients, chosen, "clients").map(client => String(client.values.name)).join(", ") : "";
-          return <span key={id} className="inline-flex max-w-full items-center gap-1 rounded-md border bg-muted/30 py-1 pl-2 text-xs">
-            <ObjectIcon id={field.objectId} className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">{String(name ?? t("projects.reference.unavailable"))}</span>
-            {clients && <span className="flex min-w-0 items-center gap-1 text-muted-foreground"><ObjectIcon id="clients" className="size-3.5 shrink-0" /><span className="truncate">{clients}</span></span>}
-            <Button type="button" variant="ghost" size="icon-sm" className="size-5 shrink-0" disabled={disabled}
-              aria-label={`${t("common.remove")}: ${name ?? t("projects.reference.unavailable")}`}
-              onClick={() => setSelection(selected.filter(item => item !== id))}><X className="size-3" /></Button>
-          </span>;
-        })}
-        <Popover open={open && !disabled} onOpenChange={value => { setOpen(value); if (value) setRecent({ scope, ids: recentMatterIds(scope) }); else { setQuery(""); setCreating(false); } }}>
-          <PopoverTrigger render={<Button type="button" size="sm" variant="outline" disabled={disabled || !object || !data?.directoryId || !currentDirectory} />}>
-            <ObjectIcon id={field.objectId} className="size-3.5" />{field.id === "filingClient" ? t("filing.select_client") : projectQuickActionLabel(field)}
-          </PopoverTrigger>
-          <PopoverContent align="start" className="w-[min(400px,calc(100vw-32px))] max-h-[min(540px,70vh)] overflow-y-auto p-2" onKeyDown={event => event.stopPropagation()}>
-            {creating && creatable ? <BackOfficeTheme>
-              <RecordCreateForm object={displayBackOfficeObject(creatable)} name={query.trim() || (suggestedName ?? "")} filters={field.filters} persistenceNotice={t(isMatter ? "projects.matters.saved_separately" : "projects.connections.saved_separately")}
-                onCancel={() => setCreating(false)} onCreated={async record => {
-                  if (isMatter) rememberMatter(scope, record.id);
-                  setSelection(field.multiple && currentDirectory ? [record.id, ...selected.filter(id => id !== record.id)] : [record.id], record);
-                  setCreating(false); setOpen(false); setQuery("");
-                }} />
-            </BackOfficeTheme> : <Command filter={null} value={query} onValueChange={(value, details) => { if (details.reason !== "item-press") setQuery(value); }}>
-              <CommandInput aria-label={searchLabel} placeholder={searchLabel} />
-              <CommandList className="max-h-64 overflow-y-auto">
-                {matches.map(({ record, clientNames, reference }) => <CommandItem key={record.id} value={record.id} onClick={() => {
-                  const ids = currentDirectory ? selected : [];
-                  if (!ids.includes(record.id) && isMatter) rememberMatter(scope, record.id);
-                  setSelection(ids.includes(record.id) ? ids.filter(id => id !== record.id) : field.multiple ? [...ids, record.id] : [record.id]);
-                  if (!field.multiple) setOpen(false);
-                }} className="gap-2 rounded-md px-2">
-                  <ObjectIcon id={field.objectId} className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate">{String(record.values.name)}</span>
-                    {(clientNames.length > 0 || reference) && <span className="block truncate text-xs text-muted-foreground" title={[clientNames.join(", "), reference && t("projects.matters.reference", { reference })].filter(Boolean).join(" · ")}>
-                      {[clientNames.join(", "), reference && t("projects.matters.reference", { reference })].filter(Boolean).join(" · ")}
-                    </span>}
-                  </span>
-                  {currentDirectory && selected.includes(record.id) && <Check className="size-4 shrink-0" />}
-                </CommandItem>)}
-                {!matches.length && <p className="px-2 py-3 text-sm text-muted-foreground">{t("projects.matters.no_matches")}</p>}
-                {creatable && <CommandItem value="create-project-record" onClick={() => setCreating(true)} className="gap-2 rounded-md border-t px-2">
-                  <Plus className="size-4" />{t(isMatter ? "projects.matters.create" : "back_office.create.title", { name: label })}
-                </CommandItem>}
-              </CommandList>
-            </Command>}
-          </PopoverContent>
-        </Popover>
-      </div>
+  const [editing, setEditing] = useState("");
+  const displayed = displayBackOfficeObject(object);
+  const fields = displayed.fields.filter(field => field.required && field.id !== "name" &&
+    !(object.id === "matters" && field.id === "clients") && (source.directory.permissions.finance || field.visibility !== "finance"));
+  const set = (id: string, value: BackOfficeValue) => onChange({ ...record, values: { ...record.values, [id]: value } });
+  const label = t(object.id === "matters" ? "projects.new.matter_name" : "projects.new.client_name");
+  return <RecordSourceContext.Provider value={source}>
+    <div className="space-y-2">
+      <label className="text-sm font-medium" htmlFor="project-record-name">{label}</label>
+      <Input id="project-record-name" autoFocus maxLength={120} aria-label={label} value={String(record.values.name ?? "")}
+        onChange={event => set("name", event.target.value)} />
     </div>
-  </ProjectRecordScope>;
+    {fields.map(field => {
+      const value = record.values[field.id];
+      return <div key={field.id} className="space-y-2">
+        <label className="block text-sm font-medium" htmlFor={`draft-${field.id}`}>{field.label}</label>
+        {field.type === "text" || field.type === "email" ? <Input id={`draft-${field.id}`} aria-label={field.label}
+          value={String(value ?? "")} onChange={event => set(field.id, event.target.value)} />
+          : <Popover open={editing === field.id} onOpenChange={open => setEditing(open ? field.id : "")}>
+            <PopoverTrigger render={<Button type="button" variant="outline" id={`draft-${field.id}`} aria-label={field.label} />}>
+              {value == null ? field.label : String(value)}<ChevronDown />
+            </PopoverTrigger>
+            <PopoverContent align="start" onKeyDown={event => event.stopPropagation()}>
+              <BackOfficeTheme><CellEditor field={field} record={record} value={value} records={[]}
+                onCancel={() => setEditing("")} onSave={async next => { set(field.id, next); setEditing(""); }} /></BackOfficeTheme>
+            </PopoverContent>
+          </Popover>}
+      </div>;
+    })}
+  </RecordSourceContext.Provider>;
+}
+
+export function MatterSearch({ source, scope, query, onQuery, selected, draft, onSelect, onNew }: {
+  source: RecordSource; scope: string; query: string; onQuery: (value: string) => void;
+  selected?: BackOfficeRecord; draft?: BackOfficeRecord; onSelect: (record: BackOfficeRecord) => void; onNew?: () => void;
+}) {
+  const term = useDebounced(query.trim(), 180);
+  const [recent] = useState(() => recentMatterIds(scope));
+  const recentPage = useRecordsById(source, "matters", term ? [] : recent);
+  const found = useSearchedRecords(source, { objectId: "matters", query: term });
+  const records = new Map([...term ? [] : recentPage.data?.records ?? [], ...found.rows].map(row => [row.id, row]));
+  if (draft) records.set(draft.id, draft);
+  const matches = matterPickerOptions([...records.values()], query, draft ? [draft.id, ...recent] : recent, [...found.linked, ...pageRecords(recentPage.data)]);
+  const loading = found.pending || term !== query.trim();
+  const search = t("projects.matters.search");
+  return <div className="space-y-3">
+    <div className="flex items-center gap-2">
+      <InputGroup className="min-w-0 flex-1">
+        <InputGroupAddon><Search /></InputGroupAddon>
+        <InputGroupInput autoFocus aria-label={search} placeholder={search} value={query} onChange={event => onQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || loading || !matches.length) return;
+            if (event.key === "Enter" && !selected) { event.preventDefault(); onSelect(matches[0].record); }
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+            event.preventDefault();
+            const index = matches.findIndex(item => item.record.id === selected?.id);
+            const delta = event.key === "ArrowDown" ? 1 : -1;
+            const next = index < 0 ? (delta > 0 ? 0 : matches.length - 1) : (index + delta + matches.length) % matches.length;
+            onSelect(matches[next].record);
+            document.getElementById(`pick-${matches[next].record.id}`)?.scrollIntoView({ block: "nearest" });
+          }} />
+      </InputGroup>
+      {onNew && <Button type="button" variant="outline" onClick={onNew}><Plus />{t("projects.new.matter")}</Button>}
+    </div>
+    <div className="max-h-72 overflow-y-auto rounded-xl border border-border p-1.5" role="group" aria-label={t("back_office.matters.plural")}>
+      {found.error ? <Button type="button" variant="ghost" onClick={() => void found.retry()}>{t("back_office.history.retry")}</Button>
+        : loading ? <Loader2 className="mx-auto my-6 size-4 animate-spin text-muted-foreground" />
+        : !matches.length ? <p className="p-3 text-sm text-muted-foreground">{t("projects.matters.no_matches")}</p>
+        : matches.map(({ record, clientNames, reference }) => {
+          const detail = [record.id === draft?.id && t("projects.new.matter"), clientNames.join(", "), reference && t("projects.matters.reference", { reference })].filter(Boolean).join(" · ");
+          return <Button id={`pick-${record.id}`} type="button" key={record.id} variant="ghost" aria-pressed={record.id === selected?.id}
+            className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left aria-pressed:bg-muted" onClick={() => onSelect(record)}>
+            <ObjectIcon id="matters" className="size-4 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1"><span className="block truncate">{recordName(record)}</span>
+              {detail && <span className="block truncate text-xs font-normal text-muted-foreground">{detail}</span>}</span>
+            {record.id === selected?.id && <Check className="size-4" />}
+          </Button>;
+        })}
+    </div>
+  </div>;
+}
+
+export function ClientPicker({ source, value, allowed, onChange, onNew }: {
+  source: RecordSource; value?: RecordChoice; allowed: string[];
+  onChange: (choice?: RecordChoice) => void; onNew?: (name: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const term = useDebounced(query.trim(), 180);
+  const found = useRecordPages(source, { objectId: "clients", query: term, limit: 50 }, open && !allowed.length);
+  const clients = useRecordsById(source, "clients", allowed);
+  const options = allowed.length ? clients.data?.records ?? [] : found.rows;
+  const label = t("back_office.create.search", { name: t("back_office.clients.plural") });
+  const create = onNew && !allowed.length ? () => { setOpen(false); onNew(query.trim()); } : undefined;
+  return <div className="space-y-2">
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-sm font-medium">{t(allowed.length ? "filing.choose_client" : "back_office.clients.singular")}</span>
+      {create && <Button variant="ghost" size="sm" type="button" onClick={create}><Plus />{t("projects.new.client")}</Button>}
+    </div>
+    <div className="flex items-center gap-1">
+      <Popover open={open} onOpenChange={next => { setOpen(next); if (!next) setQuery(""); }}>
+        <PopoverTrigger render={<Button type="button" variant="outline" className="min-w-0 flex-1 justify-start font-normal" aria-label={t("filing.select_client")} />}>
+          <ObjectIcon id="clients" className="size-4 shrink-0 text-muted-foreground" />
+          <span className="flex-1 truncate text-left">{value ? recordName(value.record) : t("filing.select_client")}</span><ChevronDown />
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-[var(--anchor-width)] min-w-64 p-1" onKeyDown={event => event.stopPropagation()}>
+          <Command filter={null} value={query} onValueChange={(next, details) => { if (details.reason !== "item-press") setQuery(next); }}>
+            <CommandInput aria-label={label} placeholder={label} />
+            <CommandList className="max-h-56 overflow-y-auto">
+              {options.filter(record => recordName(record).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(record =>
+                <CommandItem key={record.id} value={record.id} onClick={() => { onChange({ record, fresh: false }); setQuery(""); setOpen(false); }}>
+                  <ObjectIcon id="clients" className="size-4" /><span className="flex-1 truncate">{recordName(record)}</span>
+                  {record.id === value?.record.id && <Check />}
+                </CommandItem>)}
+              {!allowed.length && found.hasMore && <CommandItem value="more" onClick={() => void found.loadMore()}>{t("back_office.show_more")}</CommandItem>}
+              {(found.error || clients.error) && <p role="alert" className="p-2 text-sm text-destructive">{t("projects.connections.unavailable")}</p>}
+              {create && <CommandItem value="new" onClick={create}><Plus />{t("projects.new.client")}</CommandItem>}
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+      {value && <Button variant="ghost" size="icon-sm" type="button" aria-label={t("common.remove")} onClick={() => onChange()}><X /></Button>}
+    </div>
+  </div>;
 }

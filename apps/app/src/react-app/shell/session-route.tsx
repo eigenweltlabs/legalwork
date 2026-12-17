@@ -2489,31 +2489,12 @@ export function SessionRoute() {
       local.setPrefs((prev) => ({ ...prev, hasCompletedOnboarding: true }));
       showCreatedWorkspace(created);
       setCreateWorkspaceOpen(false);
-      if (selectCreatedProjectForHome && !input.initializeFromFolders) {
+      if (selectCreatedProjectForHome) {
         setHomeProjectId(id);
         pendingHomeMessage.current = null;
         navigate(homeRoute(id), { replace: true });
       } else {
         navigate(workspaceProjectRoute(id));
-      }
-      if (input.initializeFromFolders) {
-        try {
-          if (!baseUrl || !token) throw new Error(t("session_route.create_server_unavailable"));
-          const workspacePath = created.path;
-          const firstClient = createClient(`${(buildLegalworkWorkspaceBaseUrl(baseUrl, id) ?? baseUrl).replace(/\/+$/, "")}/opencode`, workspacePath, { token, hostToken, mode: "legalwork" });
-          const session = unwrap(await createSessionView(firstClient,{ directory: workspacePath }));
-          rememberPendingCreatedSession(id, session.id);
-          writeLastSessionFor(id, session.id);
-          setSessionsByWorkspaceId((current) => {
-            const next = { ...current, [id]: [session, ...(current[id] ?? [])] };
-            sessionsByWorkspaceIdRef.current = next;
-            return next;
-          });
-          navigateToWorkspaceSession(id, session.id, { replace: true });
-          const result = await sendSessionPrompt(firstClient,{ sessionID: session.id, parts: [{ type: "text", text: t("projects.setup.initial_prompt") }], model: local.prefs.defaultModel ?? undefined, agent: selectedAgent ?? undefined });
-        } catch (error) {
-          toast.error(t("projects.setup.session_failed"), { description: error instanceof Error ? error.message : String(error) });
-        }
       }
       captureAnalyticsEvent("workspace_created", { surface: analyticsSurface() });
     } catch (error) {

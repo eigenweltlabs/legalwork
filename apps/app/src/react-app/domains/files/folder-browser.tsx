@@ -15,6 +15,7 @@ import {
 } from "./folder-plan";
 
 export type FolderFiling = {
+  draft?: { destination?: FolderLocation };
   initial: CheckedFolder;
   workspaceId: string;
   target: FolderTarget;
@@ -43,6 +44,7 @@ export function FolderBrowser(props: {
   onLeave?: () => void;
   onClose: () => void;
   onPick: (choice: BrowserChoice) => void;
+  onPlan?: (name: string, path: string) => void;
   linked?: FolderCheck;
   onBusy: (busy: boolean) => void;
 }) {
@@ -124,6 +126,10 @@ export function FolderBrowser(props: {
       filing.onSave({ ...filing.target, action: "provision", expectedPlan: plan.token, destination: unchanged ? undefined : destination }, workspaceId, plan.location, plan.existingClient);
       return;
     }
+    if (props.onPlan) {
+      props.onPlan(leaf, path);
+      return;
+    }
     setCreating(true);
     props.onBusy(true);
     try {
@@ -179,7 +185,7 @@ export function FolderBrowser(props: {
       {problem ? <p id={hint} role="alert" className="break-words text-destructive">{problem}</p>
         : match ? <p role="status" className="flex items-center gap-2"><Info aria-hidden className="size-4 shrink-0" />{t("filing.folder_exists")}</p>
         : info?.permission === "viewer" && chosen ? <p className="flex items-center gap-2"><Eye className="size-4" />{t("project_folders.view_only_hint")}</p>
-        : !filing && naming && <p>{t("filing.immediate")}</p>}
+        : !filing && !props.onPlan && naming && <p>{t("filing.immediate")}</p>}
       {(showReset || canUseCurrent) && <div className="flex flex-wrap gap-3">
         {showReset && <button type="button" disabled={busy} className="text-xs underline" onClick={props.onReset}>{t("filing.reset")}</button>}
         {canUseCurrent && <button type="button" disabled={busy} className="text-xs underline" onClick={() => { clear(); onName(null); }}>{t("filing.select_current")}</button>}
@@ -187,12 +193,12 @@ export function FolderBrowser(props: {
     </div>
     <DialogFooter className="mx-0 mb-0 flex-wrap gap-3 border-0 bg-transparent p-0">
       <Button type="button" variant="ghost" disabled={busy} onClick={props.onClose}>{t("common.cancel")}</Button>
-      {!filing && naming && !match && <Button type="button" variant="outline" disabled={!ready} onClick={() => void confirm(true)}>{t("filing.create_open")}</Button>}
+      {!filing && !props.onPlan && naming && !match && <Button type="button" variant="outline" disabled={!ready} onClick={() => void confirm(true)}>{t("filing.create_open")}</Button>}
       {problem && (filing?.error || failure || (naming && (lookup.error || status === "unavailable")) || (chosen && contents.error)) ?
         <Button type="button" disabled={busy || checking} onClick={retry}>{t("back_office.history.retry")}</Button> :
         <Button type="button" disabled={!ready} onClick={() => void confirm()} aria-busy={checking || busy} className="max-w-64">
           {(checking || busy) && <Loader2 className="animate-spin" />}
-          <span className="truncate">{checking ? t("filing.checking") : match ? t("folders.choose_folder") : naming ? t("filing.create")
+          <span className="truncate">{checking ? t("filing.checking") : match ? t("folders.choose_folder") : naming ? t(props.onPlan || filing?.draft ? "projects.new.use_path" : "filing.create")
             : selected ? t("folders.use_named", { name: selected.name }) : t("folders.use_folder")}</span>
         </Button>}
     </DialogFooter>

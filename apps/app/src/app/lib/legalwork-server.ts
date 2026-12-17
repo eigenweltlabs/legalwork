@@ -2089,7 +2089,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     // Open project: a project that is only its record so far (a matter's automatic project) is set up here.
     openRecordProject: (payload: { projectId: string; templateLanguage?: "en" | "de" }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/open-project", { token, hostToken, method: "POST", body: payload, timeoutMs: timeouts.activateWorkspace }),
-    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[]; folders?: ProjectFolderInput[] }) =>
+    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; useMatterProject?: boolean; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[]; folders?: ProjectFolderInput[] }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/local", {
         token,
         hostToken,

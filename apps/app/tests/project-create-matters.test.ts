@@ -28,7 +28,7 @@ test("custom selection rules and single-record constraints stay in effect", () =
   expect(() => projectFieldsSchema.parse(withProjectMatters(fields, value))).toThrow("Choose one record");
 });
 
-test("new-project matter search, multi-selection and inline creation preserve the project draft", () => {
+test("matter-first project creation keeps record and folder changes in the draft until submission", () => {
   const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL("./fixtures/project-create-matters.tsx", import.meta.url))], {
     cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe",
   });

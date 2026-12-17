@@ -19,6 +19,7 @@ export function RecordFolderPicker(props: {
   clientStep?: { required: boolean; dialog: ReactNode };
   places: ReturnType<typeof useFolderPlaces>;
   target: FolderTarget;
+  draft?: FolderFiling["draft"];
   busy: boolean;
   error: string;
   clearError: () => void;
@@ -37,7 +38,7 @@ export function RecordFolderPicker(props: {
   if (props.clientStep && (props.clientStep.required || needsFilingClient(initial.error))) return props.clientStep.dialog;
   return <FolderPickerDialog title={props.title} client={client} places={places} onClose={onClose} chooserError={props.error} linked={props.linked}
     filing={initial.data && {
-      initial: initial.data, target, workspaceId, busy: props.busy, error: props.error, clearError: props.clearError,
+      initial: initial.data, draft: props.draft, target, workspaceId, busy: props.busy, error: props.error, clearError: props.clearError,
       retry: () => void initial.refetch(), refreshing: initial.isFetching, onSave,
     }}
     onPick={folder => {

@@ -15,12 +15,14 @@ import { isTimekeepingProject } from "../native-shared-values.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore, existingBackOfficeStore, type BackOfficeStore } from "./store.js";
+import { matterProjectId } from "./matter-projects.js";
 import { readableRecordsOf } from "./record-query.js";
 import { scheduleBackOfficeSync } from "./sync.js";
 import { announceSyncChange } from "../app-sync-events.js";
-import { backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, builtInBackOfficeObject, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeAccessRole, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
+import { backOfficeMatterProject, backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, builtInBackOfficeObject, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeAccessRole, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 
 const PROJECTS = "projects";
+type NewProject = { templateId?: unknown; automatic?: NonNullable<ReturnType<typeof backOfficeMatterProject>> };
 /** The `projectType` option of each built-in project template. */
 const PROJECT_TYPES: Record<string, string> = { legal_matter: "Legal Matter", internal: "Internal Project", contracts: "Contract & Deal", research: "Research & Analysis" };
 type ProjectValue = ProjectField["value"];
@@ -146,7 +148,7 @@ function queued<T>(workspace: WorkspaceInfo, run: () => Promise<T>): Promise<T> 
  * project's (a new record gets its type's rule: here, its owner's alone). Best
  * effort: the details are returned regardless.
  */
-export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo, created: { templateId?: unknown } = {},
+export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo, created: NewProject = {},
   options: { signal?: AbortSignal; background?: boolean } = {}): Promise<ProjectDetails> {
   const run = syncWorkSignal(config, options.signal);
   return syncWork(config, "project record", queued(workspace, async () => {
@@ -169,7 +171,7 @@ export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo
   }));
 }
 
-async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details: ProjectDetails, created: { templateId?: unknown }): Promise<ProjectDetails | null> {
+async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details: ProjectDetails, created: NewProject): Promise<ProjectDetails | null> {
   const id = details.projectId;
   const directory = id ? await projectDirectory(config) : null;
   if (!id || !directory) return null;
@@ -196,6 +198,8 @@ async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details
   const writes: Record<string, BackOfficeValue> = {};
   let rename: string | null = null;
   if (!record) {
+    // A firm makes this record when it receives the matter. It may still be on its way here.
+    if (created.automatic?.id === id) Object.assign(writes, created.automatic.values);
     writes.name = nameOf(workspace);
     const type = typeof created.templateId === "string" ? PROJECT_TYPES[created.templateId] : undefined;
     if (type && object.fields.some(field => field.id === "projectType" && field.options.includes(type))) writes.projectType = type;
@@ -219,7 +223,8 @@ async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details
     }
     const theirs = typeof record.values.name === "string" ? record.values.name : "", mine = nameOf(workspace), base = state.base[NAME];
     if (theirs !== mine) {
-      if (base !== undefined && base !== key(mine) && base === key(theirs)) writes.name = mine;
+      if ((created.automatic?.id === id && theirs === created.automatic.values.name) ||
+          (base !== undefined && base !== key(mine) && base === key(theirs))) writes.name = mine;
       else rename = theirs;
     }
   }
@@ -227,6 +232,7 @@ async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details
   if (!record || Object.keys(writes).length || restore) {
     record = store.saveRecord(scope, actor, {
       id, objectId: PROJECTS, values: writes,
+      ...(!record && created.automatic?.id === id && { sharing: created.automatic.sharing }),
       ...(record ? { revision: record.revision } : { create: true, revision: 0 }), ...(restore ? { archived: false } : {}),
     });
     changed(config, directory);
@@ -380,6 +386,29 @@ export async function projectToOpen(config: ServerConfig, projectId: string): Pr
     sharing: { access: firm ? "org" : "members", memberIds: people.map(entry => entry.id), ...(firm ? { orgRole: SYNC_ROLE[firm.role] } : {}),
       roles: Object.fromEntries(people.map(entry => [entry.id, SYNC_ROLE[entry.role]])) },
   };
+}
+
+/** When the project dialog creates both records, use the same project the matter gets automatically.
+ * Selecting an older matter to start another project never goes through this path. */
+export async function projectForNewMatter(config: ServerConfig, reference: ProjectRecordReference) {
+  const directory = await projectDirectory(config);
+  if (!directory || directory.directoryId !== reference.directoryId || reference.recordIds.length !== 1) return;
+  const { store, actor, scope } = directory;
+  const matter = store.raw(scope, reference.recordIds[0]);
+  if (!matter || matter.archivedAt || matter.ownerId !== actor.userId || !store.canRead(scope, matter, actor)) return;
+  const automatic = backOfficeMatterProject(store.model(scope), matter, matterProjectId(matter.id));
+  if (!automatic) return;
+  const record = store.raw(scope, automatic.id);
+  if (record) {
+    const opened = await projectToOpen(config, automatic.id);
+    if (record.ownerId !== actor.userId || opened.matters?.recordIds.length !== 1 || opened.matters.recordIds[0] !== matter.id)
+      throw new ApiError(409, "project_record_changed", "The matter’s project changed. Open the project from Back Office.");
+    return { automatic, sharing: opened.sharing };
+  }
+  if (scope === "local") return;
+  if ((await localProjectWorkspaces(config)).has(automatic.id))
+    throw new ApiError(409, "project_already_here", "This project is on this computer already.");
+  return { automatic, sharing: undefined };
 }
 
 /** The project's record as this computer's directory holds it, with its Back Office link; null without one. */

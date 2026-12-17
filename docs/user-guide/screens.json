@@ -161,6 +161,16 @@
       "source": "apps/app/src/react-app/domains/back-office/billing-members-setting.tsx"
     },
     {
+      "id": "project-creation-records",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/domains/workspace/project-creation-record-picker.tsx"
+    },
+    {
+      "id": "project-creation-folders",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/domains/workspace/project-creation-folders.tsx"
+    },
+    {
       "id": "project-field-editor",
       "guide": "projects-sharing.md",
       "source": "apps/app/src/react-app/domains/workspace/project-field-editor.tsx"

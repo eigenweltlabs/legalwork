@@ -159,7 +159,7 @@ test("a sync folder needs a matching marker on another account and preserves exi
   }
 });
 
-import { folderName, provision, type FilingStorage } from "./folder-provision.js";
+import { folderName, previewDraftMatter, provision, type FilingStorage } from "./folder-provision.js";
 import { BackOfficeObjectSchema, FolderFieldSchema, type FolderLocator } from "./schema.js";
 function provider() {
   const calls: string[] = [];
@@ -313,4 +313,34 @@ test("a viewer may save a private reference but cannot publish it or change a sh
   expect(() => other.change(matter.id, own.id, "inherited", own.revision)).toThrow("view-only");
   expect(() => other.change(matter.id, inherited.id, "remove", inherited.revision)).toThrow("view-only");
   expect(dir.list(matter.id).map((item) => item.link.id)).toEqual([inherited.id]);
+});
+
+test("draft filing previews use the saved layout and leave no folders or records", async () => {
+  const { dir, store } = await setup();
+  const { storage, calls } = provider();
+  const recordId = crypto.randomUUID(), clientId = crypto.randomUUID();
+  const plan = await previewDraftMatter(dir, storage, {
+    action: "preview", directoryId: "firm", expectedUserId: owner.userId,
+    recordId, clientId, draftMatter: { name: "Lease", client: { id: clientId, name: "ABC" } },
+  });
+  expect(plan.locations[plan.targetIndex]?.path).toBe("ABC/Lease");
+  expect(calls).toEqual([]);
+  expect(store.raw("firm", recordId)).toBeFalsy();
+  expect(store.raw("firm", clientId)).toBeFalsy();
+  store.saveRecord("firm", owner, { id: clientId, create: true, objectId: "clients", revision: 0, values: { name: "ABC" } });
+  const matter = store.saveRecord("firm", owner, {
+    id: recordId, create: true, objectId: "matters", revision: 0, values: { name: "Lease", clients: [clientId] },
+  });
+  await provision(dir, storage, matter, dir.field(matter), { action: "provision", expectedPlan: plan.token });
+  expect(calls).toEqual(["firm/ABC", "firm/ABC/Lease"]);
+  const second = await previewDraftMatter(dir, storage, {
+    action: "preview", directoryId: "firm", expectedUserId: owner.userId, recordId: crypto.randomUUID(),
+    clientId, draftMatter: { name: "Appeal" },
+  });
+  expect(second.locations).toMatchObject([{ storageId: "firm", path: "ABC/Appeal" }]);
+  expect(calls).toHaveLength(2);
+  await expect(previewDraftMatter(dir, storage, {
+    action: "preview", directoryId: "firm", expectedUserId: owner.userId, recordId: crypto.randomUUID(),
+    clientId: matter.id, draftMatter: { name: "Wrong object" },
+  })).rejects.toThrow("Choose a client");
 });
