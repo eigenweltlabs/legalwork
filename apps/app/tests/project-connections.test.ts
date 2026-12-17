@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { BackOfficeFieldSchema, BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeValue } from "@legalwork/types/back-office";
 import { type ProjectField } from "@legalwork/types/workspace";
-import { isProjectQuickAction, projectMatterIds, projectQuickActionLabel, projectRecordFields, relatedRecords } from "../src/react-app/domains/workspace/project-connections";
+import { isProjectQuickAction, projectLinkedIds, projectQuickActionLabel, projectRecordFields, relatedRecords } from "../src/react-app/domains/workspace/project-connections";
 
 function record(objectId: string, name: string, values: Record<string, BackOfficeValue> = {}) {
   return BackOfficeRecordSchema.parse({ id: crypto.randomUUID(), objectId, values: { name, ...values }, revision: 1, schemaRevision: 1,
@@ -20,13 +20,17 @@ test("a project's matters come from its Matter details, else from its record; un
   const a = record("matters", "Acquisition", { clients: [client.id, hidden, person.id] });
   const b = record("matters", "Finance", { clients: [client.id] });
   const field: ProjectField = { id: "matter", label: "Matters", type: "backoffice", objectId: "matters", multiple: true, value: { directoryId: "firm-a", recordIds: [a.id, b.id] } };
-  const project = record("projects", "Akte", { matters: [b.id] });
+  const project = record("projects", "Akte", { matters: [b.id], clients: [client.id] });
   const records = [client, person, a, b, project];
-  expect(projectMatterIds([field, { ...field, id: "otherRole" }], project, "firm-a")).toEqual([a.id, b.id]);
-  expect(projectMatterIds([field], project, "firm-b")).toEqual([]);
+  expect(projectLinkedIds([field, { ...field, id: "otherRole" }], project, "firm-a", "matters")).toEqual([a.id, b.id]);
+  expect(projectLinkedIds([field], project, "firm-b", "matters")).toEqual([]);
   // No Matter detail: the record's Matters (linked in Back Office).
-  expect(projectMatterIds([], project, "firm-a")).toEqual([b.id]);
-  expect(projectMatterIds([], undefined, "firm-a")).toEqual([]);
+  expect(projectLinkedIds([], project, "firm-a", "matters")).toEqual([b.id]);
+  expect(projectLinkedIds([], undefined, "firm-a", "matters")).toEqual([]);
+  expect(projectLinkedIds([field], project, "firm-a", "clients")).toEqual([client.id]);
+  const direct: ProjectField = { ...field, objectId: "clients", value: { directoryId: "firm-a", recordIds: [hidden] } };
+  expect(projectLinkedIds([direct], project, "firm-a", "clients")).toEqual([hidden]);
+  expect(projectLinkedIds([direct], project, "firm-b", "clients")).toEqual([]);
   expect(relatedRecords([a.id, hidden, person.id], records, "matters")).toEqual([a]);
   expect(relatedRecords(a.values.clients, records, "clients")).toEqual([client]);
   expect(relatedRecords(a.values.clients, records.map(row => row.id === client.id ? { ...row, archivedAt: "2026-11-09T12:00:00Z" } : row), "clients")).toEqual([]);

@@ -74,10 +74,6 @@
     padding-top: 32px;
   }
 
-  .lw-project-home-header {
-    background: radial-gradient(ellipse at top right, color-mix(in srgb, var(--lw-file-word) 9%, transparent), transparent 70%), var(--lw-surface);
-  }
-
   @container (min-width: 720px) {
     .lw-page-content { padding-inline: 32px; }
     .lw-page-top { padding-top: 40px; }

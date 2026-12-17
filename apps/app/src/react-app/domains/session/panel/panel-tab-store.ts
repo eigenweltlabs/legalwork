@@ -47,8 +47,8 @@ export function projectViewTab(view: ProjectView, label: string, backOfficePath?
   return { id: `project-view:${view}`, type: "project-view", view, label,
     ...(view === "back-office" && backOfficePath && isBackOfficePath(backOfficePath) ? { backOfficePath } : {}) };
 }
-export function newBackOfficeTab(label: string): ProjectViewTab {
-  const tab = projectViewTab("back-office", label);
+export function newBackOfficeTab(label: string, path?: string): ProjectViewTab {
+  const tab = projectViewTab("back-office", label, path);
   return { ...tab, id: `${tab.id}:${crypto.randomUUID()}` };
 }
 export type ChatPanelTab = { id: string; type: "chat"; sessionId: string; label: string; parentID?: string };
@@ -193,7 +193,7 @@ export type PanelTabStore = {
   openTab: (sessionId: string, tab: PanelTab, pane?: string, edge?: DocumentDropEdge, options?: { preview?: boolean; besideChat?: boolean }) => void;
   setBackOfficePath: (sessionId: string, tabId: string, path: string) => void;
   resolveViewTab: (draftId: string, saved: ViewPanelTab) => void;
-  replaceTab: (tabId: string, replacement: PanelTab) => void;
+  replaceTab: (tabId: string, replacement: PanelTab, onlyScope?: string) => void;
   finishFileImport: (id: string, file: { path: string; size?: number; updatedAt?: number }) => void;
   setStorageWorkingPath: (sessionId: string, tabId: string, path: string) => void;
   updateWikiPaths: (serverUrl: string, wikiId: string, path: string, destination: string | null) => void;
@@ -638,10 +638,11 @@ export const createPanelTabStore = (storage?: () => StateStorage) => create<Pane
         }));
         return [scope, normalizeSession({ ...session, tabs: replaceGenerationTab(session.tabs, draftId, saved), panes })];
       })) })),
-      replaceTab: (tabId, replacement) => set(state => {
+      replaceTab: (tabId, replacement, onlyScope) => set(state => {
         const sessions = { ...state.sessions };
         let changed = false;
         for (const [scope, session] of Object.entries(sessions)) {
+          if (onlyScope !== undefined && scope !== onlyScope) continue;
           if (!session.tabs.some(tab => tab.id === tabId)) continue;
           changed = true;
           const panes = session.panes.map(pane => ({ ...pane,
@@ -916,6 +917,17 @@ export const createPanelTabStore = (storage?: () => StateStorage) => create<Pane
 );
 
 export const usePanelTabStore = createPanelTabStore();
+
+/** Home has the same tab ID in every workspace. Replace only the originating
+ * workspace's copy, keeping its pane and position even for a chat. */
+export function replaceProjectHomeTab(scope: string, target: PanelTab, store = usePanelTabStore) {
+  const panel = store.getState();
+  const home = panel.sessions[scope]?.tabs.find(tab => tab.type === "project-view" && tab.view === "home");
+  if (!home) return false;
+  panel.replaceTab(home.id, target, scope);
+  panel.selectTab(scope, target.id);
+  return true;
+}
 
 export function useSessionPanelState(sessionId: string): SessionPanelState {
   return usePanelTabStore((state) => state.sessions[sessionId] ?? EMPTY_SESSION);

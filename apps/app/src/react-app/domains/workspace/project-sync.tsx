@@ -6,6 +6,7 @@ import {
   CalendarDays,
   ChevronDown,
   Cloud,
+  CloudAlert,
   CloudOff,
   Folder,
   FolderClosed,
@@ -36,7 +37,7 @@ import type { StorageRoot } from "@legalwork/types/file-storage";
 import { LegalworkServerError, type LegalworkServerClient, type LegalworkTaskMember, type LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { projectFileDisplayName } from "./project-note-title";
@@ -190,7 +191,7 @@ function Mark(props: { children: ReactNode; className?: string }) {
 /**
  * The Share action on a project. Like a document's share button elsewhere, it
  * reads "Share" until someone else has the project, then "Shared" with their
- * faces; a warning takes their place only when sync needs someone.
+ * faces. Sync issues have a separate button so sharing stays available.
  */
 export function ProjectShareButton(props: { client: LegalworkServerClient; workspaceId: string; projectName: string }) {
   const [open, setOpen] = useState(false);
@@ -205,21 +206,18 @@ export function ProjectShareButton(props: { client: LegalworkServerClient; works
         return member && id !== data.viewerUserId ? [memberName(member)] : [];
       })
     : [];
-  const attention = data && needsAttention(data.state) ? data.state : null;
   return (
     <>
       <Button
-        variant="ghost"
+        variant="outline"
         size="sm"
-        className="shrink-0 gap-1.5 rounded-[var(--lw-radius-md)] px-2.5 text-xs"
+        className="shrink-0 gap-1.5 px-3 text-[13px]"
         aria-haspopup="dialog"
         aria-label={shared ? t("project_sync.manage_sharing") : t("project_sync.share_project")}
-        title={attention ? STATE_LABELS[attention]() : shared && data.settings.access === "org" ? t("project_sync.access_org") : others.join(", ") || undefined}
+        title={shared && data.settings.access === "org" ? t("project_sync.access_org") : others.join(", ") || undefined}
         onClick={() => setOpen(true)}
       >
-        {attention ? (
-          <AttentionIcon state={attention} />
-        ) : !shared ? (
+        {!shared ? (
           <UserPlus />
         ) : data.settings.access === "org" ? (
           <Building2 />
@@ -233,7 +231,7 @@ export function ProjectShareButton(props: { client: LegalworkServerClient; works
         ) : (
           <Users />
         )}
-        {attention ? STATE_LABELS[attention]() : shared ? t("project_sync.shared_button") : t("project_sync.share")}
+        {shared ? t("project_sync.shared_button") : t("project_sync.share")}
       </Button>
       {open ? <ProjectShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => setOpen(false)} /> : null}
     </>
@@ -300,6 +298,18 @@ function OfferDecision(props: {
   );
 }
 
+function SyncIssues({ label, children }: { label: string; children: ReactNode }) {
+  return <Dialog>
+    <DialogTrigger render={<Button variant="outline" size="sm" className="min-w-0 shrink gap-2 rounded-full border-amber-6 bg-amber-2 px-3 text-xs font-medium text-amber-11 hover:bg-amber-3" />}>
+      <CloudAlert /><span className="truncate">{label}</span>
+    </DialogTrigger>
+    <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogHeader><DialogTitle>{label}</DialogTitle></DialogHeader>
+      {children}
+    </DialogContent>
+  </Dialog>;
+}
+
 /**
  * What only the member can decide, above the project: whether their own
  * folder is their copy of a project shared with them, keep or remove a
@@ -328,11 +338,15 @@ export function ProjectSyncNotice(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const data = status.data;
+  if (status.isError && !data) return <SyncIssues label={t("project_sync.attention")}>
+    <p role="alert" className="text-sm text-destructive">{errorText(status.error)}</p>
+    <Button size="sm" variant="outline" disabled={status.isFetching} onClick={() => void status.refetch()}><RefreshCw />{t("project_sync.retry")}</Button>
+  </SyncIssues>;
   if (data?.offer) {
     return (
-      <div className={NOTICES} aria-live="polite">
+      <SyncIssues label={STATE_LABELS.offered()}>
         <OfferDecision client={props.client} workspaceId={props.workspaceId} offer={data.offer} className={NOTICE_ROW} />
-      </div>
+      </SyncIssues>
     );
   }
   if (!data || data.mode === "local") return null;
@@ -417,8 +431,8 @@ export function ProjectSyncNotice(props: {
         <p>{t("project_sync.conflict")}</p>
         {props.onOpenFile ? (
           <p className="flex flex-wrap gap-x-3">
-            <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => open(notePath(conflict.path))}>{t("project_sync.open_theirs")}</button>
-            <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => open(notePath(copyPath))}>{t("project_sync.open_mine")}</button>
+            <DialogClose className="underline underline-offset-2 hover:text-foreground" onClick={() => open(notePath(conflict.path))}>{t("project_sync.open_theirs")}</DialogClose>
+            <DialogClose className="underline underline-offset-2 hover:text-foreground" onClick={() => open(notePath(copyPath))}>{t("project_sync.open_mine")}</DialogClose>
           </p>
         ) : null}
       </NoticeRow>,
@@ -438,12 +452,18 @@ export function ProjectSyncNotice(props: {
       </NoticeRow>,
     );
   }
-  if (notices.length === 0) return null;
+  if (!notices.length && !needsAttention(data.state)) return null;
+  const label = needsAttention(data.state) ? STATE_LABELS[data.state]()
+    : data.conflicts.length ? t(data.conflicts.length === 1 ? "project_sync.one_conflict" : "project_sync.conflict_count", { count: data.conflicts.length })
+    : t("project_sync.attention");
   return (
-    <div className={NOTICES} aria-live="polite">
-      {notices}
-      {error ? <p role="alert" className={cn(NOTICE_ROW, "text-xs text-destructive")}>{error}</p> : null}
-    </div>
+    <SyncIssues label={label}>
+      <div className={NOTICES} aria-live="polite">
+        {notices}
+        {!notices.length && <div className={NOTICE_ROW}><Button size="sm" variant="outline" disabled={busy} onClick={() => void act(() => props.client.runProjectSync())}><RefreshCw />{t("project_sync.retry")}</Button></div>}
+        {error ? <p role="alert" className={cn(NOTICE_ROW, "text-xs text-destructive")}>{error}</p> : null}
+      </div>
+    </SyncIssues>
   );
 }
 

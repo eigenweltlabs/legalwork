@@ -22,6 +22,10 @@ export function ProjectFilesDropzone({ projectId, workspaceId, isRemoteWorkspace
     <div
       className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden"
       aria-busy={copying}
+      onDragOverCapture={(event) => {
+        // The chat composer handles its own drops and stops propagation.
+        if (over && event.target instanceof Element && event.target.closest("[data-chat-dropzone]")) setOver(false);
+      }}
       onDragOver={(event) => {
         if (!Array.from(event.dataTransfer.types).includes("Files")) return;
         event.preventDefault();

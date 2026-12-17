@@ -36,15 +36,16 @@ Use this map when you know what you want to do but not where to start. The assis
 | Back Office > record > Share | See and change who sees a record, with roles and following | [Who sees what](back-office.md#who-sees-what) |
 | Back Office > Data model > object > Settings > Who sees new … | Set who sees new records of a type; Apply to existing | [Who sees what](back-office.md#who-sees-what) |
 | Back Office > record > History | Inspect changes, compare previous values, check attribution and download signed history | [Back Office history](back-office.md#history-and-verification) |
-| Project Home | Link matters, clients, people or organisations and fill in project fields. See each linked matter's file number and clients, plus project tasks, upcoming deadlines and notes | [Projects](projects-sharing.md) |
-| Project Home > Chats or Folders & files | Resume recent chats, browse connected folders and open the full Chats or Files tab | [Project pages](projects-sharing.md#use-the-project-pages) |
+| Project Home | Start a chat, open linked matters and clients, see the next deadline and review sync warnings | [Projects](projects-sharing.md) |
+| Project Home > All chats or Folders & files | Resume recent chats, browse connected folders and open the full Chats or Files tab | [Project pages](projects-sharing.md#use-the-project-pages) |
 | Project Home > Tabular Reviews | Create a review or reopen a saved table in its own tab | [Tabular Review](reviews.md#create-and-run-a-review) |
 | Back Office > More > Projects | See and edit every project's fields as a table; open a project from its record | [Back Office](back-office.md#projects-in-back-office) |
 | Back Office > a matter or client > Projects | See and open the projects linked to that matter or client | [Back Office](back-office.md#projects-in-back-office) |
 | Create a project > Project name | Create by name alone or connect suggested matters, clients and folders | [Projects](projects-sharing.md#create-and-set-up-a-project) |
 | Create a project > Matter and Client | Find or create records and review the matter's clients | [Projects](projects-sharing.md#create-a-matter-or-client-along-the-way) |
 | Create a project > Folders | Review suggested paths, search or browse for more folders, or leave the list empty | [Projects](projects-sharing.md#choose-project-folders) |
-| Project Home > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
+| Project Home > ⋯ > Edit project | Rename the project, edit its records and see linked matters and clients | [Projects](projects-sharing.md) |
+| Project Home > ⋯ > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
 | Project Files | Local files and linked storage, with import and document panels | [Files](files-documents.md), [Storage](connected-storage.md) |
 | Files | Browse connected storage, share LegalStorage folders, see a file's versions and restore from Trash | [Files page](files-documents.md#the-files-page), [LegalStorage](files-documents.md#legalstorage) |
 | Files > Add | Open Integrations, with a prompt to connect new drives or sync folders if detected | [Add file storage](files-documents.md#add-file-storage), [Connected storage](connected-storage.md) |

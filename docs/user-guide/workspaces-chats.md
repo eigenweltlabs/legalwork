@@ -28,7 +28,7 @@ On Windows, you can select a project folder through a mapped drive, such as `P:`
 
 Workspace settings include authorized folders. Global settings include model providers and the shared skill library. A remote worker may have different files, credentials, models and permissions from your local computer. Check the selected workspace before diagnosing missing files or tools.
 
-**Projects** and **Project Home** provide matter details, linked folders and separate pages for files, chats, tasks, calendar, reviews and dashboards. See [Projects and sharing](projects-sharing.md). Sharing a project through the firm is different from the remote-worker connection described below.
+On **Project Home**, type a message and press **Enter** to start a chat in the open project. Choose a conversation in **Recent chats** to continue it or select **All chats** to find older conversations. If **Home** is a workspace tab, the chat or section you choose opens in its place. The links below the project name open the matter and client in Back Office. See [Projects and sharing](projects-sharing.md). Sharing a project through the firm is different from the remote-worker connection described below.
 
 Right-click a project in the sidebar to pin it, rename it or open it in another window. Choose **Remove project** and confirm to take a project out of the sidebar. The project shows **Removing…** with a loading indicator while the server responds. Its actions and data loading pause during removal, and the row disappears when the server confirms it. If removal fails, the project remains available and LegalWork reports the failed removal. Its saved chats and files on disk remain preserved. A workspace export is not a backup of every cloud account, secret or remote source.
 

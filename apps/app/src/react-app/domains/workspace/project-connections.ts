@@ -15,11 +15,11 @@ export function projectQuickActionLabel(field: ReferenceField) {
   return t(field.objectId === "matters" || field.objectId === "clients" ? "projects.connections.link_record" : "projects.connections.add_record", { name });
 }
 
-const recordIds = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : typeof value === "string" ? [value] : [];
+export const recordIds = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : typeof value === "string" ? [value] : [];
 const shippedProjectFields = new Set(defaultBackOfficeModel().objects.find(object => object.id === "projects")?.fields.map(field => field.id));
 
 /**
- * The fields of the project's Back Office record that Project Home shows besides
+ * The fields of the project's Back Office record that Edit project shows besides
  * its details: what the firm added to the projects type, and the record's Matters
  * or Clients when no detail shows them (they were linked in Back Office). The
  * details hold the rest, the record's copy of them included.
@@ -32,10 +32,10 @@ export function projectRecordFields(object: BackOfficeObject | undefined, record
     (!shippedProjectFields.has(field.id) || (linked(field.id) && recordIds(record.values[field.id]).length > 0)));
 }
 
-/** The matters of a project: those of its Matter details, or else its record's Matters. */
-export function projectMatterIds(fields: ProjectField[], record: BackOfficeRecord | undefined, directoryId: string | undefined): string[] {
-  const details = fields.flatMap(field => field.type === "backoffice" && field.objectId === "matters" ? [field] : []);
-  if (!details.length) return recordIds(record?.values.matters);
+/** Prefer the project's own reference fields, falling back to the Back Office record. */
+export function projectLinkedIds(fields: ProjectField[], record: BackOfficeRecord | undefined, directoryId: string | undefined, objectId: "matters" | "clients"): string[] {
+  const details = fields.flatMap(field => field.type === "backoffice" && field.objectId === objectId ? [field] : []);
+  if (!details.length) return recordIds(record?.values[objectId]);
   return [...new Set(details.flatMap(field => field.value?.directoryId === directoryId ? field.value?.recordIds ?? [] : []))];
 }
 

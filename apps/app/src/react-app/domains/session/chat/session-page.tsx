@@ -23,7 +23,7 @@ import { workspaceViewRoute } from "../../../shell/workspace-routes";
 import { PanelTabDestinationProvider } from "../panel/panel-tab-destination";
 import { WorkspaceViewMenu } from "../panel/workspace-view-menu";
 import { openWorkspaceWindow, restoreWorkspaceWindow } from "../panel/workspace-window";
-import { chatPanelTab, projectViewTab, type ProjectView } from "../panel/panel-tab-store";
+import { chatPanelTab, projectViewTab, replaceProjectHomeTab, requestPanelTab, type ProjectView } from "../panel/panel-tab-store";
 import { projectViewLabel } from "../panel/side-panel";
 import { WindowMenubar } from "@/react-app/shell/window-menubar";
 import type { AssistantProfile } from "@legalwork/types/main-assistant";
@@ -31,6 +31,8 @@ import { useSearchNavigation } from "@/react-app/shell/search-navigation";
 import { ProjectReviews } from "../../reviews/project-reviews";
 import { ProjectsPage } from "../../workspace/projects-page";
 import { ProjectHome } from "../../workspace/project-home";
+import { ProjectNotesPage } from "../../workspace/project-notes-page";
+import { ProjectRecordingsPage } from "../../workspace/project-recordings";
 import { ProjectPersonalisationProvider } from "../../workspace/project-personalisation-modal";
 import { EngineProjectRecovery } from "../../workspace/engine-project-approval";
 /** @jsxImportSource react */
@@ -287,11 +289,12 @@ export type SessionPageProps = {
   projectsPage?: boolean;
   homePage?: boolean;
   projectPage?: ProjectView;
+  renderProjectComposer?: (onCreated?: (sessionId: string) => void) => React.ReactNode;
   onRenameProject?: (name: string) => Promise<boolean>;
   projectTasksView?: React.ReactNode | ((embedded: boolean, inWorkspace: boolean) => React.ReactNode);
   projectCalendarView?: React.ReactNode;
   onStartProjectRecording: () => void;
-  onCreateProjectSession?: (shareRecording: boolean) => void | Promise<void>;
+  onCreateProjectSession?: (shareRecording: boolean, onCreated?: (sessionId: string) => void) => void | Promise<void>;
   terminalOpen?: boolean;
   onTerminalOpenChange?: (open: boolean) => void;
   onSessionTabsChange?: (tabs: OpenSessionTab[]) => void;
@@ -1237,6 +1240,10 @@ export function SessionPage(props: SessionPageProps) {
       </Button>
     );
   };
+  const replaceHomeWithChat = (id: string) => {
+    const info = sessionInfo(id);
+    replaceProjectHomeTab(workspaceScope, chatPanelTab(id, getDisplaySessionTitle(info?.title), info?.parentID ?? undefined));
+  };
   const renderProjectView = (view: ProjectView, inWorkspace = true, active = true) => view === "dashboards" ? (
     props.legalworkServerClient && props.runtimeWorkspaceId ? <ProjectDashboards client={props.legalworkServerClient} workspaceId={props.runtimeWorkspaceId} onOpen={view => { openTab(workspaceScope, viewPanelTab(props.legalworkServerClient!.baseUrl, { owner: view.owner, viewId: view.id }, view.title)); if (!timeWorkspaceActive) navigate(workspaceSessionRoute(props.selectedWorkspaceId) + "?view=workspace"); }} /> : <p className="p-6">{t("projects.connecting")}</p>
   ) : view === "reviews" ? (
@@ -1263,17 +1270,14 @@ export function SessionPage(props: SessionPageProps) {
     onRename={props.onRenameSession ? openRenameModal : undefined}
     onDelete={props.onDeleteSession ? id => { setSessionActionId(id); setDeleteOpen(true); } : undefined}
     onArchive={props.onArchiveSession}
-  /> : view === "calendar" ? props.projectCalendarView : view === "tasks" ? renderProjectTasks(false, inWorkspace) : view === "home" ? (
-    props.legalworkServerClient && props.runtimeWorkspaceId ? <ProjectHome
+  /> : view === "calendar" ? props.projectCalendarView : view === "tasks" ? renderProjectTasks(false, inWorkspace) : view === "recordings" ? (
+    <ProjectRecordingsPage projectId={props.selectedWorkspaceId} onStartRecording={props.onStartProjectRecording} />
+  ) : view === "notes" ? (
+    props.legalworkServerClient && props.runtimeWorkspaceId ? <ProjectNotesPage
       key={props.selectedWorkspaceId}
       client={props.legalworkServerClient}
       workspaceId={props.runtimeWorkspaceId}
-      projectId={props.selectedWorkspaceId}
-      isRemoteWorkspace={false}
-      onStartRecording={props.onStartProjectRecording}
-      inWorkspace={inWorkspace}
       active={active}
-      name={props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name || props.selectedWorkspaceId}
       onOpenFile={openWorkspaceFileEntry}
       onBeforeDeleteNote={(entry) => {
         const tabs = usePanelTabStore.getState().sessions[panelStateSessionId]?.tabs ?? [];
@@ -1284,17 +1288,39 @@ export function SessionPage(props: SessionPageProps) {
         }
         return true;
       }}
-      onNewSession={(shareRecording) => props.onCreateProjectSession
-        ? props.onCreateProjectSession(shareRecording)
-        : void props.sidebar.onCreateChatInWorkspace(props.selectedWorkspaceId)}
-      tasksView={renderProjectTasks(true, inWorkspace)}
-      sessionsPreview={<ProjectSessionPreview {...projectSessionList} />}
-      filesPreview={<div data-file-explorer className="flex h-60 min-w-0 flex-col overflow-hidden">
-        <ProjectFoldersPanel previewLimit={5} local={{ ...projectFileList(active), uploadPlacement: "header" }} onOpenStorageFile={openStorageFile} />
-      </div>}
-      onViewAllDeadlines={inWorkspace ? undefined : () => navigate(workspaceCalendarRoute(props.selectedWorkspaceId))}
-      onRename={props.onRenameProject}
     /> : <p className="lw-project-page-content lw-project-page-top text-muted-foreground">{t("projects.connecting")}</p>
+  ) : view === "home" ? (
+    props.legalworkServerClient && props.runtimeWorkspaceId ? <PanelTabDestinationProvider
+      destination={{ kind: "workspace", workspaceId: props.selectedWorkspaceId }}
+      onOpen={(tab, options) => {
+        if (inWorkspace && replaceProjectHomeTab(workspaceScope, tab)) return;
+        if (!inWorkspace && tab.type === "project-view") {
+          navigate(tab.view === "back-office" ? tab.backOfficePath ?? "/back-office" : workspaceViewRoute(props.selectedWorkspaceId, tab.view));
+          return;
+        }
+        requestPanelTab(tab, { kind: "workspace", workspaceId: props.selectedWorkspaceId }, options);
+      }}>
+      <ProjectHome
+        key={props.selectedWorkspaceId}
+        client={props.legalworkServerClient}
+        workspaceId={props.runtimeWorkspaceId}
+        projectId={props.selectedWorkspaceId}
+        isRemoteWorkspace={false}
+        onStartRecording={props.onStartProjectRecording}
+        active={active}
+        name={props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name || props.selectedWorkspaceId}
+        onOpenFile={openWorkspaceFileEntry}
+        onNewSession={(shareRecording) => props.onCreateProjectSession
+          ? props.onCreateProjectSession(shareRecording, inWorkspace ? replaceHomeWithChat : undefined)
+          : void props.sidebar.onCreateChatInWorkspace(props.selectedWorkspaceId)}
+        composer={props.renderProjectComposer?.(inWorkspace ? replaceHomeWithChat : undefined)}
+        sessionsPreview={<ProjectSessionPreview {...projectSessionList} onOpen={id => {
+          if (inWorkspace) replaceHomeWithChat(id);
+          projectSessionList.onOpen(id);
+        }} />}
+        onRename={props.onRenameProject}
+      />
+    </PanelTabDestinationProvider> : <p className="lw-project-page-content lw-project-page-top text-muted-foreground">{t("projects.connecting")}</p>
   ) : null;
 
   const fileSidebars = (

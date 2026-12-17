@@ -33,6 +33,8 @@ import {
   Globe,
   Maximize2,
   Minimize2,
+  AudioLines,
+  StickyNote,
   FolderInput,
   Files,
   FileText,
@@ -1359,5 +1361,7 @@ function PanelEmpty({ onNewChat, onOpenFile, onOpenBrowser }: {
 
 function ProjectViewIcon({ view }: { view: ProjectView }) {
   if (view === "back-office") return <Database />;
+  if (view === "notes") return <StickyNote />;
+  if (view === "recordings") return <AudioLines />;
   return view === "dashboards" ? <DashboardIcon /> : view === "files" ? <Files /> : view === "sessions" ? <MessageSquare /> : view === "home" ? <House /> : view === "calendar" ? <CalendarDays /> : view === "tasks" ? <ListTodo /> : <TableProperties />;
 }

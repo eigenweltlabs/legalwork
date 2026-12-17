@@ -236,5 +236,14 @@ try {
   assert.equal(store.raw("local", here.id)?.values.caseNumber, "3 O 12/26");
   await click("Acme ./. Beta");
   assert.equal(location(), `/back-office/matters?record=${matter.id}`);
+  // Home keeps both destinations and combines a client linked directly and via the matter.
+  const direct: ProjectField = { id: "client", label: "Clients", type: "backoffice", objectId: "clients", multiple: true,
+    value: { directoryId: "local:fixture", recordIds: [acme.id] } };
+  await render("/workspace/ws_here/project", <ProjectMatterClients linksOnly client={client} projectId={here.id} fields={[...details, direct]} />);
+  assert.ok(text().includes("Acme ./. Beta"));
+  assert.equal(text().split("Acme AG").length - 1, 1);
+  assert.ok(!text().includes("12/2026"));
+  await click("Acme AG");
+  assert.equal(location(), `/back-office/clients?record=${acme.id}`);
   console.log("Back Office projects flow passed");
 } finally { await act(async () => root.unmount()); cache.clear(); store.close(); await window.happyDOM.close(); }

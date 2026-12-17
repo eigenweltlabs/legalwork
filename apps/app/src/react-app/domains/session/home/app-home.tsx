@@ -24,12 +24,19 @@ import { ComposerDictationBar, ComposerDictationButton, ComposerDictationError }
 import { useEngineStarting } from "@/react-app/shell/engine-readiness";
 import { OwDotTicker } from "@/react-app/shell/dot-ticker";
 
-export type AppHomeProps = {
+type HomeTarget = {
+  inProject?: false;
   workspaces: WorkspaceInfo[];
   projectId: string | null;
   assistantProfile?: AssistantProfile;
   onProjectChange: (id: string | null) => void;
   onCreateProject: () => void;
+} | {
+  inProject: true;
+  projectId: string;
+};
+
+export type AppHomeProps = HomeTarget & {
   onSend: (text: string, attachments: HomeDraftAttachment[]) => Promise<void>;
   disabled: boolean;
   providerConnectedCount: number;
@@ -66,8 +73,8 @@ export function AppHome(props: AppHomeProps) {
     }
     requestAnimationFrame(focusPrompt);
   });
-  const project = props.workspaces.find((workspace) => workspace.id === props.projectId);
-  const assistantName = props.assistantProfile?.name ?? t("assistant.title");
+  const project = !props.inProject && props.workspaces.find((workspace) => workspace.id === props.projectId);
+  const assistantName = (!props.inProject && props.assistantProfile?.name) || t("assistant.title");
   const busy = props.disabled || sending || dictation.active;
   // While the AI engine starts, typing works and the send button waits.
   const engineStarting = useEngineStarting();
@@ -76,8 +83,8 @@ export function AppHome(props: AppHomeProps) {
   const mentions = Object.fromEntries(attachments.map(({ value, kind }) => [value, kind]));
   const focusPrompt = () => root.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus();
   useEffect(() => {
-    if (!props.disabled && !sending) focusPrompt();
-  }, [props.disabled, sending]);
+    if (!props.inProject && !props.disabled && !sending) focusPrompt();
+  }, [props.inProject, props.disabled, sending]);
 
   const addAttachments = (incoming: (File | HomeFileReference)[]) => {
     if (busy || sendingRef.current) return;
@@ -106,6 +113,14 @@ export function AppHome(props: AppHomeProps) {
         return { ...attachment, source: file };
       }));
       await props.onSend(message, active);
+      // A project Home tab can stay mounted after the new chat opens.
+      if (props.inProject) {
+        setText("");
+        setAttachments([]);
+        copiedFiles.current.clear();
+        sendingRef.current = false;
+        setSending(false);
+      }
     } catch (error) {
       setError(error instanceof Error ? error.message : t("home.send_failed"));
       sendingRef.current = false;
@@ -115,8 +130,8 @@ export function AppHome(props: AppHomeProps) {
   const send = () => { if (canSend) return sendText(text); };
 
   const editor = <LexicalPromptEditor
-    value={sending ? "" : text} mentions={mentions} disabled={busy} submitDisabled={sendBlocked}
-    placeholder={t("home.placeholder")} ariaLabel={t("home.prompt_label")} onChange={setText} onSubmit={send}
+    value={sending && !props.inProject ? "" : text} mentions={mentions} disabled={busy} submitDisabled={sendBlocked}
+    placeholder={t(props.inProject ? "projects.chat_placeholder" : "home.placeholder")} ariaLabel={t("home.prompt_label")} onChange={setText} onSubmit={send}
     onPasteMentions={values => setAttachments(current => [...current, ...values.flatMap(value => {
       const attachment = homeClipboardAttachment(value);
       return attachment ? [attachment] : [];
@@ -130,7 +145,7 @@ export function AppHome(props: AppHomeProps) {
   const behavior = props.selectedModel ? <ModelBehaviorSelect value={props.modelVariant} label={props.modelVariantLabel} options={props.modelBehaviorOptions} onChange={props.onModelVariantChange} disabled={busy} /> : null;
   const controls = <>{dictation.active ? <ComposerDictationBar dictation={dictation} sendDisabled={sendBlocked || sending} /> : <div className="lw-home-composer-controls">
     <Button type="button" variant="ghost" size="icon" disabled={busy} aria-label={t("home.add_files")} onClick={() => fileInput.current?.click()}><Plus size={23} /></Button>
-    <div className="lw-home-model-controls">
+    <div className={cn("lw-home-model-controls", props.inProject && "flex-1")}>
       {props.modelStartup ? <StartingModelSelect {...props.modelStartup} />
       : props.classPicker ? <ClassModelSelect picker={props.classPicker} open={modelOpen} onOpenChange={setModelOpen} disabled={busy}>
         {behavior}
@@ -138,13 +153,14 @@ export function AppHome(props: AppHomeProps) {
         <ModelSelect open={modelOpen} value={props.selectedModel} onOpenChange={setModelOpen} onChange={props.onModelChange} locked={props.modelLocked} disabled={busy} />
         {behavior}
       </> : <Button type="button" variant="ghost" disabled={busy} onClick={props.onConnect}>{t("task_suggestions.connect_provider")}</Button>}
+      {props.inProject && <span className="flex-1" aria-hidden />}
       <ComposerDictationButton dictation={dictation} disabled={busy} />
       {engineStarting && <span className="flex items-center gap-1.5 text-[12px] font-medium text-gray-10" role="status" data-engine-starting="true"><OwDotTicker size="sm" />{t("composer.engine_starting")}</span>}
       <Button type="button" size="icon" className="lw-home-send" disabled={!canSend} onClick={() => void send()} aria-label={t("home.send")}><ArrowUp size={20} /></Button>
     </div>
   </div>}<ComposerDictationError dictation={dictation} /></>;
 
-  if (sending) {
+  if (sending && !props.inProject) {
     const displayText = replaceHomeAttachmentTokens(text, attachments, ({ source }) => source instanceof File ? source.name : source.file.name);
     return (
       <div ref={root} className="lw-home-sending lw-session-typography" data-testid="home-sending" aria-busy="true">
@@ -161,49 +177,50 @@ export function AppHome(props: AppHomeProps) {
     );
   }
 
+  const form = <form aria-label={t("home.start_chat")} aria-busy={sending} onSubmit={(event) => { event.preventDefault(); void send(); }}>
+    <div className="lw-home-composer" data-chat-dropzone="" data-dragging={dragging || undefined} onDragOver={(event) => {
+      if (!hasHomeFileDrop(event.dataTransfer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = busy ? "none" : "copy";
+      setDragging(!busy);
+    }} onDragLeave={(event) => {
+      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false);
+    }} onDrop={(event) => {
+      if (!hasHomeFileDrop(event.dataTransfer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setDragging(false);
+      const reference = readHomeFileReference(event.dataTransfer);
+      addAttachments(reference ? [reference] : Array.from(event.dataTransfer.files));
+    }}>
+      {editor}
+      {controls}
+    </div>
+    {!props.inProject && <div className="lw-home-project-bar">
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button type="button" variant="ghost" disabled={busy} className="lw-home-project-picker" />}>
+          {project ? <Folder size={18} /> : <AssistantAvatar icon={props.assistantProfile?.icon} />}<span>{project ? project.displayName || project.name : assistantName}</span><ChevronDown size={14} />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="max-h-80 min-w-64 overflow-y-auto">
+          <DropdownMenuItem onClick={() => props.onProjectChange(null)}><AssistantAvatar icon={props.assistantProfile?.icon} />{assistantName}</DropdownMenuItem>
+          <DropdownMenuItem onClick={props.onCreateProject}><Plus size={16} />{t("home.new_project")}</DropdownMenuItem>
+          {props.workspaces.length ? <DropdownMenuSeparator /> : null}
+          {props.workspaces.map((workspace) => <DropdownMenuItem key={workspace.id} onClick={() => props.onProjectChange(workspace.id)}><Folder size={16} /><span className="truncate">{workspace.displayName || workspace.name}</span></DropdownMenuItem>)}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button type="button" variant="ghost" disabled={busy} onClick={() => fileInput.current?.click()}><Paperclip size={17} />{t("home.files")}</Button>
+      <span className="lw-home-project-hint">{project ? t("home.existing_project_hint") : t("home.assistant_hint", { name: assistantName })}</span>
+    </div>}
+    <input ref={fileInput} className="sr-only" type="file" multiple tabIndex={-1} aria-label={t("home.add_files")} disabled={busy} onChange={(event) => { addAttachments(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+    {error ? <p role="alert" className="lw-home-error">{error}</p> : null}
+    {sending && <p role="status" className="mt-2 text-center text-xs text-muted-foreground">{t("home.sending_message")}</p>}
+  </form>;
+  if (props.inProject) return <div ref={root} className="lw-project-composer">{form}</div>;
   return (
     <div ref={root} className="lw-app-home" data-testid="app-home">
       <div className="lw-app-home-content">
-        <WelcomeSurface replayKey="app-home">
-          <form aria-label={t("home.start_chat")} onSubmit={(event) => { event.preventDefault(); void send(); }}>
-            <div className="lw-home-composer" data-dragging={dragging || undefined} onDragOver={(event) => {
-              if (!hasHomeFileDrop(event.dataTransfer)) return;
-              event.preventDefault();
-              event.stopPropagation();
-              event.dataTransfer.dropEffect = busy ? "none" : "copy";
-              setDragging(!busy);
-            }} onDragLeave={(event) => {
-              if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false);
-            }} onDrop={(event) => {
-              if (!hasHomeFileDrop(event.dataTransfer)) return;
-              event.preventDefault();
-              event.stopPropagation();
-              setDragging(false);
-              const reference = readHomeFileReference(event.dataTransfer);
-              addAttachments(reference ? [reference] : Array.from(event.dataTransfer.files));
-            }}>
-              {editor}
-              {controls}
-            </div>
-            <div className="lw-home-project-bar">
-              <DropdownMenu>
-                <DropdownMenuTrigger render={<Button type="button" variant="ghost" disabled={busy} className="lw-home-project-picker" />}>
-                  {project ? <Folder size={18} /> : <AssistantAvatar icon={props.assistantProfile?.icon} />}<span>{project ? project.displayName || project.name : assistantName}</span><ChevronDown size={14} />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="max-h-80 min-w-64 overflow-y-auto">
-                  <DropdownMenuItem onClick={() => props.onProjectChange(null)}><AssistantAvatar icon={props.assistantProfile?.icon} />{assistantName}</DropdownMenuItem>
-                  <DropdownMenuItem onClick={props.onCreateProject}><Plus size={16} />{t("home.new_project")}</DropdownMenuItem>
-                  {props.workspaces.length ? <DropdownMenuSeparator /> : null}
-                  {props.workspaces.map((workspace) => <DropdownMenuItem key={workspace.id} onClick={() => props.onProjectChange(workspace.id)}><Folder size={16} /><span className="truncate">{workspace.displayName || workspace.name}</span></DropdownMenuItem>)}
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <Button type="button" variant="ghost" disabled={busy} onClick={() => fileInput.current?.click()}><Paperclip size={17} />{t("home.files")}</Button>
-              <span className="lw-home-project-hint">{project ? t("home.existing_project_hint") : t("home.assistant_hint", { name: assistantName })}</span>
-            </div>
-            <input ref={fileInput} className="sr-only" type="file" multiple tabIndex={-1} aria-label={t("home.add_files")} disabled={busy} onChange={(event) => { addAttachments(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-            {error ? <p role="alert" className="lw-home-error">{error}</p> : null}
-          </form>
-        </WelcomeSurface>
+        <WelcomeSurface replayKey="app-home">{form}</WelcomeSurface>
       </div>
     </div>
   );

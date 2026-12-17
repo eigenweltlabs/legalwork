@@ -41,19 +41,19 @@ type ProjectSessionListProps = {
 };
 
 export function ProjectSessionPreview({ group, statuses, onOpen }: ProjectSessionListProps) {
-  const recent = useMemo(() => projectSessions(group?.sessions).slice(0, 5), [group?.sessions]);
+  const recent = useMemo(() => projectSessions(group?.sessions).slice(0, 4), [group?.sessions]);
   if (!recent.length) {
     if (group?.status === "error") return <p role="alert" className="p-4 text-xs text-destructive">{group.error || t("projects.failed")}</p>;
     if (group && group.status !== "ready") return <div className="space-y-2 p-4"><Skeleton className="h-6" /><Skeleton className="h-6 w-3/4" /></div>;
     return <p className="m-auto p-4 text-center text-xs text-muted-foreground">{t("projects.no_sessions")}</p>;
   }
-  return <ul className="p-2">
+  return <ul className="divide-y divide-border/60 border-t border-border/60">
     {recent.map(session => {
       const title = getDisplaySessionTitle(session.title);
       const updated = session.time?.updated ?? session.time?.created;
       const Icon = session.parentID ? GitBranch : MessageSquare;
       return <li key={session.id}>
-        <Button variant="ghost" className="h-11 w-full justify-start gap-2.5 rounded-lg px-2.5 text-left font-normal" title={title} onClick={() => onOpen(session.id)}>
+        <Button variant="ghost" className="h-[46px] w-full justify-start gap-3 rounded-lg px-1 text-left text-sm font-normal" title={title} onClick={() => onOpen(session.id)}>
           <Icon className="size-4 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate text-foreground">{title}</span>
           <SessionOverviewIndicators sessionId={session.id} status={statuses?.[session.id]} />
