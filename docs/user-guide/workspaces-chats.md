@@ -36,7 +36,9 @@ Right-click a project in the sidebar to pin it, rename it or open it in another 
 
 Hover over a project or focus it with the keyboard to start a **New chat** or open the **Project overview** tab with the house icon. Click the folder icon to show or hide its chats. If the project has no active chats, choose **New chat** under its name to start one there.
 
-Long conversations load older messages automatically as you scroll up. LegalWork keeps only a few nearby batches loaded to keep memory use under control. Messages outside that window stay saved and load again when you scroll back. Loading another batch keeps the message you are reading in place. Use **Jump to latest** to return to the newest messages.
+At the bottom of a project chat, LegalWork follows the reply as it arrives. Scroll up to read an earlier message. The chat holds your place while the assistant continues writing. Scroll back to the bottom or choose **Jump to latest** to follow the reply again.
+
+Long conversations load older messages automatically as you scroll up. LegalWork keeps only nearby messages loaded to limit memory use. The rest stay saved and load again when you scroll back.
 
 In a project, **New Chat** starts a conversation in that project. From the Personal Assistant, it opens a project picker so you can choose where the new conversation belongs. The Assistant conversation stays available. **Cmd/Ctrl+N** follows the same behavior.
 
@@ -104,6 +106,18 @@ The command palette searches available navigation/actions. File/document tabs ke
 
 When asking what was said previously, name the chat or topic and let the assistant read the returned transcript. A chat transcript is a record of that discussion, not independent evidence about a matter. For current matter facts, use the connected source documents.
 
+### Find in chat
+
+Press **Ctrl+F** on Windows or Linux, or **Cmd+F** on Mac, and type a word or phrase. LegalWork highlights matches in your prompts and the assistant’s replies. The number shows which match you’re viewing and how many were found. In a long chat the count updates while earlier messages load. If loading fails, choose **Retry**.
+
+Press **Enter** or **↓** for the next match and **Shift+Enter** or **↑** for the previous one. **Esc** closes the search and keeps your place. Select **Jump to latest** to follow new replies again.
+
+To search across chats, press **Cmd/Ctrl+Shift+F**. Choose a result with a message excerpt to jump to the matching passage. If the words are far apart, LegalWork highlights one of them to show where to start reading. Edit the search box to find an exact word or phrase in the chat. A title match opens the chat without selecting a passage.
+
+When two or more prompts are loaded, the small lines along the left edge of the chat let you browse them. The highlighted lines show which prompts are in view. If a long reply fills the screen, its prompt stays highlighted.
+
+Hover over a line to preview the prompt and reply. Click to jump there. The preview stays open while you move along the lines. With the keyboard, use **↑** and **↓** to preview adjacent prompts and **Enter** to jump. Scroll up in the conversation to bring earlier prompts into view.
+
 ## Amounts and formulas in answers
 
 Answers display mathematical formulas and monetary calculations with their formatting, including euro amounts. This also applies when you reopen an earlier chat. Plain prices and examples inside code blocks keep their original text. A formula may appear as text while the assistant is still writing it and becomes formatted when it is complete. Wide formulas scroll horizontally within the answer.
@@ -130,7 +144,7 @@ To switch workspace tabs, press **Cmd+1** through **Cmd+8** on macOS (**Ctrl+1**
 
 In a split workspace, click a tab or its content first; the shortcut switches tabs in that pane. These shortcuts also work while typing in a chat or document, or using the built-in browser. In the desktop app, you can also choose **View > Select Tab > Tab 1–8** or **Last Tab**. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle forward and backward through the current pane's tabs.
 
-Use Command on macOS and Control elsewhere. In the chat shell: `Cmd/Ctrl+K` opens the command palette, `Cmd/Ctrl+Shift+F` searches sessions, `Cmd/Ctrl+J` toggles the terminal, and `Cmd/Ctrl+T` / `Cmd/Ctrl+Shift+T` moves between session tabs. `Cmd/Ctrl+N` creates a new chat when focus is not inside an editable field. These shortcuts are context-dependent; they are not Office shortcuts.
+Use Command on macOS and Control elsewhere. In the chat shell: `Cmd/Ctrl+K` opens the command palette, `Cmd/Ctrl+F` finds text in the active chat, `Cmd/Ctrl+Shift+F` searches sessions, `Cmd/Ctrl+J` toggles the terminal, and `Cmd/Ctrl+T` / `Cmd/Ctrl+Shift+T` moves between session tabs. `Cmd/Ctrl+N` creates a new chat when focus is not inside an editable field. These shortcuts are context-dependent; they are not Office shortcuts.
 
 Related: [Tasks](tasks-intake.md), [Files](files-documents.md), [Troubleshooting](troubleshooting.md).
 

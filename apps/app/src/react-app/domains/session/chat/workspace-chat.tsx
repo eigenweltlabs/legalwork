@@ -63,14 +63,17 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
     if (foreignModel && savedModel) return { model: savedModel, variant: null };
     return timekeeping ? resolveTimekeepingChatModel(providers.data, stored, savedModel, defaults) : stored ?? defaults;
   }, [props.assistantDate, assistant.model, assistant.variant, assistant.autoSelected, foreignModel, timekeeping, providers.data, stored, savedModel, defaults]);
-  useEffect(() => {
-    if (!props.assistantDate && !timekeeping && defaults.model.providerID && defaults.model.modelID)
-      useSessionModelStore.getState().initialize(key, defaults);
-  }, [key, props.assistantDate, timekeeping, defaults]);
   const account = useEigenweltEntitlements({ client: props.client, workspaceId: props.workspaceId, enabled: false });
   const { picker: classPicker, startup: modelStartup } = useClassPicker({
     client: props.client, account, providers, scope: timekeeping ? null : props.sessionId, previous: baseSelection,
+    inherit: !stored && !props.assistantDate, assistant: Boolean(props.assistantDate),
   });
+  // Wait for the picker to seed a new chat before the ordinary model store
+  // records its fallback. Existing chats keep their own pre-upgrade selection.
+  useEffect(() => {
+    if (!modelStartup && !props.assistantDate && !timekeeping && defaults.model.providerID && defaults.model.modelID)
+      useSessionModelStore.getState().initialize(key, defaults);
+  }, [key, props.assistantDate, timekeeping, defaults, modelStartup]);
   const selection = classPicker
     ? { model: classPicker.model, variant: classPicker.variant }
     : baseSelection;

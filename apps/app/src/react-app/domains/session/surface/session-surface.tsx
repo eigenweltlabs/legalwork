@@ -18,7 +18,7 @@ import { HISTORY_BATCH_SIZE, messagesAfter } from "./history-window";
 import { assistantBubbleMessages, assistantIsWriting } from "./assistant-bubbles";
 import { canPreviewAssistantSend, assistantOutgoingIsQueued, addAssistantOutgoingMessage, assistantOutgoingScope, assistantSteeringIds, endAssistantOutgoingSteer, mergeAssistantOutgoingMessages, rememberAcceptedSteeringMessages, removeAssistantOutgoingMessage, useAssistantOutgoingMessages } from "./assistant-outgoing-messages";
 import { AssistantOnboardingConversation, type AssistantOnboardingControls } from "./assistant-onboarding-conversation";
-import { useSearchNavigation } from "@/react-app/shell/search-navigation";
+import { SessionNavigation } from "./session-navigation";
 import { SessionSandbox } from "./session-sandbox";
 import { SessionCostProvider } from "./session-costs";
 /** @jsxImportSource react */
@@ -846,8 +846,6 @@ export function SessionSurface(props: SessionSurfaceProps) {
     () => reactStatusKey(props.workspaceId, props.sessionId),
     [props.workspaceId, props.sessionId],
   );
-  const searchTarget = useSearchNavigation(state => state.target);
-  const searchMessageId = searchTarget?.kind === "sessions" && searchTarget.id === props.sessionId && searchTarget.workspaceId === props.workspaceId ? searchTarget.messageId : undefined;
   const snapshotQuery = useQuery<LegalworkSessionSnapshot>({
     queryKey: snapshotQueryKey,
     queryFn: async () => {
@@ -1955,27 +1953,6 @@ export function SessionSurface(props: SessionSurfaceProps) {
     return () => cancelAnimationFrame(frame);
   }, [onboardingNeeded, onboardingStep, sessionScroll.jumpToMessage]);
 
-  const searchMessagePresent = Boolean(searchMessageId && history.messages.some(message => message.id === searchMessageId));
-  useEffect(() => {
-    if (!searchMessageId || searchMessagePresent || !snapshot) return;
-    let cancelled = false;
-    void history.find(searchMessageId).then(found => {
-      if (cancelled) return;
-      if (!found) {
-        toast.error(t("content_search.message_unavailable"));
-        useSearchNavigation.getState().setTarget(null);
-      }
-    }).catch(() => { if (!cancelled) toast.error(t("content_search.message_unavailable")); });
-    return () => { cancelled = true; };
-  }, [searchMessageId, searchMessagePresent, Boolean(snapshot), history.find]);
-  useEffect(() => {
-    if (!searchMessageId || !searchMessagePresent) return;
-    const frame = requestAnimationFrame(() => {
-      if (sessionScroll.jumpToMessage(searchMessageId)) useSearchNavigation.getState().setTarget(null);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [searchMessageId, searchMessagePresent, sessionScroll.jumpToMessage]);
-
   // Sending a message is an explicit "take me to the latest": jump to the
   // bottom and re-arm follow mode regardless of any prior manual scrolling
   // (awaitingAssistantBaseline is set exactly once per send).
@@ -2091,7 +2068,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
           ref={scrollRef}
           aria-hidden={props.realtimeVoiceActive || undefined}
           onWheel={(event) => {
-            sessionScroll.markScrollGesture(event.target);
+            sessionScroll.markScrollGesture(event.target, event.deltaY);
             const nested = event.target instanceof Element ? event.target.closest("[data-scrollable]") : null;
             if (nested && nested !== event.currentTarget) return;
             if (event.deltaY < 0 && event.currentTarget.scrollTop < 1) void history.load("older");
@@ -2107,7 +2084,15 @@ export function SessionSurface(props: SessionSurfaceProps) {
             if (event.target !== event.currentTarget) return;
             sessionScroll.markScrollGesture(event.currentTarget);
           }}
-          onScroll={(event) => { sessionScroll.handleScroll(event); if (history.onScroll()) jumpToLatest(); }}
+          onKeyDown={event => {
+            if (event.target === event.currentTarget && ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) {
+              sessionScroll.markScrollGesture(event.currentTarget);
+            }
+          }}
+          onScroll={(event) => {
+            sessionScroll.handleScroll(event);
+            if (!sessionScroll.readingTarget.current && history.onScroll()) jumpToLatest();
+          }}
           className={cn(
             "lw-session-transcript absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 py-4 md:px-8",
             props.assistantDate && "[&_[data-user-message-bubble]]:bg-blue-3",
@@ -2224,6 +2209,13 @@ export function SessionSurface(props: SessionSurfaceProps) {
             </div>
           </div>
         </div>
+        {props.active !== false && !props.realtimeVoiceActive && !onboardingNeeded && <SessionNavigation
+          key={`${props.workspaceId}:${props.sessionId}:${snapshot?.session.revert?.messageID ?? ""}`}
+          container={scrollRef} sessionId={props.sessionId} workspaceId={props.workspaceId}
+          messages={displayedMessages} live={renderedMessages} history={history}
+          ready={Boolean(snapshot)} olderCursor={snapshot?.historyPage?.olderCursor}
+          pauseFollow={sessionScroll.pauseFollow} jumpToMessage={sessionScroll.jumpToMessage}
+        />}
         {props.realtimeVoiceActive && props.realtimeVoiceSupported ? (
           <VoicePanel
             client={props.client}

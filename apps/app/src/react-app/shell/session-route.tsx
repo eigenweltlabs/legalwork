@@ -2290,13 +2290,13 @@ export function SessionRoute() {
     return endpoint.client.getProjectDetails(endpoint.workspaceId);
   }, [workspaces, endpointForWorkspace]);
 
-  const openSearchResult = useCallback((result: ContentSearchResult) => {
+  const openSearchResult = useCallback((result: ContentSearchResult, query: string) => {
     if (result.kind === "tasks") {
       setOpenTask({ id: result.id, at: Date.now() });
       navigate("/tasks");
       return;
     }
-    useSearchNavigation.getState().setTarget(result.messageId || result.kind === "files" ? result : null);
+    useSearchNavigation.getState().setTarget(result.messageId ? { ...result, query } : result.kind === "files" ? result : null);
     if (result.kind === "sessions") navigateToWorkspaceSession(result.workspaceId, result.id);
     // A project opens its workspace, as a click on it in the sidebar does.
     else if (result.kind === "projects") navigate(workspaceSessionRoute(result.workspaceId) + "?view=workspace");
@@ -2552,7 +2552,7 @@ export function SessionRoute() {
   const homeModel = useChatModelPreferences(homeAssistant, homePage ? providerListQuery.data : undefined);
   const { picker: homePicker, startup: homeModelStartup } = useClassPicker({
     client, account: eigenweltEntitlementsQuery, providers: providerListQuery,
-    scope: homePage ? "home:" + (homeProjectId ?? "assistant") : null, previous: homeModel,
+    scope: homePage ? "home:" + (homeProjectId ?? "assistant") : null, previous: homeModel, assistant: homeAssistant,
   });
   const homeSelection = homePicker?.model ?? homeModel.model;
   const homeModelBehavior = useModelBehavior({ providerList: providerListQuery.data, defaultModel: homeSelection,

@@ -24,12 +24,14 @@ function ref({ providerID, modelID }: ModelRef) { return { providerID, modelID }
 export type ModelPickerStartup = { position?: number; retry?: () => void };
 type CatalogQuery<T> = { data: T | undefined; isError: boolean; refetch: () => void };
 
-export function useClassPicker({ client, account, providers, scope, previous }: {
+export function useClassPicker({ client, account, providers, scope, previous, inherit = false, assistant = false }: {
   client: LegalworkServerClient | null;
   account: CatalogQuery<EigenweltEntitlementsView>;
   providers: CatalogQuery<ProviderListView>;
   scope: string | null;
   previous: ModelSelection;
+  inherit?: boolean;
+  assistant?: boolean;
 }) {
   // Keep the disk snapshot separate from live entitlements. In particular it
   // must never grant access to other features or override a fresh empty list.
@@ -42,10 +44,14 @@ export function useClassPicker({ client, account, providers, scope, previous }: 
   const view = scope ? account.data ?? cached.data : undefined;
   const identity = JSON.stringify([view?.platformURL, view?.account?.orgId, view?.account?.userId]);
   const key = JSON.stringify([identity, scope]);
-  // Home's temporary choice travels with the first message. Keep its original
-  // migration separate so starting a second chat never re-runs the migration.
-  const initialKey = scope?.startsWith("home:") ? JSON.stringify([identity, scope, "initial"]) : key;
+  const home = scope?.startsWith("home:");
+  const initialKey = home ? JSON.stringify([identity, scope, "initial"]) : key;
+  // Only an explicit pick changes what the next chat starts with. Keep the
+  // previous Home migration as a fallback for people upgrading with a saved choice.
+  const nextKey = JSON.stringify([identity, "next", assistant ? "assistant" : "chat"]);
   const saved = usePreferences(s => s.chats[key] ?? s.chats[initialKey]);
+  const recent = usePreferences(s => home || (inherit && !saved) ? s.chats[nextKey] : undefined);
+  const preferred = recent ?? saved;
   const options = useMemo(() => {
     const models: Candidate[] = [];
     if (!view?.modelRouting || !Object.keys(view.modelRouting).length) return models;
@@ -60,17 +66,17 @@ export function useClassPicker({ client, account, providers, scope, previous }: 
     return models;
   }, [providers.data, view?.modelRouting]);
   const { model, variant, autoSelected } = previous;
-  const choice = useMemo(() => saved ?? initialChoice(options, { model, variant, autoSelected }),
-    [saved, options, model, variant, autoSelected]);
+  const choice = useMemo(() => preferred ?? initialChoice(options, { model, variant, autoSelected }),
+    [preferred, options, model, variant, autoSelected]);
   const picker = resolvePicker(options, choice);
   // Don't permanently migrate an existing selection against a stale snapshot.
   // Explicit choices and the first prompt still use the displayed picker.
-  const ready = Boolean(picker && account.data);
+  const ready = Boolean(picker && (account.data || recent));
   useEffect(() => {
-    if (!ready || saved) return;
+    if (!ready || saved || (home && recent)) return;
     usePreferences.setState(s => s.chats[key] || s.chats[initialKey] ? s :
       { chats: { ...s.chats, [initialKey]: choice } });
-  }, [ready, saved, key, initialKey, choice]);
+  }, [ready, saved, home, recent, key, initialKey, choice]);
   if (!picker) {
     // Only fall back to the ordinary picker once we know the project has no
     // usable dial. A cold engine or an empty pre-upgrade cache is inconclusive.
@@ -79,14 +85,14 @@ export function useClassPicker({ client, account, providers, scope, previous }: 
       const waiting = !providers.data ? providers
         : providers.data.connected.includes("eigenwelt") && !account.data ? account : null;
       if (waiting?.isError && !cached.isFetching) startup = { retry: () => waiting.refetch() };
-      else if (waiting) startup = { position: saved && !saved.manual ? stops.indexOf(saved.tier) : undefined };
+      else if (waiting) startup = { position: preferred && !preferred.manual ? stops.indexOf(preferred.tier) : undefined };
     }
     return { picker: null, startup };
   }
   const tier = stops[picker.index];
 
   function setChoice(next: Choice) {
-    usePreferences.setState(s => ({ chats: { ...s.chats, [key]: next } }));
+    usePreferences.setState(s => ({ chats: { ...s.chats, [key]: next, [nextKey]: next } }));
   }
 
   const resolved = {
