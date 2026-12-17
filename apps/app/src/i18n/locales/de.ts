@@ -5023,6 +5023,7 @@ const de = {
   "onboarding.suggestions_mail": "Luna nutzt bis zu 25 aktuelle E-Mail-Verläufe ohne Anhänge für Projektvorschläge.",
   "onboarding.suggestions_files": "Luna nutzt für Projektvorschläge bis zu 25 aktuelle Dateinamen aus der Cloud. Dateiinhalte sind ausgeschlossen.",
   "onboarding.project_intro": "Bündeln Sie Chats und Dateien zu einem Mandat.",
+  "onboarding.finding_projects": "Projekte werden gesucht…",
   "onboarding.choose_matter": "Wählen Sie ein Mandat oder erstellen Sie ein eigenes Projekt.",
   "onboarding.project_questions": "Offene Fragen zum Mandat sammeln",
   "onboarding.project_update": "Ein Update für den Mandanten entwerfen",

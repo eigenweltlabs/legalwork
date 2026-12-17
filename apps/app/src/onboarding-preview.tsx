@@ -30,6 +30,7 @@ const delay = () => new Promise<void>((resolve) => window.setTimeout(resolve, 70
 const queryClient = new QueryClient();
 function OnboardingPreview() {
   const signInAttempt = useRef(0);
+  const pending = params.has("loading");
   const suggest = !params.has("no-suggestions");
   const [analytics, setAnalytics] = useState(true);
   const [phase, setPhase] = useState<ProjectCreatePhase | null>(null);
@@ -54,7 +55,7 @@ function OnboardingPreview() {
       <div className="fixed right-6 top-5 z-50 rounded-full border border-border bg-background/90 px-3 py-1 text-[10px] text-muted-foreground">Preview · Simulated setup</div>
       {step === "projects" ? <FirstProjectStep progress={progress("projects")} onBack={back("projects")}
         onSkip={() => next("projects")} onCreate={previewAction}
-        projects={suggest ? [
+        pending={pending} projects={suggest && !pending ? [
           { name: "Riverside lease renewal", client: "Northbank Studio", matter: "Commercial lease" },
           { name: "Alder supplier agreement", client: "Alder Works", matter: null },
           { name: "Atlas trademark", client: null, matter: null },

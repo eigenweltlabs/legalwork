@@ -77,7 +77,7 @@ function setup() {
     new Promise(resolve => calls.push({ source, signal, finish: projects => resolve({ projects }) }));
   function Panel({ stage, signedIn, prompts }: { stage: OnboardingStage | "done"; signedIn: boolean; prompts: boolean }) {
     const hook = useFirstProjects(client, signedIn ? view : undefined, stage, prompts);
-    return stage === "projects" ? <FirstProjectStep progress={progress} projects={hook.projects} onSkip={noop}
+    return stage === "projects" ? <FirstProjectStep progress={progress} projects={hook.projects} pending={hook.pending} onSkip={noop}
       onCreate={project => selected.push(project)} /> : <p>{hook.projects.map(row => row.name).join(",")}</p>;
   }
   return {
@@ -131,10 +131,16 @@ test("a slower source can populate an untouched last step and skipping cancels u
     await connect("gmail", "google-drive");
     await render("projects");
     expect(calls).toHaveLength(2);
-    expect(box.querySelectorAll("input")).toHaveLength(3);
+    expect(box.querySelector("[role=status]")?.textContent).toBe("Finding projects…");
+    expect(box.querySelector(".animate-spin")).toBeNull();
+    expect(box.textContent).toContain("Create your own project");
+    expect(box.textContent).toContain("Skip");
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    expect(box.querySelector("[role=status] .animate-spin")).not.toBeNull();
     expect(calls.some(call => call.signal.aborted)).toBe(false);
     await act(async () => calls[1].finish([choice]));
     expect(box.textContent).toContain(choice.name);
+    expect(box.querySelector("[role=status], .animate-spin")).toBeNull();
     expect(box.querySelector("form")).toBeNull();
     await render("done");
     expect(calls[0].signal.aborted).toBe(true);
@@ -166,13 +172,34 @@ test("more than three results prioritize known clients and keep the focused choi
   } finally { await close(); }
 });
 
-test("no ready results opens an editable project immediately and preserves edits when results arrive", async () => {
+test("only waits for eligible sources and opens the form after the last empty result", async () => {
+  const { render, connect, box, calls, close } = setup();
+  try {
+    await render("mail");
+    await connect("google-calendar");
+    await render("projects");
+    expect(box.querySelectorAll("input")).toHaveLength(3);
+    expect(box.querySelector("[role=status]")).toBeNull();
+    await render("storage");
+    await connect("google-drive", "gmail");
+    await render("projects");
+    await act(async () => calls[0].finish([]));
+    expect(box.querySelector("[role=status]")).not.toBeNull();
+    await act(async () => calls[1].finish([]));
+    expect(box.querySelector("[role=status], .animate-spin")).toBeNull();
+    expect(box.querySelectorAll("input")).toHaveLength(3);
+  } finally { await close(); }
+});
+
+test("manual creation is available immediately and preserves edits when results arrive", async () => {
   const { render, connect, box, calls, selected, close } = setup();
   try {
     await render("storage");
     await connect("onedrive");
     await render("projects");
     expect(calls[0].signal.aborted).toBe(false);
+    const own = [...box.querySelectorAll("button")].find(button => button.textContent === "Create your own project");
+    await act(async () => own?.click());
     expect(box.querySelector(".animate-spin, [role=status]")).toBeNull();
     expect(box.querySelectorAll("input")).toHaveLength(3);
     const input = box.querySelector("input");

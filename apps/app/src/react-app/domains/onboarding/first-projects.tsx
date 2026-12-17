@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, Folder, Plus } from "lucide-react";
+import { ArrowRight, Folder, Loader2, Plus } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { connectorIsProjectSource } from "@legalwork/types/connectors";
 import type { FirstProjectSuggestion, ProjectField } from "@legalwork/types/workspace";
@@ -39,11 +39,11 @@ function useReadyProjects(client: LegalworkServerClient | null, source: "mail" |
       .then(result => finish(result.projects), () => finish([]));
     return () => controller.abort();
   }, [client, source, key, loaded]);
-  return loaded ? ready.projects : [];
+  return { projects: loaded ? ready.projects : [], pending: Boolean(key && !loaded) };
 }
 
 export function useFirstProjects(client: LegalworkServerClient | null, view: EigenweltEntitlementsView | undefined,
-  stage: OnboardingStage | "done", promptSuggestions = true) {
+  stage: OnboardingStage | "welcome" | "done", promptSuggestions = true) {
   const personalOff = useOrgPolicyForbids("storage.allowPersonal");
   const builtIn = useOrgPolicy("extensions.builtIn")?.value;
   const suggestionsOn = useOrgPolicy("chat.promptSuggestions")?.value ?? promptSuggestions;
@@ -66,16 +66,32 @@ export function useFirstProjects(client: LegalworkServerClient | null, view: Eig
   const files = useReadyProjects(client, "files", keyFor(false));
   const unique = new Map<string, FirstProjectSuggestion>();
   const priority = (project: FirstProjectSuggestion) => Number(Boolean(project.client)) + Number(Boolean(project.matter));
-  for (const project of [...mail, ...files].sort((a, b) => priority(b) - priority(a))) {
+  for (const project of [...mail.projects, ...files.projects].sort((a, b) => priority(b) - priority(a))) {
     const key = project.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (!unique.has(key)) unique.set(key, project);
   }
-  return { available, projects: [...unique.values()] };
+  const pending = collecting && (status.isLoading || mail.pending || files.pending);
+  return { available, projects: [...unique.values()], pending };
 }
 
-export function FirstProjectStep({ projects, progress, busy, error, onBack, onSkip, onCreate }: {
+function ProjectSearchStatus() {
+  const [delayed, setDelayed] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDelayed(true), 300);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return <div role="status" className="flex min-h-16 items-center gap-3 px-4 py-3 text-sm text-muted-foreground">
+    <span className="flex size-[18px] items-center justify-center">
+      {delayed && <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+    </span>
+    {t("onboarding.finding_projects")}
+  </div>;
+}
+
+export function FirstProjectStep({ projects, progress, pending, busy, error, onBack, onSkip, onCreate }: {
   projects: FirstProjectSuggestion[];
   progress: OnboardingProgress;
+  pending?: boolean;
   busy?: boolean;
   error?: string | null;
   onBack?: () => void;
@@ -93,12 +109,13 @@ export function FirstProjectStep({ projects, progress, busy, error, onBack, onSk
   const [name, setName] = useState("");
   const [client, setClient] = useState("");
   const [matter, setMatter] = useState("");
-  const form = manual || !projects.length;
-  const back = manual && projects.length ? () => setManual(false) : onBack;
+  const waiting = pending && !projects.length;
+  const form = manual || (!waiting && !projects.length);
+  const back = manual && (waiting || projects.length) ? () => setManual(false) : onBack;
   return <OnboardingCover compact>
     <StepDots {...progress} />
     <h1 className="text-balance text-[32px] font-medium leading-[1.15] tracking-[-0.04em]">{t("welcome.project_title")}</h1>
-    <p className="mt-3 text-sm leading-relaxed text-dls-secondary">{t(form ? "onboarding.project_intro" : "onboarding.choose_matter")}</p>
+    <p className="mt-3 text-sm leading-relaxed text-dls-secondary">{t(form || waiting ? "onboarding.project_intro" : "onboarding.choose_matter")}</p>
     {form ? <form className="mt-6 space-y-4" onPointerDownCapture={keepForm} onKeyDownCapture={keepForm}
       onChangeCapture={keepForm} onCompositionStartCapture={keepForm} onSubmit={event => {
       event.preventDefault();
@@ -118,6 +135,7 @@ export function FirstProjectStep({ projects, progress, busy, error, onBack, onSk
       </Button>
     </form> : <div className="mt-6 overflow-hidden rounded-xl border border-border"
       onPointerEnter={lockChoices} onFocusCapture={lockChoices}>
+      {waiting && <ProjectSearchStatus />}
       {choices.map(project => {
         const description = [project.client, project.matter].filter(value => value && value !== project.name).join(" · ");
         return <button key={project.name} type="button" disabled={busy} onClick={() => onCreate(project)}

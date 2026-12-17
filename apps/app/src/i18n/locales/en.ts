@@ -4897,6 +4897,7 @@ export default {
   "onboarding.suggestions_mail": "Luna suggests projects from up to 25 full email threads, excluding attachments.",
   "onboarding.suggestions_files": "Luna suggests projects from up to 25 recent cloud filenames, excluding file contents.",
   "onboarding.project_intro": "Keep the chats and files for one matter together.",
+  "onboarding.finding_projects": "Finding projects…",
   "onboarding.choose_matter": "Choose a matter or create your own project.",
   "onboarding.project_questions": "List the open questions for this matter",
   "onboarding.project_update": "Draft a client update",

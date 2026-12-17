@@ -196,7 +196,7 @@ import { FirstProjectStep, suggestedProjectInput, useFirstProjects } from "@/rea
 import { ConnectionsStep } from "@/react-app/domains/onboarding/connections-step";
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
 import { ResearchDatabasesStep } from "@/react-app/domains/onboarding/research-databases";
-import { ProjectStep, type ProjectCreatePhase } from "@/react-app/domains/onboarding/welcome-page";
+import { ProjectStep, WelcomePage, type ProjectCreatePhase } from "@/react-app/domains/onboarding/welcome-page";
 import { resumeOnboardingStage, nextOnboardingStage, onboardingProgress, previousOnboardingStage, type OnboardingStage } from "@/react-app/domains/onboarding/onboarding-steps";
 import { chooseCloudDictation } from "@/react-app/domains/onboarding/cloud-dictation";
 import { captureAppError } from "@/app/lib/app-error";
@@ -1029,13 +1029,16 @@ export function SessionRoute() {
   const officeOff = useOrgPolicyForbids("officeAddins.allow");
   const onboardingFlow = { desktop: isDesktopRuntime() && !officeOff };
   // Replay setup in development without updating the saved first-run state.
-  const [previewStage, setPreviewStage] = useState<OnboardingStage | null>(null);
+  const [previewStage, setPreviewStage] = useState<OnboardingStage | "welcome" | null>(null);
+  const [previewAnalytics, setPreviewAnalytics] = useState(local.prefs.analyticsEnabled ?? true);
+  const [officeVisited, setOfficeVisited] = useState(false);
   useEffect(() => {
     if (!import.meta.env.DEV || local.prefs.onboardingStage !== "done") return;
     const replay = (event: KeyboardEvent) => {
       if (event.ctrlKey && event.shiftKey && event.code === "KeyO") {
         event.preventDefault();
-        setPreviewStage("mail");
+        setOfficeVisited(false);
+        setPreviewStage("welcome");
       }
     };
     window.addEventListener("keydown", replay);
@@ -1044,7 +1047,6 @@ export function SessionRoute() {
   const onboardingStage = previewStage ?? resumeOnboardingStage(local.prefs.onboardingStage, onboardingFlow);
   const firstProjects = useFirstProjects(client, eigenweltEntitlementsQuery.data,
     !sidebarWorkspaces.length || previewStage ? onboardingStage : "done", local.prefs.promptSuggestions);
-  const [officeVisited, setOfficeVisited] = useState(false);
   const setOnboardingStage = useCallback((stage: OnboardingStage | "done") => {
     if (previewStage) {
       setPreviewStage(stage === "done" ? null : stage);
@@ -2663,6 +2665,11 @@ export function SessionRoute() {
         onSessionUpdated={handleRuntimeSessionUpdated}
       />
     ) : null}
+    {import.meta.env.DEV && previewStage === "welcome" ? (
+      <WelcomePage connected={Boolean(client)} progress={onboardingProgress("welcome", onboardingFlow)}
+        analyticsEnabled={previewAnalytics} onAnalyticsChange={setPreviewAnalytics}
+        onStart={async () => setPreviewStage("ai")} />
+    ) : null}
     {onboardingStage === "mail" || onboardingStage === "storage" ? (
       <ConnectionsStep key={onboardingStage} stage={onboardingStage}
         suggestProjects={firstProjects.available && (!sidebarWorkspaces.length || Boolean(previewStage))}
@@ -2680,7 +2687,7 @@ export function SessionRoute() {
         }} />
     ) : null}
     {onboardingStage === "projects" ? (
-      <FirstProjectStep progress={stepProgress("projects")} projects={firstProjects.projects}
+      <FirstProjectStep progress={stepProgress("projects")} projects={firstProjects.projects} pending={firstProjects.pending}
         error={firstProjectError} busy={firstProjectPhase !== null}
         onBack={() => {
           setFirstProjectError(null);
