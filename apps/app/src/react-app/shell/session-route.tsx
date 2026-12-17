@@ -1057,8 +1057,8 @@ export function SessionRoute() {
   const continueOnboarding = (from: OnboardingStage) => {
     const next = nextOnboardingStage(from, onboardingFlow);
     setOnboardingStage(next);
-    if (next === "done" && !previewStage) {
-      captureAnalyticsEvent("onboarding_completed", { ai: onboardingAiMethod.current });
+    if (next === "done") {
+      if (!previewStage) captureAnalyticsEvent("onboarding_completed", { ai: onboardingAiMethod.current });
       navigate("/home", { replace: true });
     }
   };
@@ -2661,7 +2661,7 @@ export function SessionRoute() {
     ) : null}
     {onboardingStage === "mail" || onboardingStage === "storage" ? (
       <ConnectionsStep key={onboardingStage} stage={onboardingStage}
-        suggestions={!sidebarWorkspaces.length ? firstProjects.option : undefined}
+        suggestions={!sidebarWorkspaces.length || previewStage === "storage" ? firstProjects.option : undefined}
         client={selectedWorkspaceEndpoint?.client ?? client}
         workspaceId={selectedWorkspaceEndpoint?.workspaceId || selectedWorkspaceId}
         progress={stepProgress(onboardingStage)} onBack={backInOnboarding(onboardingStage)}
@@ -2904,7 +2904,7 @@ export function SessionRoute() {
           <CalendarView client={client} projects={calendarSources} remoteSources={[]} />
         ) : homePage ? (
           <AppHome
-            firstProjects={onboardingStage === "done" && firstProjects.state && (firstProjects.state.kind === "actions" || !sidebarWorkspaces.length) ? {
+            firstProjects={onboardingStage === "done" && firstProjects.state && (firstProjects.state.kind === "actions" || !sidebarWorkspaces.length || import.meta.env.DEV) ? {
               state: firstProjects.state, busy: Boolean(firstProjectPhase), error: firstProjectError,
               onDismiss: firstProjects.clear,
               onChoose: project => void handleCreateFirstProject(suggestedProjectInput(project), project),
