@@ -168,6 +168,11 @@ const byLabel = (label: string) => {
   const el = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(el => el.getAttribute("aria-label") === label);
   assert.ok(el, label + ": " + text().slice(-600)); return el;
 };
+const folderChips = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="listbox"]'));
+const editFolder = (index = 0) => {
+  const chip = folderChips().at(index);
+  assert.ok(chip, "folder chip: " + text().slice(-600)); return click(chip);
+};
 const addFolder = (name: string) => click(byLabel(t("projects.new.add_folder", { name })));
 const removeFolder = (name: string) => click(byLabel(t("projects.new.remove_folder", { name })));
 const openFolders = async () => {
@@ -229,9 +234,11 @@ try {
   assert.equal(input("Matter name").placeholder, t("projects.new.add_matter"));
   const removeRecord = (name: string) => byLabel(t("project_folders.remove_named", { name }));
   assert.ok(removeRecord("ABC GmbH"));
-  await click(byLabel(t("projects.new.edit_path")));
+  assert.equal(input("Folders").placeholder, t("project_folders.add_another"));
+  await editFolder();
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
-  await click(byLabel(t("projects.new.close_folders")));
+  await act(async () => { input("Folders").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  await settle();
   await removeFolder("Alpha");
   await create();
   assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id]);
@@ -264,8 +271,7 @@ try {
   await reopen(); await choose("Project name", "Clients");
   assert.equal(input("Project name").value, "Clients");
   await type("Folders", "Akten"); await addFolder("Akten");
-  await click(Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter(el =>
-    el.getAttribute("aria-label") === t("projects.new.edit_path")).at(-1)!);
+  await editFolder(-1);
   await click(t("filing.make_main")); await create();
   assert.deepEqual(submissions.at(-1)?.folders, [
     { kind:"local", path:"/Users/test/Nextcloud/Akten" }, { kind:"legal-storage", folderId:clientsFolderId },
@@ -316,7 +322,7 @@ try {
   await type("Project name", "Second project");
   await choose("Client name", "ABC GmbH");
   assert.equal(recordWrites, 0); assert.equal(filing.length, 0);
-  assert.ok(byLabel(t("projects.new.edit_path")));
+  assert.ok(folderChips().length);
   await create();
   assert.deepEqual(store.raw("local", beta.id)?.values.clients, [abc.id]);
   assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
@@ -351,11 +357,11 @@ try {
   await reopen(); await choose("Matter name", "Original", "Create"); await type("Required detail", "Civil");
   await choose("Client name", "ABC GmbH");
   assert.ok(text().includes("ABC GmbH / Original"));
-  await click(byLabel(t("projects.new.edit_path"))); await settle(260);
+  await editFolder(); await settle(260);
   await type(t("folders.new_folder_name"), "Different");
   await click(t("projects.new.use_path")); await settle(270);
   assert.ok(text().includes("Different"), text().slice(-440));
-  await click(byLabel(t("projects.new.edit_path"))); await settle(260);
+  await editFolder(); await settle(260);
   assert.equal(input(t("folders.new_folder_name")).value, "Different");
   await act(async () => { input(t("folders.new_folder_name")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
   await settle();

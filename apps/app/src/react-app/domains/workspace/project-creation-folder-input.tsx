@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Popover } from "@base-ui/react/popover";
-import { ArrowUp, Check, ChevronRight, Eye, Folder, FolderPlus, Laptop, Loader2, Lock, Pencil, Search, X } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, Eye, Folder, FolderPlus, Laptop, Loader2, Lock, X } from "lucide-react";
 import { pickDirectory } from "@/app/lib/desktop";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
@@ -38,7 +38,8 @@ function Chip({ row, main, editing, last, edit, remove }: {
   return <span className={cn("inline-flex max-w-full min-w-0 items-center gap-1", last && "@min-[430px]:max-w-[calc(100%-7rem)]")}>
     <span className={cn("inline-flex h-7 min-w-0 items-center gap-0.5 rounded-md bg-foreground/5 ps-1.5 pe-0.5 text-sm",
       editing && "bg-ring/5 ring-1 ring-ring/50")}>
-      <button type="button" className="flex min-w-0 items-center gap-1.5 text-left" title={full} onClick={edit}>
+      <button type="button" className="flex min-w-0 items-center gap-1.5 text-left" title={full} aria-haspopup="listbox"
+        aria-expanded={editing} onClick={edit}>
         <Folder className="size-3.5 shrink-0 text-muted-foreground" />
         {row.location && <span className="hidden min-w-0 shrink-[3] truncate text-xs text-muted-foreground @min-[430px]:inline">{row.location}</span>}
         {row.location && <span className="hidden text-xs text-muted-foreground @min-[430px]:inline"> / </span>}
@@ -46,7 +47,6 @@ function Chip({ row, main, editing, last, edit, remove }: {
       </button>
       {row.pending && <span className="ms-1 text-xs text-muted-foreground">{t("review.column_new")}</span>}
       {row.readOnly && <Eye className="ms-1 size-3.5 shrink-0 text-muted-foreground" aria-label={t("project_folders.read_only")} />}
-      <Button type="button" variant="ghost" size="icon-xs" aria-label={t("projects.new.edit_path")} onClick={edit}><Pencil /></Button>
       <Button type="button" variant="ghost" size="icon-xs" aria-label={t("projects.new.remove_folder", { name: row.name })} onClick={remove}><X /></Button>
     </span>
     {main && <span className="shrink-0 text-xs text-muted-foreground">{t("project_folders.main")}</span>}
@@ -270,17 +270,14 @@ export function ProjectFolderInputRow(props: Props) {
     <div className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       {rows.map((row, i) => <Chip key={row.key} row={row} last={i === rows.length - 1} main={!i && rows.length > 1} editing={editing === row}
         edit={() => open(row)} remove={() => { close(); props.onRemove(row.key); }} />)}
-      {props.inputId && !full && <div className="flex min-w-0 flex-[1_1_6.5rem] items-center gap-1">
-        {editor && <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
+      {props.inputId && !full && <div className="flex min-w-0 flex-[1_1_10rem] items-center">
         <input ref={input} id={props.inputId} role="combobox" aria-expanded={!!editor} aria-autocomplete="list"
           aria-controls={editor ? listId : undefined} aria-activedescendant={actions[activeIndex] ? `${listId}-${activeIndex}` : undefined}
-          className="h-9 min-w-0 flex-1 truncate bg-transparent text-sm outline-none placeholder:text-muted-foreground/80"
+          className="h-9 min-w-0 flex-1 truncate bg-transparent text-sm outline-none placeholder:text-muted-foreground/80 focus:placeholder:text-muted-foreground/60"
           aria-label={t("project_folders.title")} value={query} autoComplete="off" maxLength={512}
-          placeholder={t(rows.length ? "back_office.search" : "projects.new.find_folder")}
+          placeholder={t(rows.length ? "project_folders.add_another" : "projects.new.find_folder")}
           onKeyDown={onKey} onFocus={() => { if (!editor) open(); }} onClick={() => { if (!editor) open(); }}
           onChange={event => { if (!editor) open(); setError(""); setQuery(event.target.value); setHighlight(-1); }} />
-        {editor && <Button type="button" size="icon-xs" variant="ghost" aria-label={t("projects.new.close_folders")}
-          onClick={close}><X /></Button>}
       </div>}
     </div>
     {editor && <FolderDropdown anchor={area} popup={popup}>

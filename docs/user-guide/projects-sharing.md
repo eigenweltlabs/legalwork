@@ -30,15 +30,15 @@ Only selected suggestions count. **Create project** saves your choices. If a lat
 
 Folders from your selected matters appear in **Folders**. Shared folders appear once and private links stay private. Use **×** to leave a folder out of this project. The original folder and its matter link stay intact. **Restore matter folders** brings back omitted links. If folders fail to load, retry or choose **Continue without matter folders**.
 
-When your firm's [filing settings](back-office.md) enable automatic creation, a missing matter folder appears with **New** beside the proposed path. Choose a client first if the path needs one. Click the pencil to change the folder name or location, or **×** to skip it. LegalWork creates the folder when you choose **Create project**. If the suggested folder already exists, click **Folders** and choose **✓** beside its name.
+When your firm's [filing settings](back-office.md) enable automatic creation, a missing matter folder appears with **New** beside the proposed path. Choose a client first if the path needs one. Click the folder to change its name or location, or **×** to skip it. LegalWork creates the folder when you choose **Create project**. If the suggested folder already exists, click **Folders** and choose **✓** beside its name.
 
-To add more folders, click the **Folders** field or type a folder or storage name. A dropdown opens beside the field. You can also choose a suggested client folder here.
+To add more folders, click **Add another folder…** in the **Folders** field or type a folder or storage name. A dropdown opens beside the field. You can also choose a suggested client folder here.
 
 - Select a storage location, such as **LegalStorage** or **Nextcloud**. Click a folder name or its arrow to see subfolders and use the path at the top to go back. Click **✓** beside a folder to add it, or open it and choose **Use this folder**. **This computer** opens your computer's folder chooser.
 - Type at least two characters to search unopened folders. Search checks a limited number of folders at a time. Choose **Show more** to continue or open a location to narrow the search.
 - In a writable location, choose **New folder**, enter the name and select **Use this location**. If the folder exists, select **Choose folder** to use it. Escape closes the list and discards any unconfirmed path edit.
 
-The first folder is **Main**, where new files go. To change it, click the pencil on another folder and select **Make main**. If you leave the list empty, LegalWork uses a private folder on this computer.
+The first folder is **Main**, where new files go. To change it, click another folder and select **Make main**. If you leave the list empty, LegalWork uses a private folder on this computer.
 
 LegalWork keeps its engine files and project state in its own local application-data folder. Your documents stay in the folders you chose. Downloads, saved recordings and exported images go to the main folder; temporary processing files stay in local project storage.
 
