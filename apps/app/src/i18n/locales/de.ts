@@ -3435,6 +3435,8 @@ const de = {
   "projects.new.suggest_matter": "„{name}“ erstellen",
   "projects.new.find_matter": "Akte suchen oder erstellen…",
   "projects.new.find_client": "Mandanten suchen oder erstellen…",
+  "projects.new.add_matter": "Weitere Akte hinzufügen…",
+  "projects.new.link_client_to": "{name} wird auch mit {matters} verknüpft.",
   "projects.new.add_client": "Weiteren Mandanten hinzufügen…",
   "projects.new.link_client": "{name} wird auch mit dieser Akte verknüpft.",
   "projects.new.find_folder": "Ordner suchen…",

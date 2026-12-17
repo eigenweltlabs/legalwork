@@ -3433,6 +3433,8 @@ export default {
   "projects.new.suggest_matter": "Create “{name}”",
   "projects.new.find_matter": "Find or create a matter…",
   "projects.new.find_client": "Find or create a client…",
+  "projects.new.add_matter": "Add another matter…",
+  "projects.new.link_client_to": "{name} will also be linked to {matters}.",
   "projects.new.add_client": "Add another client…",
   "projects.new.link_client": "{name} will also be linked to this matter.",
   "projects.new.find_folder": "Search folders…",

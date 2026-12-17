@@ -187,7 +187,9 @@ try {
   assert.equal(input("Project name").value, "Alpha");
   assert.ok(text().includes("ABC GmbH"));
   assert.equal(input("Client name").placeholder, t("projects.new.add_client"));
-  assert.ok(Array.from(document.querySelectorAll("[title]")).some(el => el.getAttribute("title") === t("projects.connections.matter_details")));
+  assert.equal(input("Matter name").placeholder, t("projects.new.add_matter"));
+  const removeRecord = (name: string) => byLabel(t("project_folders.remove_named", { name }));
+  assert.ok(removeRecord("ABC GmbH"));
   await create();
   assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id]);
   assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
@@ -225,6 +227,31 @@ try {
   assert.equal(recordWrites, 0);
 
   const other = store.saveRecord("local", actor, { objectId: "clients", revision: 0, values: { name: "Another client" } });
+  // Matter clients can be removed from this project, without editing the source matter.
+  await reopen(); await select("Alpha"); await select("Beta");
+  assert.equal(input("Project name").value, "Alpha");
+  await click(removeRecord("ABC GmbH"));
+  await create();
+  assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id, beta.id]);
+  assert.equal(submissions.at(-1)?.projectFields, undefined);
+  assert.deepEqual(store.raw("local", alpha.id)?.values.clients, [abc.id]);
+  assert.equal(recordWrites, 0);
+
+  const gamma = store.saveRecord("local", actor, { objectId: "matters", revision: 0,
+    values: { name: "Gamma", clients: [abc.id, other.id], requiredDetail: "Legal" } });
+  recordFolders.set(gamma.id, [firstFolder]);
+  recordFolders.set(alpha.id, [firstFolder]);
+  await reopen(); await select("Alpha"); await select("Gamma");
+  assert.equal(document.querySelectorAll('[title="ABC GmbH"]').length, 1);
+  await click(removeRecord("ABC GmbH")); await choose("Client name", "ABC GmbH");
+  await click(removeRecord("Alpha")); await settle(260);
+  await create();
+  assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [gamma.id]);
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id, other.id] });
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind:"legal-storage", folderId:clientsFolderId }]);
+  assert.equal(recordWrites, 0);
+  recordFolders.clear();
+
   recordFolders.set(alpha.id, [firstFolder, { kind:"local", path:"/Users/test/Nextcloud/Akten/Alpha", name:"Alpha", private:true }]);
   await reopen(); await select("Alpha"); await choose("Client name", "Another client");
   assert.ok(text().includes("Clients"));
@@ -330,6 +357,14 @@ try {
   assert.deepEqual(legacyLinks, []);
   await create();
   assert.deepEqual(legacyLinks, [{ directoryId: "local:fixture", objectId: "matters", recordId: alpha.id }]);
+  modern = true;
+  await reopen(); await choose("Matter name", "Purchase", "Create"); await choose("Matter name", "Sale", "Create");
+  await type("Purchase · Required detail", "Buyer"); await type("Sale · Required detail", "Seller");
+  await choose("Client name", "ABC GmbH"); await create();
+  const drafts = submissions.at(-1)?.matters?.recordIds.map(id => store.raw("local", id)?.values);
+  assert.deepEqual(drafts?.map(row => [row?.name, row?.requiredDetail, row?.clients]), [
+    ["Purchase", "Buyer", [abc.id]], ["Sale", "Seller", [abc.id]],
+  ]);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQueries } from "@tanstack/react-query";
 import { ArrowUp, Eye, Pencil, X } from "lucide-react";
 import type { FolderField } from "@legalwork/types/back-office";
 import type { FolderLocation, RecordFolder } from "@legalwork/types/file-storage";
@@ -23,7 +23,14 @@ export type Filing = {
   destination?: FolderLocation;
   workspaceId?: string;
 };
-export type ProjectMatter = RecordChoice & { client?: RecordChoice; filing: Filing; useMatterProject?: boolean };
+export type ProjectMatter = RecordChoice & {
+  client?: RecordChoice;
+  filingClientId?: string;
+  filing: Filing;
+  filed?: PickedFolder;
+  legacyFolder?: PlannedProjectFolder;
+  useMatterProject?: boolean;
+};
 export type ProjectFolderChoice = PickedFolder | PlannedProjectFolder;
 
 export function clientIds(matter: ProjectMatter) {
@@ -61,45 +68,50 @@ export function pickedFolder(folder: RecordFolder): PickedFolder {
 }
 
 /** A preview uses the same folder settings and collision check as Back Office, even for an unsaved matter. */
-export function useProjectFiling(
+export function useProjectFilings(
   client: LegalworkServerClient | null, directory: BackOfficeDirectory | undefined, field: FolderField | undefined,
-  places: Places, matter: ProjectMatter | undefined, projectName: string,
+  places: Places, matters: ProjectMatter[], projectName: string,
 ) {
-  const ids = matter ? clientIds(matter) : [];
-  const clientId = matter?.client?.record.id ?? (ids.length === 1 ? ids[0] : undefined);
-  const missingClient = !clientId && Boolean(field?.requireClient || ids.length > 1);
-  const filing = matter?.filing;
-  const name = matter && recordName(matter.record);
-  const workspaceId = filing?.workspaceId ?? places.workspaceId;
-  const target: FolderTarget | undefined = field && directory?.directoryId && matter && name && !missingClient ? {
-    recordId: matter.record.id, directoryId: directory.directoryId, expectedUserId: directory.permissions.userId,
-    fieldId: field.id, clientId, projectName: projectName || name.slice(0, 120),
-    ...((matter.fresh || matter.client?.fresh) && { draftMatter: {
-      name, fileNumber: String(matter.record.values.fileNumber ?? ""),
-      client: matter.client?.fresh ? { id: matter.client.record.id, name: recordName(matter.client.record) } : undefined,
-    } }),
-  } : undefined;
-  const destination = filing?.destination;
-  const key = JSON.stringify([target, destination]);
-  const settled = useDebounced(key, 180);
-  const shouldCheck = Boolean(client && target && workspaceId && filing?.mode === "create");
-  const check = useQuery({
-    queryKey: ["project-folder-preview", client?.baseUrl, workspaceId, target, destination],
-    enabled: shouldCheck && key === settled, retry: false, gcTime: 0, staleTime: Infinity, networkMode: "always",
-    queryFn: () => checkFolderPlan(client!, workspaceId!, target!, destination),
+  const settled = useDebounced(projectName, 180);
+  const inputs = matters.map(matter => {
+    const ids = clientIds(matter);
+    const clientId = matter.client?.record.id ?? (ids.length === 1 ? ids[0] : undefined);
+    const missingClient = !clientId && Boolean(field?.requireClient || ids.length > 1);
+    const filing = matter.filing;
+    const name = recordName(matter.record);
+    const workspaceId = filing.workspaceId ?? places.workspaceId;
+    const target: FolderTarget | undefined = field && directory?.directoryId && name && !missingClient ? {
+      recordId: matter.record.id, directoryId: directory.directoryId, expectedUserId: directory.permissions.userId,
+      fieldId: field.id, clientId, projectName: projectName || name.slice(0, 120),
+      ...((matter.fresh || matter.client?.fresh) && { draftMatter: {
+        name, fileNumber: String(matter.record.values.fileNumber ?? ""),
+        client: matter.client?.fresh ? { id: matter.client.record.id, name: recordName(matter.client.record) } : undefined,
+      } }),
+    } : undefined;
+    const destination = filing.destination;
+    const shouldCheck = Boolean(client && target && workspaceId && filing.mode === "create");
+    return { id: matter.record.id, target, destination, workspaceId, filing, missingClient, shouldCheck };
   });
-  const checking = shouldCheck && (settled !== key || check.isFetching || check.isPending);
-  const plan = !shouldCheck || checking ? undefined : check.data;
-  const error = !shouldCheck ? "" : check.error ? folderError(check.error)
-    : plan?.status === "file" ? t("filing.file_exists") : plan?.status === "limited" ? t("filing.folder_limited")
-    : plan?.status === "unavailable" ? plan.error || t("filing.unavailable") : "";
-  const ready = !filing || filing.mode === "none" || Boolean(target && workspaceId && (
-    filing.mode === "existing" ? filing.existing : !error && !checking && plan?.status === "new" && plan.token
-  ));
-  return { target, plan, checking, error, ready, missingClient, workspaceId, retry: check.refetch };
+  const checks = useQueries({ queries: inputs.map(({ id, target, workspaceId, destination, shouldCheck }) => queryOptions({
+    queryKey: ["project-folder-preview", client?.baseUrl, workspaceId, target ?? id, destination],
+    enabled: shouldCheck && projectName === settled, retry: false, gcTime: 0, staleTime: Infinity, networkMode: "always",
+    queryFn: () => checkFolderPlan(client!, workspaceId!, target!, destination),
+  })) });
+  return inputs.map(({ target, workspaceId, filing, missingClient, shouldCheck }, index) => {
+    const check = checks[index];
+    const checking = shouldCheck && (settled !== projectName || check.isFetching || check.isPending);
+    const plan = !shouldCheck || checking ? undefined : check.data;
+    const error = !shouldCheck ? "" : check.error ? folderError(check.error)
+      : plan?.status === "file" ? t("filing.file_exists") : plan?.status === "limited" ? t("filing.folder_limited")
+      : plan?.status === "unavailable" ? plan.error || t("filing.unavailable") : "";
+    const ready = filing.mode === "none" || Boolean(target && workspaceId && (
+      filing.mode === "existing" ? filing.existing : !error && !checking && plan?.status === "new" && plan.token
+    ));
+    return { target, plan, checking, error, ready, missingClient, workspaceId, retry: check.refetch };
+  });
 }
 
-type Preview = ReturnType<typeof useProjectFiling>;
+export type Preview = ReturnType<typeof useProjectFilings>[number];
 
 export function filingLocation(filing: Filing, preview: Preview) {
   return filing.mode === "existing" ? filing.existing?.selection : filing.mode === "create" ? preview.plan?.location : undefined;
@@ -122,15 +134,15 @@ export function projectFolderRow(folder: ProjectFolderChoice, places: Places) {
   };
 }
 
-export function filingRow(filing: Filing, preview: Preview, places: Places) {
+export function filingRow(filing: Filing, preview: Preview, places: Places, key: string) {
   const location = filingLocation(filing, preview);
   if (!location) return;
-  if ("localPath" in location) return { ...projectFolderRow(computerFolder(location.localPath), places), key: "filing" };
+  if ("localPath" in location) return { ...projectFolderRow(computerFolder(location.localPath), places), key };
   const path = folderCrumbs(location.path);
   const drive = places.drives.find(root => root.id === location.storageId);
   const kind: PickedFolder["kind"] = drive ? "local" : location.storageId === LEGAL_STORAGE ? "legal-storage" : "cloud";
   return {
-    key: "filing", kind, name: path.at(-1)?.name ?? location.path, pending: filing.mode === "create" && preview.plan?.status === "new",
+    key, kind, name: path.at(-1)?.name ?? location.path, pending: filing.mode === "create" && preview.plan?.status === "new",
     location: pathLabel(places, { ...location, path: path.at(-2)?.path ?? "" }),
     drive, readOnly: false, provider: places.sources.find(source => source.connectionId === location.storageId)?.provider,
   };

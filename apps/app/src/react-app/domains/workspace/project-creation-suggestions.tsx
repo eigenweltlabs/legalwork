@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { useQueries, useQueryClient, type InfiniteData } from "@tanstack/react-query";
-import { Folder, Link2, Loader2, Plus, Users, X } from "lucide-react";
+import { Folder, Loader2, Plus, Users, X } from "lucide-react";
 import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import type { StoragePage } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -13,7 +13,7 @@ import { ObjectIcon } from "../back-office/object-icon";
 import { useDebounced, useSearchedRecords, type RecordSource } from "../back-office/record-pages";
 import { matterPickerOptions, recentMatterIds } from "./matter-picker-options";
 import { folderKey } from "./project-creation-folders";
-import { recordName } from "./project-creation-record-picker";
+import { recordName, type RecordChoice } from "./project-creation-record-picker";
 import { browserPlace, pickedAt, type PickedFolder, type Place, type useFolderPlaces } from "./project-folder-picker";
 
 export type SearchField = "title" | "matters" | "clients" | "folders";
@@ -73,7 +73,7 @@ function useFolderMatches(client: LegalworkServerClient | null, scope: string, p
 
 export function useProjectSuggestions(props: {
   active?: SearchField; term: string; source?: RecordSource; scope: string; client: LegalworkServerClient | null;
-  places: Places; roots: { storageId: string; root: string }[]; hasMatter: boolean; clientIds: string[]; folderKeys: string[];
+  places: Places; roots: { storageId: string; root: string }[]; matterIds: string[]; clientIds: string[]; folderKeys: string[];
   onMatter: (record: BackOfficeRecord) => void; onClient: (record: BackOfficeRecord) => void; onFolder: (folder: PickedFolder) => void;
   create?: (name: string) => void;
 }) {
@@ -83,7 +83,7 @@ export function useProjectSuggestions(props: {
   const ready = text === settled;
   const global = active === "title" && Boolean(text);
   const query = ready ? text : "";
-  const matterSource = (active === "matters" || global && !props.hasMatter) && ready ? source : undefined;
+  const matterSource = (active === "matters" || global) && ready ? source : undefined;
   const clientSource = (active === "clients" || global) && ready ? source : undefined;
   const matters = useSearchedRecords(matterSource, { objectId: "matters", query, limit: 25 });
   const clients = useSearchedRecords(clientSource, { objectId: "clients", query, limit: 25 });
@@ -93,7 +93,8 @@ export function useProjectSuggestions(props: {
   const words = norm(query).split(/\s+/);
   const limit = global ? 3 : 12;
   if (matterSource && !matters.placeholder) {
-    const rows = matterPickerOptions(matters.rows, query, recent, matters.linked);
+    const rows = matterPickerOptions(matters.rows, query, recent, matters.linked)
+      .filter(({ record }) => !props.matterIds.includes(record.id));
     rows.sort((a, b) => byName(query, recordName(a.record)) - byName(query, recordName(b.record)));
     for (const { record, clientNames, reference } of rows.slice(0, limit)) {
       options.push({ id: record.id, label: recordName(record), icon: <ObjectIcon id="matters" />,
@@ -169,15 +170,23 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, onCha
   </div>;
 }
 
-export function ConnectedRecord({ record, fresh, onRemove }: { record: BackOfficeRecord; fresh?: boolean; onRemove?: () => void }) {
+export function ProjectRecordInput({ choices, loading, onRemove, children }: {
+  choices: RecordChoice[]; loading?: boolean; onRemove: (id: string) => void; children: ReactNode;
+}) {
+  return <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1">
+    {loading && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+    {choices.map(({ record, fresh }) => <ConnectedRecord key={record.id} record={record} fresh={fresh}
+      onRemove={() => onRemove(record.id)} />)}
+    <div className="min-w-0 flex-[1_1_10rem]">{children}</div>
+  </div>;
+}
+
+function ConnectedRecord({ record, fresh, onRemove }: { record: BackOfficeRecord; fresh?: boolean; onRemove: () => void }) {
   const name = recordName(record);
   return <span className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md bg-foreground/5 ps-1.5 pe-0.5 text-sm">
     <RecordAvatar size="xs" shape="square" name={name} colorSeed={record.id} />
     <span className="truncate" title={name}>{name}</span>
     {fresh && <span className="text-xs text-muted-foreground">{t("review.column_new")}</span>}
-    {onRemove ? <Button type="button" variant="ghost" size="icon-xs" aria-label={t("project_folders.remove_named", { name })} onClick={onRemove}><X /></Button>
-      : <span className="me-1.5 text-muted-foreground" title={t("projects.connections.matter_details")}>
-          <Link2 className="size-3.5" aria-label={t("projects.connections.matter_details")} />
-        </span>}
+    <Button type="button" variant="ghost" size="icon-xs" aria-label={t("project_folders.remove_named", { name })} onClick={onRemove}><X /></Button>
   </span>;
 }

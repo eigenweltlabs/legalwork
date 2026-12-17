@@ -25,8 +25,8 @@ export function draftRecord(state: BackOfficeDirectory, object: BackOfficeObject
 }
 
 /** Keep the short form short, including any extra fields the firm's model actually requires. */
-export function RequiredFields({ record, source, object, onChange }: {
-  record: BackOfficeRecord; object: BackOfficeObject; source: RecordSource; onChange: (record: BackOfficeRecord) => void;
+export function RequiredFields({ record, source, object, showName, onChange }: {
+  record: BackOfficeRecord; object: BackOfficeObject; source: RecordSource; showName?: boolean; onChange: (record: BackOfficeRecord) => void;
 }) {
   const id = useId();
   const [editing, setEditing] = useState("");
@@ -37,12 +37,13 @@ export function RequiredFields({ record, source, object, onChange }: {
   return <RecordSourceContext.Provider value={source}>
     {fields.map(field => {
       const value = record.values[field.id];
+      const label = showName ? `${recordName(record)} · ${field.label}` : field.label;
       return <div key={field.id} className="space-y-2">
-        <label className="block text-sm font-medium" htmlFor={`${id}-${field.id}`}>{field.label}</label>
-        {field.type === "text" || field.type === "email" ? <Input id={`${id}-${field.id}`} aria-label={field.label}
+        <label className="block text-sm font-medium" htmlFor={`${id}-${field.id}`}>{label}</label>
+        {field.type === "text" || field.type === "email" ? <Input id={`${id}-${field.id}`} aria-label={label}
           value={String(value ?? "")} onChange={event => set(field.id, event.target.value)} />
           : <Popover open={editing === field.id} onOpenChange={open => setEditing(open ? field.id : "")}>
-            <PopoverTrigger render={<Button type="button" variant="outline" id={`${id}-${field.id}`} aria-label={field.label} />}>
+            <PopoverTrigger render={<Button type="button" variant="outline" id={`${id}-${field.id}`} aria-label={label} />}>
               {value == null ? field.label : String(value)}<ChevronDown />
             </PopoverTrigger>
             <PopoverContent align="start" onKeyDown={event => event.stopPropagation()}>
