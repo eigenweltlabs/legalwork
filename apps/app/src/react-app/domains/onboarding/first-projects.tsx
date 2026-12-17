@@ -70,11 +70,13 @@ export function useFirstProjects(client: LegalworkServerClient | null, view: Eig
     const key = project.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     const existing = unique.get(key);
     if (!existing) unique.set(key, project);
-    // Keep a mail and a file action when both searches independently identify the same matter.
-    else if ((existing.client || existing.matter) && existing.client === project.client && existing.matter === project.matter &&
-      existing.starters?.length === 3 && project.starters?.length === 3) {
-      const file = project.starters.find(item => item.action === "continue") ?? project.starters[0];
-      unique.set(key, { ...existing, starters: [existing.starters[0], file, existing.starters[1]] });
+    // Alternate complete suggestions in Luna's order when both sources identify the same matter.
+    else if ((existing.client || existing.matter) && existing.client === project.client && existing.matter === project.matter) {
+      const pairs = [existing.starters ?? [], project.starters ?? []];
+      const ranked = [0, 1, 2].flatMap(index => pairs.flatMap(rows => rows[index] ?? []));
+      const starters = ranked.filter((row, i) => !ranked.slice(0, i).some(other =>
+        other.title === row.title || other.prompt === row.prompt)).slice(0, 3);
+      unique.set(key, { ...existing, starters });
     }
   }
   const pending = collecting && (status.isLoading || mail.pending || files.pending);
@@ -95,7 +97,7 @@ function ProjectSearchStatus() {
   </div>;
 }
 
-export function FirstProjectStep({ projects, progress, pending, busy, error, onBack, onSkip, onCreate }: {
+export function FirstProjectStep({ projects, progress, pending, busy, error, suggestManual, onBack, onSkip, onCreate }: {
   projects: FirstProjectSuggestion[];
   progress: OnboardingProgress;
   pending?: boolean;
@@ -103,7 +105,8 @@ export function FirstProjectStep({ projects, progress, pending, busy, error, onB
   error?: string | null;
   onBack?: () => void;
   onSkip: () => void;
-  onCreate: (project: FirstProjectSuggestion) => void;
+  suggestManual?: boolean;
+  onCreate: (project: FirstProjectSuggestion, manual?: boolean) => void;
 }) {
   const [manual, setManual] = useState(false);
   const [lockedNames, setLockedNames] = useState<string[]>([]);
@@ -118,15 +121,17 @@ export function FirstProjectStep({ projects, progress, pending, busy, error, onB
   const [matter, setMatter] = useState("");
   const waiting = pending && !projects.length;
   const form = manual || (!waiting && !projects.length);
+  const intro = form && suggestManual ? "onboarding.manual_starters"
+    : form || waiting ? "onboarding.project_intro" : "onboarding.choose_matter";
   const back = manual && (waiting || projects.length) ? () => setManual(false) : onBack;
   return <OnboardingCover compact>
     <StepDots {...progress} />
     <h1 className="text-balance text-[32px] font-medium leading-[1.15] tracking-[-0.04em]">{t("welcome.project_title")}</h1>
-    <p className="mt-3 text-sm leading-relaxed text-dls-secondary">{t(form || waiting ? "onboarding.project_intro" : "onboarding.choose_matter")}</p>
+    <p className="mt-3 text-sm leading-relaxed text-dls-secondary">{t(intro)}</p>
     {form ? <form className="mt-6 space-y-4" onPointerDownCapture={keepForm} onKeyDownCapture={keepForm}
       onChangeCapture={keepForm} onCompositionStartCapture={keepForm} onSubmit={event => {
       event.preventDefault();
-      if (!busy && name.trim()) onCreate({ name: name.trim(), client: client.trim() || null, matter: matter.trim() || null });
+      if (!busy && name.trim()) onCreate({ name: name.trim(), client: client.trim() || null, matter: matter.trim() || null }, true);
     }}>
       <label className="block text-sm font-medium">{t("projects.name")}
         <Input className="mt-1.5 h-10" required autoFocus disabled={busy} value={name} onChange={event => setName(event.target.value)} />

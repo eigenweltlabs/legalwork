@@ -192,6 +192,7 @@ import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay"
 import { EngineProjectRecovery } from "@/react-app/domains/workspace/engine-project-approval";
 import { SyncProviderSetup } from "@/react-app/domains/connections/provider-auth/sync-provider-setup";
 import { FirstProjectContext, type FirstProjectChat } from "@/components/chat/chat-workspace-context";
+import { useShellConfig } from "./shell-config";
 import { FirstProjectStep, suggestedProjectInput, useFirstProjects } from "@/react-app/domains/onboarding/first-projects";
 import { ConnectionsStep } from "@/react-app/domains/onboarding/connections-step";
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
@@ -2403,7 +2404,9 @@ export function SessionRoute() {
   const [researchCountry, setResearchCountry] = useState(local.prefs.researchCountry);
   const finishProjectSetup = () => local.setPrefs(previous => ({ ...previous, projectSetupSeen: true }));
   const [firstProjectError, setFirstProjectError] = useState<string | null>(null);
-  const handleCreateFirstProject = async (input: CreateProjectInput, project?: FirstProjectSuggestion) => {
+  const { config: shellConfig } = useShellConfig();
+  const suggestManual = firstProjects.available && shellConfig.starterCards;
+  const handleCreateFirstProject = async (input: CreateProjectInput, project?: FirstProjectSuggestion, manual = false) => {
     if (firstProjectPhase) return;
     setFirstProjectPhase("project");
     setFirstProjectError(null);
@@ -2424,6 +2427,10 @@ export function SessionRoute() {
       captureAnalyticsEvent("workspace_created", { source: "onboarding", surface: analyticsSurface() });
       finishProjectSetup();
       if (project) {
+        // Suggested projects already have their starters. Never wait for Luna to open a manual project.
+        const pending = manual && suggestManual
+          ? client.firstProjectChatSuggestions(currentLocale(), AbortSignal.timeout(18000), project).catch(() => null)
+          : null;
         const sessionId = await handleCreateChatInWorkspace(id, { onboarding: { workspace: created, project } });
         if (!sessionId) {
           // Creation succeeded. Keep the workspace usable and let Retry create only the chat.
@@ -2431,6 +2438,12 @@ export function SessionRoute() {
           navigate(workspaceSessionRoute(id) + "?view=workspace", { replace: true });
         }
         finishOnboarding();
+        void pending?.then(result => {
+          const starters = result?.projects[0]?.starters;
+          if (!starters?.length) return;
+          setFirstProjectChat(first => first?.workspaceId === id && first.project === project
+            ? { ...first, project: { ...project, starters } } : first);
+        });
       } else {
         navigate(homeRoute(id), { replace: true });
       }
@@ -2711,7 +2724,8 @@ export function SessionRoute() {
           if (!previewStage) finishProjectSetup();
           continueOnboarding("projects");
         }}
-        onCreate={project => void handleCreateFirstProject(suggestedProjectInput(project), project)} />
+        suggestManual={suggestManual}
+        onCreate={(project, manual) => void handleCreateFirstProject(suggestedProjectInput(project), project, manual)} />
     ) : null}
     {onboardingStage === "done" && showWikis && !effectiveLoading && !local.prefs.researchSetupSeen && !local.prefs.researchCountry ? (
       <ResearchDatabasesStep client={selectedWorkspaceEndpoint?.client ?? client}

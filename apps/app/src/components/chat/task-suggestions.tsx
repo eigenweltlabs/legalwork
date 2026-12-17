@@ -1,8 +1,8 @@
 "use client"
 
-import { ArrowRight, Cpu, FilePenLine, FileSearch, FileText, ListChecks, Mail, PenLine, Plug, Table2, Ticket, Wrench } from "lucide-react"
+import { ArrowRight, Cpu, FileText, ListChecks, Mail, MessageSquare, PenLine, Plug, Table2, Ticket, Wrench } from "lucide-react"
 import { useContext } from "react"
-import type { FirstProjectStarter, FirstProjectSuggestion } from "@legalwork/types/workspace"
+import type { FirstProjectSuggestion } from "@legalwork/types/workspace"
 import { ChatWorkspaceContext, FirstProjectContext } from "./chat-workspace-context"
 import { motion, type Variants } from "motion/react"
 import { useMessageList } from "@/components/chat/message-list-provider"
@@ -12,29 +12,13 @@ import { IconTile } from "@/react-app/design-system/surface"
 import { cn } from "@/lib/utils"
 import { t } from "@/i18n";
 
-const starterIcons = {
-  reply: Mail, tasks: ListChecks, recap: FileText,
-  continue: FilePenLine, outline: PenLine, review: FileSearch, extract: ListChecks,
-  plan: ListChecks, email: Mail, documents: FileText,
-} satisfies Record<FirstProjectStarter["action"] | "plan" | "email" | "documents", typeof Mail>
+const starterIcons = { mail: Mail, document: FileText, list: ListChecks, chat: MessageSquare }
 
 function firstProjectStarters(project: FirstProjectSuggestion) {
-  function card(action: keyof typeof starterIcons, topic: string, context: string) {
-    const title = t(`onboarding.chat_${action}`, { topic })
-    const prompt = context + " " + t(`onboarding.chat_${action}_prompt`, { topic })
-    return { icon: starterIcons[action], title, description: prompt, prompt }
-  }
-  if (project.starters?.length === 3) {
-    return project.starters.map(({ action, topic, reference }) => {
-      const mail = action === "reply" || action === "tasks" || action === "recap"
-      const context = t(mail ? "onboarding.chat_thread" : "onboarding.chat_file",
-        { project: project.name, reference: JSON.stringify(reference) })
-      return card(action, topic, context)
-    })
-  }
-  const details = [...new Set([project.name, project.client, project.matter].filter(Boolean))].join(" · ")
-  const context = t("onboarding.chat_project", { project: details })
-  return [card("plan", project.name, context), card("email", project.name, context), card("documents", project.name, context)]
+  return (project.starters ?? []).filter(({ title, prompt }) => title?.trim() && prompt?.trim())
+    .slice(0, 3).map(({ title, prompt, icon }) => ({
+      icon: starterIcons[icon ?? "chat"], title, description: prompt, prompt,
+    }))
 }
 
 const suggestions = (workspace: "project" | "wiki" | "timekeeping" | "support"): { title: string; description: string; kind: TaskIllustrationKind; prompt: string }[] => workspace === "support" ? [
@@ -92,6 +76,7 @@ export function TaskSuggestionCards({ className, providerConnectedCount, onConne
   const items = workspace === "project" && !variant && first && first.workspaceId === workspaceId && first.sessionId === (sessionId ?? null)
     ? firstProjectStarters(first.project)
     : suggestions(variant ?? workspace)
+  if (!items.length && providerConnectedCount > 0) return null
   return (
     <div className={cn("lw-task-suggestions @container", className)}>
       {providerConnectedCount === 0 ? (

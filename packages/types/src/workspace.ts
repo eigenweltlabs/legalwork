@@ -17,17 +17,20 @@ export type { ProjectField, ProjectRecordReference } from "./project-templates.j
  */
 export type WorkspaceKind = "local";
 
-/** A suggested draft for the first chat. The reference is a subject or filename, never a message body. */
+/** Luna writes both strings in full. The icon is a presentation hint only. */
 export type FirstProjectStarter = {
-  action: "reply" | "tasks" | "recap" | "continue" | "review" | "extract" | "outline";
-  topic: string;
-  reference: string;
+  title: string;
+  prompt: string;
+  icon?: "mail" | "document" | "list" | "chat";
 };
 
-export type FirstProjectSuggestion = {
+export type FirstProjectDetails = {
   name: string;
   client: string | null;
   matter: string | null;
+};
+
+export type FirstProjectSuggestion = FirstProjectDetails & {
   starters?: FirstProjectStarter[];
 };
 

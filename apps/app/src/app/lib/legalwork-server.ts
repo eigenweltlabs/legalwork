@@ -1,4 +1,4 @@
-import type { FirstProjectSuggestion } from "@legalwork/types/workspace";
+import type { FirstProjectDetails, FirstProjectSuggestion } from "@legalwork/types/workspace";
 export type RisIntegrationStatus = { enabled: boolean; allowed: boolean; readOnly: boolean; source: string; requiresAuthentication: false };
 import type { SupportContact } from "@legalwork/types/desktop-ipc";
 import type { BackOfficeDataQuery } from "@legalwork/types/views";
@@ -1984,6 +1984,10 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     firstProjectSuggestions: (language: "de" | "en", signal: AbortSignal, source: "mail" | "files") =>
       requestJson<{ projects: FirstProjectSuggestion[] }>(baseUrl, "/onboarding/project-suggestions", {
         token, hostToken, method: "POST", body: { language, source }, signal, timeoutMs: 28000,
+      }),
+    firstProjectChatSuggestions: (language: "de" | "en", signal: AbortSignal, { name, client, matter }: FirstProjectDetails) =>
+      requestJson<{ projects: FirstProjectSuggestion[] }>(baseUrl, "/onboarding/project-suggestions", {
+        token, hostToken, method: "POST", body: { language, source: "manual", project: { name, client, matter } }, signal, timeoutMs: 18000,
       }),
     connectorSettings: (id: string) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, timeoutMs: timeouts.config }),
     connectorSavedStatus: (id?: string) => requestJson<ConnectorStatus>(baseUrl, id ? `/connectors/${encodeURIComponent(id)}/saved` : "/connectors/saved", { token, hostToken, timeoutMs: timeouts.status }),

@@ -20,17 +20,15 @@ const { FirstProjectStep, suggestedProjectInput, useFirstProjects } = await impo
 const { usageLimitFixture } = await import("../src/react-app/design-system/usage-limit-fixture");
 
 const choice = { name: "Harbour lease", client: "Willow", matter: "Lease renewal" };
-const thread = "Harbour lease renewal [MAT-771]";
-const file = "Harbour lease draft.docx";
-const mailProject: FirstProjectSuggestion = { ...choice, starters: [
-  { action: "reply", topic: "rent increase", reference: thread },
-  { action: "tasks", topic: "lease renewal", reference: thread },
-  { action: "recap", topic: "repairs", reference: thread },
+const mailProject: Required<FirstProjectSuggestion> = { ...choice, starters: [
+  { title: "Weigh the rent increase against a longer term", prompt: "Compare Willow’s options for the Harbour lease under MAT-771.", icon: "list" },
+  { title: "Propose a two-year break clause", prompt: "Draft a two-year break clause for Willow’s lease.", icon: "document" },
+  { title: "Ask who covers repairs", prompt: "Draft a note to the landlord about repairs under MAT-771.", icon: "mail" },
 ] };
-const fileProject: FirstProjectSuggestion = { ...choice, starters: [
-  { action: "continue", topic: "Harbour lease", reference: file },
-  { action: "review", topic: "break clause", reference: file },
-  { action: "extract", topic: "Harbour lease", reference: file },
+const fileProject: Required<FirstProjectSuggestion> = { ...choice, starters: [
+  { title: "Flag unusual notice periods", prompt: "Find Harbour lease draft.docx and flag any unusual notice periods.", icon: "document" },
+  { title: "Check the break clause", prompt: "Does the break clause in Harbour lease draft.docx protect Willow?" },
+  { title: "Find key dates", prompt: "Read Harbour lease draft.docx and list the key dates." },
 ] };
 const noop = () => {};
 
@@ -89,7 +87,7 @@ function setup() {
     new Promise(resolve => calls.push({ source, signal, finish: projects => resolve({ projects }) }));
   function Panel({ stage, signedIn, prompts }: { stage: OnboardingStage | "done"; signedIn: boolean; prompts: boolean }) {
     const hook = useFirstProjects(client, signedIn ? view : undefined, stage, prompts);
-    return stage === "projects" ? <FirstProjectStep progress={progress} projects={hook.projects} pending={hook.pending} onSkip={noop}
+    return stage === "projects" ? <FirstProjectStep progress={progress} projects={hook.projects} pending={hook.pending} suggestManual={hook.available} onSkip={noop}
       onCreate={project => selected.push(project)} /> : <p>{hook.projects.map(row => row.name).join(",")}</p>;
   }
   return {
@@ -214,6 +212,7 @@ test("manual creation is available immediately and preserves edits when results 
     await act(async () => own?.click());
     expect(box.querySelector(".animate-spin, [role=status]")).toBeNull();
     expect(box.querySelectorAll("input")).toHaveLength(3);
+    expect(box.textContent).toContain("Luna uses the names you enter");
     const input = box.querySelector("input");
     if (!input) throw new Error("Missing name input");
     await act(async () => {
@@ -251,7 +250,7 @@ test("prompt preference, disconnect and sign-out discard earlier suggestions", a
   } finally { await close(); }
 });
 
-test("the same matter can offer both a reply and a file action without mixing clients", async () => {
+test("the same matter keeps complete suggestions from both sources without mixing clients", async () => {
   const { render, connect, box, calls, selected, close } = setup();
   try {
     await render("mail");
@@ -261,7 +260,7 @@ test("the same matter can offer both a reply and a file action without mixing cl
     await render("projects");
     const choose = () => act(async () => [...box.querySelectorAll("button")].find(button => button.textContent?.includes(choice.name))?.click());
     await choose();
-    expect(selected[0].starters?.map(row => row.action)).toEqual(["reply", "continue", "tasks"]);
+    expect(selected[0].starters).toEqual([mailProject.starters[0], fileProject.starters[0], mailProject.starters[1]]);
     await connect("gmail", "onedrive");
     await act(async () => calls[2].finish([{ ...fileProject, client: "Different client" }]));
     await choose();
@@ -301,30 +300,25 @@ test("only the first workspace chat gets the three starter drafts, with no autom
     await render(mailProject, "created", "first", undefined, "project", false);
     expect(box.querySelectorAll("li")).toHaveLength(0);
     await render(mailProject);
-    expect(box.querySelectorAll("li")).toHaveLength(3);
-    expect(box.textContent).toContain("Draft a reply about rent increase");
+    expect([...box.querySelectorAll("li")].map(li => li.textContent)).toEqual(mailProject.starters.map(row => row.title));
     expect(prompts).toEqual([]);
     await clickFirst();
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]).toContain(thread);
-    expect(prompts[0]).toContain("without sending");
+    expect(prompts).toEqual([mailProject.starters[0].prompt]);
     await render(fileProject);
-    expect(box.textContent).toContain("Continue drafting Harbour lease");
+    expect(box.querySelector("button")?.textContent).toBe(fileProject.starters[0].title);
     await clickFirst();
-    expect(prompts[1]).toContain(file);
-    expect(prompts[1]).toContain("Leave the file unchanged");
-    expect(prompts[1]).not.toContain(thread);
-    await render(choice);
-    expect(box.querySelectorAll("li")).toHaveLength(3);
-    expect(box.textContent).toContain("Plan the first steps for Harbour lease");
-    await clickFirst();
-    expect(prompts[2]).toContain("Willow");
-    expect(prompts[2]).toContain("Lease renewal");
-    expect(prompts[2]).not.toContain("connected");
+    expect(prompts[1]).toBe(fileProject.starters[0].prompt);
+    for (const project of [choice, { ...choice, starters: [] }]) {
+      await render(project);
+      expect(box.querySelector("button, ul")).toBeNull();
+      expect(box.textContent).toBe("");
+    }
+    // A locale change must not wrap or rewrite a response that has already arrived.
     setLocale("de");
-    await render(mailProject);
-    expect(box.textContent).toContain("Antwort zu");
+    await render({ ...choice, starters: fileProject.starters.slice(1, 2) });
+    expect(box.querySelectorAll("li")).toHaveLength(1);
+    expect(box.querySelector("button")?.textContent).toBe(fileProject.starters[1].title);
     await clickFirst();
-    expect(prompts[3]).toContain("ohne ihn zu versenden");
+    expect(prompts[2]).toBe(fileProject.starters[1].prompt);
   } finally { setLocale("en"); await act(async () => root.unmount()); }
 });
