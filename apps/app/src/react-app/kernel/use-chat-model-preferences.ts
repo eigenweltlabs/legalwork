@@ -16,7 +16,7 @@ export function useChatModelPreferences(assistant: boolean, providers?: Provider
     const preferred = providers.default?.[provider.id];
     const modelID = preferred && provider.models[preferred] ? preferred : Object.keys(provider.models)[0];
     if (!modelID) return;
-    setPrefs(previous => updateModelPreference(previous, true, { model: { providerID: provider.id, modelID }, variant: null }));
+    setPrefs(previous => updateModelPreference(previous, true, { model: { providerID: provider.id, modelID }, variant: null, autoSelected: true }));
   }, [assistant, providers, selection.model, unavailable, setPrefs]);
   return {
     ...selection,

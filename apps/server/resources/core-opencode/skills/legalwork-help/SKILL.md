@@ -25,13 +25,13 @@ For an ordinary how-to question, read the matching page with `legalwork_skill_re
 | Private folder connections, folder fields, default filing paths, client and matter hierarchy, linking a folder to a record | [back-office.md](references/back-office.md), [files-documents.md](references/files-documents.md) |
 | Who sees a record, Share on a Back Office record, Can view / Can edit / Can manage, following a matter, who sees new records of a type, Apply to existing, what a firm administrator may do | [back-office.md](references/back-office.md#who-sees-what) |
 | Back Office, clients, matters, people, companies, the Projects table, a matter's projects, Open project for a project not on this computer, a project with every new matter, Add another matter?, fields added to projects, records from another system (Connect a system, Connect this computer, Details from, Update now, Remove N matters, Disconnect), short creation forms, data models, ordered text lists, named web links, record history, signed exports or history verification | [back-office.md](references/back-office.md) |
-| Chats, history, workspace tabs, keyboard shortcuts, folders or remote workers | [workspaces-chats.md](references/workspaces-chats.md) |
-| Model providers, Fusion, OCR, Google Document OCR (cloud) or JEV | [models-fusion.md](references/models-fusion.md) |
+| Chats, Find in chat, prompt previews, history, workspace tabs, keyboard shortcuts, folders or remote workers | [workspaces-chats.md](references/workspaces-chats.md) |
+| Model picker, dial, slider, thinking levels, automatic prices, providers, Fusion, OCR, cloud OCR through the Eigenwelt subscription or JEV | [models-fusion.md](references/models-fusion.md) |
 | Web search, AWS versus Exa, search costs, query length or search processing location | [models-fusion.md](references/models-fusion.md) |
 | Tabular Review or review prompt sets | [reviews.md](references/reviews.md) |
 | Schedules that run the assistant | [scheduled-tasks.md](references/scheduled-tasks.md) |
 | Tasks, client requests, inbox or notifications | [tasks-intake.md](references/tasks-intake.md) |
-| Files, document editors or saving outputs | [files-documents.md](references/files-documents.md) |
+| Files, adding a drive or sync folder, disconnecting storage, Remove from this workspace, Continue to Integrations, document editors or saving outputs | [files-documents.md](references/files-documents.md) |
 | Cloud drives, network storage, or moving and copying connected files | [connected-storage.md](references/connected-storage.md) |
 | Website logins, the general legal-research skill, research databases, country suggestions, beck-online, Lexis, Westlaw, CourtListener setup or learned website experience | [integrations.md](references/integrations.md) |
 | Integration categories, installed connections, connector detail pages, multiple named connections, browser or Computer Use | [integrations.md](references/integrations.md) |

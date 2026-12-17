@@ -24,15 +24,13 @@ SMB accesses the share directly without mounting it. Access to RA-MICRO folders 
 
 ### Drives and sync folders
 
-Network drives (such as **S:**) and sync apps' folders (Tresorit, OneDrive, Nextcloud…) on this computer show in **Files** and under **File integrations** in Memory Drive, and agents use them, once you add them as a connection:
+To add a whole network drive or sync folder, open **Files > Add** and choose **Connect** beside its name. LegalWork lists only drives and sync folders it detects on this device that are missing from **Files**. If one is missing from both lists, check that the drive is mounted or the sync app is running, then reopen **Add**.
 
-1. Open **Settings > Integrations > Files & storage** and choose **Add**, then **Drive or sync folder**.
-2. Choose one of the drives listed, or **Choose folder…** to pick a folder in one.
-3. Name it, choose read-only or write access, and save.
+To connect only a folder or choose read-only access, open **Files > Add**. If LegalWork suggests storage on this device, choose **Continue to Integrations**. In **Integrations > Files & storage**, select **Drive or sync folder > Connect**. Select a drive or use **Choose folder…**, name the connection, choose the access level and save.
 
 When you choose a folder on a drive you haven't added for a project, LegalWork asks whether to add that drive as a global integration too. The project uses the folder you chose either way.
 
-The drive then shows once in **Files** and under **File integrations**, and agents in every chat can find and use it, within your own rights there. A drive you have not added is offered only when you choose a folder, such as for a project; agents don't see it. A connection to all of Tresorit opens Tresorit Drive, with all your tresors, where this computer has it; otherwise the tresors synced here. A tresor synced to this computer shows once in Tresorit Drive, like the others, and opens from the folder it is synced to, wherever that is, and **Open in Finder** or **Open in Explorer** goes there too. LegalWork stores where the folder is for everyone, such as the share's server and name, or the sync app and the path in it. That way each computer finds it on its own drive letter or in its own sync folder. A folder that is only on this computer stays a personal connection.
+The drive then shows once in **Files** and under **File integrations**, and agents in every chat can find and use it, within your own rights there. A connection to all of Tresorit opens Tresorit Drive, with all your tresors, where this computer has it; otherwise the tresors synced here. A tresor synced to this computer shows once in Tresorit Drive, like the others, and opens from the folder it is synced to, wherever that is, and **Open in Finder** or **Open in Explorer** goes there too. LegalWork stores where the folder is for everyone, such as the share's server and name, or the sync app and the path in it. That way each computer finds it on its own drive letter or in its own sync folder. A folder that is only on this computer stays a personal connection.
 
 ## Browse, search and upload
 
@@ -40,7 +38,7 @@ Expand a root or folder to fetch its contents. Load additional pages when availa
 
 Files in a whole-account Google Drive connection can still open after their folders move or are renamed. LegalWork checks the file's version before and after downloading it. If the file changes or a shortcut points to a different file while it opens, refresh and open it again. Folder views and linked project folders also check that the file and its parents remain inside the selected location.
 
-In a writable folder, upload or drop files and create folders using the available controls. Existing-name and read-only errors should be resolved rather than ignored. Pausing a connection hides/disables access without deleting its source. Disconnecting removes the connection configuration, not the remote files. Deleting a file through a file action is a separate operation.
+In a writable folder, upload or drop files and create folders using the available controls. Existing-name and read-only errors should be resolved rather than ignored. Pausing a connection hides/disables access without deleting its source. To [disconnect storage](files-documents.md#disconnect-storage), open **Files**, right-click the location or select its **…** menu, then choose **Disconnect storage** and confirm. Your remote files stay where they are. Deleting a file through a file action is a separate operation.
 
 To create a folder in chat, name the connection, the existing parent folder, and the new folder separately. For example: “In Google Drive, create a folder called Versandbestätigung inside Tax/Fragebogen Steuerliche Erfassung.” LegalWork uses the exact selected parent and the new name. Invalid names and conflicting folder arguments are rejected before creating anything; an existing folder's internal identity cannot become a new Google Drive, OneDrive or SharePoint folder name.
 

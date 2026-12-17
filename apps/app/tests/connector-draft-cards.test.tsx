@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { DynamicToolUIPart } from "ai";
 import { EmailDraftSchema } from "@legalwork/types/email-draft";
 import { CalendarEventDraftSchema } from "@legalwork/types/calendar-event-draft";
-import { isEmailDraftTool, parseEmailDraftCard } from "../src/components/chat/email-draft-card";
+import { isEmailDraftTool, largeEmailNote, parseEmailDraftCard } from "../src/components/chat/email-draft-card";
 import { isCalendarEventDraftTool, parseCalendarEventDraftCard } from "../src/components/chat/calendar-event-draft-card";
 import { ConnectorDraftActions } from "../src/components/chat/connector-draft-actions";
 
@@ -41,4 +41,9 @@ test("provider actions separate Save, Send and Open and remove sending after suc
   const update = CalendarEventDraftSchema.parse({ ...calendar, connectorTarget: { connectorId: "google-calendar", connectionId: "local-account", calendarId: "primary" }, googleCalendar: { requestId: metadata.id, conference: { status: "none" }, update: { eventId: "existing-event", etag: '"version"', original: calendar } } });
   const editing = renderToStaticMarkup(<ConnectorDraftActions draft={update} disabled={false} onSave={noop} onOpen={noop} />);
   expect(editing).toContain("Update in Google Calendar"); expect(editing).not.toContain("Add to Google Calendar");
+});
+
+test("emails over 25 MB get a note that mail servers may refuse them", () => {
+  expect(largeEmailNote(25 * 1024 * 1024)).toBeNull();
+  expect(largeEmailNote(30 * 1024 * 1024)).toBe("Your attachments exceed 25 MB, so some mail servers may refuse to send or receive this email.");
 });

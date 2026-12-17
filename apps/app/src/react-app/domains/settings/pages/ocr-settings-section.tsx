@@ -56,6 +56,12 @@ const ocrInstallLabel = (stage: NonNullable<OcrSettingsView["installation"]>["st
 const activeInstall = (settings: OcrSettingsView | null) => Boolean(settings?.installation && !["complete", "failed", "cancelled"].includes(settings.installation.stage));
 const engineLabel = (engine: Engine) => engine.kind === "local"
   ? t(engine.model === "pp-ocrv6-small" ? "ocr.fast" : "ocr.quality") : engine.label;
+/** Local models by their kind, cloud OCR by the name the firm's platform gives its model, custom models by model ID. */
+export const ocrEngineName = (engine: Engine) => engine.kind === "local" ? engineLabel(engine)
+  : engine.managed ? engine.provider ? engine.label : t("ocr.cloud_name") : engine.model;
+/** Who reads cloud OCR pages, and where, as the firm's platform names them. */
+export const ocrCloudDetails = (engine: Engine) => engine.managed && engine.provider && engine.region
+  ? t("ocr.cloud_details", undefined, { provider: engine.provider, region: engine.region }) : null;
 
 function downloadSize(bytes: number) {
   const gigabytes = bytes >= 1_000_000_000;
@@ -175,15 +181,16 @@ export function OcrSettingsSection({ client }: { client: Pick<LegalworkServerCli
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm">{engine.kind === "local" ? engineLabel(engine) : engine.model}</p>
+            <p className="text-sm">{ocrEngineName(engine)}</p>
             {selected ? <SettingsStatusBadge tone={engine.status === "ready" ? "ready" : "neutral"} label={t("ocr.default")} className="min-h-6 px-2" /> : null}
             {!selected && settings.fallbackEngineId === engine.id ? <SettingsStatusBadge tone="neutral" label={t("ocr.fallback")} className="min-h-6 px-2" /> : null}
           </div>
           <p className="text-xs text-dls-secondary">{ocrStatusLabel(engine.status)}</p>
+          {ocrCloudDetails(engine) ? <p className="mt-1 text-xs text-dls-secondary">{ocrCloudDetails(engine)}</p> : null}
           {engine.kind === "local" ? <p className="mt-1 text-xs text-dls-secondary">{t(engine.model === "pp-ocrv6-small" ? "ocr.fast_description" : "ocr.quality_description")}</p> : null}
           {engine.kind === "local" && engine.status === "not-installed" && engine.downloadBytes !== undefined ? <p className="mt-1 text-xs text-dls-secondary">{t("ocr.download_size", undefined, { size: downloadSize(engine.downloadBytes) })}</p> : null}
         </div>
-        <ProviderActionsMenu name={engine.kind === "local" ? engineLabel(engine) : engine.model} disabled={disabled}>
+        <ProviderActionsMenu name={ocrEngineName(engine)} disabled={disabled}>
           {!selected && !defaultLocked && !engine.firmKey ? <DropdownMenuItem disabled={engine.status !== "ready" || (engine.kind === "local" && installing)} onClick={() => client && void changeOrgPolicySetting("ai.ocr.defaultEngine", () => update(() => client.setDefaultOcrEngine(engine.id)))}>{t("ocr.use_default")}</DropdownMenuItem> : null}
           {engine.kind === "local" && engine.status !== "unsupported" && engine.status !== "ready" ? <DropdownMenuItem disabled={installing || !settings.installerAvailable} onClick={() => client && void update(() => client.installOcrEngine(engine.id))}>{t("ocr.download")}</DropdownMenuItem> : null}
           <DropdownMenuItem disabled={engine.status !== "ready" || installing} onClick={() => void test(engine)}>{t("ocr.test")}</DropdownMenuItem>
@@ -244,7 +251,7 @@ export function OcrSettingsSection({ client }: { client: Pick<LegalworkServerCli
           <div className="flex min-w-0 items-center gap-3">
             <ScanText size={20} className="shrink-0 text-dls-text" />
             <div className="min-w-0">
-              <p className="truncate text-sm font-medium">{engine.label}</p>
+              <p className="truncate text-sm font-medium">{engine.managed ? t("ocr.cloud_provider") : engine.label}</p>
               {engine.managed ? <p className="text-xs text-dls-secondary">{t("ocr.cloud_managed_description")}</p>
                 : <p className="truncate text-xs text-dls-secondary" title={engine.endpoint}>{engine.endpoint}</p>}
               {engine.firmKey ? <FirmItemNote /> : null}

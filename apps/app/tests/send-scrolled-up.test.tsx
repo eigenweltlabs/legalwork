@@ -191,12 +191,24 @@ test("scrolling after a new answer keeps older messages above it", async () => {
   const live = deriveRenderedSessionMessages({ transcriptState: cache, snapshot: after });
   const chat = await mount({ snapshot: after, live });
 
+  const initialHeight = chat.view().container.scrollHeight;
   await chat.scrollTo(bottom(chat.view().container) - 1_000);
   const { history } = chat.view();
   expect(history.browsing).toBe(true);
   const ids = history.messages.map(message => message.id);
   expect(ids).toEqual(ids.toSorted());
   expect(ids.at(-1)).toBe(id(TOTAL - 1));
+  expect(ids).toEqual(live.map(message => message.id));
+  expect(chat.view().container.scrollHeight).toBe(initialHeight);
+  expect(bottom(chat.view().container) - chat.view().container.scrollTop).toBe(1_000);
+
+  // The next page overlaps the cached prefix. Each row must appear once.
+  await act(() => history.load("older"));
+  await settle();
+  const paged = chat.view().history.messages.map(message => message.id);
+  expect(paged[0]).toBe(id(TOTAL - 2 * PAGE));
+  expect(paged).toEqual([...new Set(paged)].toSorted());
+  expect(paged.at(-1)).toBe(id(TOTAL - 1));
 });
 
 test("sending at the end keeps following the answer", async () => {
@@ -210,4 +222,30 @@ test("sending at the end keeps following the answer", async () => {
     expect(mode()).toBe("stickyBottom");
   });
   expect(chat.view().history.messages.slice(-2).map(message => message.id)).toEqual(["msg_9001", "msg_9002"]);
+});
+
+test("a downward wheel tick at the end cannot suppress the last update", async () => {
+  const latest = snapshot(TOTAL), live = snapshotToUIMessages(latest);
+  const chat = await mount({ snapshot: latest, live });
+  const { scroll, container } = chat.view();
+  scroll.markScrollGesture(container, 60);
+  await chat.update({ live: [...live, text("msg_9001", "assistant", "Final line")] });
+  expect(mode()).toBe("stickyBottom");
+  expect(container.scrollTop).toBe(bottom(container));
+});
+
+test("queued bottom adjustments stop when the reader scrolls up", async () => {
+  const latest = snapshot(TOTAL), live = snapshotToUIMessages(latest);
+  const chat = await mount({ snapshot: latest, live });
+  const { scroll, container } = chat.view();
+  const target = bottom(container) - 350;
+  await act(async () => {
+    scroll.scrollToBottom("auto");
+    scroll.markScrollGesture(container, -350);
+    container.scrollTop = target;
+    container.dispatchEvent(new window.Event("scroll"));
+  });
+  await settle();
+  expect(mode()).toBe("manual");
+  expect(container.scrollTop).toBe(target);
 });

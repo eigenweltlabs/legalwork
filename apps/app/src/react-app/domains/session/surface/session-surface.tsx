@@ -18,7 +18,7 @@ import { HISTORY_BATCH_SIZE, messagesAfter } from "./history-window";
 import { assistantBubbleMessages, assistantIsWriting } from "./assistant-bubbles";
 import { canPreviewAssistantSend, assistantOutgoingIsQueued, addAssistantOutgoingMessage, assistantOutgoingScope, assistantSteeringIds, endAssistantOutgoingSteer, mergeAssistantOutgoingMessages, rememberAcceptedSteeringMessages, removeAssistantOutgoingMessage, useAssistantOutgoingMessages } from "./assistant-outgoing-messages";
 import { AssistantOnboardingConversation, type AssistantOnboardingControls } from "./assistant-onboarding-conversation";
-import { useSearchNavigation } from "@/react-app/shell/search-navigation";
+import { SessionNavigation } from "./session-navigation";
 import { SessionSandbox } from "./session-sandbox";
 import { SessionCostProvider } from "./session-costs";
 /** @jsxImportSource react */
@@ -203,6 +203,8 @@ export type SessionSurfaceProps = {
   developerMode: boolean;
   modelLabel: string;
   onModelClick: () => void;
+  classPicker?: import("@/react-app/kernel/use-class-picker").ClassPicker | null;
+  modelStartup?: import("@/react-app/kernel/use-class-picker").ModelPickerStartup;
   modelPickerOpen: boolean;
   modelUnavailable?: boolean;
   /** Single provider serving a single model: plain model label, no Fusion. */
@@ -557,9 +559,9 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const { config: shellConfig } = useShellConfig();
   // While the engine starts its model list is empty; that is not a missing model.
   const engineStarting = useEngineStarting();
-  const modelUnavailable = !engineStarting && Boolean(props.modelUnavailable);
+  const modelUnavailable = !engineStarting && !props.modelStartup && Boolean(props.modelUnavailable);
   // No model connected at all (free tier retired): offer trial / BYO inline.
-  const noModelNoticeVisible = !props.selectedModel.providerID;
+  const noModelNoticeVisible = !props.modelStartup && !props.selectedModel.providerID;
   // The selection points at a provider that is no longer connected and
   // nothing else is; refined below once the trial state is known.
   const lockedOutCandidate =
@@ -572,7 +574,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
     // Also needed while a connect notice may show: a firm on the Knowledge
     // Hub plan is signed in with no model and gets its own wording.
     enabled:
-      Boolean(props.assistantDate) || props.selectedModel.providerID === "eigenwelt" || noModelNoticeVisible || lockedOutCandidate,
+      Boolean(props.modelStartup || props.assistantDate) || props.selectedModel.providerID === "eigenwelt" || noModelNoticeVisible || lockedOutCandidate,
   });
   const eigenweltPlan = eigenweltEntitlementsQuery.data?.entitlements?.plan ?? null;
   const subscriptionEndedNoticeVisible = hasEndedEigenweltSubscription(eigenweltEntitlementsQuery.data) &&
@@ -630,6 +632,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const onboardingNeeded = Boolean(props.assistantOnboarding?.state.needed);
   const showOnboarding = props.assistantOnboarding && (onboardingNeeded || props.assistantOnboarding.state.sessionId === props.sessionId);
   const modelSendBlocked =
+    Boolean(props.modelStartup) ||
     modelUnavailable ||
     noModelNoticeVisible ||
     subscriptionEndedNoticeVisible ||
@@ -843,8 +846,6 @@ export function SessionSurface(props: SessionSurfaceProps) {
     () => reactStatusKey(props.workspaceId, props.sessionId),
     [props.workspaceId, props.sessionId],
   );
-  const searchTarget = useSearchNavigation(state => state.target);
-  const searchMessageId = searchTarget?.kind === "sessions" && searchTarget.id === props.sessionId && searchTarget.workspaceId === props.workspaceId ? searchTarget.messageId : undefined;
   const snapshotQuery = useQuery<LegalworkSessionSnapshot>({
     queryKey: snapshotQueryKey,
     queryFn: async () => {
@@ -1244,7 +1245,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const queueFailure = (error: unknown) => toast.error(t("composer.queue_failed"), { description: error instanceof Error ? error.message : String(error) });
   /** `steer` delivers a plain message into the running task instead of waiting behind it. */
   const queueDraft = async (text: string, steer = false) => {
-    if (props.assistantOnboarding?.state.needed && props.assistantOnboarding.state.step === "avatar") return;
+    if (sendBlocked) return;
     if ((!text && attachments.length === 0) || queueSubmitting.current) return;
     handleDismissPromptSuggestion();
     queueSubmitting.current = true; setQueueSaving(true);
@@ -1952,27 +1953,6 @@ export function SessionSurface(props: SessionSurfaceProps) {
     return () => cancelAnimationFrame(frame);
   }, [onboardingNeeded, onboardingStep, sessionScroll.jumpToMessage]);
 
-  const searchMessagePresent = Boolean(searchMessageId && history.messages.some(message => message.id === searchMessageId));
-  useEffect(() => {
-    if (!searchMessageId || searchMessagePresent || !snapshot) return;
-    let cancelled = false;
-    void history.find(searchMessageId).then(found => {
-      if (cancelled) return;
-      if (!found) {
-        toast.error(t("content_search.message_unavailable"));
-        useSearchNavigation.getState().setTarget(null);
-      }
-    }).catch(() => { if (!cancelled) toast.error(t("content_search.message_unavailable")); });
-    return () => { cancelled = true; };
-  }, [searchMessageId, searchMessagePresent, Boolean(snapshot), history.find]);
-  useEffect(() => {
-    if (!searchMessageId || !searchMessagePresent) return;
-    const frame = requestAnimationFrame(() => {
-      if (sessionScroll.jumpToMessage(searchMessageId)) useSearchNavigation.getState().setTarget(null);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [searchMessageId, searchMessagePresent, sessionScroll.jumpToMessage]);
-
   // Sending a message is an explicit "take me to the latest": jump to the
   // bottom and re-arm follow mode regardless of any prior manual scrolling
   // (awaitingAssistantBaseline is set exactly once per send).
@@ -2088,7 +2068,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
           ref={scrollRef}
           aria-hidden={props.realtimeVoiceActive || undefined}
           onWheel={(event) => {
-            sessionScroll.markScrollGesture(event.target);
+            sessionScroll.markScrollGesture(event.target, event.deltaY);
             const nested = event.target instanceof Element ? event.target.closest("[data-scrollable]") : null;
             if (nested && nested !== event.currentTarget) return;
             if (event.deltaY < 0 && event.currentTarget.scrollTop < 1) void history.load("older");
@@ -2104,7 +2084,15 @@ export function SessionSurface(props: SessionSurfaceProps) {
             if (event.target !== event.currentTarget) return;
             sessionScroll.markScrollGesture(event.currentTarget);
           }}
-          onScroll={(event) => { sessionScroll.handleScroll(event); if (history.onScroll()) jumpToLatest(); }}
+          onKeyDown={event => {
+            if (event.target === event.currentTarget && ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(event.key)) {
+              sessionScroll.markScrollGesture(event.currentTarget);
+            }
+          }}
+          onScroll={(event) => {
+            sessionScroll.handleScroll(event);
+            if (!sessionScroll.readingTarget.current && history.onScroll()) jumpToLatest();
+          }}
           className={cn(
             "lw-session-transcript absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-y-contain px-4 py-4 md:px-8",
             props.assistantDate && "[&_[data-user-message-bubble]]:bg-blue-3",
@@ -2221,6 +2209,13 @@ export function SessionSurface(props: SessionSurfaceProps) {
             </div>
           </div>
         </div>
+        {props.active !== false && !props.realtimeVoiceActive && !onboardingNeeded && <SessionNavigation
+          key={`${props.workspaceId}:${props.sessionId}:${snapshot?.session.revert?.messageID ?? ""}`}
+          container={scrollRef} sessionId={props.sessionId} workspaceId={props.workspaceId}
+          messages={displayedMessages} live={renderedMessages} history={history}
+          ready={Boolean(snapshot)} olderCursor={snapshot?.historyPage?.olderCursor}
+          pauseFollow={sessionScroll.pauseFollow} jumpToMessage={sessionScroll.jumpToMessage}
+        />}
         {props.realtimeVoiceActive && props.realtimeVoiceSupported ? (
           <VoicePanel
             client={props.client}
@@ -2280,6 +2275,8 @@ export function SessionSurface(props: SessionSurfaceProps) {
         engineStarting={engineStarting}
         modelUnavailableLabelHidden={lockedOutNoticeVisible}
         statusLabel={statusLabel(snapshot ?? undefined, chatStreaming)}
+        classPicker={props.classPicker}
+        modelStartup={props.modelStartup}
         modelPickerOpen={props.modelPickerOpen}
         selectedModel={props.selectedModel}
         onModelPickerOpenChange={props.onModelPickerOpenChange}

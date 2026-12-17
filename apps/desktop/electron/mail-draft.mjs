@@ -156,8 +156,9 @@ async function composeNativeMailDraft(input, appName, { platform = process.platf
   if (platform === "win32" && draft.attachments.some(({ name }) => /[<>:"|?*]|[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name))) {
     throw new Error("An attachment filename is not supported on Windows. Rename it and try again.");
   }
-  if (draft.attachments.reduce((size, item) => size + item.data.byteLength, 0) > 20 * 1024 * 1024) {
-    throw new Error("Attachments must total 20 MB or less.");
+  // No mailbox takes more than 150 MB; below that, the mail account's own limit decides.
+  if (draft.attachments.reduce((size, item) => size + item.data.byteLength, 0) > 150 * 1024 * 1024) {
+    throw new Error("Attachments must total 150 MB or less.");
   }
   const folder = await mkdtemp(path.join(tmpdir(), "legalwork-mail-"));
   try {

@@ -136,10 +136,10 @@ test("bounds workspace sources and output paths, rejects missing model and suppo
   // Cloud OCR turned off by the firm: the review falls back to the small local model and sends nothing.
   let status: "ready" | "disabled" = "ready";
   const cloud = new OcrManager(join(root, "cloud-ocr"), undefined, undefined, {
-    status: async () => status,
+    state: async () => ({ status }),
     recognize: async () => { throw new Error("no page may be sent"); },
   });
-  await cloud.setDefault("cloud-google-eu");
+  await cloud.setDefault("cloud-ocr");
   status = "disabled";
   expect((await cloud.memberSettings()).defaultEngineId).toBe("local-fast");
   await expect(new DocumentPreparation(cloud).start(root, { files: ["contract.pdf"] })).rejects.toThrow("Download the selected OCR model");
@@ -267,3 +267,36 @@ test("explicit engine sources and connected documents keep distinct identities t
     expect(prepared.fileAbs).toBe(await import("node:fs/promises").then(fs => fs.realpath(files[index]!)));
   }
 });
+
+test("an engine that reads PDF pages gets each page as a PDF of its own, unless its font is not in the file; layout and previews keep the rendered page", async () => {
+  const root = await fixture(); const received: Array<[number, string, boolean]> = []; const laidOut: string[] = [];
+  const service = new DocumentPreparation(new OcrManager(join(root, "ocr")), {
+    layout: { fingerprint: "pdf-layout", async detect(page, signal) { laidOut.push(page.mimeType); return layout.detect(page, signal); } },
+    snapshot: async () => ({ fingerprint: "cloud", service: new OcrService([{ info: { ...info, id: "cloud", execution: "remote", regions: false, input: "pdf" }, async recognize(page) {
+      received.push([page.pageNumber, page.mimeType, page.blocks !== undefined]);
+      if (page.mimeType === "application/pdf") expect((await PDFDocument.load(page.data)).getPageCount()).toBe(1);
+      return { text: content.text, regions: [], truncated: false };
+    } }], "cloud") }),
+  });
+  const result = await done(service, root, (await service.start(root, { files: ["contract.pdf"] })).id);
+  expect(result.status).toBe("complete");
+  // The first page's text is in the standard Helvetica, which the file does not carry: it goes as the rendered page.
+  expect(received).toEqual([[1, "image/png", true], [2, "application/pdf", false]]);
+  expect(laidOut).toEqual(["image/png", "image/png"]);
+  const doc = preparedSchema.parse(JSON.parse(await readFile(join(root, result.documents[0]!.preparationPath!), "utf8")));
+  expect(doc.pages[1]!.height).toBeGreaterThan(doc.pages[1]!.width);
+}, 10_000);
+
+test("a page whose PDF is larger than the engine reads goes to it as the rendered image, with its layout", async () => {
+  const root = await fixture(); const received: Array<[number, string, boolean]> = [];
+  const service = new DocumentPreparation(new OcrManager(join(root, "ocr")), {
+    layout,
+    snapshot: async () => ({ fingerprint: "cloud-small", service: new OcrService([{ info: { ...info, id: "cloud", execution: "remote", regions: false, input: "pdf", pdfMaxBytes: 64 }, async recognize(page) {
+      received.push([page.pageNumber, page.mimeType, page.blocks !== undefined]);
+      return { text: content.text, regions: [], truncated: false };
+    } }], "cloud") }),
+  });
+  const result = await done(service, root, (await service.start(root, { files: ["contract.pdf"] })).id);
+  expect(result.status).toBe("complete");
+  expect(received).toEqual([[1, "image/png", true], [2, "image/png", true]]);
+}, 10_000);

@@ -28,8 +28,11 @@ export type OcrSettingsView = {
     id: string;
     label: string;
     kind: "local" | "cloud-ocr" | OcrApiType;
-    /** Google Document OCR through the firm's Eigenwelt account: no endpoint, key or edit. Older servers omit it. */
+    /** Cloud OCR through the firm's Eigenwelt account: no endpoint, key or edit. Older servers omit it. */
     managed?: boolean;
+    /** Cloud OCR: the provider and region of the model the firm's platform names, while it names one. */
+    provider?: string;
+    region?: string;
     authentication?: "api-key" | "none";
     model: string;
     endpoint?: string;

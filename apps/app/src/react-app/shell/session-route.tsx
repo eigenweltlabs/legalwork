@@ -150,6 +150,7 @@ import {
   workspaceLabel,
 } from "@/react-app/shell/route-workspaces";
 import { useLocal } from "@/react-app/kernel/local-provider";
+import { useClassPicker } from "@/react-app/kernel/use-class-picker";
 import { useChatModelPreferences } from "@/react-app/kernel/use-chat-model-preferences";
 import { useNotificationStore } from "@/react-app/kernel/notification-store";
 import { usePlatform } from "@/react-app/kernel/platform";
@@ -1017,7 +1018,7 @@ export function SessionRoute() {
     if (!list || !getAvailableDefaultModel(list, local.prefs.defaultModel)) return;
     setPrefs((previous) => {
       const model = getAvailableDefaultModel(list, previous.defaultModel);
-      return model ? { ...previous, defaultModel: model, modelVariant: null } : previous;
+      return model ? { ...previous, defaultModel: model, modelVariant: null, modelAutoSelected: true } : previous;
     });
   }, [local.prefs.defaultModel, providerListQuery.data, setPrefs]);
   // Creating a chat only needs a reachable workspace — `session.create` never
@@ -1154,6 +1155,7 @@ export function SessionRoute() {
   const handleEigenweltPremiumActivated = useCallback(async () => {
     if (client && selectedWorkspaceId) {
       await client.eigenweltRefreshModels(selectedWorkspaceId).catch(() => undefined);
+      invalidateEigenweltEntitlements();
     }
     await sessionProviderAuthStore.refreshProviders({ dispose: true }).catch(() => undefined);
   }, [client, selectedWorkspaceId, sessionProviderAuthStore]);
@@ -1174,6 +1176,7 @@ export function SessionRoute() {
       try {
         const result = await client.eigenweltRefreshModels(selectedWorkspaceId);
         if (result?.changed) {
+          invalidateEigenweltEntitlements();
           await sessionProviderAuthStore.refreshProviders({ dispose: true }).catch(() => undefined);
         }
       } catch {
@@ -1615,6 +1618,7 @@ export function SessionRoute() {
         local.setPrefs((previous) => ({
           ...previous,
           defaultModel: model,
+          modelAutoSelected: false,
           modelVariant: previous.defaultModel?.providerID === model.providerID && previous.defaultModel.modelID === model.modelID
             ? previous.modelVariant
             : null,
@@ -1825,6 +1829,7 @@ export function SessionRoute() {
         local.setPrefs((previous) => ({
           ...previous,
           defaultModel: model,
+          modelAutoSelected: false,
           modelVariant: previous.defaultModel?.providerID === model.providerID && previous.defaultModel.modelID === model.modelID
             ? previous.modelVariant
             : null,
@@ -2284,13 +2289,13 @@ export function SessionRoute() {
     return endpoint.client.getProjectDetails(endpoint.workspaceId);
   }, [workspaces, endpointForWorkspace]);
 
-  const openSearchResult = useCallback((result: ContentSearchResult) => {
+  const openSearchResult = useCallback((result: ContentSearchResult, query: string) => {
     if (result.kind === "tasks") {
       setOpenTask({ id: result.id, at: Date.now() });
       navigate("/tasks");
       return;
     }
-    useSearchNavigation.getState().setTarget(result.messageId || result.kind === "files" ? result : null);
+    useSearchNavigation.getState().setTarget(result.messageId ? { ...result, query } : result.kind === "files" ? result : null);
     if (result.kind === "sessions") navigateToWorkspaceSession(result.workspaceId, result.id);
     else navigate(workspaceProjectRoute(result.workspaceId));
   }, [navigate, navigateToWorkspaceSession]);
@@ -2542,7 +2547,13 @@ export function SessionRoute() {
   useEffect(() => () => useWorkdayRoute.setState({ mounted: false, workspace: null }), []);
   const homeAssistant = !homeProjectId || workspaces.find(item => item.id === homeProjectId)?.preset === "main-assistant";
   const homeModel = useChatModelPreferences(homeAssistant, homePage ? providerListQuery.data : undefined);
-  const homeModelBehavior = useModelBehavior({ providerList: providerListQuery.data, defaultModel: homeModel.model, modelVariant: homeModel.variant });
+  const { picker: homePicker, startup: homeModelStartup } = useClassPicker({
+    client, account: eigenweltEntitlementsQuery, providers: providerListQuery,
+    scope: homePage ? "home:" + (homeProjectId ?? "assistant") : null, previous: homeModel, assistant: homeAssistant,
+  });
+  const homeSelection = homePicker?.model ?? homeModel.model;
+  const homeModelBehavior = useModelBehavior({ providerList: providerListQuery.data, defaultModel: homeSelection,
+    modelVariant: homePicker ? homePicker.variant : homeModel.variant });
   const homeSending = useRef(false);
   const pendingHomeMessage = useRef<PendingHomeMessage & { workspaceId: string } | null>(null);
   useEffect(() => {
@@ -2553,14 +2564,15 @@ export function SessionRoute() {
 
   const handleHomeSend = async (text: string, attachments: HomeDraftAttachment[]) => {
     if (homeSending.current) return;
+    if (homeModelStartup) throw new Error(t("provider_auth.loading_models"));
     if (homeAssistant && !assistantIncluded) {
       setAssistantUpgrade("intro");
       throw new Error(t("assistant.upgrade_included"));
     }
     if (!client) throw new Error(t("session_route.create_server_unavailable"));
-    const model = homeModel.model;
+    const model = homeSelection;
     if (!model) throw new Error(t(usableProviderCount > 0 ? "notifications.select_model" : "session_route.no_model"));
-    if (homeModel.unavailable) throw new Error(t("session_route.model_unavailable"));
+    if (!homePicker && homeModel.unavailable) throw new Error(t("session_route.model_unavailable"));
     homeSending.current = true;
     try {
       const files = attachments.flatMap(({ source }) => source instanceof File ? [source] : []);
@@ -2633,6 +2645,7 @@ export function SessionRoute() {
           captureAnalyticsEvent("task_message_sent", { session_id: sessionId, provider_id: model.providerID, model_id: model.modelID, surface: analyticsSurface() });
         },
       });
+      homePicker?.moveToChat(sessionId);
       pendingHomeMessage.current = null;
       setLegacySelectedWorkspaceId(targetWorkspace.id);
       writeActiveWorkspaceId(targetWorkspace.id);
@@ -3006,13 +3019,15 @@ export function SessionRoute() {
             disabled={effectiveLoading || createWorkspaceBusy || !client}
             providerConnectedCount={usableProviderCount}
             onConnect={() => void sessionProviderAuthStore.openProviderAuthModal({ returnFocusTarget: "composer" })}
-            selectedModel={homeModel.model}
+            selectedModel={homeSelection}
+            classPicker={homePicker}
+            modelStartup={homeModelStartup}
             modelLocked={soloEigenweltModel}
             onModelChange={homeModel.onModelChange}
             modelVariant={homeModelBehavior.modelVariantValue}
             modelVariantLabel={homeModelBehavior.modelVariantLabel}
             modelBehaviorOptions={homeModelBehavior.modelBehaviorOptions}
-            onModelVariantChange={homeModel.onVariantChange}
+            onModelVariantChange={variant => homePicker ? homePicker.select(homePicker.model, variant) : homeModel.onVariantChange(variant)}
           />
         ) : mainPage === "apps" ? (
           <AppsPage client={client} workspaceId={selectedWorkspaceId} assistantIcon={assistant.data?.profile.icon}
@@ -3330,6 +3345,7 @@ export function SessionRoute() {
         local.setPrefs((previous) => ({
           ...previous,
           defaultModel: next,
+          modelAutoSelected: false,
           modelVariant: previous.defaultModel?.providerID === next.providerID && previous.defaultModel.modelID === next.modelID
             ? previous.modelVariant
             : null,

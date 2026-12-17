@@ -6,6 +6,8 @@ import type { WorkspaceInfo } from "@/app/lib/desktop";
 import type { ModelRef } from "@/app/types";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ClassModelSelect, StartingModelSelect } from "@/components/class-model-select";
+import type { ClassPicker, ModelPickerStartup } from "@/react-app/kernel/use-class-picker";
 import { ModelSelect } from "@/components/model-select";
 import { ModelBehaviorSelect } from "@/components/model-behavior-select";
 import { TaskSuggestionCards } from "@/components/chat/task-suggestions";
@@ -33,6 +35,8 @@ export type AppHomeProps = {
   disabled: boolean;
   providerConnectedCount: number;
   onConnect: () => void;
+  classPicker?: ClassPicker | null;
+  modelStartup?: ModelPickerStartup;
   selectedModel: ModelRef | null;
   modelLocked: boolean;
   onModelChange: (model: ModelRef) => void;
@@ -68,7 +72,8 @@ export function AppHome(props: AppHomeProps) {
   const busy = props.disabled || sending || dictation.active;
   // While the AI engine starts, typing works and the send button waits.
   const engineStarting = useEngineStarting();
-  const canSend = !busy && !engineStarting && Boolean(text.trim());
+  const sendBlocked = props.disabled || engineStarting || Boolean(props.modelStartup);
+  const canSend = !sendBlocked && !sending && !dictation.active && Boolean(text.trim());
   const mentions = Object.fromEntries(attachments.map(({ value, kind }) => [value, kind]));
   const focusPrompt = () => root.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus();
   useEffect(() => {
@@ -83,7 +88,7 @@ export function AppHome(props: AppHomeProps) {
     requestAnimationFrame(focusPrompt);
   };
   const sendText = async (message: string) => {
-    if (props.disabled || engineStarting || !message.trim() || sendingRef.current) return;
+    if (sendBlocked || !message.trim() || sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
     setDragging(false);
@@ -111,7 +116,7 @@ export function AppHome(props: AppHomeProps) {
   const send = () => { if (canSend) return sendText(text); };
 
   const editor = <LexicalPromptEditor
-    value={sending ? "" : text} mentions={mentions} disabled={busy}
+    value={sending ? "" : text} mentions={mentions} disabled={busy} submitDisabled={sendBlocked}
     placeholder={t("home.placeholder")} ariaLabel={t("home.prompt_label")} onChange={setText} onSubmit={send}
     onPasteMentions={values => setAttachments(current => [...current, ...values.flatMap(value => {
       const attachment = homeClipboardAttachment(value);
@@ -123,12 +128,16 @@ export function AppHome(props: AppHomeProps) {
       addAttachments(Array.from(event.clipboardData.files));
     }}
   />;
-  const controls = <>{dictation.active ? <ComposerDictationBar dictation={dictation} sendDisabled={props.disabled || sending} /> : <div className="lw-home-composer-controls">
+  const behavior = props.selectedModel ? <ModelBehaviorSelect value={props.modelVariant} label={props.modelVariantLabel} options={props.modelBehaviorOptions} onChange={props.onModelVariantChange} disabled={busy} /> : null;
+  const controls = <>{dictation.active ? <ComposerDictationBar dictation={dictation} sendDisabled={sendBlocked || sending} /> : <div className="lw-home-composer-controls">
     <Button type="button" variant="ghost" size="icon" disabled={busy} aria-label={t("home.add_files")} onClick={() => fileInput.current?.click()}><Plus size={23} /></Button>
     <div className="lw-home-model-controls">
-      {props.selectedModel || props.providerConnectedCount > 0 ? <>
+      {props.modelStartup ? <StartingModelSelect {...props.modelStartup} />
+      : props.classPicker ? <ClassModelSelect picker={props.classPicker} open={modelOpen} onOpenChange={setModelOpen} disabled={busy}>
+        {behavior}
+      </ClassModelSelect> : props.selectedModel || props.providerConnectedCount > 0 ? <>
         <ModelSelect open={modelOpen} value={props.selectedModel} onOpenChange={setModelOpen} onChange={props.onModelChange} locked={props.modelLocked} disabled={busy} />
-        {props.selectedModel ? <ModelBehaviorSelect value={props.modelVariant} label={props.modelVariantLabel} options={props.modelBehaviorOptions} onChange={props.onModelVariantChange} disabled={busy} /> : null}
+        {behavior}
       </> : <Button type="button" variant="ghost" disabled={busy} onClick={props.onConnect}>{t("task_suggestions.connect_provider")}</Button>}
       <ComposerDictationButton dictation={dictation} disabled={busy} />
       {engineStarting && <span className="flex items-center gap-1.5 text-[12px] font-medium text-gray-10" role="status" data-engine-starting="true"><OwDotTicker size="sm" />{t("composer.engine_starting")}</span>}

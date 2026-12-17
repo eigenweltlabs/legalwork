@@ -278,6 +278,7 @@ export type EigenweltEntitlementsView = {
   modelsRevision?: string | null;
   /** The ids of the models the server's engine config serves right now. */
   servedModelIds?: string[];
+  modelRouting?: Record<string, import("@legalwork/types/model-routing").ModelRouting>;
 };
 
 /** Payload delivered once "Sign in with Eigenwelt" completes in the browser. */
@@ -2616,6 +2617,12 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     systemOneTest: (selection: SystemOneSelection, signal?: AbortSignal) => requestJson<{ ok: true }>(baseUrl, "/systemone/test", { token, hostToken, method: "POST", body: selection, signal, timeoutMs: 150_000 }),
     systemOne: <const Q extends SystemOneQuestions>(request: Omit<SystemOneRequest, "questions"> & { questions: Q }, options: SystemOneOptions = {}) =>
       requestJson<SystemOneResult<Q>>(baseUrl, "/systemone", { token, hostToken, method: "POST", body: { request, providerId: options.providerId }, signal: options.signal, timeoutMs: 150_000 }),
+    eigenweltCachedModelRouting: () =>
+      requestJson<{
+        account: Pick<EigenweltAccountIdentity, "orgId" | "userId"> | null;
+        platformURL: string | null;
+        modelRouting: NonNullable<EigenweltEntitlementsView["modelRouting"]>;
+      } | null>(baseUrl, "/api/eigenwelt/model-routing", { token, hostToken, timeoutMs: timeouts.config }),
     eigenweltModels: () =>
       requestJson<EigenweltManifest>(baseUrl, "/api/eigenwelt/models", {
         token,

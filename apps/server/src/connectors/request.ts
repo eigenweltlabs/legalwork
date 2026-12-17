@@ -155,7 +155,7 @@ export async function createAuthorizedConnectorRequest(config: ServerConfig, id:
       if (response.status === 429) throw new ApiError(429, "connector_api_rate_limited", `${definition.name} is receiving too many requests. Try again shortly.`);
       console.warn(`[connectors] ${definition.name} ${options.method ?? "GET"} returned ${response.status}${providerCode ? ` (${providerCode})` : ""}`);
       // The provider refused the request without acting on it, so it can be corrected and retried.
-      if (response.status === 400 || response.status === 413 || response.status === 422) throw new ApiError(400, "connector_request_rejected", `${definition.name} rejected this request. Check the details and try again.`);
+      if (response.status === 400 || response.status === 413 || response.status === 422) throw new ApiError(400, "connector_request_rejected", `${definition.name} rejected this request. Check the details and try again.`, { providerStatus: response.status });
       throw new ApiError(502, "connector_api_failed", `${definition.name} could not complete this request.`);
     }
     options.onResponseHeaders?.(response.headers);

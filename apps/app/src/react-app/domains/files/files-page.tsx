@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link as RouterLink, useSearchParams } from "react-router-dom";
-import { Activity, AppWindow, Building2, ChevronRight, FolderKanban, FolderPlus, History, Loader2, Lock, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
+import { Link as RouterLink, useNavigate, useSearchParams } from "react-router-dom";
+import { Activity, AppWindow, Building2, ChevronRight, FolderKanban, FolderPlus, History, Loader2, Lock, Plus, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
 import type { FolderLink, StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { storageDisplayPath } from "@/app/lib/storage-display-path";
@@ -19,7 +19,9 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { ControlActionScope } from "@/react-app/shell/control/control-provider";
+import { integrationsRoute } from "@/react-app/shell/workspace-routes";
 import { useUiStateStore } from "@/react-app/shell/ui-state-store";
+import { useOrgPolicyForbids } from "../connections/org-policy";
 import { ArtifactIcon } from "../session/artifacts/artifact-icon";
 import { classifyOpenTarget } from "../session/artifacts/open-target";
 import { DocumentPane } from "../session/panel/document-pane";
@@ -28,7 +30,8 @@ import { usePanelTabStore, useSessionPanelState } from "../session/panel/panel-t
 import { SidePanel } from "../session/panel/side-panel";
 import { StorageEntryMenu } from "../session/panel/storage-entry-menu";
 import { storageFileTab } from "../session/panel/storage-file-tab";
-import { DriveMark, driveHint, driveName, isDrive } from "./drive-mark";
+import { AddStorageDialog } from "./add-storage-dialog";
+import { driveName, isDrive } from "./drive-mark";
 import { FileVersionsDialog } from "./file-versions-dialog";
 import { FolderActivityDialog } from "./folder-activity-dialog";
 import { FolderLinkDialog } from "./folder-link-dialog";
@@ -36,6 +39,7 @@ import { FolderShareDialog } from "./folder-share-dialog";
 import { canEdit } from "./legal-storage-labels";
 import { LegalStorageTrash } from "./legal-storage-trash";
 import { openStorageFileInApp } from "./open-in-app";
+import { StorageLocations } from "./storage-locations";
 
 // Keep this identity stable: control registration updates the surrounding app.
 const noControlSessions: readonly string[] = [];
@@ -54,6 +58,10 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const path = params.get("path") ?? "";
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
+  const navigate = useNavigate();
+  const storageForbidden = useOrgPolicyForbids("storage.allowPersonal");
+  const [checkingStorage, setCheckingStorage] = useState(false);
+  const [suggestions, setSuggestions] = useState<StorageRoot[]>([]);
   const [creating, setCreating] = useState(false);
   const [folderName, setFolderName] = useState<string | null>("");
   const [busy, setBusy] = useState(false);
@@ -94,7 +102,21 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
     queryKey: ["files-roots", client?.baseUrl, workspaceId],
     queryFn: () => client!.storageRoots(workspaceId!),
     enabled: Boolean(client && workspaceId),
+    networkMode: "always",
+    retry: false,
   });
+  const openIntegrations = () => navigate(integrationsRoute("storage"));
+  const addStorage = async () => {
+    if (!client || !workspaceId || storageForbidden) return openIntegrations();
+    setCheckingStorage(true);
+    // Refresh on each click. Only drives without an installed connection come back as disks.
+    const latest = await roots.refetch({ cancelRefetch: false });
+    if (!live.current) return;
+    setCheckingStorage(false);
+    const drives = latest.data?.roots.filter(item => item.kind === "disk" && item.localPath);
+    if (latest.isError || !drives?.length) return openIntegrations();
+    setSuggestions(drives);
+  };
   // What is installed: Legal storage and connections. A project's folders show in the project; a drive found here once added as a connection.
   const locations = useMemo(() => (roots.data?.roots ?? []).filter((root) => root.kind !== "linked" && (root.kind !== "disk" || root.id === rootId)), [roots.data,rootId]);
   const root = locations.find((item) => item.id === rootId);
@@ -187,6 +209,9 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
         <h1 className="text-2xl font-semibold tracking-tight">{t("files.title")}</h1>
         {here && !trash && <FolderTags item={here}/>}
       </div>
+      {!root && <Button disabled={checkingStorage} aria-busy={checkingStorage} onClick={() => void addStorage()}>
+        {checkingStorage ? <Loader2 className="animate-spin" /> : <Plus />}{t("common.add")}
+      </Button>}
       {/* One row: the search gives way when the viewer beside the list makes it narrow. */}
       {root && !trash && <div className="flex min-w-0 flex-1 basis-64 items-center justify-end gap-2">
       <label className="relative flex min-w-0 max-w-72 flex-1 items-center">
@@ -212,15 +237,8 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       onDrop={(event) => { if (filesHere) void dropFiles(event); }}>
       {!root ? <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {roots.isPending ? <Loading /> : failed ? <Message>{failed instanceof Error ? failed.message : t("storage.failed")}</Message>
-          : locations.length ? locations.map((location) => <button key={location.id} type="button" onClick={() => go(location)}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-muted/50">
-            <DriveMark root={location} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium">{driveName(location)}</span>
-              <span className="block truncate text-xs text-muted-foreground">{driveHint(location)}</span>
-            </span>
-            <ChevronRight className="size-4 text-muted-foreground/60" />
-          </button>) : <Message>{t("files.no_locations")}</Message>}
+          : locations.length && client && workspaceId ? <StorageLocations key={workspaceId} client={client} workspaceId={workspaceId}
+            locations={locations} onOpen={go} onIntegrations={openIntegrations} /> : <Message>{t("files.no_locations")}</Message>}
       </div> : trash && client && workspaceId ? <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-1">
         <LegalStorageTrash client={client} workspaceId={workspaceId} onRestored={refresh} />
       </div> : <>
@@ -270,6 +288,8 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
         {uploading && <p role="status" className="flex items-center gap-2 border-t border-border/70 px-4 py-2 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" />{uploading}</p>}
       </>}
     </div>
+    {suggestions.length > 0 && !root && client && workspaceId && <AddStorageDialog client={client} workspaceId={workspaceId} drives={suggestions}
+      onClose={() => setSuggestions([])} onContinue={openIntegrations} onConnected={id => setSuggestions(items => items.filter(item => item.id !== id))} />}
     {creating && root && client && workspaceId && <Dialog open onOpenChange={next => { if (!busy) setCreating(next); }}>
       <DialogContent className="max-h-[calc(100dvh-3rem)] gap-5 overflow-y-auto rounded-3xl p-7 sm:max-w-lg sm:p-8" showCloseButton={!busy}>
         <DialogHeader>

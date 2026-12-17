@@ -48,7 +48,7 @@ test("missing or oversized attachments leave the previous draft intact", async (
   try {
     const draft = await saveEmailDraft(root, "ws_test", input);
     const eml = await readFile(join(root, draft.path), "utf8");
-    await writeFile(join(root, "huge"), ""); await truncate(join(root, "huge"), 21 * 1024 * 1024);
+    await writeFile(join(root, "huge"), ""); await truncate(join(root, "huge"), 150 * 1024 * 1024 + 1);
     for (const path of ["missing", "huge"]) await assert.rejects(saveEmailDraft(root, "ws_test", { ...input, attachments: [{ path, contentType: "application/octet-stream" }] }, draft));
     assert.deepEqual(await readDraft(root, draft.id), draft); assert.equal(await readFile(join(root, draft.path), "utf8"), eml);
     await assert.rejects(readDraft(root, "00000000-0000-0000-0000-000000000000"), /not found/);

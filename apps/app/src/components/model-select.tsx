@@ -193,6 +193,9 @@ function ModelSelectWithOptions({
       modelID: option.modelID,
     }),
   );
+  // Managed IDs contain gateway aliases, not user-facing model names.
+  const label = selectedOption?.title ?? (value?.providerID === "eigenwelt"
+    ? t("model_select.select_model") : value?.modelID || t("model_select.select_model"));
 
   const groups = React.useMemo(
     () => groupByProvider(modelOptions),
@@ -209,7 +212,7 @@ function ModelSelectWithOptions({
     return (
       <span className="flex min-w-0 max-w-full items-center px-2.5 py-1.5 text-sm text-gray-10">
         <span className="max-w-48 truncate">
-          {selectedOption?.title ?? value.modelID ?? t("model_select.no_model")}
+          {label}
         </span>
       </span>
     );
@@ -239,7 +242,7 @@ function ModelSelectWithOptions({
           }
         >
           <span className="max-w-48 truncate">
-            {selectedOption?.title ?? (value?.modelID || t("model_select.select_model"))}
+            {label}
           </span>
           <ChevronDown className="h-3 w-3" />
         </TooltipTrigger>

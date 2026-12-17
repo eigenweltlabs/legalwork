@@ -58,6 +58,14 @@ test("Files uploads, checks folder names and opens the created folder in StrictM
   expect(new TextDecoder().decode(result.stdout)).toContain("Files page upload flow passed");
 }, 30_000);
 
+test("Files suggests unconnected drives, skips empty suggestions and disconnects storage through either menu", () => {
+  const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL("./fixtures/files-add-storage.tsx", import.meta.url))], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe",
+  });
+  if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
+  expect(new TextDecoder().decode(result.stdout)).toContain("Files add storage flow passed");
+}, 30_000);
+
 describe("Legal storage activity", () => {
   const entry = (id: string, action: string, fields: Partial<DmsActivityEntry> = {}): DmsActivityEntry => ({
     id, at: "2026-12-03T10:00:00Z", userId: "u1", action, folderId: "d1", fileId: null, revision: null, details: {}, item: "Court/Klage.docx", ...fields,

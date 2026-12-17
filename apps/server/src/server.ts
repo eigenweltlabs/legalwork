@@ -277,6 +277,7 @@ import {
 } from "./eigenwelt-auth.js";
 import {
   eigenweltPaidManifestRevision,
+  manifestRouting,
   parseManifestModels,
   readCachedEigenweltPaidManifest,
   refreshEigenweltPaidManifest,
@@ -3303,6 +3304,24 @@ function createRoutes(
     }
   });
 
+  // The composer can use the installed catalog while the normal account
+  // refresh is still in flight. Read the identity and manifest together so
+  // a sign-in cannot pair one member's choices with another member's models.
+  addRoute(routes, "GET", "/api/eigenwelt/model-routing", "client", async () => {
+    const snapshot = await withEigenweltConnectionLock(config, async () => {
+      const { connected, account, platformURL } = await readEigenweltEntitlementsView(config);
+      if (!connected) return null;
+      return {
+        platformURL,
+        account: account && { orgId: account.orgId, userId: account.userId },
+        manifest: await readCachedEigenweltPaidManifest(config),
+      };
+    });
+    if (!snapshot) return jsonResponse(null);
+    const { account, platformURL, manifest } = snapshot;
+    return jsonResponse({ account, platformURL, modelRouting: await manifestRouting(manifest) });
+  });
+
   addRoute(routes, "GET", "/api/eigenwelt/models", "client", async () => {
     try {
       return jsonResponse(await fetchEigenweltManifest());
@@ -3660,7 +3679,7 @@ function createRoutes(
       lastModelsRevision = modelsRevision;
       await rebuildEngineConfigFile(workspace);
     }
-    return jsonResponse({ ...view, modelsRevision, servedModelIds });
+    return jsonResponse({ ...view, modelsRevision, servedModelIds, modelRouting: await manifestRouting(cachedManifest) });
   });
 
   // Manual "Refresh models": re-pull the gateway manifest into the GLOBAL

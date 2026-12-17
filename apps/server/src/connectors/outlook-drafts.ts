@@ -52,7 +52,7 @@ export async function saveOutlookDraft(request: StreamingConnectorRequest, draft
       .then(() => true, (cleanup: unknown) => cleanup instanceof ApiError && cleanup.status === 404);
     if (!removed) throw new ApiError(502, "connector_draft_incomplete", "Outlook kept this draft without all of its attachments. Delete it from Outlook Drafts, then try again.");
     // Nothing remains in the mailbox, so the reviewed draft can be saved again.
-    if (error instanceof ApiError && error.code === "connector_request_rejected") throw new ApiError(error.status, error.code, "Outlook rejected an attachment. The email may exceed your mailbox's size limit. Reduce its attachments or export the draft.");
+    if (error instanceof ApiError && error.code === "connector_request_rejected") throw new ApiError(error.status, error.code, "Outlook rejected an attachment. The email may exceed your mailbox's size limit. Reduce its attachments or export the draft.", error.details);
     if (error instanceof ApiError && error.status < 500) throw error;
     throw new ApiError(409, "connector_attachment_upload_failed", "Outlook could not store the attachments, so no draft was kept. Try again, or export the draft.");
   }
@@ -107,6 +107,8 @@ async function uploadRange(url: URL, data: Buffer, start: number, end: number) {
     // Resend the same range after a network failure, throttling or a server error.
     if (attempt >= 3 || (response && response.status !== 429 && response.status < 500)) {
       console.warn(`[connectors] Outlook Email attachment upload returned ${response?.status ?? "no response"}`);
+      // Outlook refused the range, for example because the email is over the mailbox's size limit.
+      if (response && response.status >= 400 && response.status < 500 && response.status !== 429) throw new ApiError(400, "connector_request_rejected", "Outlook rejected an attachment.", { providerStatus: response.status });
       throw new ApiError(502, "connector_api_failed", "Outlook could not store an attachment.");
     }
     const retryAfter = Number(response?.headers.get("Retry-After"));
