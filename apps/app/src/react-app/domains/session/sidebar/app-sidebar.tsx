@@ -5,7 +5,6 @@ import { projectViewLabel } from "../panel/side-panel";
 import type { AssistantProfile } from "@legalwork/types/main-assistant";
 /** @jsxImportSource react */
 import * as React from "react";
-import legalworkMarkDark from "@/assets/legalwork-mark-dark.svg";
 import {
   Search,
   Clock,
@@ -125,7 +124,7 @@ import {
 import { cn } from "@/lib/utils";
 import { WorkspaceIcon } from "../../../design-system/workspace-icon";
 import { UnreadDot, SessionInboxIndicators, SessionStatusIndicator, isSessionActivityStatus, type SessionStatusIndicatorProps } from "@/components/chat/session-inbox-indicators";
-import { DEFAULT_SHELL_CONFIG, useShellConfig } from "../../../shell/shell-config";
+import { DEFAULT_SHELL_CONFIG, useBrandLogo, useShellConfig } from "../../../shell/shell-config";
 import { SidebarCustomization, SIDEBAR_ITEMS } from "./sidebar-customization";
 import { startSessionDrag, acceptsSessionsDrag, readSessionsDrag } from "./session-drag";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -757,7 +756,7 @@ function AppSidebarContent(props: AppSidebarProps) {
 
   const customSidebarBrandName = shellConfig.sidebarBrandName.trim();
   const customSidebarBrandLogo = shellConfig.sidebarBrandLogoDataUrl.trim();
-  const sidebarBrandLogoSrc = customSidebarBrandLogo || legalworkMarkDark;
+  const sidebarBrandLogoSrc = useBrandLogo();
   const showSidebarBrandName = customSidebarBrandName.length > 0 || !customSidebarBrandLogo;
   const sidebarBrandName = showSidebarBrandName
     ? (customSidebarBrandName || DEFAULT_SHELL_CONFIG.sidebarBrandName)

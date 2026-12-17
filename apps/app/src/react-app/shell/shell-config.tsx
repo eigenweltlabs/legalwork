@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { createContext, useCallback, use, useEffect, useMemo, useState, type ReactNode } from "react";
 
+import legalworkMark from "@/assets/legalwork-mark-dark.svg";
 import { appRailKey, isAppRailKey, type AppRailKey } from "../domains/apps/app-rail";
 import { useOrgPolicy } from "../domains/connections/org-policy";
 
@@ -317,6 +318,12 @@ export function ShellConfigProvider({ children }: { children: ReactNode }) {
       {children}
     </ShellConfigContext.Provider>
   );
+}
+
+/** The sidebar and chat greetings share the effective firm or personal logo.
+ * Standalone design previews render the greeting without an app shell. */
+export function useBrandLogo() {
+  return use(ShellConfigContext)?.config.sidebarBrandLogoDataUrl.trim() || legalworkMark;
 }
 
 export function useShellConfig(): ShellConfigContextValue {

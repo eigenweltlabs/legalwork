@@ -5,6 +5,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { APP_NO_PERMISSIONS, AppSummarySchema, type AppSummary } from "@legalwork/types/apps";
 import { createLegalworkServerClient } from "../src/app/lib/legalwork-server";
+import { ChatWorkspaceContext } from "../src/components/chat/chat-workspace-context";
+import { MessageListProvider } from "../src/components/chat/message-list-provider";
+import { SessionWelcome, WelcomeSurface } from "../src/components/chat/session-welcome";
 import { appsQueryKey } from "../src/react-app/domains/apps/app-queries";
 import { useOrgPolicyStore } from "../src/react-app/domains/connections/org-policy";
 import { MainActionRail, type MainRailActions } from "../src/react-app/domains/session/sidebar/main-action-rail";
@@ -100,6 +103,37 @@ test("the chat cog only edits inner sidebar controls, even with custom pinned ap
   for (const label of ["Main actions", "Add apps", "App Store", "Home", "Your assistant", "Files", "Deadline register", "Intake form"]) {
     expect(html).not.toContain(label);
   }
+});
+
+test("the sidebar, Home and new chats use the same personal or firm logo and restore the flower by default", () => {
+  const personal = "data:image/png;base64,AAAA";
+  const firm = "data:image/png;base64,BBBB";
+  const logos = (sidebarBrandLogoDataUrl: string) => {
+    const html = render({ sidebarBrandLogoDataUrl }, "/home", <>
+      <SidebarCustomization onDone={noop} />
+      <WelcomeSurface replayKey="app-home">{null}</WelcomeSurface>
+      <MessageListProvider workspaceId="workspace" sessionId="chat" showThinking={false} developerMode={false}
+        displaySuggestions={false} providerConnectedCount={1} dispatchAction={noop} setPrompt={noop}
+        onRevertToUserMessage={noop} onForkAtMessage={noop} onEditUserMessage={noop}>
+        <SessionWelcome />
+        <ChatWorkspaceContext.Provider value="wiki"><SessionWelcome /></ChatWorkspaceContext.Provider>
+        <ChatWorkspaceContext.Provider value="timekeeping"><SessionWelcome /></ChatWorkspaceContext.Provider>
+        <SessionWelcome variant="support" />
+      </MessageListProvider>
+    </>);
+    return [...html.matchAll(/<img [^>]*src="([^"]+)"/g)].map(match => match[1]);
+  };
+  expect(logos(personal)).toEqual(Array(6).fill(personal));
+  const initial = useOrgPolicyStore.getInitialState();
+  const previous = initial.view;
+  try {
+    initial.view = {
+      state: "active", orgId: "firm", orgName: "Firm", role: "member", revision: 1, platformURL: null, restored: null,
+      entries: { branding: { mode: "enforced", locked: true, released: false, value: { logoDataUrl: firm } } },
+    };
+    expect(logos(personal)).toEqual(Array(6).fill(firm));
+  } finally { initial.view = previous; }
+  expect(logos("")).toEqual(Array(6).fill(expect.stringContaining("legalwork-mark-dark.svg")));
 });
 
 test("every default app has a context menu and can be unpinned, leaving More apps available", () => {

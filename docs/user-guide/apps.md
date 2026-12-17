@@ -44,6 +44,8 @@ Taking one of LegalWork's apps out of the sidebar only hides its page. Everythin
 
 To reorder apps, drag an icon up or down the rail. Your order is saved automatically. With an icon focused, you can also press **Alt + Up** or **Alt + Down** (**Option** on Mac). The gear beside the chat sidebar name opens **Customize chat sidebar**. Use it to show the project and chat buttons, hide or reorder sections, or sort projects by name. Select **Done** when finished.
 
+To use your own logo, open **Customize chat sidebar**, select **Upload logo** on the current logo, and choose an image up to 512 KB. Select **Done**. The logo appears in the sidebar, on Home and above the greeting in new chats. Select **Use default** on the logo to restore the LegalWork flower. If your firm locks its branding, its logo applies automatically.
+
 Open **More apps > Recorder** to set up recording. With an Eigenwelt account that includes cloud transcription, you can dictate into chat without opening Recorder. If transcription already works, LegalWork keeps your current choice.
 
 ## Use an app in a project
