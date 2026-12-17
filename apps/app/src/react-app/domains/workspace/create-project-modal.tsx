@@ -389,7 +389,24 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
   const connectionError = !directory.isLoading && !source;
   return (
     <Dialog open onOpenChange={open => { if (!open && !busy) props.onClose(); }}>
-      <DialogContent className="max-h-[calc(100dvh-3rem)] max-w-xl grid-rows-1 gap-0 px-5 pt-3.5 pb-5 sm:max-w-xl sm:px-6 sm:pb-6" showCloseButton={!busy}>
+      <DialogContent className="max-h-[calc(100dvh-3rem)] max-w-xl grid-rows-1 gap-0 px-5 pt-3.5 pb-5 sm:max-w-xl sm:px-6 sm:pb-6" showCloseButton={!busy}
+        onKeyDownCapture={event => {
+          if (event.key !== "Enter" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          const target = event.target;
+          if (!(target instanceof HTMLElement) || !event.currentTarget.contains(target)) return;
+          if (!event.metaKey && !event.ctrlKey) {
+            // Let the picker handle Enter without the browser implicitly submitting the form.
+            if (target.matches("input")) {
+              event.preventDefault();
+              if (event.repeat) event.stopPropagation();
+              return;
+            }
+            if (event.shiftKey || event.altKey || target.closest("button, a, textarea, select, [contenteditable], [role=button]")) return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) void submit();
+        }}>
         <DialogTitle className="sr-only">{t("projects.new.title")}</DialogTitle>
         <DialogDescription className="sr-only">{t("project_folders.create_description")}</DialogDescription>
         <form className="flex min-h-0 min-w-0 flex-col" aria-busy={busy} onSubmit={event => {

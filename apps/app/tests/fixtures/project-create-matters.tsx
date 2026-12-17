@@ -142,6 +142,12 @@ async function click(element: HTMLElement | string) {
   await act(async () => target.click());
   await settle();
 }
+async function press(target: HTMLElement, key: string, metaKey = false) {
+  const event = new window.KeyboardEvent("keydown", { key, metaKey, bubbles: true, cancelable: true });
+  await act(async () => { target.dispatchEvent(event); });
+  await settle();
+  if (key === "Enter") assert.ok(event.defaultPrevented, "Enter must not implicitly submit the form");
+}
 async function reopen() {
   await render(false); cache.clear(); await render(); await settle();
 }
@@ -189,8 +195,24 @@ try {
   assert.ok(button("Create project").disabled);
   await type("Project name", "Internal");
   assert.equal(input("Matter name").placeholder, "Create “Internal”");
-  await create();
+  await press(input("Project name"), "Enter");
+  assert.equal(submissions.length, 0);
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(dialog);
+  await act(async () => { dialog.focus(); });
+  await press(dialog, "Enter");
   assert.deepEqual(submissions.at(-1), { name: "Internal", templateId: null, templateLanguage: "en", folderMode: "default" });
+
+  await reopen(); await type("Project name", "ABC");
+  await press(input("Project name"), "Enter", true);
+  assert.deepEqual(submissions.at(-1), { name: "ABC", templateId: null, templateLanguage: "en", folderMode: "default" });
+
+  await reopen(); await type("Project name", "ABC");
+  await press(input("Project name"), "ArrowDown");
+  await press(input("Project name"), "Enter");
+  assert.ok(byLabel(t("project_folders.remove_named", { name: "ABC GmbH" })));
+  assert.equal(input("Project name").value, "ABC");
+  assert.equal(submissions.length, 2);
 
   await reopen(); await type("Project name", "ABC");
   const [matterOption, clientOption] = options();
@@ -198,7 +220,7 @@ try {
   assert.ok(!matterOption.textContent?.includes("Matter"));
   assert.ok(clientOption.textContent?.includes("ABC GmbH") && !clientOption.textContent.includes("Client"));
   assert.equal(clientOption.querySelector('[role="img"]')?.getAttribute("aria-label"), "Client");
-  await click(options()[0]); await settle(260);
+  await press(input("Project name"), "Enter"); await settle(260);
   assert.equal(input("Project name").value, "Alpha");
   assert.ok(text().includes("ABC GmbH"));
   assert.equal(input("Client name").placeholder, t("projects.new.add_client"));
@@ -303,8 +325,8 @@ try {
   await reopen(); await type("Project name", "Appeal");
   await act(async () => { input("Matter name").focus(); }); await settle(260); await settle();
   assert.ok(options()[0]?.textContent?.includes("Appeal"), text().slice(-440));
-  await click(options()[0]); await type("Required detail", "Civil");
-  await choose("Client name", "Forest GmbH", "Create");
+  await press(input("Matter name"), "Enter"); await type("Required detail", "Civil");
+  await type("Client name", "Forest GmbH"); await press(input("Client name"), "Enter"); await settle(260);
   assert.ok(text().includes("Legal storage / Forest GmbH / Appeal"), text().slice(-500));
   assert.equal(recordWrites, before); assert.equal(filing.length, 1);
   await removeFolder("Appeal");
@@ -400,7 +422,7 @@ try {
   await addFolder("Invoices"); await create();
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten/Invoices" }]);
   await reopen(); await type("Project name", "Billing"); await type("Folders", "Invoices"); await settle(100);
-  await addFolder("Invoices"); await create();
+  await press(input("Folders"), "Enter"); await create();
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten/Invoices" }]);
   automatic = false;
   const beforeManual = filing.length;

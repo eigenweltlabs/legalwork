@@ -224,23 +224,21 @@ export function ProjectFolderInputRow(props: Props) {
   }
   const loading = places.loading || (text ? search.loading : source && listing.isLoading);
   const more = text ? search.more : source && listing.hasNextPage ? () => void listing.fetchNextPage() : undefined;
+  const activeIndex = actions[highlight] ? highlight : !loading && actions.length ? 0 : -1;
   const onKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
     const { key } = event;
     if (key === "ArrowUp" || key === "ArrowDown") {
       event.preventDefault();
       if (!editor) open();
-      if (actions.length) setHighlight(key === "ArrowDown" ? (highlight + 1) % actions.length
-        : (highlight <= 0 ? actions.length : highlight) - 1);
+      if (actions.length) setHighlight(key === "ArrowDown" ? (activeIndex + 1) % actions.length
+        : (activeIndex <= 0 ? actions.length : activeIndex) - 1);
     } else if (key === "Enter") {
       event.preventDefault();
       if (!editor) open();
-      else if (!loading || highlight >= 0) {
-        const action = actions[Math.max(highlight, 0)];
-        if (action) (action.browse ?? action.select)();
-      }
-    } else if (key === "ArrowRight" && actions[highlight]?.browse) {
-      event.preventDefault(); actions[highlight].browse?.();
+      else actions[activeIndex]?.select();
+    } else if (key === "ArrowRight" && actions[activeIndex]?.browse && (!query || highlight >= 0)) {
+      event.preventDefault(); actions[activeIndex].browse?.();
     } else if ((key === "ArrowLeft" || key === "Backspace") && !query && source) {
       event.preventDefault(); go(trail.length ? source : undefined, trail.at(-2)?.path);
     }
@@ -257,7 +255,7 @@ export function ProjectFolderInputRow(props: Props) {
       {props.inputId && !full && <div className="flex min-w-0 flex-[1_1_6.5rem] items-center gap-1">
         {editor && <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
         <input ref={input} id={props.inputId} role="combobox" aria-expanded={!!editor} aria-autocomplete="list"
-          aria-controls={editor ? listId : undefined} aria-activedescendant={actions[highlight] ? `${listId}-${highlight}` : undefined}
+          aria-controls={editor ? listId : undefined} aria-activedescendant={actions[activeIndex] ? `${listId}-${activeIndex}` : undefined}
           className="h-9 min-w-0 flex-1 truncate bg-transparent text-sm outline-none placeholder:text-muted-foreground/80"
           aria-label={t("project_folders.title")} value={query} autoComplete="off" maxLength={512}
           placeholder={t(rows.length ? "back_office.search" : "projects.new.find_folder")}
@@ -280,8 +278,8 @@ export function ProjectFolderInputRow(props: Props) {
         {actions.map((action, index) => <Fragment key={`${index}-${action.group}-${action.label}`}>
           {action.group && actions[index - 1]?.group !== action.group &&
             <div className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground first:pt-1">{action.group}</div>}
-          <div role="option" aria-selected={highlight === index} id={`${listId}-${index}`}
-            className={cn("flex min-w-0 items-center rounded-md pe-1 hover:bg-muted", highlight === index && "bg-muted")}>
+          <div role="option" aria-selected={activeIndex === index} id={`${listId}-${index}`}
+            className={cn("flex min-w-0 items-center rounded-md pe-1 hover:bg-muted", activeIndex === index && "bg-muted")}>
             <button type="button" className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left"
               aria-label={action.browse ? t("folders.open_named", { name: action.label }) : undefined}
               onClick={action.browse ?? action.select}>

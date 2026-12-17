@@ -128,7 +128,7 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, onCha
   const { options, loading, failed } = results;
   const show = active === field && (options.length > 0 || !title && (loading || failed || !!value.trim()));
   return <div className="min-w-0 flex-1">
-    <Autocomplete filter={null} value={value} open={show}
+    <Autocomplete items={options.map(item => item.id)} filter={null} value={value} open={show} autoHighlight="always"
       onOpenChange={open => { if (open) onActive(field); else if (active === field) onActive(); }}
       onValueChange={(next, details) => {
         if (details.reason === "item-press") return;
