@@ -64,6 +64,29 @@ test("ignore account notifications, lone emails and action titles even when Luna
   expect(readProposals(proposal(subject), projectEvidence([{ name: subject, modifiedAt: 1 }], []))).toEqual([]);
 });
 
+test("matching matter codes link subjects without becoming project fields or duplicating the matter", () => {
+  const thread = (subject: string) => ({ modifiedAt: 1, messages: [{ ...message, from: "client@example.com", subject }] });
+  for (const code of ["MAT-771", "2026/041", "27 O 112/26"]) {
+    const sources = projectEvidence([], [
+      thread(`[${code}] Willow Harbour lease renewal`), thread(`Az. ${code} - draft terms`),
+    ]);
+    const result = readProposals(JSON.stringify({ projects: [
+      { ...choice, code, evidence: [1, 2] }, { ...choice, code, name: "Harbour lease renewal", matter: null, evidence: [1, 2] },
+    ] }), sources);
+    expect(result).toEqual([{ name: choice.name, client: choice.client, matter: choice.matter }]);
+    expect(readProposals(JSON.stringify({ projects: [{ ...choice, code: "MAT-999", evidence: [1, 2] }] }), sources)).toEqual([]);
+  }
+});
+
+test("lone messages cannot borrow evidence from ticket numbers, dates, partial matches or unrelated references", () => {
+  for (const [code, reference] of [["TICKET-882", "TICKET-882"], ["2026-02-01", "2026-02-01"],
+    ["MAT-771", "MAT-7710"], ["MAT-771", "Ticket MAT-771"], ["MAT-771", "MAT-772"]]) {
+    const sources = projectEvidence([], [`[${code}] Willow Harbour lease`, reference].map(subject =>
+      ({ modifiedAt: 1, messages: [{ ...message, subject }] })));
+    expect(readProposals(JSON.stringify({ projects: [{ ...choice, code, evidence: [1, 2] }] }), sources)).toEqual([]);
+  }
+});
+
 test("only active cloud connections supply filenames to Luna and disconnects cancel inference", async () => {
   const root = await mkdtemp(join(tmpdir(), "lw-first-projects-"));
   const config: ServerConfig = {
@@ -121,6 +144,8 @@ test("only active cloud connections supply filenames to Luna and disconnects can
     expect(requests[0].path).toBe("/v1/chat/completions");
     expect(requests[0].auth).toBe("Bearer test-subscription");
     expect(requests[0].body).toContain('"model":"gpt-6-luna-eu"');
+    expect(requests[0].body).toContain("Prioritize external client matters");
+    expect(requests[0].body).toContain("Check email subjects first");
     expect(requests[0].body).toContain(driveFile.name);
     expect(requests[0].body).not.toContain("modifiedAt");
     expect(requests[0].body).not.toContain(root);
