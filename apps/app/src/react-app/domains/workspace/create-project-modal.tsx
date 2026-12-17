@@ -6,7 +6,7 @@ import type { FolderLink } from "@legalwork/types/file-storage";
 import type { FirstProjectDetails, ProjectField, ProjectFolderInput, ProjectRecordReference } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { currentLocale, t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ObjectIcon } from "../back-office/object-icon";
@@ -320,23 +320,19 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
   const connectionError = !directory.isLoading && !source;
   return <>
     <Dialog open onOpenChange={open => { if (!open && !busy) props.onClose(); }}>
-      <DialogContent className="max-h-[calc(100dvh-3rem)] max-w-xl grid-rows-[auto_minmax(0,1fr)] gap-3 p-5 sm:max-w-xl sm:p-6" showCloseButton={!busy}>
-        <DialogHeader className="pe-8">
-          <DialogTitle className="flex items-center gap-2 text-sm font-medium tracking-normal text-muted-foreground">
-            <ObjectIcon id="projects" size={16} />{t("projects.new.title")}
-          </DialogTitle>
-          <DialogDescription className="sr-only">{t("project_folders.create_description")}</DialogDescription>
-        </DialogHeader>
+      <DialogContent className="max-h-[calc(100dvh-3rem)] max-w-xl grid-rows-1 gap-0 px-5 pt-3.5 pb-5 sm:max-w-xl sm:px-6 sm:pb-6" showCloseButton={!busy}>
+        <DialogTitle className="sr-only">{t("projects.new.title")}</DialogTitle>
+        <DialogDescription className="sr-only">{t("project_folders.create_description")}</DialogDescription>
         <form className="flex min-h-0 min-w-0 flex-col" aria-busy={busy} onSubmit={event => {
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
           void submit();
         }}>
+          <div className="shrink-0 pe-9 pb-3" inert={busy}>
+            <ProjectSearchInput {...searchProps} field="title" label={t("projects.name")} placeholder={t("projects.name")}
+              value={name} onChange={value => { setCustomName(value); setError(""); }} />
+          </div>
           <div className="@container -mx-2 min-w-0 space-y-1 overflow-y-auto pb-5" inert={busy}>
-            <div className="px-2 pb-3">
-              <ProjectSearchInput {...searchProps} field="title" label={t("projects.name")} placeholder={t("projects.name")}
-                value={name} onChange={value => { setCustomName(value); setError(""); }} />
-            </div>
             {connectionError ? <div className="flex items-center justify-between gap-2 px-2 text-sm text-muted-foreground">
               <p role="status">{t("projects.matters.unavailable")}</p>
               <Button type="button" variant="outline" size="sm" onClick={() => void directory.refetch()}>{t("back_office.history.retry")}</Button>
