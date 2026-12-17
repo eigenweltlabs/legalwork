@@ -10,7 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import type { CreateProjectInput } from "../workspace/create-project-modal";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { FolderKindIcon, driveOf, useFolderPicker, type PickedFolder } from "../workspace/project-folder-picker";
-import { CoverBackButton, StepDots } from "./onboarding-cover";
+import { CoverBackButton, CoverSkipButton, StepDots } from "./onboarding-cover";
 import type { OnboardingProgress } from "./onboarding-steps";
 
 export type ProjectCreatePhase = "project" | "engine";
@@ -64,10 +64,11 @@ type ProjectStepProps = {
   busy?: boolean;
   busyPhase?: ProjectCreatePhase | null;
   error?: string | null;
-  progress: OnboardingProgress;
+  progress?: OnboardingProgress;
+  onSkip?: () => void;
 };
 
-/** The last step: the member's first project, where LegalWork then opens. */
+/** First visit to an empty Projects page. */
 export function ProjectStep(props: ProjectStepProps) {
   const id = useId();
   const [name, setName] = useState("");
@@ -88,7 +89,7 @@ export function ProjectStep(props: ProjectStepProps) {
       <div className="mx-auto flex min-h-full w-full max-w-[448px] flex-col px-6 pb-6 pt-12 sm:pb-8">
         <main className="flex w-full flex-1 items-center py-12">
           <div className="w-full">
-            <StepDots step={props.progress.step} total={props.progress.total} />
+            {props.progress && <StepDots {...props.progress} />}
             <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.04em]">{t("welcome.project_title")}</h1>
             <p className="mt-3 text-[14px] leading-[1.6] text-dls-secondary">{t("welcome.project_description")}</p>
             <form className="mt-8 space-y-6" aria-busy={props.busy} onSubmit={(event) => {
@@ -134,6 +135,7 @@ export function ProjectStep(props: ProjectStepProps) {
             </form>
           </div>
         </main>
+        {props.onSkip && <footer className="flex min-h-9 items-center justify-end"><CoverSkipButton label={t("onboarding.skip")} disabled={disabled} onClick={props.onSkip} /></footer>}
         {props.onBack ? (
           <footer className="flex min-h-9 items-center">
             <CoverBackButton label={t("onboarding.back")} disabled={disabled} onClick={props.onBack} />

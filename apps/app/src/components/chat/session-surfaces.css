@@ -93,8 +93,8 @@
   }
 
   .lw-session-welcome-heading { margin-bottom: 38px; }
-  .lw-session-welcome-logo { display: block; width: 56px; height: 56px; margin-bottom: 20px; object-fit: contain; }
-  .lw-session-column .lw-session-welcome-logo { width: 72px; height: 72px; margin-bottom: 0; }
+  .lw-session-welcome-logo { display: block; width: auto; max-width: min(100%, 220px); height: 56px; margin-bottom: 20px; object-fit: contain; }
+  .lw-session-column .lw-session-welcome-logo { height: 72px; margin-bottom: 0; }
   .lw-session-welcome-title {
     color: var(--lw-text-primary);
     font-size: clamp(27px, 3.2vw, 39px);

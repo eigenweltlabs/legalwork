@@ -6,12 +6,13 @@ import { ChatWorkspaceContext } from "./chat-workspace-context"
 import { useMessageList } from "@/components/chat/message-list-provider"
 import { TaskSuggestions } from "@/components/chat/task-suggestions"
 import { t } from "@/i18n";
-import legalworkMark from "@/assets/legalwork-mark-dark.svg"
+import { useBrandLogo } from "@/react-app/shell/shell-config"
 import "./session-surfaces.css"
 
 const LETTER_MS = 36
 
 export function WelcomeHeading({ variant }: { variant?: "support" } = {}) {
+  const logo = useBrandLogo()
   const wiki = useContext(ChatWorkspaceContext) === "wiki"
   const support = variant === "support"
   const headline = t(support ? "support.welcome_headline" : wiki ? "session_welcome.wiki_headline" : "session_welcome.headline")
@@ -29,7 +30,7 @@ export function WelcomeHeading({ variant }: { variant?: "support" } = {}) {
         visible: { opacity: 1, y: 0, transition: { duration: 0.42, ease: "easeOut" } },
       }}
     >
-      <img src={legalworkMark} alt="" aria-hidden="true" className="lw-session-welcome-logo" />
+      <img src={logo} alt="" aria-hidden="true" className="lw-session-welcome-logo" />
       <h2 className="lw-session-welcome-title">
         <span className="sr-only">{greeting} {headline}</span>
         <span aria-hidden="true" className="lw-welcome-greeting">{letters(greeting, 300)}</span>{" "}

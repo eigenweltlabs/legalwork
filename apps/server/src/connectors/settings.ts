@@ -14,12 +14,19 @@ export const connectorSettingsPath = (config: ServerConfig) => join(dirname(oaut
 const defaults = () => connectorSettingsSchema.parse({ writeAccess: {} });
 const legacyGlobalSetting = z.object({ writeAccess: z.boolean() }).strict();
 /** Explicit startup import; ordinary settings reads accept only today's format. */
-export async function prepareConnectorSettings(config: ServerConfig, expected: boolean, allowLegacy = false) {
+export async function prepareConnectorSettings(config: ServerConfig, expected: boolean, options: { allowLegacy?: boolean; newProfile?: boolean } = {}) {
   const path = connectorSettingsPath(config);
   let original: string;
   try { original = await readFile(path, "utf8"); }
   catch (error) {
-    if (missingFile(error) && !expected) return false;
+    if (missingFile(error) && !expected) {
+      // Only seed new installations. Missing keys in saved or migrated
+      // settings must never grant additional access to an existing account.
+      if (!options.newProfile || config.readOnly) return false;
+      const initial = connectorSettingsSchema.parse({ writeAccess: { onedrive: true, "onedrive-personal": true } });
+      await atomicPrivateFile(path, JSON.stringify(initial));
+      return true;
+    }
     throw new ApiError(503, "connector_settings_missing", "The established connector permission settings are missing. Restore the original settings before using connectors.");
   }
   let saved: unknown;
@@ -29,7 +36,7 @@ export async function prepareConnectorSettings(config: ServerConfig, expected: b
     if (!connectorSettingsSchema.safeParse(saved).success) throw new ApiError(500, "connector_settings_unreadable", "Connector settings could not be read.");
     return true;
   }
-  if (!allowLegacy) throw new ApiError(503, "connector_settings_unreadable", "Current connector settings were replaced by a retired format. Restore the current settings; the original file has been preserved.");
+  if (!options.allowLegacy) throw new ApiError(503, "connector_settings_unreadable", "Current connector settings were replaced by a retired format. Restore the current settings; the original file has been preserved.");
   const hash = createHash("sha256").update(original).digest("hex");
   const backup = `${path}.legacy-${hash}.json`;
   try { if (await readFile(backup, "utf8") !== original) throw new Error("Source backup conflict"); }

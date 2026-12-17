@@ -1,3 +1,4 @@
+import type { FirstProjectDetails, FirstProjectSuggestion } from "@legalwork/types/workspace";
 export type RisIntegrationStatus = { enabled: boolean; allowed: boolean; readOnly: boolean; source: string; requiresAuthentication: false };
 import type { SupportContact } from "@legalwork/types/desktop-ipc";
 import type { BackOfficeDataQuery } from "@legalwork/types/views";
@@ -1983,6 +1984,14 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
         timeoutMs: timeouts.config,
       }),
     capabilities: () => requestJson<LegalworkServerCapabilities>(baseUrl, "/capabilities", { token, hostToken, timeoutMs: timeouts.capabilities }),
+    firstProjectSuggestions: (language: "de" | "en", signal: AbortSignal, source: "mail" | "files") =>
+      requestJson<{ projects: FirstProjectSuggestion[] }>(baseUrl, "/onboarding/project-suggestions", {
+        token, hostToken, method: "POST", body: { language, source }, signal, timeoutMs: 28000,
+      }),
+    firstProjectChatSuggestions: (language: "de" | "en", signal: AbortSignal, { name, client, matter }: FirstProjectDetails) =>
+      requestJson<{ projects: FirstProjectSuggestion[] }>(baseUrl, "/onboarding/project-suggestions", {
+        token, hostToken, method: "POST", body: { language, source: "manual", project: { name, client, matter } }, signal, timeoutMs: 18000,
+      }),
     connectorSettings: (id: string) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, timeoutMs: timeouts.config }),
     connectorSavedStatus: (id?: string) => requestJson<ConnectorStatus>(baseUrl, id ? `/connectors/${encodeURIComponent(id)}/saved` : "/connectors/saved", { token, hostToken, timeoutMs: timeouts.status }),
     setConnectorSettings: (id: string, writeAccess: boolean) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, method: "PUT", body: { writeAccess }, timeoutMs: timeouts.config }),
@@ -2089,7 +2098,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     // Open project: a project that is only its record so far (a matter's automatic project) is set up here.
     openRecordProject: (payload: { projectId: string; templateLanguage?: "en" | "de" }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/open-project", { token, hostToken, method: "POST", body: payload, timeoutMs: timeouts.activateWorkspace }),
-    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; useMatterProject?: boolean; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[]; folders?: ProjectFolderInput[] }) =>
+    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; firstProjectRecords?: Pick<FirstProjectDetails, "client" | "matter">; matters?: ProjectRecordReference; useMatterProject?: boolean; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[]; folders?: ProjectFolderInput[] }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/local", {
         token,
         hostToken,

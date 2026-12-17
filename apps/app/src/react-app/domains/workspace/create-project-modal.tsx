@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Briefcase, Check, Loader2, Plus, Undo2 } from "lucide-react";
 import { folderFields, validateBackOfficeValues, type BackOfficeRecord } from "@legalwork/types/back-office";
 import type { FolderLink } from "@legalwork/types/file-storage";
-import type { ProjectFolderInput, ProjectRecordReference } from "@legalwork/types/workspace";
+import type { FirstProjectDetails, ProjectFolderInput, ProjectRecordReference } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -26,6 +26,7 @@ import { useProjectBackOffice } from "./project-record-field";
 export type CreateProjectInput = {
   name: string;
   templateId?: string | null;
+  firstProjectRecords?: Pick<FirstProjectDetails, "client" | "matter">;
   templateLanguage: "en" | "de";
   matters?: ProjectRecordReference;
   useMatterProject?: boolean;

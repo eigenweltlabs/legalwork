@@ -6,7 +6,7 @@ Open in LegalWork: [Tasks](legalwork://app/tasks), [Notifications](legalwork://a
 
 A firm administrator turns on **Client MCP** in Model API. LegalWork then connects the firm’s MCP integration and shows **Requests** to every signed-in firm member on the next account refresh. Members can find, read and reply to client requests through their assistant. Administrators can also manage the firm’s MCP server and its tools. Turning off Client MCP removes the integration and sidebar app and pauses client access.
 
-To move or hide **Requests**, open **Customize navigation** at the top of the chat sidebar. Under **Main actions**, drag the **Requests** handle to move it or use its checkbox to show or hide it. Your choice is saved on this device.
+Find **Requests** in **More apps** and choose the pin to keep it on the mini sidebar. Drag the icon to move it, or right-click and choose **Unpin** to return it to **More apps**. Your choice is saved on this device.
 
 Open **Requests** to see submissions across your firm’s servers. The summary counts and table update together. Search by request subject or server name. Open **Filter** to choose a server for the table. Open a row to read its answers, download attachments, reply to the client or update the status. In the table’s **Assigned to** column, click **Assign…** or the current assignee. Choose **Assign to me**, a colleague, or **Unassign**. The change saves immediately. The same control appears beneath the heading on each request’s detail page. The inbox checks for new requests every two minutes while visible. Use Refresh to check sooner. While LegalWork is running, a desktop notification opens the request when a new assignment comes to you.
 

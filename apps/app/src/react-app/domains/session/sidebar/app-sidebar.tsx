@@ -5,7 +5,6 @@ import { projectViewLabel } from "../panel/side-panel";
 import type { AssistantProfile } from "@legalwork/types/main-assistant";
 /** @jsxImportSource react */
 import * as React from "react";
-import legalworkMarkDark from "@/assets/legalwork-mark-dark.svg";
 import {
   Search,
   Clock,
@@ -125,7 +124,7 @@ import {
 import { cn } from "@/lib/utils";
 import { WorkspaceIcon } from "../../../design-system/workspace-icon";
 import { UnreadDot, SessionInboxIndicators, SessionStatusIndicator, isSessionActivityStatus, type SessionStatusIndicatorProps } from "@/components/chat/session-inbox-indicators";
-import { DEFAULT_SHELL_CONFIG, useShellConfig } from "../../../shell/shell-config";
+import { DEFAULT_SHELL_CONFIG, useBrandLogo, useShellConfig } from "../../../shell/shell-config";
 import { SidebarCustomization, SIDEBAR_ITEMS } from "./sidebar-customization";
 import { startSessionDrag, acceptsSessionsDrag, readSessionsDrag } from "./session-drag";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -757,7 +756,7 @@ function AppSidebarContent(props: AppSidebarProps) {
 
   const customSidebarBrandName = shellConfig.sidebarBrandName.trim();
   const customSidebarBrandLogo = shellConfig.sidebarBrandLogoDataUrl.trim();
-  const sidebarBrandLogoSrc = customSidebarBrandLogo || legalworkMarkDark;
+  const sidebarBrandLogoSrc = useBrandLogo();
   const showSidebarBrandName = customSidebarBrandName.length > 0 || !customSidebarBrandLogo;
   const sidebarBrandName = showSidebarBrandName
     ? (customSidebarBrandName || DEFAULT_SHELL_CONFIG.sidebarBrandName)
@@ -905,7 +904,7 @@ function AppSidebarContent(props: AppSidebarProps) {
           <EigenweltAccountMenu client={props.accountClient} workspaceId={props.selectedWorkspaceId} />
         </MainActionRail>}
         <div inert={collapsed} className={cn("lw-chat-sidebar flex min-h-0 min-w-0 flex-1 flex-col md:min-w-[calc(var(--sidebar-width)-var(--sidebar-width-icon))]", props.assistantActive && "hidden")}>
-        {customizingNavigation ? <SidebarCustomization client={props.accountClient} workspaceId={props.selectedWorkspaceId} assistantIcon={props.assistantProfile?.icon} onDone={finishCustomizingNavigation} /> : <>
+        {customizingNavigation ? <SidebarCustomization onDone={finishCustomizingNavigation} /> : <>
         <div className="flex shrink-0 flex-col mac:titlebar-no-drag">
         <div className="shrink-0 px-2 pb-1 mac:titlebar-no-drag">
           <div className={cn("lw-sidebar-brand flex gap-2.5 px-3", showSidebarBrandName ? "items-center py-2" : "items-center py-0") }>

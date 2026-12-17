@@ -1,6 +1,6 @@
 # Apps
 
-**Home**, **Projects**, **Workflows**, **Scheduled** and **Back Office** are always in the navigation rail. Everything else there is an app: LegalWork's own, such as Calendar, Tasks, Recorder or Wiki, and apps made for you or your firm. You choose which apps are in your sidebar and in which order.
+The navigation rail starts with **Home**, **Your assistant**, **Files**, **Workflows** and **Back Office**. Select **More apps** (the three dots) for other LegalWork apps and the **App Store**. Your assistant can have a different name if you personalized it.
 
 Your own apps are small tools for your way of working: a deadline register, an intake form, a conflict-check list, a tracker for a type of matter. You describe what you need and the assistant builds it. Such an app opens inside LegalWork and works with your Back Office records, your tasks and your calendar.
 
@@ -25,11 +25,11 @@ An app a colleague made reaches you through your firm: they publish it to the **
 
 ## The App library
 
-Select **App library**, the grid icon with a plus at the end of the apps in the navigation rail. **Add apps…** at the end of **Main actions** in **Customize navigation** opens the same page. The switch at the top, **Apps** and **Integrations**, changes the page in place: connections to Gmail, Outlook, research databases and your other systems are under **Integrations**. The library is laid out like an app store, with its sections down the left side:
+Select **More apps > App Store** to open the **App library**. The switch at the top, **Apps** and **Integrations**, changes the page in place: connections to Gmail, Outlook, research databases and your other systems are under **Integrations**. The library is laid out like an app store, with its sections down the left side:
 
 - **Firm App Store** holds the apps your firm publishes. **Categories** at the top lists every category, for example **Deadlines & tasks**, **Compliance** or **Time & billing**, with how many apps each has; choose one to see its apps. Below, the apps follow grouped by category, each group with **See all**. When your firm has not published an app yet, the page says so. When you are not signed in to a firm that publishes apps, the library opens on **Installed**.
 - **Installed** is what is on this computer: **Waiting to be saved** (previews the assistant built that are not in your library yet), **Made on this computer** and **From your firm** (firm apps you have). The number beside **Installed** counts apps that wait for you: a preview to save, changes to save, changes to publish, or an app that needs attention.
-- **LegalWork** holds all of LegalWork's own apps in one place: Your assistant, Files, Calendar, Tasks, Recorder, Wiki, Evaluations, Time tracking and Requests. Each row says **In sidebar** or offers **Add to sidebar**; select it to switch.
+- **LegalWork** holds all of LegalWork's own apps in one place: Your assistant, Projects, Files, Calendar, Tasks, Scheduled, Recorder, Wiki, Evaluations, Time tracking and Requests. Each row says **In sidebar** or offers **Add to sidebar**; select it to switch.
 - **Search apps** at the top finds an app by its name or description, in every section.
 
 Each app is a row with its icon, its name and one button: **Open**, **Add** for an app your firm offers, **Save** for a preview, or **View** for an app that opens only inside a project. The line under the name says **Not saved yet**, **Changes not saved yet** or **Needs attention** when that applies.
@@ -38,13 +38,15 @@ Select the row for the app's own page, which opens inside the library. The arrow
 
 ## Choose what is in your sidebar
 
-Choose **Add to sidebar** on an app's page, or in its row under **LegalWork**. Its icon appears in the navigation rail, and its name shows when you point at it. **Remove from sidebar** takes it out again; the app stays in the **App library**.
+Select **More apps** and choose an app by name to open it. Find installed apps with a page under **More apps > Your apps**. Use the pin beside an app or the App Store to move it from the menu to the rail. To return any app to the menu, right-click its icon and select **Unpin from sidebar**. This works for all five default apps too. You can also choose **Add to sidebar** or **Remove from sidebar** on an app's page in the **App library**.
 
 Taking one of LegalWork's apps out of the sidebar only hides its page. Everything behind it keeps working: without **Calendar** in the sidebar, deadlines still go into your connected calendar and the assistant still reads and creates appointments there; without **Tasks**, the assistant still files tasks. Open the app from the **App library** whenever you need its page.
 
-To reorder entries, open **Customize navigation**: under **Main actions** everything in your sidebar is listed. Drag an entry by its handle, or select the handle and use the arrow keys. Switching an app off removes it from the sidebar. **Home**, **Projects**, **Workflows**, **Scheduled** and **Back Office** are marked **Always in the sidebar**: you can move them, and they cannot be switched off.
+To reorder apps, drag an icon up or down the rail. Your order is saved automatically. With an icon focused, you can also press **Alt + Up** or **Alt + Down** (**Option** on Mac). The gear beside the chat sidebar name opens **Customize chat sidebar**. Use it to show the project and chat buttons, hide or reorder sections, or sort projects by name. Select **Done** when finished.
 
-When you set up LegalWork for the first time, the step after sign-in, **Which apps do you want to use?**, lets you choose from LegalWork's apps and your firm's apps, each with a line on what it does. **Evaluations** starts switched off. If you choose **Recorder**, its setup follows; without it, chat dictation uses your firm's cloud transcription. If you set up LegalWork before Home, Projects, Workflows, Scheduled and Back Office became fixed, LegalWork asks you once, after the update, **Which apps do you want to use?**, with your own apps in the list too. **Keep as it is** leaves your sidebar unchanged. If you save it without **Recorder** and have no transcription set up, chat dictation uses your firm's cloud transcription. You can change the choice at any time.
+To use your own logo, open **Customize chat sidebar**, select **Upload logo** on the current logo, and choose an image up to 512 KB. Select **Done**. The logo appears in the sidebar, on Home and above the greeting in new chats. Select **Use default** on the logo to restore the LegalWork flower. If your firm locks its branding, its logo applies automatically.
+
+Open **More apps > Recorder** to set up recording. With an Eigenwelt account that includes cloud transcription, you can dictate into chat without opening Recorder. If transcription already works, LegalWork keeps your current choice.
 
 ## Use an app in a project
 

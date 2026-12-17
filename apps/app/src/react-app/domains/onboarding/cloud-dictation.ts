@@ -1,18 +1,13 @@
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { isTranscriptionReady, useRecorderStore } from "../recorder/recorder-store";
 
-/**
- * Without the Recorder app a member still dictates into the chat with the
- * microphone button. Their firm's cloud transcription becomes the model for
- * that, so no audio setup is needed: the microphone itself is asked for the
- * first time the button is pressed. A transcription that already works stays
- * as it is. Answers whether dictation is ready now; it is not when the account
- * offers no cloud transcription.
- */
+/** Chat can use the account's cloud model without initializing recording,
+ * enumerating microphones or asking for device access at app launch.
+ * Preserve a working selection, including an installed local model. */
 export async function chooseCloudDictation(): Promise<boolean> {
   if (!isDesktopRuntime()) return false;
   const store = useRecorderStore.getState();
-  await store.init();
+  if (isTranscriptionReady(store)) return true;
   await store.refreshBootstrap();
   const current = useRecorderStore.getState();
   if (isTranscriptionReady(current)) return true;

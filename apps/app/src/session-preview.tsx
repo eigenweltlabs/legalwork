@@ -1,3 +1,5 @@
+import { FirstProjectContext } from "@/components/chat/chat-workspace-context";
+import { previewFirstProjects } from "@/react-app/design-system/first-project-fixture";
 import { providerListQueryKey } from "@/react-app/infra/provider-list-query";
 import type { ProjectFolders, ProjectSyncStatus } from "@legalwork/types/workspace";
 import { ProjectFileImportContext } from "./react-app/domains/workspace/use-project-file-import";
@@ -116,8 +118,11 @@ if (intentPreview === "personal" || intentPreview === "organization" || intentPr
   if (intentPreview === "organization") limitFixture.usage.orgExtraLimitCents = limitFixture.usage.orgExtraUsedCents;
   if (intentPreview === "enable") limitFixture.usage.extraEnabled = false;
 }
+const firstProjectIndex = Number(previewParams.get("first-project") ?? -1);
+const firstProject = previewFirstProjects[firstProjectIndex];
+const workspaceName = firstProject?.name ?? "Northstar Legal";
 const workspace: WorkspaceInfo = {
-  id: "visual-workspace", name: "Northstar Legal", displayName: "Northstar Legal",
+  id: firstProject ? `visual-onboarding-${firstProjectIndex}` : "visual-workspace", name: workspaceName, displayName: workspaceName,
   path: "/workspaces/northstar-legal", preset: "starter", workspaceType: "local",
 };
 const otherWorkspace: WorkspaceInfo = {
@@ -126,7 +131,7 @@ const otherWorkspace: WorkspaceInfo = {
 const fixtureWiki: WikiVault = { id: "visual-wiki", workspaceId: "visual-wiki-workspace", name: "Firm knowledge", root: "/synthetic/wiki", allowInProjects: true, sync: null, writable: true, pageCount: 0, totalBytes: 0, syncStatus: { state: "local", lastSyncedAt: null, error: null, conflicts: [] } };
 const wikiWorkspace: WorkspaceInfo = { ...workspace, id: fixtureWiki.workspaceId, name: fixtureWiki.name, displayName: fixtureWiki.name, path: fixtureWiki.root, preset: "wiki" };
 const fixtureWorkspaces = [workspace, otherWorkspace, ...(dashboardExplorer ? [wikiWorkspace] : []), ...(previewParams.has("many-destinations") ? Array.from({ length: 18 }, (_, index) => ({ ...otherWorkspace, id: `visual-destination-${index}`, name: `Project ${String(index + 1).padStart(2, "0")}`, displayName: `Project ${String(index + 1).padStart(2, "0")}`, path: `/synthetic/project-${index}` })) : [])];
-const welcomeId = "visual-welcome";
+const welcomeId = firstProject ? `visual-first-${firstProjectIndex}` : "visual-welcome";
 const reply = "I've reviewed the sample terms and organized the key points.\n\n### Review priorities\n\n1. **Liability:** confirm the agreed cap applies consistently.\n2. **Termination:** align the notice periods for both parties.\n3. **Data handling:** make the return and deletion process explicit.\n\nThe next step is to compare these points against your standard playbook. This is a simulated response for visual review.";
 const snapshots = new Map<string, LegalworkSessionSnapshot>();
 const queryClient = getReactQueryClient();
@@ -215,7 +220,7 @@ function saveSnapshot(item: LegalworkSessionSnapshot) {
   seedSessionState(projectId, item);
 }
 
-saveSnapshot(snapshot(welcomeId, "New task"));
+saveSnapshot(snapshot(welcomeId, firstProject ? "New chat" : "New task"));
 // Open the same untouched chat in two preview windows to exercise list visibility.
 const emptyChatId = previewParams.has("empty-chat") ? `visual-empty-${previewParams.get("empty-chat")}` : null;
 if (emptyChatId) { registerEmptySession(emptyChatId); saveSnapshot(snapshot(emptyChatId, "New chat visibility check")); }
@@ -993,7 +998,7 @@ function SessionPreview() {
   const pendingHome = useRef<PendingHomeMessage>({ sessionId: null, uploads: new Map() });
   const failHome = useRef(previewParams.has("home-fail"));
   const groups: WorkspaceSessionGroup[] = [
-    { workspace, status: "ready", sessions: assistantPreview ? [] : Array.from(snapshots.values()).map((item) => item.session).filter(session => session.directory !== otherWorkspace.path) },
+    { workspace, status: "ready", sessions: assistantPreview || firstProject ? [] : Array.from(snapshots.values()).map((item) => item.session).filter(session => session.directory !== otherWorkspace.path) },
     { workspace: otherWorkspace, status: "ready", sessions: Array.from(snapshots.values()).map(item => item.session).filter(session => session.directory === otherWorkspace.path) },
   ];
   const newTask = (projectId = activeWorkspace.id) => {
@@ -1206,7 +1211,7 @@ previewRoot.render(
           <ShellConfigProvider>
             <ReloadCoordinatorProvider>
               <WorkspaceProvider client={null} selectedWorkspaceRoot={workspace.path} workspaces={fixtureWorkspaces.map(item => ({ ...item, displayNameResolved: item.displayName ?? item.name }))} baseUrl="https://legalwork-preview.invalid" token="visual-fixture" opencodeBaseUrl="https://legalwork-preview.invalid/opencode" onOpenSession={previewNotice}>
-                <PreviewRouter initialEntries={[window.location.hash.slice(1) || "/"]}>
+                <PreviewRouter initialEntries={[window.location.hash.slice(1) || (firstProject ? workspaceSessionRoute(workspace.id, welcomeId) : "/")]}>
                   <LegalworkControlProvider>
                     <ProjectFileImportContext value={async (_projectId, imported, folder) => { await previewCopyDelay(); return { files: await Promise.all(imported.map(async file => {
                       const path = folder ? `${folder}/${file.name}` : file.name;
@@ -1214,7 +1219,11 @@ previewRoot.render(
                       files = [...files, { name: file.name, path, kind: "file", size: file.size }];
                       localStorage.setItem(`legalwork:synthetic-file:${path}`, JSON.stringify({ content: await file.text(), updatedAt: Date.now() }));
                       return { name: file.name, path, status: "copied" };
-                    })) }; }}><SessionPreview /></ProjectFileImportContext>
+                    })) }; }}>
+                      <FirstProjectContext.Provider value={firstProject ? { workspaceId: workspace.id, sessionId: welcomeId, project: firstProject } : null}>
+                        <SessionPreview />
+                      </FirstProjectContext.Provider>
+                    </ProjectFileImportContext>
                     <PlansPreview />
                     <Toaster /><DocumentDiscardDialog />
                   </LegalworkControlProvider>

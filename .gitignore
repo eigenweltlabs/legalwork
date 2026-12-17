@@ -81,6 +81,7 @@ apns.json
 
 # Locked plugin SDK staged at build time for offline engine startup.
 apps/desktop/resources/opencode-sdk/
+apps/desktop/resources/opencode-engine/
 
 # Bundled skills and help are generated from their sources at build time.
 apps/server/src/core-skills.ts
@@ -90,6 +91,7 @@ apps/server/src/help-i18n.generated.ts
 
 # Digest-verified OpenCode download archives used by local builds/tests.
 /.cache/opencode/
+/.cache/opencode-derivative/
 /.cache/opencode-v2-release/
 
 # Engine source-build outputs; reviewed source policy stays tracked.

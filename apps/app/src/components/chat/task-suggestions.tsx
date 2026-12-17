@@ -1,8 +1,9 @@
 "use client"
 
-import { ArrowRight, Cpu, FileText, PenLine, Plug, Table2, Ticket, Wrench } from "lucide-react"
+import { ArrowRight, Cpu, FileText, ListChecks, Mail, MessageSquare, PenLine, Plug, Table2, Ticket, Wrench } from "lucide-react"
 import { useContext } from "react"
-import { ChatWorkspaceContext } from "./chat-workspace-context"
+import type { FirstProjectSuggestion } from "@legalwork/types/workspace"
+import { ChatWorkspaceContext, FirstProjectContext } from "./chat-workspace-context"
 import { motion, type Variants } from "motion/react"
 import { useMessageList } from "@/components/chat/message-list-provider"
 import type { TaskIllustrationKind } from "@/components/chat/task-illustration"
@@ -11,7 +12,15 @@ import { IconTile } from "@/react-app/design-system/surface"
 import { cn } from "@/lib/utils"
 import { t } from "@/i18n";
 
-// Built per render, not once at import: `t()` reads the current language.
+const starterIcons = { mail: Mail, document: FileText, list: ListChecks, chat: MessageSquare }
+
+function firstProjectStarters(project: FirstProjectSuggestion) {
+  return (project.starters ?? []).filter(({ title, prompt }) => title?.trim() && prompt?.trim())
+    .slice(0, 3).map(({ title, prompt, icon }) => ({
+      icon: starterIcons[icon ?? "chat"], title, description: prompt, prompt,
+    }))
+}
+
 const suggestions = (workspace: "project" | "wiki" | "timekeeping" | "support"): { title: string; description: string; kind: TaskIllustrationKind; prompt: string }[] => workspace === "support" ? [
   { title: t("support.starter_troubleshoot"), description: t("support.starter_troubleshoot_description"), prompt: t("support.starter_troubleshoot_prompt"), kind: "grid" },
   { title: t("support.starter_model"), description: t("support.starter_model_description"), prompt: t("support.starter_model_prompt"), kind: "redline" },
@@ -53,7 +62,9 @@ const entrance = {
 const supportIcons = { grid: Wrench, redline: Cpu, summary: Ticket };
 const taskIcons = { grid: Table2, redline: PenLine, summary: FileText };
 
-export function TaskSuggestionCards({ className, providerConnectedCount, onConnect, onSelect, variant }: {
+export function TaskSuggestionCards({ className, providerConnectedCount, onConnect, onSelect, variant, workspaceId, sessionId }: {
+  workspaceId?: string
+  sessionId?: string
   className?: string
   variant?: "support"
   providerConnectedCount: number
@@ -61,6 +72,11 @@ export function TaskSuggestionCards({ className, providerConnectedCount, onConne
   onSelect: (prompt: string) => void
 }) {
   const workspace = useContext(ChatWorkspaceContext)
+  const first = useContext(FirstProjectContext)
+  const items = workspace === "project" && !variant && first && first.workspaceId === workspaceId && first.sessionId === (sessionId ?? null)
+    ? firstProjectStarters(first.project)
+    : suggestions(variant ?? workspace)
+  if (!items.length && providerConnectedCount > 0) return null
   return (
     <div className={cn("lw-task-suggestions @container", className)}>
       {providerConnectedCount === 0 ? (
@@ -82,13 +98,14 @@ export function TaskSuggestionCards({ className, providerConnectedCount, onConne
       {/* Plain rows: an icon in the task's colour and one line of copy, like a
           launcher, rather than illustrated cards. */}
       <ul className="lw-task-list" aria-label={t(variant === "support" ? "support.starter_label" : "task_suggestions.label")}>
-        {suggestions(variant ?? workspace).map((suggestion) => {
-          const Icon = (variant === "support" ? supportIcons : taskIcons)[suggestion.kind];
+        {items.map((suggestion) => {
+          const kind = "kind" in suggestion ? suggestion.kind : undefined;
+          const Icon = "icon" in suggestion ? suggestion.icon : (variant === "support" ? supportIcons : taskIcons)[suggestion.kind];
           return (
-            <motion.li key={suggestion.kind} variants={entrance} className="min-w-0">
-              <Button variant="ghost" className="lw-task-row" data-task-kind={suggestion.kind} title={suggestion.description} onClick={() => onSelect(suggestion.prompt)}>
+            <motion.li key={kind ?? suggestion.title} variants={entrance} className="min-w-0 max-w-full">
+              <Button variant="ghost" className={cn("lw-task-row", !kind && "h-auto min-h-10 py-2")} data-task-kind={kind} title={suggestion.description} onClick={() => onSelect(suggestion.prompt)}>
                 <Icon className="lw-task-row-icon" strokeWidth={1.8} aria-hidden="true" />
-                <span className="min-w-0 truncate">{suggestion.title}</span>
+                <span className={kind ? "min-w-0 truncate" : "min-w-0 whitespace-normal break-words text-left leading-snug"}>{suggestion.title}</span>
               </Button>
             </motion.li>
           );
@@ -99,13 +116,15 @@ export function TaskSuggestionCards({ className, providerConnectedCount, onConne
 }
 
 export function TaskSuggestions({ className, variant }: { className?: string; variant?: "support" }) {
-  const { displaySuggestions, providerConnectedCount, dispatchAction, setPrompt } = useMessageList()
+  const { workspaceId, sessionId, displaySuggestions, providerConnectedCount, dispatchAction, setPrompt } = useMessageList()
   if (!displaySuggestions) return null
 
   return (
     <TaskSuggestionCards
       className={className}
       variant={variant}
+      workspaceId={workspaceId}
+      sessionId={sessionId}
       providerConnectedCount={providerConnectedCount}
       onConnect={() => dispatchAction({ target: "settings", action: "open", section: "providers" })}
       onSelect={setPrompt}
