@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowUp, ChevronRight, Eye, Folder, FolderPlus, Laptop, Loader2, Lock, Pencil, Plus, Search, X } from "lucide-react";
+import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Popover } from "@base-ui/react/popover";
+import { ArrowUp, Check, ChevronRight, Eye, Folder, FolderPlus, Laptop, Loader2, Lock, Pencil, Search, X } from "lucide-react";
 import { pickDirectory } from "@/app/lib/desktop";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
@@ -52,6 +53,22 @@ function Chip({ row, main, editing, last, edit, remove }: {
   </span>;
 }
 
+function FolderDropdown({ anchor, popup, children }: {
+  anchor: RefObject<HTMLDivElement | null>; popup: RefObject<HTMLDivElement | null>; children: ReactNode;
+}) {
+  return <Popover.Root open>
+    <Popover.Portal>
+      <Popover.Positioner anchor={anchor} align="start" sideOffset={4} className="z-50">
+        <Popover.Popup ref={popup} role="group" aria-label={t("project_folders.title")} data-project-folder-picker=""
+          initialFocus={false} finalFocus={false}
+          className="flex max-h-(--available-height) w-[max(var(--anchor-width),20rem)] max-w-(--available-width) flex-col overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 text-sm text-popover-foreground shadow-lg outline-none">
+          {children}
+        </Popover.Popup>
+      </Popover.Positioner>
+    </Popover.Portal>
+  </Popover.Root>;
+}
+
 /** The project form owns the selections. Navigation and unconfirmed edits stay here until a choice is made. */
 export function ProjectFolderInputRow(props: Props) {
   const { client, places, rows, offers } = props;
@@ -61,6 +78,7 @@ export function ProjectFolderInputRow(props: Props) {
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const area = useRef<HTMLDivElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
   const listId = useId();
   const editing = rows.find(row => row.key === editor?.key);
   const offer = offers.find(item => item.key === editor?.key);
@@ -110,9 +128,9 @@ export function ProjectFolderInputRow(props: Props) {
     if (!editor) return;
     if (editor.name === null || !editor.source) input.current?.focus({ preventScroll: true });
     const outside = (event: Event) => {
-      if (area.current && !event.composedPath().includes(area.current)) close();
+      const path = event.composedPath();
+      if (area.current && !path.includes(area.current) && !(popup.current && path.includes(popup.current))) close();
     };
-    // Let pointer clicks finish before shrinking the centered form under the pointer.
     const tabAway = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Tab") document.addEventListener("focusin", outside, { once: true });
     };
@@ -244,8 +262,8 @@ export function ProjectFolderInputRow(props: Props) {
     }
   };
   const full = rows.length >= 30 && !editing;
-  return <div ref={area} onKeyDown={event => {
-    if (event.key === "Escape" && editor) {
+  return <div ref={area} onKeyDownCapture={event => {
+    if (event.key === "Escape" && editor && !event.nativeEvent.isComposing) {
       event.preventDefault(); event.stopPropagation(); focus(); close();
     }
   }}>
@@ -261,11 +279,11 @@ export function ProjectFolderInputRow(props: Props) {
           placeholder={t(rows.length ? "back_office.search" : "projects.new.find_folder")}
           onKeyDown={onKey} onFocus={() => { if (!editor) open(); }} onClick={() => { if (!editor) open(); }}
           onChange={event => { if (!editor) open(); setError(""); setQuery(event.target.value); setHighlight(-1); }} />
-        <Button type="button" size="icon-xs" variant="ghost" aria-label={t(editor ? "projects.new.close_folders" : "project_folders.add")}
-          onClick={() => { if (editor) close(); else open(); }}>{editor ? <X /> : <Plus />}</Button>
+        {editor && <Button type="button" size="icon-xs" variant="ghost" aria-label={t("projects.new.close_folders")}
+          onClick={close}><X /></Button>}
       </div>}
     </div>
-    {editor && <div className="mb-1 min-w-0 rounded-xl border border-border bg-popover p-1 text-sm text-popover-foreground shadow-sm">
+    {editor && <FolderDropdown anchor={area} popup={popup}>
       {source && !text && <div className="flex flex-wrap items-center border-b border-border/70 pb-1 text-xs text-muted-foreground">
         <button type="button" className="rounded px-1.5 py-1 hover:bg-muted" onClick={() => go()}>{t("projects.new.locations")}</button>
         {[{ name: source.name, path: "" }, ...trail].map(crumb => <Fragment key={crumb.path}>
@@ -289,12 +307,12 @@ export function ProjectFolderInputRow(props: Props) {
                 {action.detail && <span className="block truncate text-xs text-muted-foreground" title={action.detail}>{action.detail}</span>}
               </span>
               {action.kind === "edit" && <span className="shrink-0 text-xs text-muted-foreground">{t("projects.new.edit_path")}</span>}
-              {!action.kind && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />}
+              {(!action.kind || action.browse) && <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />}
             </button>
-            {action.kind === "folder" && <Button type="button" size="icon-xs" variant="ghost"
-              className="shrink-0 text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+            {action.kind === "folder" && <Button type="button" size="icon-xs" variant="outline"
+              className="shrink-0 text-muted-foreground hover:text-foreground"
               title={t("project_folders.add")} aria-label={t("projects.new.add_folder", { name: action.label })}
-              onClick={action.select}><Plus /></Button>}
+              onClick={action.select}><Check /></Button>}
           </div>
         </Fragment>)}
         {loading && <Loader2 role="status" className="mx-auto my-2 size-4 animate-spin text-muted-foreground" />}
@@ -333,6 +351,6 @@ export function ProjectFolderInputRow(props: Props) {
         onClick={() => { props.onMain(editing.key); close(); }}><ArrowUp />{t("filing.make_main")}</Button>}
       {(error || problem) ? <p role="alert" className="p-1.5 text-xs break-words text-destructive">{error || problem}</p>
         : name && check.status === "folder" && !check.checking && <p role="status" className="p-1.5 text-xs text-muted-foreground">{t("filing.folder_exists")}</p>}
-    </div>}
+    </FolderDropdown>}
   </div>;
 }

@@ -171,8 +171,10 @@ const byLabel = (label: string) => {
 const addFolder = (name: string) => click(byLabel(t("projects.new.add_folder", { name })));
 const removeFolder = (name: string) => click(byLabel(t("projects.new.remove_folder", { name })));
 const openFolders = async () => {
-  await click(byLabel(t("project_folders.add")));
+  await click(input("Folders"));
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
+  const list = document.getElementById(input("Folders").getAttribute("aria-controls") ?? "");
+  assert.ok(list && !list.closest("form"), "The dropdown floats outside the project form");
   assert.equal(input("Folders").getAttribute("aria-expanded"), "true");
 };
 const folderOption = async (label: string) => {
@@ -415,8 +417,10 @@ try {
   ]);
   await reopen(); await type("Project name", "Billing"); await type("Folders", "Nextcloud");
   await click("Nextcloud");
-  assert.equal(options().find(item => item.textContent?.includes("Akten"))?.textContent, "Akten");
-  await click("Akten");
+  const folder = byLabel(t("folders.open_named", { name: "Akten" }));
+  assert.equal(folder.closest('[role="option"]')?.textContent, "Akten");
+  assert.ok(folder.querySelector(".lucide-chevron-right"));
+  await click(folder);
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
   assert.equal(input("Folders").getAttribute("aria-expanded"), "true");
   await addFolder("Invoices"); await create();

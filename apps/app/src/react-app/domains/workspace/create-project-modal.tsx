@@ -393,7 +393,8 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
         onKeyDownCapture={event => {
           if (event.key !== "Enter" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
           const target = event.target;
-          if (!(target instanceof HTMLElement) || !event.currentTarget.contains(target)) return;
+          if (!(target instanceof HTMLElement)) return;
+          if (!event.currentTarget.contains(target) && !target.closest("[data-project-folder-picker]")) return;
           if (!event.metaKey && !event.ctrlKey) {
             // Let the picker handle Enter without the browser implicitly submitting the form.
             if (target.matches("input")) {
