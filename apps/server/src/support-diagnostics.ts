@@ -191,7 +191,7 @@ export async function collectSupportDiagnostics(config: ServerConfig, now = Date
     privacy: { omitted: ["user and assistant message bodies", "reasoning text", "chat titles and summaries", "attachment bytes", "credentials"],
       included: ["original IDs and timestamps", "file paths and tool names", "tool arguments and results", "full errors", "model and token metadata", "engine events", "runtime and application logs"],
       notice: "Tool inputs, results and logs can contain document excerpts or paraphrases of a conversation. Review before sharing. Secret redaction is best effort." },
-    limitations: ["Only retained local traces are available; missing events cannot be reconstructed.", "Session metadata, current runtime snapshots and records without timestamps can include context outside the selected period.", "Large strings and total trace text are capped; truncation is reported."],
+    limitations: ["Only retained local traces are available; missing events cannot be reconstructed.", "Chat metadata, current runtime snapshots and records without timestamps can include context outside the selected period.", "Large strings and total trace text are capped; truncation is reported."],
   };
   const override = process.env.OPENCODE_DB?.trim();
   const databasePath = override && isAbsolute(override) ? override : join(runtimeStorageDir(config), MANAGED_ENGINE_DB_FILENAME);

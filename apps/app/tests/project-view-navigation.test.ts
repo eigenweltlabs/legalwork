@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { acceptsProjectViewDrag, readProjectViewDrag, startProjectViewDrag } from "../src/react-app/domains/session/sidebar/project-view-drag";
 import { projectViewFromPath, workspaceViewRoute } from "../src/react-app/shell/workspace-routes";
-import type { ProjectView } from "../src/react-app/domains/session/panel/project-view";
+import { projectViewLabel, type ProjectView } from "../src/react-app/domains/session/panel/project-view";
+import { getDisplaySessionTitle } from "../src/app/lib/session-title";
+import { LANGUAGES, setFirmLanguage } from "../src/i18n";
 
 // Native drag data is protected during dragover and readable only during drop.
 function payload() {
@@ -24,6 +26,22 @@ describe("project view navigation", () => {
       expect(projectViewFromPath(`${route}/`)).toBe(view);
     });
   }
+  test("the existing sessions route opens Chats and localizes old default titles without changing named chats", () => {
+    expect(projectViewFromPath("/workspace/example/sessions")).toBe("sessions");
+    try {
+      for (const language of LANGUAGES) {
+        setFirmLanguage(language);
+        const defaultName = language === "en" ? "New Chat" : "Neuer Chat";
+        expect(projectViewLabel("sessions")).toBe("Chats");
+        for (const title of [undefined, "New session", "Neue Session", "New session - 2026-01-02T03:04:05.000Z"]) {
+          expect(getDisplaySessionTitle(title)).toBe(defaultName);
+        }
+        expect(getDisplaySessionTitle("New session - witness interview")).toBe("New session - witness interview");
+      }
+    } finally {
+      setFirmLanguage(null);
+    }
+  });
   test("global pages and chat routes are not project overviews", () => {
     for (const path of ["/home", "/tasks", "/files", "/workspace/a/session", "/workspace/a/session/sessions", "/workspace/a/settings/files", "/workspace/a/back-office"]) {
       expect(projectViewFromPath(path)).toBeUndefined();

@@ -102,7 +102,7 @@ work to a worker. These notes are separate from its follow-up conditions.
 
 Ask the Assistant to find a project, check tasks or calendar entries, or delegate
 work to a project chat. Delegated research and scheduled work run in separate
-sessions and return their results to the Assistant. Permission requests remain
+chats and return their results to the Assistant. Permission requests remain
 yours to answer; delegation does not grant additional project access.
 
 Once a final result returns, the Assistant stops watching that delegated chat

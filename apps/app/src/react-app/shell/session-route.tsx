@@ -629,7 +629,7 @@ export function SessionRoute() {
     queryKey: ["assistant-session-info", baseUrl, selectedWorkspaceId, selectedSessionId],
     enabled: Boolean(opencodeClient && selectedWorkspace?.preset === "main-assistant" && selectedSessionId && !selectedSessionInfo && selectedSessionId !== assistant.data?.day.sessionId),
     queryFn: async () => {
-      if (!opencodeClient || !selectedSessionId) throw new Error("Session unavailable");
+      if (!opencodeClient || !selectedSessionId) throw new Error(t("session.load_failed"));
       const info = await readSession(opencodeClient, selectedSessionId);
       seedInteractionSessions(selectedWorkspaceId, [{ id: info.id, parentID: info.parentID ?? undefined, title: info.title }]);
       return info;
@@ -863,7 +863,7 @@ export function SessionRoute() {
       if (!session.id || isInternalSession(session)) return [];
       const activity = sessionActivityByWorkspaceId[projectId]?.[session.id];
       const running = activity ? ["thinking", "responding", "compacting"].includes(activity) : isActiveSessionStatus(getSessionStatus(session));
-      return running ? [{ projectId, stream: session.id, title: session.title?.slice(0, 500) || t("session.default_title") }] : [];
+      return running ? [{ projectId, stream: session.id, title: getDisplaySessionTitle(session.title).slice(0, 500) }] : [];
     });
   }), [projectPickerWorkspaces, sessionsByWorkspaceId, sessionActivityByWorkspaceId]);
   const sidebarWorkspaces = useMemo(
@@ -2049,7 +2049,7 @@ export function SessionRoute() {
       }
       if (options?.paneId) {
         usePanelTabStore.getState().openTab(workspacePanelKey(workspaceId), {
-          id: `chat:${session.id}`, type: "chat", sessionId: session.id, label: session.title || t("session.default_title"),
+          id: `chat:${session.id}`, type: "chat", sessionId: session.id, label: getDisplaySessionTitle(session.title),
         }, options.paneId);
       }
       if (!embedded) navigateToWorkspaceSession(workspaceId, session.id);

@@ -3,6 +3,7 @@ import { interactionSessionsKey, type InteractionSessions } from "../sync/intera
 import { useQueryClient } from "@tanstack/react-query";
 import { ensureWorkspaceSessionSync, trackWorkspaceSessionSync } from "../sync/session-sync";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { createClient } from "@/app/lib/opencode";
 import { useSessionInteractions } from "../sync/use-session-interactions";
 import { useHostApprovalSync } from "@/react-app/shell/use-host-approval-sync";
@@ -33,7 +34,7 @@ export function WorkspaceChat(props: SessionSurfaceProps & { renderAssistantHead
     const key = surfaceKey.current;
     const info = cache.getQueryData<InteractionSessions>(interactionSessionsKey(props.workspaceId))?.[props.sessionId];
     setWorkdaySurfaces(key, [{ type: "chat", projectId: props.workspaceId, id: props.sessionId,
-      title: info?.title || props.assistantName || t("session.default_title"), focused: true }]);
+      title: getDisplaySessionTitle(info?.title, props.assistantName), focused: true }]);
     return () => setWorkdaySurfaces(key, []);
   }, [cache, props.workspaceId, props.sessionId, props.active, props.timekeeping, props.legalworkHostToken, props.assistantName]);
   useEffect(() => {

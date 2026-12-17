@@ -49,7 +49,7 @@ export function normalizeBlueprintSessionTemplates(legalwork: Record<string, unk
       const id = typeof record.id === "string" && record.id.trim() ? record.id.trim() : `template-session-${index + 1}`;
       return {
         id,
-        title: title || `Template session ${index + 1}`,
+        title: title || `Template chat ${index + 1}`,
         messages,
         openOnFirstLoad: record.openOnFirstLoad === true,
       } satisfies BlueprintSessionTemplate;

@@ -47,7 +47,7 @@ export async function searchSessionContents(
 ): Promise<ContentSearchResponse> {
   const dbPath = localSessionDatabasePath(config);
   if (!existsSync(dbPath))
-    throw new Error("The local session database is unavailable.");
+    throw new Error("The local chat database is unavailable.");
   const db = await openSqliteReadonly(dbPath);
   try {
     const root =

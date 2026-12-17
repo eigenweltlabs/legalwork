@@ -34,7 +34,7 @@ Right-click a project in the sidebar to pin it, rename it or open it in another 
 
 ## Conversations
 
-Hover over a project or focus it with the keyboard to start a **New chat** or open the **Project overview** tab with the house icon. Click the folder icon to show or hide its chats. If the project has no active chats, choose **New chat** under its name to start one there.
+Hover over a project or focus it with the keyboard to start a **New Chat** or open the **Project overview** tab with the house icon. Click the folder icon to show or hide its chats. If the project has no active chats, choose **New Chat** under its name to start one there.
 
 At the bottom of a project chat, LegalWork follows the reply as it arrives. Scroll up to read an earlier message. The chat holds your place while the assistant continues writing. Scroll back to the bottom or choose **Jump to latest** to follow the reply again.
 
@@ -100,9 +100,9 @@ Tool activity stays in one compact row while the assistant works through consecu
 
 When the assistant starts a subagent, its row shows progress and opens the child chat when selected. Results such as review cards, draft emails, calculations and dashboard previews appear directly in the conversation, including when you reopen it. Filed tasks and LegalMemory sources also appear with the assistant's answer.
 
-Chat tabs and the **Sessions** overview show the same indicators as the sidebar: a spinner while the assistant works, a pulsing amber dot when it needs your approval or answer, a red dot after an error, and a blue dot for an unread reply. Select a project's **Sessions** to see these indicators beside its conversations. Browsing the overview keeps unread replies marked; open the chat to read the reply and clear its blue dot. Leaving its tab open in the background does not mark it read.
+Chat tabs and the **Chats** overview show the same indicators as the sidebar: a spinner while the assistant works, a pulsing amber dot when it needs your approval or answer, a red dot after an error, and a blue dot for an unread reply. Select a project's **Chats** to see these indicators beside its conversations. Browsing the overview keeps unread replies marked; open the chat to read the reply and clear its blue dot. Leaving its tab open in the background does not mark it read.
 
-The command palette searches available navigation/actions. File/document tabs keep artifacts beside chat, and the terminal runs commands on the computer running LegalWork. Click the X on a chat tab once to close its view. The conversation remains in Sessions and can be reopened from there. A tab being open does not establish that its unsaved edits are already on disk. When a tool asks for permission or the assistant presents a question, respond in that control; stopping the response does not undo completed file changes.
+The command palette searches available navigation/actions. File/document tabs keep artifacts beside chat, and the terminal runs commands on the computer running LegalWork. Click the X on a chat tab once to close its view. You can reopen the chat from **Chats**. A tab being open does not establish that its unsaved edits are already on disk. When a tool asks for permission or the assistant presents a question, respond in that control; stopping the response does not undo completed file changes.
 
 When asking what was said previously, name the chat or topic and let the assistant read the returned transcript. A chat transcript is a record of that discussion, not independent evidence about a matter. For current matter facts, use the connected source documents.
 
@@ -144,7 +144,7 @@ To switch workspace tabs, press **Cmd+1** through **Cmd+8** on macOS (**Ctrl+1**
 
 In a split workspace, click a tab or its content first; the shortcut switches tabs in that pane. These shortcuts also work while typing in a chat or document, or using the built-in browser. In the desktop app, you can also choose **View > Select Tab > Tab 1–8** or **Last Tab**. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle forward and backward through the current pane's tabs.
 
-Use Command on macOS and Control elsewhere. In the chat shell: `Cmd/Ctrl+K` opens the command palette, `Cmd/Ctrl+F` finds text in the active chat, `Cmd/Ctrl+Shift+F` searches sessions, `Cmd/Ctrl+J` toggles the terminal, and `Cmd/Ctrl+T` / `Cmd/Ctrl+Shift+T` moves between session tabs. `Cmd/Ctrl+N` creates a new chat when focus is not inside an editable field. These shortcuts are context-dependent; they are not Office shortcuts.
+Use Command on macOS and Control elsewhere. In the chat shell: `Cmd/Ctrl+K` opens the command palette, `Cmd/Ctrl+F` finds text in the active chat, `Cmd/Ctrl+Shift+F` searches chats, `Cmd/Ctrl+J` toggles the terminal, and `Cmd/Ctrl+T` / `Cmd/Ctrl+Shift+T` moves between chat tabs. `Cmd/Ctrl+N` creates a new chat when focus is not inside an editable field. These shortcuts are context-dependent; they are not Office shortcuts.
 
 Related: [Tasks](tasks-intake.md), [Files](files-documents.md), [Troubleshooting](troubleshooting.md).
 

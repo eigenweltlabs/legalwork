@@ -1761,7 +1761,7 @@ async function openDetachedSessionWindow(event, input = {}) {
   const workspaceId = String(input?.workspaceId ?? "").trim();
   const sessionId = String(input?.sessionId ?? "").trim();
   if (!workspaceId || !sessionId) {
-    throw new Error("A workspace and chat session are required to open a new window.");
+    throw new Error("A workspace and a chat are required to open a new window.");
   }
 
   return openAppWindow(event, sessionWindowRoute(workspaceId, sessionId), input.title);

@@ -1,5 +1,6 @@
 import { ArrowUpRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { t } from "@/i18n";
 
 export function InteractionSource(props: {
@@ -8,10 +9,11 @@ export function InteractionSource(props: {
 }) {
   if (!props.session) return null;
   const session = props.session;
+  const title = getDisplaySessionTitle(session.title);
   return (
     <div className="flex min-w-0 items-center justify-between gap-3 border-b border-dls-border px-4 py-2 text-[12px]">
-      <span className="min-w-0 truncate text-dls-secondary" title={session.title}>
-        {t("session.requesting_subagent", undefined, { name: session.title })}
+      <span className="min-w-0 truncate text-dls-secondary" title={title}>
+        {t("session.requesting_subagent", undefined, { name: title })}
       </span>
       {props.onOpenSession ? (
         <Button type="button" variant="ghost" size="sm" className="h-7 shrink-0 text-[12px]"

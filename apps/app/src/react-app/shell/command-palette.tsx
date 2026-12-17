@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CornerDownLeft, FileText, LayoutGrid, ListTodo, Loader2, MessageSquare, Search, X } from "lucide-react";
 import { matchesSearch, searchTerms, type ContentSearchKind, type ContentSearchResponse, type ContentSearchResult } from "@legalwork/types/search";
 import { t } from "@/i18n";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { isMacPlatform } from "@/app/utils";
 import { Command, CommandDialog, CommandDialogPopup, CommandDialogTitle, CommandEmpty, CommandFooter, CommandHeader, CommandInput, CommandItem, CommandList, CommandPanel } from "@/components/ui/command";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -180,7 +181,7 @@ export function CommandPalette(props: {
             return <CommandItem key={`${item.kind}:${item.workspaceId}:${item.id}`} value={`${item.kind}:${item.workspaceId}:${item.id}`} className="search-result" onClick={() => { props.onClose(); props.onOpenResult(item, trimmed); }}>
               <span className="search-result-icon" aria-hidden="true"><Icon /></span>
               <div className="min-w-0 flex-1">
-                <div className="search-result-title"><Highlight text={item.title} query={trimmed} /></div>
+                <div className="search-result-title"><Highlight text={item.kind === "sessions" ? getDisplaySessionTitle(item.title) : item.title} query={trimmed} /></div>
                 <div className="search-result-meta">{names[item.kind]}{item.completed ? ` · ${t("tasks.status_done")}` : ""}{project && item.kind !== "projects" ? ` · ${project}` : ""}{item.path && item.excerpt !== item.path ? ` · ${item.path}` : ""}</div>
                 {item.incomplete && <div className="search-result-meta">{t("content_search.partial")}</div>}
                 {item.sources?.some(source => source.page) && <div className="search-result-meta">{t("content_search.pages", { pages: [...new Set(item.sources.flatMap(source => source.page ? [source.page] : []))].join(", ") })}</div>}

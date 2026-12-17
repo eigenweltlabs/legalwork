@@ -145,7 +145,7 @@ export function createDocumentRuntime(createHost = () => document.createElement(
       const sessionId = stringArg(args, "sessionId"), project = await getProject(sessionId);
       if (callerSessionId) {
         taskSessions.set(callerSessionId, sessionId);
-        return { ok: true, sessionId, workspaceId: project.projectId, background: true, message: "The session is available to this task. Read it with session.read_transcript. The user's view is unchanged." };
+        return { ok: true, sessionId, workspaceId: project.projectId, background: true, message: "The chat is available to this task. Read it with session.read_transcript. The user's view is unchanged." };
       }
       // Navigation alone does not select the chat when this route is already
       // mounted beside a document. Keep the editor and select its owning chat.

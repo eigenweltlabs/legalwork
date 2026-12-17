@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import { useTaskBrowserTabs } from "../background/task-browser-tabs";
 import { openBackgroundTab } from "../background/open-background-tab";
 import { changedActivityRecords, useSessionActivityStore } from "../status/session-activity-store";
@@ -43,8 +44,8 @@ export function DocumentRuntimeProvider({ children }: { children: ReactNode }) {
   const [runtime] = useState(() => createDocumentRuntime(undefined, resolveDocumentProject, flushSync));
   const navigate = useNavigate();
   const location = useLocation();
-  useControlAction({ id: "session.open", label: "Open a session", background: true, requiresArgs: true, args: [{ name: "sessionId", type: "string", required: true }], execute: (args, { callerSessionId }) => runtime.openSession(args, callerSessionId, navigate) });
-  useControlAction({ id: "session.read_transcript", label: "Read a session transcript", background: true, args: [{ name: "sessionId", type: "string" }, { name: "count", type: "number" }], execute: async (args, { callerSessionId }) => {
+  useControlAction({ id: "session.open", label: t("control.open_session"), background: true, requiresArgs: true, args: [{ name: "sessionId", type: "string", required: true }], execute: (args, { callerSessionId }) => runtime.openSession(args, callerSessionId, navigate) });
+  useControlAction({ id: "session.read_transcript", label: t("control.read_transcript"), background: true, args: [{ name: "sessionId", type: "string" }, { name: "count", type: "number" }], execute: async (args, { callerSessionId }) => {
     const sessionId = stringArg(args, "sessionId") || (callerSessionId ? runtime.taskSessions.get(callerSessionId) ?? callerSessionId : location.pathname.match(/\/session\/([^/]+)/)?.[1] ?? "");
     const project = await runtime.getProject(sessionId);
     const requested: unknown = args && typeof args === "object" ? Reflect.get(args, "count") : undefined;

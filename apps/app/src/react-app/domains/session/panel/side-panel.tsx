@@ -8,6 +8,7 @@ import { isFileIntakeTarget, isFileSidebarDrag } from "./file-drop-intent";
 import { acceptsProjectItemDrag, readProjectItemDrag, startProjectItemDrag } from "./project-item-drag";
 import type { ProjectFileSource } from "@legalwork/types/project-files";
 import { useProjectFiles } from "../../workspace/project-file-context";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { writeProjectFileDrag } from "@/app/lib/project-file-drag";
 import { acceptsProjectViewDrag, readProjectViewDrag, startProjectViewDrag } from "../sidebar/project-view-drag";
 import { appPanelTab, newBackOfficeTab, projectViewTab, samePanelTab, type ProjectViewTab } from "./panel-tab-store";
@@ -416,8 +417,10 @@ function SidePanelTab({ tab, page, appIcon, onReorder, workspaceId, fileSource, 
   const tabRef = React.useRef<HTMLDivElement>(null);
   const sourceName = useProjectFiles()?.projects.find(project => project.projectId === fileSource?.projectId)?.name;
   const backOffice = tab.type === "project-view" && tab.view === "back-office";
-  const label = tab.type === "artifact" && tab.value && !tab.storage
-    ? projectFileDisplayName(tab.value, tab.label) : tab.type === "project-view" && !backOffice ? projectViewLabel(tab.view) : page?.label ?? tab.label;
+  const label = tab.type === "chat" ? getDisplaySessionTitle(tab.label)
+    : tab.type === "artifact" && tab.value && !tab.storage ? projectFileDisplayName(tab.value, tab.label)
+    : tab.type === "project-view" && !backOffice ? projectViewLabel(tab.view)
+    : page?.label ?? tab.label;
   const title = backOffice && label !== projectViewLabel("back-office") ? `${projectViewLabel("back-office")} · ${label}` : label;
 
   React.useEffect(() => {

@@ -52,5 +52,5 @@ export async function resolveBrowserProject(context, state, server, windowUrl, r
       if (project) return project;
     }
   }
-  throw new Error("The browser's project is not registered locally. Open a local project before browsing from this session.");
+  throw new Error("The browser's project is not registered locally. Open a local project before browsing from this chat.");
 }

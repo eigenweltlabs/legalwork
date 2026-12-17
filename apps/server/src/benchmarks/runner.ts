@@ -743,7 +743,7 @@ export class BenchmarkRunner {
         const message =
           assistant.error.message ||
           assistant.error.type ||
-          "agent session failed";
+          "agent chat failed";
         throw new Error(message);
       }
       const history = await listEngineMessages(client, sessionID);
@@ -906,7 +906,7 @@ export class BenchmarkRunner {
       }
       if (input.deadline !== null && this.now() > input.deadline) {
         await client.session.interrupt({ sessionID }).catch(() => undefined);
-        throw new BenchmarkTimeoutError("agent session timed out");
+        throw new BenchmarkTimeoutError("agent chat timed out");
       }
       const [active, inbox, history] = await Promise.all([
         client.session.active(),

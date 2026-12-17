@@ -72,9 +72,9 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 
 | Page or section | How to use it |
 | --- | --- |
-| Home | Start a chat or a tabular review. See project details, tasks, upcoming deadlines, sessions, folders, files, reviews, notes and recordings. |
+| Home | Start a chat or a tabular review. See project details, tasks, upcoming deadlines, chats, folders, files, reviews, notes and recordings. |
 | Files | Browse every folder connected to the project, connect more folders and open supported editors. Linked storage keeps its own connection and save rules. |
-| Sessions | Find and reopen this project's conversations, including archived chats. |
+| Chats | Find and reopen this project's conversations, including archived chats. |
 | Tasks | Track and assign work belonging to the project; open a task to change its status or attach a result. |
 | Calendar | Review dates and supporting deadline records. |
 | Tabular Review | Create or reopen a saved document-comparison table. |
@@ -83,7 +83,7 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 
 Hover over a project in the sidebar and click the house icon (**Project overview**) to open **Project Home**. Below **Tasks** and **Upcoming deadlines**, you’ll find two lists.
 
-- **Sessions** shows the five most recently updated chats that haven’t been archived. Click a chat to resume it. Choose **View all** to open the **Sessions** tab, where you can search and filter the full list.
+- **Chats** shows the five most recently updated chats that haven’t been archived. Click a chat to resume it. Choose **View all** to open the **Chats** tab, where you can search and filter the full list.
 - **Folders & files** shows up to five items. Connected folders come first, followed by recently changed files at the top level of the main folder. Click a folder to browse it here or a file to open it. Use the **Back** arrow beside **Project Files** to go up one level or return to the folder list. Choose **View all** to open the project’s **Files** tab.
 
 Under **Tabular Reviews**, select a card to open that review in its own tab. Choose **View all** to open the review list. To start a review, choose **New Tabular Review** beside **New Chat**, enter a name and choose **Create review**. See [Tabular Review](reviews.md#create-and-run-a-review).

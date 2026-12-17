@@ -28,7 +28,7 @@ export function registerViewRoutes(options: {
     const agent = await authenticateWikiAgentRequest(options.config, ctx.request);
     if (writing && !agent) throw new ApiError(403, "view_generation_engine_only", "Only the connected agent can stream a view.");
     if (agent && (agent.sessionId !== ctx.params.sessionId || agent.directory !== await realpath(workspace.directory || workspace.path)))
-      throw new ApiError(403, "view_generation_session_mismatch", "The preview belongs to another session.");
+      throw new ApiError(403, "view_generation_session_mismatch", "The preview belongs to another chat.");
     return JSON.stringify([workspace.id, ctx.params.sessionId]);
   };
   addRoute(options.routes, "GET", "/workspace/:id/view-generations/:sessionId", "client", async ctx =>

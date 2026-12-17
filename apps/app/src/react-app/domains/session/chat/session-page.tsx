@@ -866,7 +866,7 @@ export function SessionPage(props: SessionPageProps) {
     realtimeVoiceSupported ? {
       id: "voice.panel.open",
       label: t("control.open_voice_mode"),
-      description: "Open immersive Voice Mode for the current session.",
+      description: "Open immersive Voice Mode for the current chat.",
       sideEffect: "none",
       execute: () => {
         setCurrentSidePanel("voice");
@@ -903,10 +903,12 @@ export function SessionPage(props: SessionPageProps) {
   // A reload may restore a wiki page focused beside the chat named in the URL.
   const previousRouteChat = useRef<string | null>(props.sidebar.activeNav === "wikis" ? `${panelStateSessionId}:${props.selectedSessionId}` : null);
   const closingSubagent = useRef<string | null>(null);
-  const selectedSessionTitle = useMemo(
-    () => isAssistantChat(props.selectedSessionId) ? props.sidebar.assistantProfile?.name ?? t("assistant.title") : sessionInfo(props.selectedSessionId)?.title ?? workspacePanel.tabs.find(tab => tab.type === "chat" && tab.sessionId === props.selectedSessionId)?.label ?? sessionTitleForId(props.sidebar.workspaceSessionGroups, props.selectedSessionId),
-    [props.selectedSessionId, props.sidebar.workspaceSessionGroups, isAssistantChat, sessionInfo, props.sidebar.assistantProfile?.name, workspacePanel.tabs],
-  );
+  const selectedSessionTitle = useMemo(() => {
+    const id = props.selectedSessionId;
+    if (!id) return "";
+    if (isAssistantChat(id)) return props.sidebar.assistantProfile?.name ?? t("assistant.title");
+    return getDisplaySessionTitle(sessionInfo(id)?.title ?? workspacePanel.tabs.find(tab => tab.type === "chat" && tab.sessionId === id)?.label);
+  }, [props.selectedSessionId, isAssistantChat, sessionInfo, props.sidebar.assistantProfile?.name, workspacePanel.tabs]);
   useEffect(() => {
     if (!assistantWorkspace) return;
     for (const tab of workspacePanel.tabs) {
@@ -1023,7 +1025,7 @@ export function SessionPage(props: SessionPageProps) {
     else if (workspaceId !== props.sidebar.assistantWorkspaceId || isAssistantChat(sessionId) || sessionInfo(sessionId)) {
       const title = workspaceId === props.sidebar.assistantWorkspaceId && isAssistantConversation(sessionId, props.sidebar.assistantDay?.sessionId, sessionInfo(sessionId))
         ? props.sidebar.assistantProfile?.name ?? t("assistant.title")
-        : sessionInfo(sessionId)?.title || t("session.default_title");
+        : getDisplaySessionTitle(sessionInfo(sessionId)?.title);
       store.adoptChat(scope, sessionId, title, { preserveLayout: true, parentID: sessionInfo(sessionId)?.parentID ?? undefined });
     }
     if (!(timeWorkspaceActive && workspaceId === props.selectedWorkspaceId) && (props.selectedSessionId !== sessionId || props.selectedWorkspaceId !== workspaceId || hasMainView || props.projectPage)) props.sidebar.onOpenSession(workspaceId, sessionId);
@@ -1178,7 +1180,7 @@ export function SessionPage(props: SessionPageProps) {
               let destination = pane;
               for (const [index, id] of ids.entries()) {
                 const store = usePanelTabStore.getState();
-                const title = isAssistantChat(id) ? props.sidebar.assistantProfile?.name ?? t("assistant.title") : sessionInfo(id)?.title || t("session.default_title");
+                const title = isAssistantChat(id) ? props.sidebar.assistantProfile?.name ?? t("assistant.title") : getDisplaySessionTitle(sessionInfo(id)?.title);
                 store.openTab(workspaceScope, chatPanelTab(id, title, sessionInfo(id)?.parentID ?? undefined), destination, index === 0 ? edge : undefined);
                 const opened = usePanelTabStore.getState().sessions[workspaceScope]?.panes.find(pane => pane.activeTabId === `chat:${id}`);
                 if (!opened) break;

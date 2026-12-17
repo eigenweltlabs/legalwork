@@ -625,7 +625,7 @@ export function ArtifactPanelView({ loadFile, sourcePage, localReadOnly = false,
       sideEffect: "mutation",
       requiresArgs: true,
       args: [
-        { name: "sessionId", type: "string", required: true, description: "The OpenCode session requesting access." },
+        { name: "sessionId", type: "string", required: true, description: "The OpenCode chat requesting access." },
         { name: "path", type: "string", description: "Exact workspace path; required for PowerPoint and Excel." },
         { name: "toolName", type: "string", required: true, description: "Editor tool name." },
         { name: "args", type: "object", description: "Arguments for the editor tool." },
@@ -634,7 +634,7 @@ export function ArtifactPanelView({ loadFile, sourcePage, localReadOnly = false,
         checkDocumentTask(helpers);
         if (!isRecord(rawArgs)) return { ok: false, error: "Document tool arguments are required." };
         if (!controlSessionIds.includes(stringProperty(rawArgs, "sessionId"))) {
-          return { ok: false, error: "No in-app document is open for this session." };
+          return { ok: false, error: "No in-app document is open for this chat." };
         }
         const toolName = stringProperty(rawArgs, "toolName");
         if ((!isEditableDocument || !access.editable) && !isDocumentReadTool(target.preview === "word" ? "docx" : "office", toolName)) return { ok: false, error: t("document_access.read_only") };
@@ -679,7 +679,7 @@ export function ArtifactPanelView({ loadFile, sourcePage, localReadOnly = false,
     description: "Only when explicitly requested by the user. Navigate the active PDF/DOCX page, PPTX slide or Excel sheet/range without editing or saving.",
     args: [{ name: "sessionId", type: "string", required: true }, { name: "path", type: "string", required: true }, { name: "target", type: "object", required: true }],
     execute: async rawArgs => {
-      if (!isRecord(rawArgs) || !controlSessionIds.includes(stringProperty(rawArgs, "sessionId"))) return { ok: false, error: "No document is open for this session." };
+      if (!isRecord(rawArgs) || !controlSessionIds.includes(stringProperty(rawArgs, "sessionId"))) return { ok: false, error: "No document is open for this chat." };
       const parsed = documentNavigationSchema.safeParse(rawArgs);
       if (!parsed.success) return { ok: false, error: "Provide the exact file path and a valid destination." };
       if (parsed.data.path !== target.value) return { ok: false, error: "The active file changed. Select the intended document and retry." };

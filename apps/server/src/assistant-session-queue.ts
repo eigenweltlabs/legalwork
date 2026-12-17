@@ -81,7 +81,7 @@ export class AssistantSessionQueue {
     return this.locked(target, async () => {
       const entry = this.list(target).find(item => item.id === id);
       if (!entry) throw new ApiError(404, "queued_message_missing", "This queued message is no longer pending.");
-      if (entry.state === "sending") throw new ApiError(409, "queued_message_sending", "Delivery is being confirmed. Stop the session to cancel it safely.");
+      if (entry.state === "sending") throw new ApiError(409, "queued_message_sending", "Delivery is being confirmed. Stop the chat to cancel it safely.");
       const updated = entrySchema.parse({ ...entry, authority, ...(action === "edit" ? { prompt } : {}),
         state: action === "cancel" ? "cancelled" : action === "resume" ? "queued" : entry.state,
         ...(action === "resume" ? { allowInterrupted: true, error: null, failures: 0, nextAttemptAt: undefined } : {}) });
@@ -127,7 +127,7 @@ export class AssistantSessionQueue {
         return;
       }
       if (status.interrupted && !entry.allowInterrupted) {
-        this.save({ ...entry, state: "paused", error: "The session stopped or failed. Resume explicitly or cancel this queued message." });
+        this.save({ ...entry, state: "paused", error: "The chat stopped or failed. Resume or cancel this queued message." });
         return;
       }
       this.save({ ...entry, attempted: true, state: "sending", error: null });
