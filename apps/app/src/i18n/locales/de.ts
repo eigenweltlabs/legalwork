@@ -2764,6 +2764,7 @@ const de = {
   "folders.overlaps": "Dieser Ordner gehört bereits zum Projektordner. Wählen Sie einen Ordner außerhalb davon.",
   "project_folders.title": "Ordner",
   "project_folders.create_description": "Geben Sie dem Projekt einen Namen und wählen Sie die Ordner, mit denen es arbeitet.",
+  "project_folders.add_hint": "Verbinden Sie die Ordner, mit denen Sie arbeiten möchten.",
   "project_folders.add_first": "Ordner hinzufügen …",
   "project_folders.main": "Hauptordner",
   "project_folders.main_hint": "Der erste Ordner ist der Hauptordner. Neue Dateien kommen dorthin.",

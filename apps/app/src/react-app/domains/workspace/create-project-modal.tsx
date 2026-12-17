@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Briefcase, Check, Loader2, Plus, Undo2 } from "lucide-react";
+import { ArrowRight, Briefcase, Check, FolderPlus, Loader2, Plus, Undo2 } from "lucide-react";
 import { folderFields, validateBackOfficeValues, type BackOfficeRecord } from "@legalwork/types/back-office";
 import type { FolderLink } from "@legalwork/types/file-storage";
 import type { FirstProjectDetails, ProjectFolderInput, ProjectRecordReference } from "@legalwork/types/workspace";
@@ -296,6 +296,9 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
     } catch (cause) { setError(folderError(cause)); }
   };
 
+  const canAdd = picker.available && rows.length < 30;
+  const canCreateMatterFolder = linked && !waiting && !folderLoadFailed && !skipFolders && !inherited.length &&
+    !pending && !legacyFolder && (canFile || canFileLegacy);
   const title = step === "client" ? t("projects.new.client")
     : step === "matter" ? t(editor?.from === "project" ? "projects.new.edit_matter" : "projects.new.matter")
     : step === "filing" ? t("projects.new.matter_folder") : t("projects.new.title");
@@ -388,35 +391,49 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
                     <Button type="button" variant="ghost" size="sm" onClick={() => go("connect")}>{t("projects.new.change")}</Button>
                   </div>
                 </div>}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-sm font-medium">{t("project_folders.title")}</div>
-                    {picker.available && rows.length < 30 && <Button type="button" size="sm" variant="ghost" onClick={() => void picker.choose().catch(cause => setError(folderError(cause)))}>
-                      <Plus />{t(rows.length ? "project_folders.add_another" : "project_folders.add_first")}
-                    </Button>}
-                  </div>
+                <fieldset className="min-w-0 space-y-2">
+                  <legend className="mb-2 text-sm font-medium">{t("project_folders.title")}</legend>
                   {waiting || folderLoadFailed ? <div className="flex flex-wrap items-center gap-2 text-sm">
                     {waiting ? <Loader2 className="mr-auto size-4 animate-spin text-muted-foreground" /> : <>
                       <p role="alert" className="mr-auto text-destructive">{t("projects.new.load_folders")}</p>
                       <Button type="button" size="sm" variant="outline" onClick={() => void folders.refetch()}>{t("back_office.history.retry")}</Button>
                     </>}
                     <Button type="button" size="sm" variant="ghost" onClick={() => setSkipFolders(true)}>{t("projects.new.skip_folders")}</Button>
-                  </div> : linked && !skipFolders && !inherited.length && !pending && !legacyFolder && (canFile || canFileLegacy) &&
-                    <Button type="button" variant="outline" size="sm" onClick={() => canFileLegacy ? setLegacyPicker(true) : review(true)}>
-                      <Plus />{t("projects.new.create_matter_folder")}
-                    </Button>}
+                  </div> : null}
                   {pending && !preview.ready && <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
                     <span role="status">{preview.checking ? t("filing.checking") : preview.error || (preview.plan?.status === "folder" ? t("filing.folder_exists") : t("filing.unavailable"))}</span>
                     <Button type="button" variant="outline" size="sm" onClick={() => review()}>{t("filing.review")}</Button>
                   </div>}
-                  {rows.length > 0 && <ul className="divide-y divide-border rounded-xl border border-border">
-                    {rows.map((row, index) => <ProjectFolderRow key={row.key} item={row} main={!index && rows.length > 1}
-                      onEdit={row.key === "filing" ? () => review() : undefined}
-                      onMain={index ? () => setMain(row.key) : undefined} onRemove={() => remove(row.key)} />)}
-                  </ul>}
-                  {(skipFolders || !!omitted.length) && <Button type="button" size="sm" variant="ghost" onClick={() => { setSkipFolders(false); setOmitted([]); }}><Undo2 />{t("projects.new.restore")}</Button>}
+                  <div className="overflow-hidden rounded-xl border border-border">
+                    {rows.length > 0 && <ul className="divide-y divide-border">
+                      {rows.map((row, index) => <ProjectFolderRow key={row.key} item={row} main={!index && rows.length > 1}
+                        onEdit={row.key === "filing" ? () => review() : undefined}
+                        onMain={index ? () => setMain(row.key) : undefined} onRemove={() => remove(row.key)} />)}
+                    </ul>}
+                    {(!rows.length || canAdd || canCreateMatterFolder || skipFolders || !!omitted.length) &&
+                      <div className={rows.length ? "border-t border-border p-3" : "flex min-h-36 flex-col justify-center gap-4 p-5"}>
+                        {!rows.length && <p className="text-center text-sm text-muted-foreground">
+                          {t(canAdd || canCreateMatterFolder ? "project_folders.add_hint" : "projects.choose_folder")}
+                        </p>}
+                        <div className="flex flex-wrap justify-center gap-2">
+                          {canCreateMatterFolder && <Button type="button" variant="secondary" size="sm" className="rounded-full"
+                            onClick={() => canFileLegacy ? setLegacyPicker(true) : review(true)}>
+                            <FolderPlus />{t("projects.new.create_matter_folder")}
+                          </Button>}
+                          {canAdd && <Button type="button" variant="secondary" size="sm" className="rounded-full"
+                            onClick={() => void picker.choose().catch(cause => setError(folderError(cause)))}>
+                            <Plus />{t(rows.length ? "project_folders.add_another" : "project_folders.add_first")}
+                          </Button>}
+                          {(skipFolders || !!omitted.length) && <Button type="button" size="sm" variant="ghost" className="rounded-full"
+                            onClick={() => { setSkipFolders(false); setOmitted([]); }}>
+                            <Undo2 />{t("projects.new.restore")}
+                          </Button>}
+                        </div>
+                      </div>}
+                  </div>
+                  {rows.length > 1 && <p className="text-xs text-muted-foreground">{t("project_folders.main_hint")}</p>}
                   {rows.length > 30 && <p role="alert" className="text-sm text-destructive">{t("projects.new.limit")}</p>}
-                </div>
+                </fieldset>
               </>}
             </div>
             {(error || step === "project" && props.error) && <p role="alert" className="text-sm text-destructive">{error || props.error}</p>}

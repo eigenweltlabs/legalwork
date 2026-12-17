@@ -2760,6 +2760,7 @@ export default {
   "folders.overlaps": "This folder is already part of the project folder. Choose a folder outside it.",
   "project_folders.title": "Folders",
   "project_folders.create_description": "Give the project a name and choose the folders it works with.",
+  "project_folders.add_hint": "Connect the folders you want to work with.",
   "project_folders.add_first": "Add folder…",
   "project_folders.main": "Main",
   "project_folders.main_hint": "The first folder is the main folder. New files go there.",

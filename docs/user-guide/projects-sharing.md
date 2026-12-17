@@ -35,7 +35,7 @@ Choose **Continue** to review the project. Use **Edit** to reopen a new matter. 
 
 A linked matter's accessible folders appear under **Folders**. Private links stay private. A matter folder is optional. If you leave all project folders empty, LegalWork uses a private folder on this computer without changing the matter’s folder links. If the matter has no folder, choose **Create matter folder** to set one up, or go straight to **Create project**. If storage is unavailable, you can retry or choose **Continue without matter folders**.
 
-Use **Add folder…** or **Add another folder…** for folders that belong to this project only. Choose LegalStorage, a connected storage, a network drive, a sync folder or a folder on this computer. If only local folders are available, your computer's folder picker opens directly. Select a folder by name or double-click to browse inside it. Where you can create folders, choose **New folder**, enter its name and choose **Use this location**.
+In the **Folders** panel, choose **Add folder…** or **Add another folder…** below the list for folders that belong to this project only. Choose LegalStorage, a connected storage, a network drive, a sync folder or a folder on this computer. If only local folders are available, your computer's folder picker opens directly. Select a folder by name or double-click to browse inside it. Where you can create folders, choose **New folder**, enter its name and choose **Use this location**.
 
 The first folder is **Main**, where new files go. Use **Make main** to change it. Removing a folder with × leaves the original folder and any existing matter link intact. **Restore matter folders** brings omitted folders back.
 
