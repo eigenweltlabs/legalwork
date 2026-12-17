@@ -11,7 +11,6 @@ import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/
 import { basename, dirname, resolve } from "node:path";
 import { canonicalFilePath, withFileWriteLock } from "../file-write-lock.js";
 import { recordAudit } from "../audit.js";
-import { readProjectTemplates, saveProjectTemplates, localizeProjectTemplates, projectFieldsFromTemplate } from "../project-templates.js";
 import { projectRecordReferenceSchema, withProjectMatters } from "../project-schema.js";
 import { ApiError } from "../errors.js";
 import { inheritWorkspaceOpencodeConnection } from "../opencode-connection.js";
@@ -313,16 +312,6 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     return jsonResponse({ folderPath: defaultProjectRoot(config.projectsDirectory) });
   });
 
-  addRoute(routes, "GET", "/workspaces/project-templates", "client", async (ctx) => {
-    const language = new URL(ctx.request.url).searchParams.get("language") === "de" ? "de" : "en";
-    return jsonResponse(localizeProjectTemplates(await readProjectTemplates(config), language));
-  });
-
-  addRoute(routes, "PUT", "/workspaces/project-templates", "host", async (ctx) => {
-    ensureWritable(config);
-    return jsonResponse(await saveProjectTemplates(config, await readJsonBodyLimited(ctx.request, 2 * 1024 * 1024), (before, after) => validateProjectReferences(config, before, after)));
-  });
-
   // A details edit is checked, then goes into the project's record before project.json takes it.
   const projectRecordEdit = async (workspace: WorkspaceInfo, before: ProjectField[], after: ProjectField[]) => {
     await validateProjectReferences(config, before, after);
@@ -370,8 +359,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const body = opened?.body ?? await readJsonBody(ctx.request);
     if (newProjectOnly) {
       requireClientScope(ctx, "collaborator");
-      if (Object.keys(body).some((key) => !["name", "templateId", "templateLanguage", "projectFields", "matters"].includes(key)))
-        throw new ApiError(400, "invalid_payload", "This endpoint creates a new project folder. Only name, templateId, templateLanguage, projectFields and matters are supported.");
+      if (Object.keys(body).some((key) => !["name", "templateLanguage", "projectFields", "matters"].includes(key)))
+        throw new ApiError(400, "invalid_payload", "This endpoint creates a new project folder. Only name, templateLanguage, projectFields and matters are supported.");
       body.folderMode = "default";
       body.preset = "starter";
     }
@@ -388,9 +377,10 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const preparedFolders = await options.projectFolders?.prepare(body.remoteFolders, ctx);
     const localFolders = z.array(z.string().min(1).max(4096)).max(30).optional().parse(body.localFolders) ?? [];
     if (body.fromRemoteFolder && !preparedFolders?.length) throw new ApiError(400, "project_folder_required", "Select a remote folder first.");
-    // Fields filled in at creation come as projectFields; templateId still names the template (the record's project type).
-    const templateFields = first ? [] : await projectFieldsFromTemplate(config, body);
-    let projectFields = body.projectFields === undefined ? templateFields : parseProjectFields(body.projectFields);
+    // Details filled in at creation come as projectFields; the project's record has a field for each.
+    if (body.templateLanguage !== undefined && body.templateLanguage !== "en" && body.templateLanguage !== "de")
+      throw new ApiError(400, "invalid_project_language", "The language must be en or de.");
+    let projectFields = body.projectFields === undefined ? [] : parseProjectFields(body.projectFields);
     let forMatter: Awaited<ReturnType<typeof projectForNewMatter>>;
     if (body.matters !== undefined) {
       const matters = projectRecordReferenceSchema.safeParse(body.matters);
@@ -473,8 +463,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     onWorkspacesChanged();
     // The app's project list takes it up as it takes up one that arrived from the firm.
     if (opened) noteProjectArrived(config);
-    // Its record, with the details it was made with (and the template's project type).
-    await syncProjectRecord(config, workspace, { templateId: body.templateId, automatic: forMatter?.automatic });
+    // Its record, with the details it was made with.
+    await syncProjectRecord(config, workspace, { automatic: forMatter?.automatic });
 
     await recordAudit(workspace.path, {
       id: shortId(),
@@ -503,10 +493,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
   addRoute(routes, "POST", "/workspaces/open-project", "host", async (ctx) => {
     const input = z.object({ projectId: z.string().uuid(), templateLanguage: z.enum(["en", "de"]).default("en") }).parse(await readJsonBody(ctx.request));
     const record = await projectToOpen(config, input.projectId);
-    const templates = await readProjectTemplates(config);
     return createLocalWorkspace(ctx, false, { projectId: input.projectId, sharing: record.sharing, body: {
       name: record.name, folderMode: "default", preset: "starter", templateLanguage: input.templateLanguage,
-      ...(templates.templates.some(template => template.id === "legal_matter") ? { templateId: "legal_matter" } : {}),
       ...(record.matters ? { matters: record.matters } : {}),
     } });
   });

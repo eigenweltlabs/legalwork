@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { projectLinkFields } from "./project-schema.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -31,7 +32,7 @@ test("deadlines in Back Office are the calendarEntries records: written through 
     const state = stateSchema.parse(await json(await request("/back-office")));
     expect(state.model.objects.some(object => object.id === "calendarEntries")).toBe(true);
     const guard = { directoryId: state.directoryId, userId: state.permissions.userId };
-    const workspace = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Kündigung", templateId: "legal_matter" }))).activeId;
+    const workspace = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Kündigung", projectFields: projectLinkFields() }))).activeId;
     const calendar = `/workspace/${workspace}/calendar`;
     const item = async (response: Response) => CalendarItemSchema.parse(z.object({ item: z.unknown() }).parse(await json(response)).item);
 

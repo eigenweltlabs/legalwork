@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { ProjectField, ProjectRecordReference } from "@legalwork/types/workspace";
 import { announceSyncChange } from "../app-sync-events.js";
 import { ApiError } from "../errors.js";
-import { defaultAkteFields } from "../project-schema.js";
+import { projectLinkFields } from "../project-schema.js";
 import type { ServerConfig } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { backOfficeStore } from "./store.js";
@@ -59,7 +59,7 @@ export async function firstProjectFields(config: ServerConfig, input: z.infer<ty
   announceSyncChange(config, "backOffice");
   if (scope !== "local") scheduleBackOfficeSync(config);
 
-  const fields = defaultAkteFields(input.templateLanguage).flatMap(field => {
+  const fields = projectLinkFields(input.templateLanguage).flatMap(field => {
     if (field.type !== "backoffice" || (field.objectId !== "clients" && field.objectId !== "matters")) return [];
     const id = links[field.objectId]?.id;
     return id ? [{ ...field, value: { directoryId, recordIds: [id] } }] : [];

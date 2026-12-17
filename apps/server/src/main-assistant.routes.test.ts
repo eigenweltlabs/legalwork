@@ -102,8 +102,7 @@ test("assistant HTTP provisioning, scheduling, source scope, delegation and perm
         assert.equal((await call(path)).status, 404, "Cloud-only routes must not ship in the local assistant");
       assert.equal((await call("/assistant/cloud", "POST", {})).status, 404);
       assert.equal((await call("/assistant/cloud", "DELETE")).status, 404);
-      const projectFields = [{ id: "our_client", label: "Our client", type: "text", value: null }];
-      const [a, b] = await Promise.all([call("/assistant/current", "POST", { projectFields }), call("/assistant/current", "POST", {})]);
+      const [a, b] = await Promise.all([call("/assistant/current", "POST", {}), call("/assistant/current", "POST", {})]);
       const assistant = await a.json(); assert.deepEqual(await b.json(), assistant);
       assert.equal(assistant.workspace.preset, "main-assistant");
       assert.equal(assistant.workspace.path, await realpath(join(root, "projects", assistant.workspace.id)));
@@ -169,10 +168,12 @@ test("assistant HTTP provisioning, scheduling, source scope, delegation and perm
       const project = await (await call("/assistant/projects", "POST", { name: "Acquisition" })).json();
       assert.equal(project.project.path, await realpath(join(root, "projects", project.project.id)));
       assert.equal(project.project.contentPath, join(project.project.path, "files"));
-      assert.deepEqual(project.details.fields, projectFields);
-      const metadata = await call("/workspace/" + project.project.id + "/project/metadata", "PATCH", { revision: project.details.revision, values: { our_client: "Nordstern GmbH" } });
+      assert.deepEqual(project.details.fields.map(field => field.id), ["matter", "client"], "The Assistant's projects start with the matter and client links");
+      const defined = await (await call("/workspace/" + project.project.id + "/project", "PATCH", { revision: project.details.revision,
+        fields: [...project.details.fields, { id: "our_client", label: "Our client", type: "text", value: null }] })).json();
+      const metadata = await call("/workspace/" + project.project.id + "/project/metadata", "PATCH", { revision: defined.revision, values: { our_client: "Nordstern GmbH" } });
       assert.equal(metadata.status, 200);
-      assert.equal((await call("/workspace/" + project.project.id + "/project/metadata", "PATCH", { revision: project.details.revision, values: { our_client: "Wrong stale update" } })).status, 409);
+      assert.equal((await call("/workspace/" + project.project.id + "/project/metadata", "PATCH", { revision: defined.revision, values: { our_client: "Wrong stale update" } })).status, 409);
       const byClient = await (await call("/assistant/projects?query=Nordstern")).json();
       assert.equal(byClient.projects[0].id, project.project.id); assert.equal(byClient.projects[0].match, "metadata");
       for (const projectId of ["matter", project.project.id]) {

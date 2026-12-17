@@ -493,7 +493,7 @@ test("selected-folder project preserves files, persists metadata and rejects sta
   const legalwork = await startLegalworkServerWithWorkspaces({ configPath: join(root, "server.json"), workspaces: [], authorizedRoots: [] });
   const base = `http://127.0.0.1:${legalwork.server.port}`;
   const headers = { ...hostAuth(legalwork.hostToken), Authorization: "Bearer owt_test_token", "Content-Type": "application/json" };
-  const created = await fetch(`${base}/workspaces/local`, { method: "POST", headers, body: JSON.stringify({ folderPath: selected, folderMode: "selected", name: "Matter Alpha", templateId: null }) });
+  const created = await fetch(`${base}/workspaces/local`, { method: "POST", headers, body: JSON.stringify({ folderPath: selected, folderMode: "selected", name: "Matter Alpha" }) });
   expect(created.status).toBe(201);
   const list = await created.json();
   const id = list.activeId;

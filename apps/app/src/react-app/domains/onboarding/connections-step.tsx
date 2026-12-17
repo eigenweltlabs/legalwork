@@ -90,7 +90,7 @@ function StorageSources({ client, workspaceId, children }: {
   };
   return <>
     {roots.isLoading && <p role="status" className="mt-4 text-sm text-muted-foreground">{t("onboarding.find_drives")}</p>}
-    {roots.isError && <p role="alert" className="mt-4 text-sm text-muted-foreground">{t("onboarding.drives_error")} <Button variant="link" onClick={() => void roots.refetch()}>{t("projects.templates.reload")}</Button></p>}
+    {roots.isError && <p role="alert" className="mt-4 text-sm text-muted-foreground">{t("onboarding.drives_error")} <Button variant="link" onClick={() => void roots.refetch()}>{t("onboarding.retry")}</Button></p>}
     {drives.length > 0 && <Group title={t("onboarding.on_device")}>
       {drives.map(root => <ConnectionRow key={driveKey(root)} icon={<DriveMark root={root} />} name={driveName(root)} detail={driveHint(root)}
         disabled={add.isPending} action={add.isPending && add.variables.id === root.id ? <Loader2 className="size-4 animate-spin" /> : <Status connected={root.kind === "drive"} />}

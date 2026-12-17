@@ -28,7 +28,6 @@ import { useProjectBackOffice } from "./project-record-field";
 
 export type CreateProjectInput = {
   name: string;
-  templateId?: string | null;
   firstProjectRecords?: Pick<FirstProjectDetails, "client" | "matter">;
   templateLanguage: "en" | "de";
   matters?: ProjectRecordReference;
@@ -366,7 +365,7 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
         if (!inputs.has(id) || folder.input.private) inputs.set(id, folder.input);
       }
       await props.onConfirm({
-        name: projectName, templateId: null, templateLanguage: currentLocale(),
+        name: projectName, templateLanguage: currentLocale(),
         ...(first && directoryId && { matters: { directoryId, recordIds: matterIds } }),
         ...(projectClients.length && directoryId ? { projectFields: [{
           id: "client", label: t("back_office.clients.singular"), labelSource: "suggested", type: "backoffice",

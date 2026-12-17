@@ -30,7 +30,6 @@ import "./project-home.css";
 import { ProjectFilesDropzone } from "./project-files-dropzone";
 import { useRecorderStore } from "../recorder/recorder-store";
 import { useProjectFavoritesStore } from "./project-favorites-store";
-import { defaultProjectFields, useProjectDefaultsStore, withInitialProjectFields } from "./project-defaults-store";
 import { t } from "@/i18n";
 import { projectErrorMessage } from "./project-errors";
 import { ProjectShareButton, ProjectSyncNotice } from "./project-sync";
@@ -96,7 +95,6 @@ export function ProjectHome(props: {
   const isFavorite = useProjectFavoritesStore((state) => state.favoriteIds.includes(workspaceId));
   const toggleFavorite = useProjectFavoritesStore((state) => state.toggleFavorite);
   const favoriteLabel = t(isFavorite ? "sidebar.unpin_project" : "sidebar.pin_project");
-  const savedDefaults = useProjectDefaultsStore(defaultProjectFields);
   const queryClient = useQueryClient();
   const [noteOpen, setNoteOpen] = useState(false);
   const [creatingReview, setCreatingReview] = useState(false);
@@ -113,7 +111,6 @@ export function ProjectHome(props: {
   const details = useQuery({
     queryKey: ["project", workspaceId],
     queryFn: () => client.getProjectDetails(workspaceId),
-    select: (data) => withInitialProjectFields(data, savedDefaults),
   });
   const notesFolder = useProjectNotesFolder(client, workspaceId);
   const refreshNotes = useRefreshProjectNotes(workspaceId);
@@ -227,9 +224,8 @@ export function ProjectHome(props: {
           {editMetadata ? <ProjectMetadata client={client} details={editMetadata} onCancel={() => setEditMetadata(null)} onReload={async () => {
             const data = await client.getProjectDetails(workspaceId);
             queryClient.setQueryData(["project", workspaceId], data);
-            const next = withInitialProjectFields(data, savedDefaults);
-            setEditMetadata(next);
-            return next;
+            setEditMetadata(data);
+            return data;
           }} onSave={async (fields) => {
             const data = await client.updateProjectDetails(workspaceId, { revision: editMetadata.revision, fields });
             queryClient.setQueryData(["project", workspaceId], data);

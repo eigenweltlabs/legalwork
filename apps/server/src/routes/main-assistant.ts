@@ -11,6 +11,7 @@ import type { createAssistantEngineClient } from "../assistant-engine.js";
 import { ApiError } from "../errors.js";
 import { isMainAssistant, type MainAssistant } from "../main-assistant.js";
 import { readProjectDetails } from "../project-store.js";
+import { projectLinkFields } from "../project-schema.js";
 import type { ApprovalRequest, ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { registerLocalProject, createLocalProjectFolder } from "./workspaces.js";
 import { addRoute, matchRoute, type RequestContext, type Route } from "./registry.js";
@@ -147,10 +148,6 @@ export function registerMainAssistantRoutes(options: {
   });
   addRoute(routes, "POST", "/assistant/current", "client", async ctx => {
     write(ctx);
-    if (ctx.request.body) {
-      const body = await options.readJsonBodyLimited(ctx.request, 256 * 1024);
-      if (body.projectFields !== undefined) assistant.updateProjectDefaults(body.projectFields);
-    }
     const { workspace, day } = await assistant.current();
     return jsonResponse({ workspace: summary(workspace), day, profile: assistant.profile() });
   });
@@ -273,7 +270,7 @@ export function registerMainAssistantRoutes(options: {
     const parsed = z.object({ name: z.string().trim().min(1).max(120) }).safeParse(await options.readJsonBodyLimited(ctx.request, 2000));
     if (!parsed.success) throw new ApiError(400, "project_name", "A project name is required.");
     const folder = await createLocalProjectFolder(config, parsed.data.name);
-    const { workspace } = await registerLocalProject(config, { ...folder, name: parsed.data.name, preset: "starter", position: "last", projectFields: assistant.projectDefaults() });
+    const { workspace } = await registerLocalProject(config, { ...folder, name: parsed.data.name, preset: "starter", position: "last", projectFields: projectLinkFields() });
     options.changed();
     return jsonResponse({ project: summary(workspace), details: await readProjectDetails(workspace.path) }, 201);
   });

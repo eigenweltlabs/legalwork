@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { projectLinkFields } from "./project-schema.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -26,7 +27,7 @@ test("a task's links are its record's fields: Link records, the record page's ta
     const person = await record("people", "Erika Muster"), company = await record("companies", "Beta GmbH");
     const state = stateSchema.parse(await json(await request("/back-office")));
     const guard = { directoryId: state.directoryId, userId: state.permissions.userId };
-    const created = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Kündigung", templateId: "legal_matter" })));
+    const created = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Kündigung", projectFields: projectLinkFields() })));
 
     // Link records of a new task: the fields of its record.
     const task = z.object({ task: z.object({ id: z.string() }) }).parse(await json(await request(`/workspace/${created.activeId}/tasks`,

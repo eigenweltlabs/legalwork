@@ -19,7 +19,6 @@ import { useShellConfig, type ProjectNavKey } from "../../shell/shell-config";
 import { SIDEBAR_ITEMS } from "../session/sidebar/sidebar-customization";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { resolveWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
-import { defaultProjectFields, useProjectDefaultsStore, withInitialProjectFields } from "./project-defaults-store";
 import { collectProjectFilterFields, matchesProjectFilters, useProjectFilterStore } from "./project-filters";
 import { ProjectFilterBar } from "./project-filter-bar";
 import { ProjectRecordScope, useProjectBackOffice } from "./project-record-field";
@@ -58,8 +57,6 @@ export function ProjectsPage(props: Props) {
   const syncStates = useProjectSyncStore(state => state.states);
   const filtered = filterState.teamOnly || filterState.filters.length > 0;
   const { descending, setDescending } = filterState;
-  const savedDefaults = useProjectDefaultsStore(defaultProjectFields);
-  const defaults = savedDefaults;
   const endpoints = useMemo(() => props.groups.map(({ workspace }) => resolveWorkspaceEndpoint(workspace, { baseUrl: props.client?.baseUrl, token: props.client?.token })), [props.groups, props.client]);
   // Use the same project cache as Home; values edited there update filters too.
   // Read metadata for every project, not just the current page.
@@ -73,13 +70,13 @@ export function ProjectsPage(props: Props) {
     staleTime: 30_000,
     retry: 1,
   })) });
-  const projectFields = details.map(result => result.data ? withInitialProjectFields(result.data, defaults).fields : null);
+  const projectFields = details.map(result => result.data ? result.data.fields : null);
   // Of linked records, only those the projects name, by id.
   const named = new Map<string, string[]>();
   for (const field of projectFields.flat()) if (field?.type === "backoffice" && field.value?.directoryId === directory.data?.directoryId)
     named.set(field.objectId, [...named.get(field.objectId) ?? [], ...field.value?.recordIds ?? []]);
   const linked = useQueries({ queries: [...named].map(([objectId, ids]) => recordsByIdOptions(directory.source, objectId, ids)) });
-  const fields = collectProjectFilterFields([defaults, ...projectFields.filter(fields => fields !== null)],
+  const fields = collectProjectFilterFields(projectFields.filter(fields => fields !== null),
     directory.data && { directoryId: directory.data.directoryId, records: linked.flatMap(result => result.data?.records ?? []) });
   const inTeamScope = (index: number) => !filterState.teamOnly || syncStates[props.groups[index].workspace.id] !== undefined;
   const metadataLoading = filterState.filters.length > 0 && details.some((result, index) => inTeamScope(index) && endpoints[index] && !result.data && result.isPending);

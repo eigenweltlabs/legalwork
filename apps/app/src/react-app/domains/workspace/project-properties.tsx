@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { ProjectRecordField } from "./project-record-field";
-import { projectFieldLabel } from "./project-defaults-store";
+import { projectFieldLabel } from "./project-field-labels";
 import { ObjectIcon } from "../back-office/object-icon";
 
 const fieldIcons = { text: Type, number: Hash, date: CalendarDays, select: ListFilter };

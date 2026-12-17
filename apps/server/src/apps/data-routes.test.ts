@@ -250,8 +250,10 @@ test("what an app may do is decided by its app.json on the server, call by call:
       const directory = (await answer(await call("/back-office?scope=local&schema=1", "GET", undefined, true))).json;
       const save = (body, app) => call("/back-office/records?scope=local" + (app ? "&app=" + app : ""), "POST", { directoryId: directory.directoryId, ...body }, true);
       const matter = (await answer(await save({ objectId: "matters", revision: 0, values: { name: "Alpha lease dispute", fileNumber: "2026/041" } }))).json.record;
-      // The project gets the fields of the legal-matter template, and its matter field this matter.
-      const template = (await answer(await call("/workspaces/project-templates"))).json.templates.find((each) => each.fields.some((field) => field.type === "backoffice" && field.objectId === "matters"));
+      // The project gets Matters and Clients, and its matter field this matter.
+      const template = { fields: [
+        { id: "matter", labelSource: "suggested", label: "Matters", type: "backoffice", objectId: "matters", multiple: true, quickAction: true, value: null },
+        { id: "client", labelSource: "suggested", label: "Client", type: "backoffice", objectId: "clients", multiple: true, value: null }] };
       const project = (await answer(await call("/workspace/project/project"))).json;
       const assigned = await answer(await call("/workspace/project/project", "PATCH", { revision: project.revision,
         fields: [...template.fields.map((field) => field.type === "backoffice" && field.objectId === "matters" ? { ...field, value: { directoryId: directory.directoryId, recordIds: [matter.id] } } : field),

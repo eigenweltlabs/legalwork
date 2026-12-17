@@ -23,9 +23,6 @@ export function parseProjectFields(input: unknown) {
   if (!parsed.success) throw new ApiError(400, "invalid_project_metadata", parsed.error.issues[0]?.message ?? "Invalid project fields.");
   return parsed.data;
 }
-export function parseProjectFieldDefaults(input: unknown) {
-  return parseProjectFields(input).map((field) => ({ ...field, value: null }));
-}
 
 export async function initializeProjectFields(root: string, fields: ReturnType<typeof parseProjectFields>) {
   const current = await readProjectDetails(root);

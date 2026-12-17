@@ -8,7 +8,7 @@ import { t } from "@/i18n";
 import type { BackOfficeDirectory } from "../back-office/api";
 import { ObjectIcon } from "../back-office/object-icon";
 import { projectReferenceObjects } from "./project-record-field";
-import { projectFieldLabel } from "./project-defaults-store";
+import { projectFieldLabel } from "./project-field-labels";
 import { changeProjectFieldType, parseProjectOptions } from "./project-field-editing";
 import { ProjectReferenceFilterEditor } from "./project-reference-filter-editor";
 

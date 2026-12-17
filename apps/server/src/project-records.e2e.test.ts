@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { projectLinkFields } from "./project-schema.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -30,7 +31,7 @@ test("a matter lists its projects, a project's record is only edited in Back Off
     const client = await save({ objectId: "clients", revision: 0, values: { name: "Acme AG" } });
     const matter = await save({ objectId: "matters", revision: 0, values: { name: "Acme ./. Beta", fileNumber: "12/2026", clients: [client.id] } });
     const { directoryId } = stateSchema.parse(await json(await request("/back-office")));
-    const created = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Kündigung", templateId: "legal_matter" })));
+    const created = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Kündigung", projectFields: projectLinkFields() })));
     const path = `/workspace/${created.activeId}/project`;
     const details = z.object({ revision: z.number(), projectId: z.string() }).parse(await json(await request(path)));
     await json(await request(`${path}/metadata`, { revision: details.revision, values: { matter: { directoryId, recordIds: [matter.id] } } }, "PATCH"));
@@ -80,11 +81,12 @@ test("a matter lists its projects, a project's record is only edited in Back Off
     expect(context.matters.map(row => row.id)).toEqual([matter.id]);
     expect(context.clients.map(row => row.id)).toEqual([client.id]);
 
-    // Fields filled in when creating (projectFields) keep the chosen template's project type.
-    const filled = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Mahnung", templateId: "legal_matter", projectFields: [] })));
+    // A detail filled in when creating that the type has no field for gets one, and its value goes into the record.
+    const filled = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Mahnung",
+      projectFields: [{ id: "dunning_level", label: "Dunning level", labelSource: "custom", type: "number", value: 2 }] })));
     const filledId = z.object({ projectId: z.string() }).parse(await json(await request(`/workspace/${filled.activeId}/project`))).projectId;
     const projects = z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await json(await request("/back-office/query", { objectId: "projects" }))).records;
-    expect(projects.find(row => row.id === filledId)?.values.projectType).toBe("Legal Matter");
+    expect(projects.find(row => row.id === filledId)?.values).toEqual({ name: "Mahnung", dunning_level: 2 });
   } finally {
     await plugin?.close(); await server.stop();
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
@@ -128,7 +130,7 @@ test("a new matter can open its automatic project without loading its tasks or d
     // Creating a matter in New project reuses its automatic project, even without any selected folders.
     const fromDialog = imported[0];
     const created = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/local", {
-      name: "Custom project name", templateId: null, folderMode: "default", useMatterProject: true,
+      name: "Custom project name", folderMode: "default", useMatterProject: true,
       matters: { directoryId, recordIds: [fromDialog] },
     })));
     expect((await projects()).filter(row => Array.isArray(row.values.matters) && row.values.matters.some(id => id === fromDialog))).toMatchObject([{

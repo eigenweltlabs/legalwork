@@ -165,16 +165,16 @@ function localeEntries(source) {
   for (const property of value.properties) {
     if (ts.isSpreadAssignment(property)) {
       const expression = property.expression;
-      if (!ts.isPropertyAccessExpression(expression) || expression.expression.getText() !== "projectTemplateStrings") {
+      if (!ts.isPropertyAccessExpression(expression) || expression.expression.getText() !== "projectFieldStrings") {
         throw new Error(`${source.fileName}: unsupported locale spread ${expression.getText()}`);
       }
-      const shared = parse("packages/types/src/project-template-strings.ts");
-      const tables = initializer(shared, "projectTemplateStrings");
-      if (!ts.isObjectLiteralExpression(tables)) throw new Error("Expected static project template translations");
+      const shared = parse("packages/types/src/project-field-strings.ts");
+      const tables = initializer(shared, "projectFieldStrings");
+      if (!ts.isObjectLiteralExpression(tables)) throw new Error("Expected static project field translations");
       const table = tables.properties.find((entry) => ts.isPropertyAssignment(entry) && (ts.isStringLiteral(entry.name) || ts.isIdentifier(entry.name)) && entry.name.text === expression.name.text);
-      if (!table || !ts.isObjectLiteralExpression(table.initializer)) throw new Error(`Missing template translations: ${expression.name.text}`);
+      if (!table || !ts.isObjectLiteralExpression(table.initializer)) throw new Error(`Missing project field translations: ${expression.name.text}`);
       for (const entry of table.initializer.properties) {
-        if (!ts.isPropertyAssignment(entry)) throw new Error("Unsupported template translation property");
+        if (!ts.isPropertyAssignment(entry)) throw new Error("Unsupported project field translation property");
         entries[literal(entry.name, shared)] = literal(unwrap(entry.initializer), shared);
       }
       continue;

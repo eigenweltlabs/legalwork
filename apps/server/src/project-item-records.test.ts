@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { projectLinkFields } from "./project-schema.js";
 import type { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -766,7 +767,7 @@ describe("project items in Back Office", () => {
     const request = (path: string, body?: unknown, method = body === undefined ? "GET" : "POST") => fetch(`${url}${path}`,
       { method, headers: { authorization: "Bearer owner", "x-legalwork-host-token": "host", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const refusal = async (response: Response) => ({ status: response.status, ...z.object({ code: z.string(), message: z.string() }).parse(await response.json()) });
-    const created = z.object({ activeId: z.string() }).parse(await (await request("/workspaces/projects", { name: "Kündigung", templateId: "legal_matter" })).json());
+    const created = z.object({ activeId: z.string() }).parse(await (await request("/workspaces/projects", { name: "Kündigung", projectFields: projectLinkFields() })).json());
     const workspace = config.workspaces.find((item) => item.id === created.activeId);
     if (!workspace) throw new Error("The project is registered.");
     const project = (await ensureProjectId(workspace.path)).projectId ?? "";

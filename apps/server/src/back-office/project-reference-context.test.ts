@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { openSqlite } from "../runtime-db.js";
-import { defaultProjectTemplates } from "../project-schema.js";
+import { projectLinkFields } from "../project-schema.js";
 import { backOfficeRecordUrl } from "./schema.js";
 import { BackOfficeStore } from "./store.js";
 import { projectBackOfficeReferences } from "./project-references.js";
@@ -16,7 +16,7 @@ test("a matter-only project resolves current client, organisation and contact co
     const client = store.saveRecord("local", actor, { objectId: "clients", revision: 0, values: { name: "Client", company: organisation.id } });
     const matter = store.saveRecord("local", actor, { objectId: "matters", revision: 0, values: { name: "Matter", fileNumber: "MAT-42", clients: [client.id] } });
     store.saveRecord("local", actor, { objectId: "clients", revision: 0, values: { name: "Unrelated client" } });
-    const fields = defaultProjectTemplates()[0].fields.filter(field => field.id === "matter").map(field => field.type === "backoffice" ? { ...field, value: { directoryId: "local:fixture", recordIds: [matter.id] } } : field);
+    const fields = projectLinkFields().filter(field => field.id === "matter").map(field => field.type === "backoffice" ? { ...field, value: { directoryId: "local:fixture", recordIds: [matter.id] } } : field);
     // The directory as a reader of it: these records, by id or by type.
     const reader = (all: ReturnType<typeof store.records>) => {
       const listed = all.map(record => ({ ...record, url: backOfficeRecordUrl(record) }));

@@ -724,7 +724,7 @@ export const BACK_OFFICE_PLUMBING_FIELDS: Readonly<Record<string, readonly strin
   notes: ["bodyFile", "itemKey"],
   reviews: ["reviewFile", "itemKey"],
 };
-/** The project templates' standard details (packages/types/src/project-templates.ts), by their ids there. */
+/** The project details LegalWork knows (packages/types/src/project-fields.ts), by their ids there. */
 const PROJECT_DETAIL_FIELDS: [string, string, BackOfficeField["type"], string?][] = [
   ["matter_number", "Matter reference", "text"],
   ["opposing_party", "Opposing party", "relation", "companies"],
@@ -840,7 +840,7 @@ export function defaultBackOfficeModel(templateVersion = BACK_OFFICE_TEMPLATE): 
         field("subrole", "Subrole"),
       ]),
       // Template 9: every project is a record (docs/back-office.md, "Project records"). The
-      // unprotected fields give the built-in project templates' details a home; firms may change them.
+      // unprotected fields give the project details LegalWork knows a home; firms may change them.
       ...(templateVersion < 9 ? [] : [object("projects", "Project", "Projects", "folder", [
         relation("matters", "Matters", "matters", true),
         relation("clients", "Clients", "clients", true),

@@ -1,5 +1,5 @@
 import { t } from "@/i18n";
-import { projectFieldLabel } from "./project-defaults-store";
+import { projectFieldLabel } from "./project-field-labels";
 import { defaultBackOfficeModel, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord } from "@legalwork/types/back-office";
 import type { ProjectField } from "@legalwork/types/workspace";
 

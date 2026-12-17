@@ -8,7 +8,7 @@ import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { nativeAssistantFixture } from "./assistant-engine.test-support.js";
 import { BackOfficeModelSchema, BackOfficeRecordSchema } from "./back-office/schema.js";
-import { defaultProjectTemplates, projectFieldsSchema } from "./project-schema.js";
+import { projectLinkFields, projectFieldsSchema } from "./project-schema.js";
 import { nativePluginTools } from "./opencode-plugins/native-plugin-test-support.js";
 import ProjectPlugin from "./opencode-plugins/legalwork-project-tools.js";
 import AssistantPlugin from "./opencode-plugins/legalwork-assistant-tools.js";
@@ -43,7 +43,7 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
   const request = (path: string, body?: unknown, method = body === undefined ? "GET" : "POST") => fetch(base + path, { method, headers: { authorization: "Bearer owner", "x-legalwork-host-token": "host", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const plugins: Awaited<ReturnType<typeof nativePluginTools>>[] = [];
   try {
-    const current = await request("/assistant/current", { projectFields: defaultProjectTemplates()[0].fields });
+    const current = await request("/assistant/current", {});
     expect(current.status).toBe(200);
     const main = z.object({ workspace: z.object({ id: z.string(), path: z.string() }) }).parse(await current.json());
     const crm = await nativePluginTools(ProjectPlugin, { directory: main.workspace.path }); plugins.push(crm);
@@ -106,7 +106,7 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
     // The creating chat remains in Alpha while targeting a new project explicitly.
     const chat = await nativePluginTools(ProjectPlugin, { directory: created.project.path }); plugins.push(chat);
     const second = z.object({ activeId: z.string() }).parse(JSON.parse(await chat.tool.legalwork_project_create.execute({ name: "Project Beta", projectFields: [
-      ...defaultProjectTemplates()[0].fields,
+      ...projectLinkFields(),
       { id: "engagement", label: "Engagement", type: "backoffice", objectId: "engagements", multiple: false, value: null },
     ] })));
     const target = detailsSchema.parse(JSON.parse(await chat.tool.legalwork_project_get_details.execute({ projectId: second.activeId })));

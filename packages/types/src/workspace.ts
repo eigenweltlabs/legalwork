@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { projectFieldsSchema, type ProjectField } from "./project-templates.js";
-export type { ProjectField, ProjectRecordReference } from "./project-templates.js";
+import { projectFieldsSchema, type ProjectField } from "./project-fields.js";
+export type { ProjectField, ProjectRecordReference } from "./project-fields.js";
 
 /**
  * Shared wire contract for workspace records.
@@ -409,7 +409,7 @@ export type ProjectContentItem = z.infer<typeof item>;
 export type ProjectContentSection = z.infer<typeof projectContentsSchema>["sections"][number];
 export type ProjectContents = z.infer<typeof projectContentsSchema>;
 
-export * from "./project-templates.js";
+export * from "./project-fields.js";
 
 /** Document root; legacy records used one directory for documents and support data. */
 export function workspaceContentPath(workspace: { path: string; contentPath?: string | null }): string {

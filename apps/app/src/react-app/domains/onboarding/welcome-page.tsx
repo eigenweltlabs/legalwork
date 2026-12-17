@@ -35,7 +35,7 @@ export function WelcomePage(props: {
             <StepDots step={props.progress.step} total={props.progress.total} />
             <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.04em]">{t("welcome.title")}</h1>
             <p className="mt-3 text-[14px] leading-[1.6] text-dls-secondary">{t("welcome.intro")}</p>
-            {props.error ? <p role="alert" className="mt-6 text-sm leading-relaxed text-destructive">{props.error}{!props.connected && props.onRetryConnection ? <Button type="button" variant="link" onClick={props.onRetryConnection}>{t("projects.templates.reload")}</Button> : null}</p> : null}
+            {props.error ? <p role="alert" className="mt-6 text-sm leading-relaxed text-destructive">{props.error}{!props.connected && props.onRetryConnection ? <Button type="button" variant="link" onClick={props.onRetryConnection}>{t("onboarding.retry")}</Button> : null}</p> : null}
             <div className="mt-8">
               <Button type="button" size="lg" className="h-11 w-full justify-center rounded-lg" disabled={props.busy} onClick={() => void props.onStart()}>
                 {props.busy ? <><Loader2 className="animate-spin" />{t("welcome.preparing")}</> : t("welcome.get_started")}
@@ -98,7 +98,6 @@ export function ProjectStep(props: ProjectStepProps) {
               setPickError(null);
               void props.onCreateProject({
                 name: name.trim(),
-                templateId: null,
                 templateLanguage: currentLocale(),
                 // A project with folder connections: the folder picked, or the default new folder.
                 ...(folder ? { folders: [folder.input] } : { folderMode: "default" }),

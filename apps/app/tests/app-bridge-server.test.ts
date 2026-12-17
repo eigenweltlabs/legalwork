@@ -147,7 +147,9 @@ test("an app's calls reach LegalWork through the kit, the window's bridge and th
       assert.deepEqual((await request("project.records", {})).records, []);
       const directory = await host("/back-office?scope=local&schema=1");
       const matter = (await host("/back-office/records?scope=local", "POST", { directoryId: directory.directoryId, objectId: "matters", revision: 0, values: { name: "Alpha lease dispute" } })).record;
-      const template = (await host("/workspaces/project-templates")).templates.find((each) => each.fields.some((field) => field.type === "backoffice" && field.objectId === "matters"));
+      const template = { fields: [
+        { id: "matter", labelSource: "suggested", label: "Matters", type: "backoffice", objectId: "matters", multiple: true, quickAction: true, value: null },
+        { id: "client", labelSource: "suggested", label: "Client", type: "backoffice", objectId: "clients", multiple: true, value: null }] };
       const details = await host("/workspace/project/project");
       await host("/workspace/project/project", "PATCH", { revision: details.revision,
         fields: template.fields.map((field) => field.type === "backoffice" && field.objectId === "matters" ? { ...field, value: { directoryId: directory.directoryId, recordIds: [matter.id] } } : field) });

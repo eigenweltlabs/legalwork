@@ -97,7 +97,7 @@ try {
     { id: "due", label: "Due date", labelSource: "custom", type: "date", value: "2026-12-15" },
     { id: "stage", label: "Stage", labelSource: "custom", type: "select", options: ["Draft", "Approved"], value: "Approved" },
   ];
-  await render(<ProjectMetadata client={client} details={{ fields: populated }} showTemplates={false} onSave={save} onCancel={close} />);
+  await render(<ProjectMetadata client={client} details={{ fields: populated }} onSave={save} onCancel={close} />);
   await type(t("projects.field_name"), "Expert witnesses");
   await type(t("projects.options"), "Draft, Approved, Closed");
   await click(t("projects.save"));
@@ -108,15 +108,12 @@ try {
 
   const choice: ProjectField = { id: "stage", label: "Stage", labelSource: "custom", type: "select", options: ["Draft", "Approved"], value: null };
   const remoteChoice = { ...choice, options: ["Remote choice"] };
-  await render(<ProjectMetadata client={client} details={{ fields: [choice] }} showTemplates={false}
+  await render(<ProjectMetadata client={client} details={{ fields: [choice] }}
     onSave={async () => { throw new LegalworkServerError(409, "project_changed", "Changed elsewhere"); }}
     onReload={async () => ({ fields: [remoteChoice] })} onCancel={close} />);
   await type(t("projects.options"), "Local draft choice"); await click(t("projects.save"));
   await click(t("projects.reload_fields"));
   assert.equal(input(t("projects.options")).value, "Remote choice", "Explicit reload resets the option input as well as the underlying field definition");
-
-  await render(<ProjectMetadata client={client} details={{ fields: [{ ...empty, value: "Project-specific content" }] }} isTemplate onSave={save} onCancel={close} />);
-  await click(t("projects.save")); assert.deepEqual(lastSave(), [empty], "Template definitions do not inherit project content");
 
   const primary: ProjectField = { id: "matter", label: "Matters", labelSource: "suggested", type: "backoffice", objectId: "matters", multiple: true, quickAction: true, value: null };
   const values: { id: string; value: ProjectField["value"] }[] = [];
@@ -130,7 +127,7 @@ try {
   assert.deepEqual(values, [{ id: empty.id, value: "Filled from Home" }]);
 
   const quickRole = { ...reference, quickAction: true };
-  await render(<ProjectMetadata client={client} details={{ fields: [reference] }} isTemplate onSave={save} onCancel={close} />);
+  await render(<ProjectMetadata client={client} details={{ fields: [reference] }} onSave={save} onCancel={close} />);
   const toggle = [...document.querySelectorAll("label")].find(label => label.textContent?.includes(t("projects.field_quick_action")))?.querySelector<HTMLInputElement>('input[type="checkbox"]');
   assert.ok(toggle); await act(async () => toggle.click()); await click(t("projects.save"));
   assert.deepEqual(lastSave(), [quickRole]);

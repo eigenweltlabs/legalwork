@@ -203,11 +203,11 @@ try {
   assert.ok(dialog);
   await act(async () => { dialog.focus(); });
   await press(dialog, "Enter");
-  assert.deepEqual(submissions.at(-1), { name: "Internal", templateId: null, templateLanguage: "en", folderMode: "default" });
+  assert.deepEqual(submissions.at(-1), { name: "Internal", templateLanguage: "en", folderMode: "default" });
 
   await reopen(); await type("Project name", "ABC");
   await press(input("Project name"), "Enter", true);
-  assert.deepEqual(submissions.at(-1), { name: "ABC", templateId: null, templateLanguage: "en", folderMode: "default" });
+  assert.deepEqual(submissions.at(-1), { name: "ABC", templateLanguage: "en", folderMode: "default" });
 
   await reopen(); await type("Project name", "ABC");
   await press(input("Project name"), "ArrowDown");

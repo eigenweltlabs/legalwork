@@ -199,7 +199,7 @@ test('native-owned shared schemas retain engine checks without including unrelat
   for(const name of ['native-model-display','model-limits','engine-project','session-history','org-policy']) {
     assert.ok(contractTests(['packages/types/src/'+name+'.ts'],realTests).length>0,name);
   }
-  for(const name of ['connectors','workspace','project-templates','chat-tool-results']) {
+  for(const name of ['connectors','workspace','project-fields','chat-tool-results']) {
     assert.deepEqual(contractTests(['packages/types/src/'+name+'.ts'],realTests),[],name);
   }
 });

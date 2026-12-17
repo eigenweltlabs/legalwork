@@ -3,7 +3,6 @@ import { timePage } from "../domains/back-office/time-routes";
 import { useRequestsAccess } from "../domains/requests/requests-access";
 import { FirmRequestsPage } from "../domains/requests/firm-requests";
 import { BackOfficePage } from "../domains/back-office/back-office-page";
-import { defaultProjectFields, useProjectDefaultsStore } from "@/react-app/domains/workspace/project-defaults-store";
 import {ensureNativeCatalogReady} from "@/app/lib/opencode-catalog-ready";
 import type { Client } from "@/app/types";
 import { snapshotQueuedDraft } from "@/react-app/domains/session/surface/use-session-message-queue";
@@ -182,7 +181,6 @@ import { runFusionSend, buildFusionTraceSystemPrompt } from "@/react-app/domains
 import { getFusionSelectedModels, isFusionEnabled } from "@/react-app/domains/session/fusion/fusion-store";
 import { useModelPicker } from "@/react-app/domains/session/modals/use-model-picker";
 import { appMentionInstruction } from "@/react-app/domains/session/surface/composer/app-mentions";
-import { useProjectTemplateCatalog } from "@/react-app/domains/workspace/project-template-catalog";
 import { CreateProjectModal, type CreateProjectInput } from "@/react-app/domains/workspace/create-project-modal";
 import { NewChatDialog } from "@/react-app/domains/session/sidebar/new-chat-dialog";
 import { engineReloadInFlight } from "@/react-app/domains/connections/provider-auth/store";
@@ -673,7 +671,7 @@ export function SessionRoute() {
     if (!client) return;
     if (!assistantIncluded && !assistant.data) { pendingAssistantOpen.current = true; setAssistantUpgrade("intro"); return; }
     try {
-      const current = await resolveAssistantChat(client, getReactQueryClient(), new Date(), defaultProjectFields(useProjectDefaultsStore.getState()));
+      const current = await resolveAssistantChat(client, getReactQueryClient());
       getReactQueryClient().setQueryData(["main-assistant", client.baseUrl], current);
       const panels = usePanelTabStore.getState();
       panels.setAssistantWorkspace(current.workspace.id);
@@ -706,7 +704,6 @@ export function SessionRoute() {
     cache.setQueryData(savedAssistantQuery(client).queryKey, { ...current, onboarding: state });
   }, [client]);
   // Projects synced with the firm arrive, leave and get renamed in the background.
-  useProjectTemplateCatalog(client);
   useProjectSyncPoller(client, () => void refreshRouteState(), (workspaceIds) => {
     // Sync changed files of these projects here: whatever shows them reloads.
     for (const id of workspaceIds) {
@@ -2561,7 +2558,7 @@ export function SessionRoute() {
       let assistantSessionId: string | null = null;
       if (composerProjectId && !workspace) throw new Error(t("workspace.not_found"));
       if (!workspace) {
-        const current = await resolveAssistantChat(client, getReactQueryClient(), new Date(), defaultProjectFields(useProjectDefaultsStore.getState()));
+        const current = await resolveAssistantChat(client, getReactQueryClient());
         workspace = mapDesktopWorkspace(current.workspace);
         assistantSessionId = current.day.sessionId;
         getReactQueryClient().setQueryData(["main-assistant", client.baseUrl], current);

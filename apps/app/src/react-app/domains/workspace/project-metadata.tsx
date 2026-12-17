@@ -6,8 +6,7 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { applyProjectTemplate, localizedTemplateFields, localizedProjectFields, useProjectDefaultsStore } from "./project-defaults-store";
-import { ProjectTemplateSelect } from "./project-template-select";
+import { localizedProjectFields } from "./project-field-labels";
 import { LegalworkServerError } from "@/app/lib/legalwork-server";
 import { projectErrorMessage } from "./project-errors";
 import { ProjectFieldEditor } from "./project-field-editor";
@@ -15,8 +14,6 @@ import { ProjectFieldEditor } from "./project-field-editor";
 export function ProjectMetadata(props: {
   client?: LegalworkServerClient | null;
   details: Pick<ProjectDetails, "fields">;
-  isTemplate?: boolean;
-  showTemplates?: boolean;
   children?: ReactNode;
   saveDisabled?: boolean;
   onSave: (fields: ProjectField[]) => Promise<void>;
@@ -24,9 +21,7 @@ export function ProjectMetadata(props: {
   onReload?: () => Promise<Pick<ProjectDetails, "fields">>;
 }) {
   const directory = useProjectBackOffice(props.client);
-  const templates = useProjectDefaultsStore((state) => state.templates);
-  const [templateId, setTemplateId] = useState<string | null>(null);
-  const [fields, setFields] = useState(() => props.isTemplate ? localizedTemplateFields(props.details.fields) : localizedProjectFields(props.details.fields));
+  const [fields, setFields] = useState(() => localizedProjectFields(props.details.fields));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
@@ -47,7 +42,7 @@ export function ProjectMetadata(props: {
     try {
       await props.onSave(projectFieldsSchema.parse(fields));
     } catch (error) {
-      setConflict(error instanceof LegalworkServerError && (error.code === "project_changed" || error.code === "project_templates_conflict"));
+      setConflict(error instanceof LegalworkServerError && error.code === "project_changed");
       setError(projectErrorMessage(error));
     } finally {
       saving.current = false; setBusy(false);
@@ -69,21 +64,6 @@ export function ProjectMetadata(props: {
     >
       <fieldset disabled={busy} className="space-y-4">
         {props.children}
-        {!props.isTemplate && props.showTemplates !== false && templates.length > 0 ? <div className="space-y-2 rounded-xl border border-border p-3">
-          <div className="text-sm font-medium">{t("projects.templates.apply_title")}</div>
-          <div className="flex items-center gap-2">
-            <ProjectTemplateSelect value={templateId} onChange={setTemplateId} emptyLabel={t("projects.templates.choose")} />
-            <Button type="button" variant="outline" disabled={!templateId || conflict} onClick={() => {
-              const template = templates.find((entry) => entry.id === templateId);
-              if (!template) return;
-              const next = applyProjectTemplate(fields, template);
-              if (next.length > 50) { setError(t("projects.templates.too_many_fields")); return; }
-              setFields(next); setGeneration(value => value + 1);
-              setError(null);
-            }}>{t("projects.templates.apply")}</Button>
-          </div>
-          <p className="text-xs text-muted-foreground">{t("projects.templates.apply_hint")}</p>
-        </div> : null}
         {fields.map(field => <div key={field.id} className="rounded-xl border border-border p-4">
           <ProjectFieldEditor key={`${field.id}:${generation}`} field={field} state={directory.data} disabled={busy} autoFocus={newFieldId === field.id}
             onChange={next => { replace(next); setError(null); }}
@@ -115,7 +95,7 @@ export function ProjectMetadata(props: {
           setBusy(true);
           try {
             const latest = await props.onReload();
-            setFields(props.isTemplate ? localizedTemplateFields(latest.fields) : localizedProjectFields(latest.fields));
+            setFields(localizedProjectFields(latest.fields));
             setGeneration(value => value + 1);
             setConflict(false);
             setError(null);

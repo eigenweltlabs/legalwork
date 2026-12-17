@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { defaultProjectTemplates, projectFieldsSchema, projectMatterField, withProjectMatters } from "@legalwork/types/workspace";
+import { projectFieldsSchema, projectLinkFields, projectMatterField, withProjectMatters } from "@legalwork/types/workspace";
 
-test("initial matter selection reuses template fields and leaves the template unchanged", () => {
-  const fields = defaultProjectTemplates()[0].fields;
+test("initial matter selection reuses the project's matter field and leaves the given fields unchanged", () => {
+  const fields = projectLinkFields();
   const value = { directoryId: "local:fixture", recordIds: [crypto.randomUUID(), crypto.randomUUID()] };
   const initialized = projectFieldsSchema.parse(withProjectMatters(fields, value));
   expect(initialized).toHaveLength(fields.length);

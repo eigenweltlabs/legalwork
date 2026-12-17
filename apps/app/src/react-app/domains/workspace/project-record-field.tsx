@@ -15,7 +15,7 @@ import { loadBackOfficeDirectory, type BackOfficeDirectory } from "../back-offic
 import { pageRecords, RecordSourceContext, useLoadedRecords, useRecord, useRecordsById, type RecordSource } from "../back-office/record-pages";
 import { rememberMatter } from "./matter-picker-options";
 import { BackOfficeTheme, DirectoryEditorPopup } from "../back-office/twenty-controls";
-import { projectFieldLabel } from "./project-defaults-store";
+import { projectFieldLabel } from "./project-field-labels";
 import { CellEditor } from "../back-office/cell-editor";
 import { displayBackOfficeObject } from "../back-office/labels";
 import { addsFollowedMatter, useMatterAddition } from "../back-office/matter-addition";
