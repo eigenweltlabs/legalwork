@@ -1,8 +1,5 @@
-import { WorkspaceTabDropTarget } from "./workspace-tab-drop-target";
 import { ProjectFileDropTarget } from "../../workspace/project-file-transfer";
-import { startProjectViewDrag } from "./project-view-drag";
 import { projectViewFromPath, workspaceProjectRoute, workspaceViewRoute } from "@/react-app/shell/workspace-routes";
-import { PanelsTopLeft } from "lucide-react";
 import { projectViewTab, usePanelTabStore, workspacePanelKey } from "../panel/panel-tab-store";
 import { projectViewLabel } from "../panel/side-panel";
 import type { AssistantProfile } from "@legalwork/types/main-assistant";
@@ -12,13 +9,8 @@ import legalworkMarkDark from "@/assets/legalwork-mark-dark.svg";
 import {
   Search,
   Clock,
-  House,
-  MessageSquare,
-  Files,
-  ListTodo,
   Settings,
   WandSparkles,
-  TableProperties,
   Archive,
   ArchiveRestore,
   FlaskConical,
@@ -41,6 +33,7 @@ import {
   Tag,
   UserPlus,
   Users,
+  House,
 } from "lucide-react";
 import { LazyMotion, Reorder, domMax, m, useDragControls } from "motion/react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
@@ -110,6 +103,7 @@ import { openRequestsWorkspaceTab } from "../panel/panel-tab-store";
 import { workspaceSessionRoute } from "@/react-app/shell/workspace-routes";
 import {
   MAX_SESSIONS_PREVIEW,
+  allProjectSessions,
   sidebarSessionGroups,
   flattenSessionRows,
   getRootSessions,
@@ -132,7 +126,6 @@ import { cn } from "@/lib/utils";
 import { WorkspaceIcon } from "../../../design-system/workspace-icon";
 import { UnreadDot, SessionInboxIndicators, SessionStatusIndicator, isSessionActivityStatus, type SessionStatusIndicatorProps } from "@/components/chat/session-inbox-indicators";
 import { DEFAULT_SHELL_CONFIG, useShellConfig } from "../../../shell/shell-config";
-import { allProjectSessions, SessionProjectHover } from "./session-project-hover";
 import { SidebarCustomization, SIDEBAR_ITEMS } from "./sidebar-customization";
 import { startSessionDrag, acceptsSessionsDrag, readSessionsDrag } from "./session-drag";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -154,11 +147,15 @@ function useUnreadChats(sessions: SessionListItem[], workspaceId?: string) {
   return useSessionInboxStore(state => projectChatsUnread(state, sessions.filter(session => !isSessionArchived(session)), workspaceId));
 }
 
-function ScheduledSessionIcon({ sessionId }: { sessionId: string }) {
+function SessionIndicators({ sessionId, isPinned, children }: { sessionId: string; isPinned?: boolean; children: React.ReactNode }) {
   const automated = useSessionInboxStore(state => Boolean(state.entries[sessionId]?.automation));
-  return automated ? <span className="flex size-3.5 shrink-0 items-center justify-center">
-    <Clock strokeWidth={1.5} className="size-3.5! text-muted-foreground" role="img" aria-label={t("sidebar.automated_chat")}><title>{t("sidebar.automated_chat")}</title></Clock>
-  </span> : null;
+  return (
+    <span className="lw-session-indicators flex shrink-0 items-center gap-1.5 empty:hidden">
+      {isPinned && <Pin strokeWidth={1.5} className="size-3.5! rotate-45 text-muted-foreground/80" role="img" aria-label={t("session_management.pinned")} />}
+      {children}
+      {automated && <Clock strokeWidth={1.5} className="size-3.5! text-muted-foreground/80" role="img" aria-label={t("sidebar.automated_chat")} />}
+    </span>
+  );
 }
 
 function useCanManageSession() {
@@ -356,27 +353,43 @@ function SessionMenuContent({ variant, sessionId, workspaceId, isPinned, isArchi
 }
 
 function SessionActions({ className, sessionId, workspaceId, isPinned, isArchived }: SessionActionsProps) {
+  const { onArchiveSession } = useSidebarContext();
   if (!useCanManageSession()) return null;
 
+  const ArchiveIcon = isArchived ? ArchiveRestore : Archive;
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger className="size-6 text-muted-foreground" aria-label={t("sidebar.conversation_actions")}
-        render={
-          <Button variant="ghost" size="icon-sm" className={cn("size-6", className)}>
-            <MoreHorizontal className="size-4" />
-          </Button>
-        }
-      />
-      <DropdownMenuContent align="end" side="bottom" sideOffset={4} alignOffset={-4} className="w-56">
-        <SessionMenuContent
-          variant="dropdown"
-          sessionId={sessionId}
-          workspaceId={workspaceId}
-          isPinned={isPinned}
-          isArchived={isArchived}
+    <div className={cn("lw-session-actions absolute top-1/2 flex -translate-y-1/2 items-center gap-0.5", className)}>
+      <Button
+        type="button" variant="ghost" size="icon-xs" className="text-muted-foreground/80"
+        aria-label={isPinned ? t("session_management.unpin_session") : t("session_management.pin_session")}
+        onClick={() => useSessionManagementStore.getState().togglePin(sessionId)}
+      >
+        <Pin className={cn("size-[15px] rotate-45", isPinned && "fill-current")} strokeWidth={1.5} />
+      </Button>
+      <Button
+        type="button" variant="ghost" size="icon-xs" className="text-muted-foreground/80"
+        aria-label={isArchived ? t("session_management.unarchive_session") : t("session_management.archive_session")}
+        disabled={!onArchiveSession}
+        onClick={() => onArchiveSession?.(sessionId, !isArchived)}
+      >
+        <ArchiveIcon className="size-[15px]" strokeWidth={1.5} />
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          aria-label={t("sidebar.conversation_actions")}
+          render={<Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground/80"><MoreHorizontal className="size-4" /></Button>}
         />
-      </DropdownMenuContent>
-    </DropdownMenu>
+        <DropdownMenuContent align="end" side="bottom" sideOffset={4} alignOffset={-4} className="w-56">
+          <SessionMenuContent
+            variant="dropdown"
+            sessionId={sessionId}
+            workspaceId={workspaceId}
+            isPinned={isPinned}
+            isArchived={isArchived}
+          />
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }
 
@@ -389,14 +402,11 @@ type SessionContextMenuProps = {
 };
 
 function SessionContextMenu({ children, sessionId, workspaceId, isPinned, isArchived }: SessionContextMenuProps) {
-  const ctx = useSidebarContext();
-  const group = ctx.workspaceSessionGroups.find(group => group.workspace.id === workspaceId);
-  const session = group?.sessions.find(session => session.id === sessionId);
   if (!useCanManageSession()) return children;
 
   return (
     <ContextMenu>
-      {group && session ? <SessionProjectHover session={session} projectName={workspaceLabel(group.workspace)}><ContextMenuTrigger render={children} /></SessionProjectHover> : <ContextMenuTrigger render={children} />}
+      <ContextMenuTrigger render={children} />
       <ContextMenuContent className="w-56">
         <SessionMenuContent
           variant="context"
@@ -427,78 +437,116 @@ function RevealProjectItem({ workspace }: { workspace: WorkspaceInfo }) {
   if (client && !connections.data && !withoutConnections(connections.error)) return null;
   if (connections.data?.layout === 2 && (!main?.localPath || main.kind === "legal-storage")) return null;
   return (
-    <DropdownMenuItem onClick={() => main?.localPath ? void revealDesktopItemInDir(main.localPath).catch(() => undefined) : ctx.onRevealWorkspace(workspace.id)}>
+    <ContextMenuItem onClick={() => main?.localPath ? void revealDesktopItemInDir(main.localPath).catch(() => undefined) : ctx.onRevealWorkspace(workspace.id)}>
       <FolderOpen className="size-4" />
       {isWindowsPlatform() ? t("workspace_list.reveal_explorer") : t("workspace_list.reveal_finder")}
-    </DropdownMenuItem>
+    </ContextMenuItem>
   );
 }
 
-type WorkspaceActionsMenuProps = {
+type ProjectRowProps = {
   workspace: WorkspaceInfo;
-  className: string;
+  children: React.ReactNode;
+  expandable?: boolean;
+  removing: boolean;
 };
 
-function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProps) {
+function ProjectRow({ workspace, children, expandable, removing }: ProjectRowProps) {
   const ctx = useSidebarContext();
   const pinned = useProjectFavoritesStore(state => state.favoriteIds.includes(workspace.id));
   const toggleFavorite = useProjectFavoritesStore(state => state.toggleFavorite);
   const openPersonalisation = useProjectPersonalisation();
   const shared = useProjectSyncStore((store) => store.shared[workspace.id] === true);
   const share = useProjectSyncStore((store) => store.share);
+  const isExpanded = ctx.expandedWorkspaceIds.has(workspace.id);
+  const openHome = () => void ctx.onOpenProjectTab(workspace.id, "home", t("projects.home"));
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon"
-            className={cn("size-6", className)}
-            onClick={(e) => {
-              e.stopPropagation();
-            }}
-            aria-label={t("workspace_list.workspace_options")}
+    <ContextMenu disabled={removing}>
+      <ContextMenuTrigger className="group/workspace-header relative">
+        {children}
+        {!removing && (
+          <div
+            data-workspace-actions
+            className="pointer-events-none absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 text-muted-foreground opacity-0 group-hover/workspace-header:pointer-events-auto group-hover/workspace-header:opacity-100 group-has-[:focus-visible]/workspace-header:pointer-events-auto group-has-[:focus-visible]/workspace-header:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
           >
-            <MoreHorizontal className="size-4" />
-          </Button>
-        }
-      />
-      <DropdownMenuContent align="end" side="bottom" sideOffset={4} className="w-56">
-        <DropdownMenuItem onClick={() => toggleFavorite(workspace.id)}>
+            <Button
+              type="button" variant="ghost" size="icon-xs"
+              onClick={() => ctx.onCreateChatInWorkspace(workspace.id)}
+              disabled={ctx.newChatDisabled}
+              aria-label={t("session.new_task")}
+            >
+              <SquarePen className="size-3.5" strokeWidth={1.5} />
+            </Button>
+            <Button type="button" variant="ghost" size="icon-xs" onClick={openHome} aria-label={t("sidebar.project_overview")}>
+              <House className="size-3.5" strokeWidth={1.5} />
+            </Button>
+            {expandable && (
+              <Button
+                type="button" variant="ghost" size="icon-xs"
+                className="aria-expanded:bg-transparent aria-expanded:hover:bg-foreground/5"
+                aria-label={isExpanded ? t("sidebar.collapse") : t("sidebar.expand")}
+                aria-expanded={isExpanded}
+                onClick={() => ctx.toggleWorkspaceExpanded(workspace.id)}
+              >
+                <ChevronRight className={cn("size-3.5 transition-transform duration-200", isExpanded && "rotate-90")} />
+              </Button>
+            )}
+          </div>
+        )}
+      </ContextMenuTrigger>
+      <ContextMenuContent className="w-56" aria-label={t("workspace_list.workspace_options")}>
+        <ContextMenuItem onClick={openHome}>
+          <House className="size-4" />
+          {t("sidebar.project_overview")}
+        </ContextMenuItem>
+        {!expandable && (
+          <ContextMenuItem onClick={() => void ctx.onOpenProjectPage(workspace.id, "home")}>
+            <FolderOpen className="size-4" />
+            {t("projects.open_project")}
+          </ContextMenuItem>
+        )}
+        {ctx.onOpenProjectWindow && (
+          <ContextMenuItem onClick={() => ctx.onOpenProjectWindow?.(workspace.id, "workspace")}>
+            <AppWindowMac className="size-4" />
+            {t("sidebar.open_in_new_window")}
+          </ContextMenuItem>
+        )}
+        <ContextMenuSeparator />
+        <ContextMenuItem onClick={() => toggleFavorite(workspace.id)}>
           {pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
           {t(pinned ? "sidebar.unpin_project" : "sidebar.pin_project")}
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => ctx.onOpenRenameWorkspace(workspace.id)}>
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => ctx.onOpenRenameWorkspace(workspace.id)}>
           <Pencil className="size-4" />
           {t("workspace_list.edit_name")}
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => openPersonalisation(workspace.id)}>
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => openPersonalisation(workspace.id)}>
           <WandSparkles className="size-4" />
           {t("personalisation.project_prompt_menu")}
-        </DropdownMenuItem>
+        </ContextMenuItem>
         {workspace.workspaceType === "local" ? (
-          <DropdownMenuItem onClick={() => share({ workspaceId: workspace.id, name: workspaceLabel(workspace) })}>
+          <ContextMenuItem onClick={() => share({ workspaceId: workspace.id, name: workspaceLabel(workspace) })}>
             {shared ? <Users className="size-4" /> : <UserPlus className="size-4" />}
             {shared ? t("project_sync.manage_sharing") : t("project_sync.share_project")}
-          </DropdownMenuItem>
+          </ContextMenuItem>
         ) : null}
         {workspace.workspaceType === "local" ? <RevealProjectItem workspace={workspace} /> : null}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => ctx.onOpenCreateGroupModal?.(workspace.id)}>
+        <ContextMenuSeparator />
+        <ContextMenuItem onClick={() => ctx.onOpenCreateGroupModal?.(workspace.id)}>
           <FolderPlus className="size-4" />
           {t("session_management.new_group")}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem
           variant="destructive"
           onClick={() => ctx.onForgetWorkspace(workspace.id)}
         >
           <Trash2 className="size-4" />
           {t("workspace_list.remove_workspace")}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 
@@ -561,6 +609,34 @@ export type AppSidebarProps = {
   onStartResize?: React.PointerEventHandler<HTMLButtonElement>;
 };
 
+// Which projects show their chats, and which sections are closed, survives a
+// restart and is changed only by the user, as in the other agent apps.
+const EXPANDED_PROJECTS_KEY = "legalwork.sidebar.expandedProjects";
+/** Rows each sidebar section lists before "Show more". */
+const SECTION_PREVIEW_LIMIT = 7;
+const RECENT_STEP = 20;
+
+/** The one "Show more" / "Show less" control every sidebar list uses. */
+function SidebarShowMore({ expanded, onClick, className }: { expanded: boolean; onClick: () => void; className?: string }) {
+  return <li className="list-none">
+    <Button variant="ghost" className={cn("h-[30px] justify-start px-2 text-[13px] font-normal text-muted-foreground/80 hover:text-foreground", className)} aria-expanded={expanded} onClick={onClick}>
+      {expanded ? t("workspace_list.show_less") : t("sidebar.show_more")}
+    </Button>
+  </li>;
+}
+const CLOSED_SECTIONS_KEY = "legalwork.sidebar.closedSections";
+function readStoredIds(key: string): Set<string> {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+function writeStoredIds(key: string, ids: Set<string>) {
+  try { localStorage.setItem(key, JSON.stringify([...ids])); } catch { /* storage unavailable */ }
+}
+
 function useSessionTree(
   sessions: WorkspaceSessionGroup["sessions"],
   sessionStatusById: Record<string, string> | undefined,
@@ -602,9 +678,8 @@ function AppSidebarContent(props: AppSidebarProps) {
     },
     [navigate, props.selectedWorkspaceId],
   );
-  const [expandedWorkspaceIds, setExpandedWorkspaceIds] = React.useState<Set<string>>(
-    () => new Set(),
-  );
+  const [expandedWorkspaceIds, setExpandedWorkspaceIds] = React.useState<Set<string>>(() => readStoredIds(EXPANDED_PROJECTS_KEY));
+  React.useEffect(() => writeStoredIds(EXPANDED_PROJECTS_KEY, expandedWorkspaceIds), [expandedWorkspaceIds]);
   const [expandedSessionIds, setExpandedSessionIds] = React.useState<Set<string>>(
     () => new Set(),
   );
@@ -648,11 +723,6 @@ function AppSidebarContent(props: AppSidebarProps) {
     });
   }, []);
 
-  React.useEffect(() => {
-    const id = props.selectedWorkspaceId.trim();
-    if (!id) return;
-    expandWorkspace(id);
-  }, [props.selectedWorkspaceId, props.selectedSessionId, expandWorkspace]);
   // An expanded project shows its chats: ask for its list now.
   const showSessionList = useSessionListDemand(state => state.show);
   React.useEffect(() => { for (const id of expandedWorkspaceIds) showSessionList(id); }, [expandedWorkspaceIds, showSessionList]);
@@ -694,15 +764,20 @@ function AppSidebarContent(props: AppSidebarProps) {
     : "";
   const sidebarBrandAlt = sidebarBrandName || DEFAULT_SHELL_CONFIG.sidebarBrandName;
 
-  const newChatSection = shellConfig.navNewChat ? <SidebarMenuItem key="navNewChat" className="mb-1 flex items-center gap-1">
-            <SidebarMenuButton className="min-w-0 flex-1 text-sm leading-5 font-medium text-foreground [&_svg]:size-4" disabled={Boolean(openProjectId) && props.newChatDisabled} onClick={() => {
+  const newChatSection = shellConfig.navNewChat ? <SidebarMenuItem key="navNewChat" className="lw-sidebar-actions mx-2 flex items-center p-[3px]">
+            <SidebarMenuButton className="h-[30px] min-w-0 flex-1 justify-center gap-1.5 rounded-[9px] px-2 text-[13.5px] font-medium text-foreground transition-colors hover:bg-sidebar-accent [&_svg]:size-[15px] [&_svg]:text-foreground" onClick={props.onOpenCreateWorkspace} aria-label={t("projects.create")} title={t("projects.create")}>
+              <FolderPlus strokeWidth={1.85} aria-hidden="true" />
+              <span className="min-w-0 truncate">{t("sidebar.project_short")}</span>
+            </SidebarMenuButton>
+            <span aria-hidden="true" className="lw-sidebar-actions-divider" />
+            <SidebarMenuButton className="h-[30px] min-w-0 flex-1 justify-center gap-1.5 rounded-[9px] px-2 text-[13.5px] font-medium text-foreground transition-colors hover:bg-sidebar-accent [&_svg]:size-[15px] [&_svg]:text-foreground" disabled={Boolean(openProjectId) && props.newChatDisabled} onClick={() => {
               if (openProjectId) props.onCreateChatInWorkspace(openProjectId);
               else if (props.onNewChat) props.onNewChat();
               else if (props.onShowChats) props.onShowChats();
               else navigate("/home");
-            }}>
-              <span aria-hidden="true" className="inline-flex size-5 shrink-0 items-center justify-center"><SquarePen className="size-4" strokeWidth={1.5} /></span>
-              <span className="min-w-0 flex-1 truncate">{t("projects.new_chat")}</span>
+            }} aria-label={t("projects.new_chat")} title={t("projects.new_chat")}>
+              <SquarePen strokeWidth={1.85} aria-hidden="true" />
+              <span className="min-w-0 truncate">{t("sidebar.chat_short")}</span>
             </SidebarMenuButton>
           </SidebarMenuItem> : null;
   const projectRoles = useProjectSyncStore((state) => state.roles);
@@ -712,19 +787,12 @@ function AppSidebarContent(props: AppSidebarProps) {
   const favoriteIds = useProjectFavoritesStore(state => state.favoriteIds);
   const pinnedProjects = props.workspaceSessionGroups.filter(group => favoriteIds.includes(group.workspace.id));
   const allSessions = React.useMemo(() => allProjectSessions(props.workspaceSessionGroups, pinned), [props.workspaceSessionGroups, pinned]);
-  const [recentLimit, setRecentLimit] = React.useState(10);
-  const [closedSections, setClosedSections] = React.useState<Set<string>>(() => new Set());
+  const [recentLimit, setRecentLimit] = React.useState(SECTION_PREVIEW_LIMIT);
+  const toggleSectionInFull = (key: string) => setSectionsShownInFull(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
+  const [closedSections, setClosedSections] = React.useState<Set<string>>(() => readStoredIds(CLOSED_SECTIONS_KEY));
+  const [sectionsShownInFull, setSectionsShownInFull] = React.useState<Set<string>>(() => new Set());
+  React.useEffect(() => writeStoredIds(CLOSED_SECTIONS_KEY, closedSections), [closedSections]);
   const toggleSection = (key: string) => setClosedSections(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
-  React.useEffect(() => {
-    if (!props.selectedSessionId) return;
-    setClosedSections(current => {
-      const next = new Set(current);
-      next.delete("sectionProjects");
-      next.delete("sectionSharedProjects");
-      next.delete("sectionRecent");
-      return next;
-    });
-  }, [props.selectedWorkspaceId, props.selectedSessionId]);
   const projectsPage = location.pathname === "/projects";
   const actions: MainRailActions = {
     navHome: { onClick: () => { setOpen(true); props.onShowChats?.(); }, active: location.pathname === "/home" },
@@ -755,17 +823,25 @@ function AppSidebarContent(props: AppSidebarProps) {
     const sessions = allSessions.filter(({ session }) => key === "sectionPinned" ? pinned.has(session.id) : !pinned.has(session.id));
     if (key === "sectionPinned") sessions.sort((a, b) => pinOrder.indexOf(a.session.id) - pinOrder.indexOf(b.session.id));
     if (key === "sectionPinned" && !sessions.length) return null;
-    const visible = key === "sectionRecent" ? sessions.slice(0, recentLimit) : sessions;
-    return <section key={key} className="px-2 pb-3">
-      <button className="flex h-9 w-full items-center gap-1.5 px-2 text-xs text-muted-foreground" onClick={() => toggleSection(key)} aria-expanded={!closedSections.has(key)}>
-        {t(SIDEBAR_ITEMS[key].label)}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90")} /><UnreadDot unread={closedSections.has(key) && sessions.some(({ session }) => unreadSession(inbox, session.id))} />
-      </button>
-      {!closedSections.has(key) && <SidebarMenu className="gap-0.5">
-        {visible.map(({ session, workspace }) => <GlobalSessionRow key={session.id} session={session} workspace={workspace} />)}
-        {!visible.length && <li className="px-2 py-2 text-xs text-muted-foreground">{t("projects.no_sessions")}</li>}
-        {key === "sectionRecent" && sessions.length > recentLimit && <li><Button variant="ghost" className="h-8 justify-start px-2 text-xs text-muted-foreground" onClick={() => setRecentLimit(count => count + 10)}>{t("sidebar.show_more")}</Button></li>}
-      </SidebarMenu>}
-    </section>;
+    const limit = key === "sectionRecent" ? recentLimit : sectionsShownInFull.has(key) ? sessions.length : SECTION_PREVIEW_LIMIT;
+    const visible = sessions.slice(0, limit);
+    const more = sessions.length > visible.length;
+    const expanded = key === "sectionRecent" ? recentLimit > SECTION_PREVIEW_LIMIT : sectionsShownInFull.has(key);
+    return <Collapsible key={key} render={<section />} open={!closedSections.has(key)} onOpenChange={() => toggleSection(key)} className="px-2 pb-3">
+      <CollapsibleTrigger className="group/section-head flex h-8 w-full items-center gap-1.5 px-2 lw-sidebar-section-label">
+        {t(SIDEBAR_ITEMS[key].label)}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && sessions.some(({ session }) => unreadSession(inbox, session.id))} />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="lw-sidebar-fold">
+        <SidebarMenu className="gap-0">
+          {visible.map(({ session, workspace }) => <GlobalSessionRow key={session.id} session={session} workspace={workspace} />)}
+          {!visible.length && <li className="px-2 py-1.5 text-[13px] leading-[18px] text-muted-foreground">{t("workspace.no_tasks")}</li>}
+          {(more || expanded) && <SidebarShowMore expanded={!more} onClick={() => {
+            if (key === "sectionRecent") setRecentLimit(more ? recentLimit + RECENT_STEP : SECTION_PREVIEW_LIMIT);
+            else toggleSectionInFull(key);
+          }} />}
+        </SidebarMenu>
+      </CollapsibleContent>
+    </Collapsible>;
   };
 
   const contextValue: SidebarContextValue = {
@@ -781,6 +857,11 @@ function AppSidebarContent(props: AppSidebarProps) {
     onOpenProjectPage: async (workspaceId, page) => {
       if (await props.onSelectWorkspace(workspaceId) === false) return;
       navigate(workspaceViewRoute(workspaceId, page));
+    },
+    onOpenProjectTab: async (workspaceId, page, label) => {
+      if (await props.onSelectWorkspace(workspaceId) === false) return;
+      usePanelTabStore.getState().openTab(workspacePanelKey(workspaceId), projectViewTab(page, label));
+      navigate(workspaceSessionRoute(workspaceId) + "?view=workspace");
     },
     onOpenProjectFiles: props.onOpenProjectFiles,
     projectFilesOpen: props.projectFilesOpen,
@@ -814,18 +895,18 @@ function AppSidebarContent(props: AppSidebarProps) {
     <SidebarContext.Provider value={contextValue}>
       <SidebarClientContext.Provider value={props.accountClient}>
       <Sidebar
-        collapsible="icon"
+        collapsible="rail"
         role="navigation"
         aria-label={t("sidebar.main_navigation")}
         className="group/project-sidebar mac:**:data-[sidebar=sidebar]:bg-transparent"
       >
-        <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 flex-1 overflow-clip">
         {(!customizingNavigation || collapsed) && <MainActionRail client={props.accountClient} workspaceId={props.selectedWorkspaceId} actions={actions} onOpenSettings={props.onOpenSettings} unreadTasks={unreadTasks}>
           <EigenweltAccountMenu client={props.accountClient} workspaceId={props.selectedWorkspaceId} />
         </MainActionRail>}
-        <div className={cn("lw-chat-sidebar flex min-h-0 min-w-0 flex-1 flex-col group-data-[collapsible=icon]:hidden", props.assistantActive && "hidden")}>
+        <div inert={collapsed} className={cn("lw-chat-sidebar flex min-h-0 min-w-0 flex-1 flex-col md:min-w-[calc(var(--sidebar-width)-var(--sidebar-width-icon))]", props.assistantActive && "hidden")}>
         {customizingNavigation ? <SidebarCustomization client={props.accountClient} workspaceId={props.selectedWorkspaceId} assistantIcon={props.assistantProfile?.icon} onDone={finishCustomizingNavigation} /> : <>
-        <div className="flex shrink-0 flex-col pb-1 mac:titlebar-no-drag">
+        <div className="flex shrink-0 flex-col mac:titlebar-no-drag">
         <div className="shrink-0 px-2 pb-1 mac:titlebar-no-drag">
           <div className={cn("lw-sidebar-brand flex gap-2.5 px-3", showSidebarBrandName ? "items-center py-2" : "items-center py-0") }>
             <img
@@ -854,35 +935,51 @@ function AppSidebarContent(props: AppSidebarProps) {
           </div>
         </div>
         <SidebarWorkflowGenerationBadge onOpenSession={(workspaceId, sessionId) => navigate(workspaceSessionRoute(workspaceId, sessionId))} />
-        <SidebarMenu className="px-2 pb-3 pt-1">
+        <SidebarMenu className="px-2 py-2">
           {newChatSection}
         </SidebarMenu>
         </div>
         <LazyMotion features={domMax}><m.div ref={setProjectScroller} layoutScroll data-slot="sidebar-content" data-sidebar="content" className="no-scrollbar min-h-0 flex-1 overflow-y-auto pt-1 mac:titlebar-no-drag">
           {shellConfig.chatSectionOrder.filter(key => key !== "navNewChat").filter(key => shellConfig[key]).map(key => {
-            if (key === "sectionPinnedProjects") return pinnedProjects.length ? <section key={key} className="px-2 pb-3">
-              <button className="flex h-9 w-full items-center gap-1.5 px-2 text-xs text-muted-foreground" onClick={() => toggleSection(key)} aria-expanded={!closedSections.has(key)}>
-                {t("sidebar.pinned_projects")}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90")} /><UnreadDot unread={closedSections.has(key) && pinnedProjects.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} />
-              </button>
-              {!closedSections.has(key) && <SidebarMenu className="gap-0.5">{pinnedProjects.map(({ workspace }) => <PinnedProjectRow key={workspace.id} workspace={workspace} />)}</SidebarMenu>}
-            </section> : null;
+            if (key === "sectionPinnedProjects") return pinnedProjects.length ? <Collapsible key={key} render={<section />} open={!closedSections.has(key)} onOpenChange={() => toggleSection(key)} className="px-2 pb-3">
+              <CollapsibleTrigger className="group/section-head flex h-8 w-full items-center gap-1.5 px-2 lw-sidebar-section-label">
+                {t("sidebar.pinned_projects")}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && pinnedProjects.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} />
+              </CollapsibleTrigger>
+              <CollapsibleContent className="lw-sidebar-fold">
+                <SidebarMenu className="gap-0">
+                  {(sectionsShownInFull.has(key) ? pinnedProjects : pinnedProjects.slice(0, SECTION_PREVIEW_LIMIT)).map(({ workspace }) => <PinnedProjectRow key={workspace.id} workspace={workspace} />)}
+                  {pinnedProjects.length > SECTION_PREVIEW_LIMIT && <SidebarShowMore expanded={sectionsShownInFull.has(key)} onClick={() => toggleSectionInFull(key)} />}
+                </SidebarMenu>
+              </CollapsibleContent>
+            </Collapsible> : null;
             if (key !== "sectionProjects" && key !== "sectionSharedProjects") return sessionSection(key);
             const shared = key === "sectionSharedProjects";
             const sectionGroups = projectSectionGroups(props.workspaceSessionGroups, projectRoles, shared);
             const groups = shellConfig.sortProjectsByName ? sortProjectGroupsByName(sectionGroups) : sectionGroups;
-            return <section key={key} className="pb-3">
-              <div className="flex h-9 items-center gap-1 px-4">
-                <button className="flex flex-1 items-center gap-1.5 text-xs text-muted-foreground" aria-expanded={!closedSections.has(key)} onClick={() => toggleSection(key)}>{t(SIDEBAR_ITEMS[key].label)}<ChevronRight className={cn("size-3 transition-transform", !closedSections.has(key) && "rotate-90")} /><UnreadDot unread={closedSections.has(key) && groups.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} /></button>
-                <Button variant="ghost" size="icon-xs" aria-label={t("sidebar.all_projects")} title={t("sidebar.all_projects")} onClick={() => props.onShowProjects?.()}><LayoutGrid className="size-3.5" /></Button>
-                {!shared && <Button variant="ghost" size="icon-xs" aria-label={t("projects.create")} onClick={props.onOpenCreateWorkspace}><Plus className="size-3.5" /></Button>}
+            // Shared projects appear only once someone has shared one.
+            if (shared && !groups.length) return null;
+            // The first projects in the user's order, plus the open one wherever it sits.
+            const showAllProjects = sectionsShownInFull.has(key) || groups.length <= SECTION_PREVIEW_LIMIT;
+            const visibleGroups = showAllProjects ? groups : groups.filter((group, index) => index < SECTION_PREVIEW_LIMIT || group.workspace.id === props.selectedWorkspaceId);
+            const hiddenProjects = groups.length - visibleGroups.length;
+            return <Collapsible key={key} render={<section />} open={!closedSections.has(key)} onOpenChange={() => toggleSection(key)} className="pb-3">
+              <div className="group/section-head flex h-8 items-center gap-0.5 ps-4 pe-3.5">
+                <CollapsibleTrigger className="flex min-w-0 flex-1 items-center gap-1.5 lw-sidebar-section-label">
+                  <span className="truncate">{t(SIDEBAR_ITEMS[key].label)}</span>
+                  <ChevronRight className={cn("size-3 shrink-0 transition-transform", !closedSections.has(key) && "rotate-90 opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100")} /><UnreadDot unread={closedSections.has(key) && groups.some(group => group.sessions.some(session => !isSessionArchived(session) && unreadSession(inbox, session.id)))} />
+                </CollapsibleTrigger>
+                <Button variant="ghost" size="icon-xs" className="opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100" aria-label={t("sidebar.all_projects")} title={t("sidebar.all_projects")} onClick={() => props.onShowProjects?.()}><LayoutGrid className="size-3.5" /></Button>
+                {!shared && <Button variant="ghost" size="icon-xs" className="opacity-0 group-hover/section-head:opacity-100 group-has-[:focus-visible]/section-head:opacity-100" aria-label={t("projects.create")} onClick={props.onOpenCreateWorkspace}><Plus className="size-3.5" /></Button>}
               </div>
-              {!closedSections.has(key) && <Reorder.Group as="div" axis="y" values={groups.map(group => group.workspace.id)} onReorder={ids => props.onReorderWorkspaces?.(reorderProjectSection(props.workspaceSessionGroups.map(group => group.workspace.id), ids))} className={cn("flex flex-col", groups.length <= VIRTUAL_PROJECT_THRESHOLD && "gap-px")}>
-                {groups.length > VIRTUAL_PROJECT_THRESHOLD
-                  ? <VirtualProjectList items={groups} itemKey={group => group.workspace.id} keepMounted={group => expandedWorkspaceIds.has(group.workspace.id)} scrollElement={projectScroller} renderItem={renderProject} />
-                  : groups.map(renderProject)}
-                {shared && !groups.length && <p className="px-4 py-2 text-xs text-muted-foreground">{t("projects.shared_empty")}</p>}
-              </Reorder.Group>}
-            </section>;
+              <CollapsibleContent className="lw-sidebar-fold">
+                <Reorder.Group as="div" axis="y" values={visibleGroups.map(group => group.workspace.id)} onReorder={ids => props.onReorderWorkspaces?.(reorderProjectSection(props.workspaceSessionGroups.map(group => group.workspace.id), ids))} className={cn("flex flex-col", visibleGroups.length <= VIRTUAL_PROJECT_THRESHOLD && "gap-px")}>
+                  {visibleGroups.length > VIRTUAL_PROJECT_THRESHOLD
+                    ? <VirtualProjectList items={visibleGroups} itemKey={group => group.workspace.id} keepMounted={group => expandedWorkspaceIds.has(group.workspace.id)} scrollElement={projectScroller} renderItem={renderProject} />
+                    : visibleGroups.map(renderProject)}
+                </Reorder.Group>
+                {groups.length > SECTION_PREVIEW_LIMIT && (hiddenProjects > 0 || sectionsShownInFull.has(key)) && <ul className="px-2"><SidebarShowMore expanded={sectionsShownInFull.has(key)} onClick={() => toggleSectionInFull(key)} /></ul>}
+              </CollapsibleContent>
+            </Collapsible>;
           })}
         </m.div></LazyMotion>
         <div className="shrink-0">
@@ -927,7 +1024,9 @@ function WorkspaceReorderItem({ group, showInitialLoading, canReorder }: {
     whileDrag={{ zIndex: 20, boxShadow: "0 12px 28px -8px rgb(0 0 0 / 0.2), 0 0 0 1px var(--border)" }}
     transition={{ layout: { type: "spring", stiffness: 420, damping: 38 } }}>
     <WorkspaceSidebarGroup group={group} showInitialLoading={showInitialLoading}
-      onWorkspaceTitlePointerDown={canReorder ? event => dragControls.start(event, { distanceThreshold: 10 }) : undefined} />
+      onWorkspaceTitlePointerDown={canReorder ? event => {
+        if (event.button === 0) dragControls.start(event, { distanceThreshold: 10 });
+      } : undefined} />
   </Reorder.Item>;
 }
 
@@ -960,20 +1059,27 @@ function WorkspaceHeader({
       {...props}
       title={t("workspace.open_workspace")}
       className={cn(
-        "pr-10 [&_.lw-folder-icon]:size-5 group-hover/workspace-header:bg-sidebar-accent group-hover/workspace-header:text-sidebar-accent-foreground mac:group-hover/workspace-header:bg-black/5 dark:mac:group-hover/workspace-header:bg-white/10",
-        statusLabel && "h-10",
+        "h-[30px] gap-2 px-2 py-0 text-[14px] font-normal data-active:font-normal [&_svg]:size-[15px] group-hover/workspace-header:bg-sidebar-accent group-hover/workspace-header:text-sidebar-accent-foreground mac:group-hover/workspace-header:bg-black/5 dark:mac:group-hover/workspace-header:bg-white/10",
+        statusLabel && "h-auto min-h-10 py-1",
       )}
       onClick={(event) => {
         onClick?.(event);
         if (!event.defaultPrevented) void ctx.onOpenWorkspace(workspace.id);
       }}
-      onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "home")}
+      onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "workspace")}
     >
-      <span className="relative flex size-5 shrink-0">
-        <ProjectFolderIcon workspaceId={workspace.id} open={isExpanded} />
+      {/* The folder toggles the project's chats; the rest of the row opens it. */}
+      <span
+        className="relative flex size-[15px] shrink-0 cursor-pointer"
+        data-project-folder-toggle
+        onClick={(event) => { event.stopPropagation(); ctx.toggleWorkspaceExpanded(workspace.id); }}
+        onDoubleClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <ProjectFolderIcon workspaceId={workspace.id} open={isExpanded} plain />
         {isRunning && (
           <SessionStatusIndicator
-            className="absolute -right-1 -bottom-1 rounded-full bg-sidebar text-sidebar-foreground ring-2 ring-sidebar [&>svg]:size-3"
+            className="absolute -right-1 -bottom-1 rounded-full bg-sidebar text-sidebar-foreground ring-2 ring-sidebar [&>svg]:size-2.5"
             status="running"
             isStreaming
             isActive={false}
@@ -981,27 +1087,21 @@ function WorkspaceHeader({
         )}
       </span>
       <div
-        className={cn("min-w-0 flex-1 cursor-grab touch-none active:cursor-grabbing", isExpanded
-          ? "group-hover/workspace-header:pr-14 group-focus-within/workspace-header:pr-14 group-has-data-popup-open/workspace-header:pr-14 [@media(hover:none)]:pr-14"
-          : "group-hover/workspace-header:pr-7 group-focus-within/workspace-header:pr-7 group-has-data-popup-open/workspace-header:pr-7 [@media(hover:none)]:pr-7")}
+        className="min-w-0 flex-1 cursor-grab touch-none active:cursor-grabbing group-hover/workspace-header:pr-20 group-has-[:focus-visible]/workspace-header:pr-20 group-has-data-popup-open/workspace-header:pr-20 [@media(hover:none)]:pr-20"
         data-workspace-drag-handle
         onPointerDown={onTitlePointerDown}
       >
         <span className="block truncate">{workspaceLabel(workspace)}</span>
         {statusLabel ? (
-          <span className={cn("block text-xs", isError ? "text-destructive" : "text-muted-foreground")}>
+          <span className={cn("block text-xs wrap-anywhere whitespace-normal", isError ? "text-destructive" : "text-muted-foreground")}>
             {statusLabel}
           </span>
         ) : null}
       </div>
-      <span className="flex size-3.5 shrink-0 items-center justify-center">
-        {isLoading ? <Loader2 className="size-3.5 animate-spin text-muted-foreground" /> : <UnreadDot unread={unread} />}
-      </span>
+      {isLoading && <Loader2 className="size-3.5 animate-spin text-muted-foreground group-hover/workspace-header:hidden group-has-[:focus-visible]/workspace-header:hidden group-has-data-popup-open/workspace-header:hidden [@media(hover:none)]:hidden" />}
     </SidebarMenuButton>
   );
 }
-
-const PROJECT_FEATURE_CLASS = "min-h-8 h-auto gap-2 rounded-md px-2.5 ps-2.5 py-1.5 text-[13px] data-active:bg-background data-active:hover:bg-background data-active:active:bg-background data-active:group-hover/menu-sub-item:bg-background data-active:shadow-xs data-active:ring-1 data-active:ring-border/50 [&>span:last-child]:whitespace-normal [&>span:last-child]:text-clip";
 
 type WorkspaceSidebarGroupProps = {
   className?: string;
@@ -1030,11 +1130,6 @@ function WorkspaceSidebarGroup({
   const taskLoadError = getWorkspaceTaskLoadErrorDisplay(workspace, group.error);
   const isExpanded = ctx.expandedWorkspaceIds.has(workspace.id);
   const isSelected = ctx.selectedWorkspaceId === workspace.id;
-  const [sessionsOpen, setSessionsOpen] = React.useState(false);
-  const { config } = useShellConfig();
-  const showSessions = !config.collapseProjectSessions || sessionsOpen;
-  const projectNavItems = config.projectNavOrder.filter(key => key === "projectSessions" || config[key]);
-
 
   const statusLabel = (() => {
     if (removing) return t("catalog.removing");
@@ -1046,8 +1141,6 @@ function WorkspaceSidebarGroup({
     return workspaceKindLabel(workspace);
   })();
 
-
-
   return (
     <SidebarGroup className={className}>
       <SidebarGroupContent>
@@ -1058,7 +1151,7 @@ function WorkspaceSidebarGroup({
             onOpenChange={() => ctx.toggleWorkspaceExpanded(workspace.id)}
             className="group/collapsible"
           >
-            <div className="group/workspace-header relative">
+            <ProjectRow workspace={workspace} expandable removing={removing}>
               <ProjectFileDropTarget hint projectId={workspace.id}><WorkspaceHeader
                 workspace={workspace}
                 unread={unread}
@@ -1072,97 +1165,11 @@ function WorkspaceSidebarGroup({
                 isRunning={backgroundRunning || group.sessions.some((session) => isStreamingSessionStatus(ctx.sessionStatusById?.[session.id]))}
                 onTitlePointerDown={removing ? undefined : onWorkspaceTitlePointerDown}
               /></ProjectFileDropTarget>
-              {!removing && <div data-workspace-actions className="group/workspace-actions absolute right-16 top-1/2 flex -translate-y-1/2 items-center gap-1">
-                {isExpanded && <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-6 text-muted-foreground opacity-0 group-hover/workspace-header:opacity-100 group-focus-within/workspace-header:opacity-100 [@media(hover:none)]:opacity-100"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    ctx.onCreateChatInWorkspace(workspace.id);
-                  }}
-                  disabled={ctx.newChatDisabled}
-                  aria-label={t("session.new_task")}
-                  title={t("session.new_task")}
-                >
-                  <SquarePen className="size-3.5" strokeWidth={1.5} />
-                </Button>}
-                <WorkspaceActionsMenu
-                  workspace={workspace}
-                  className="size-6 text-muted-foreground opacity-0 group-hover/workspace-header:opacity-100 group-focus-within/workspace-header:opacity-100 [@media(hover:none)]:opacity-100 data-popup-open:opacity-100"
-                />
-              </div>}
-              <Button
-                variant="ghost"
-                size="icon"
-                className="absolute right-2 top-1/2 size-6 -translate-y-1/2 text-muted-foreground flex items-center justify-center group/expand-collapse-button"
-                aria-label={isExpanded ? t("sidebar.collapse") : t("sidebar.expand")}
-                aria-expanded={isExpanded}
-                disabled={removing}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  ctx.toggleWorkspaceExpanded(workspace.id);
-                }}
-              >
-                <ChevronRight className={cn("size-4 transition-transform duration-200 text-muted-foreground group-hover/expand-collapse-button:text-foreground", isExpanded && "rotate-90")} />
-              </Button>
-            </div>
+            </ProjectRow>
 
-            <CollapsibleContent className="pt-1 pb-3">
-              <div className="ml-5 mr-1 border-l border-sidebar-border/70 pl-2">
-                {<SidebarMenuSub className="gap-1.5 rounded-xl bg-sidebar-accent/65 p-1">
-                  {projectNavItems.map(key => <React.Fragment key={key}>
-                  {(key === "projectFiles" || (!projectNavItems.includes("projectFiles") && key === "projectSessions")) && <SidebarMenuSubItem className="mt-1 border-t border-sidebar-border/70 pt-2"><WorkspaceTabDropTarget projectId={workspace.id} projectName={workspaceLabel(workspace)} sessionTitle={id => getDisplaySessionTitle(group.sessions.find(session => session.id === id)?.title)} onOpen={() => ctx.onOpenWorkspace(workspace.id)}><SidebarMenuSubButton className={PROJECT_FEATURE_CLASS} isActive={isSelected && ctx.activeProjectFeature === "workspace"} onClick={() => void ctx.onOpenWorkspace(workspace.id)}><PanelsTopLeft className="size-4" strokeWidth={1.5} /><span>{t("workspace.workbench")}</span></SidebarMenuSubButton></WorkspaceTabDropTarget></SidebarMenuSubItem>}
-                  {({
-                  projectCalendar: <SidebarMenuSubItem key="projectCalendar"><SidebarMenuSubButton draggable onDragStart={event => startProjectViewDrag(event.dataTransfer, workspace.id, "calendar")} className={PROJECT_FEATURE_CLASS} isActive={isSelected && ctx.activeProjectFeature === "calendar"} onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "calendar")} onClick={() => { void ctx.onOpenProjectPage(workspace.id, "calendar"); }}><SIDEBAR_ITEMS.projectCalendar.icon className="size-4" strokeWidth={1.5} /><span>{t("calendar.title")}</span></SidebarMenuSubButton></SidebarMenuSubItem>,
-                  projectHome: <SidebarMenuSubItem key="projectHome">
-                    <SidebarMenuSubButton draggable onDragStart={event => startProjectViewDrag(event.dataTransfer, workspace.id, "home")} className={PROJECT_FEATURE_CLASS} isActive={isSelected && ctx.activeProjectFeature === "home"} onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "home")} onClick={() => { void ctx.onOpenProjectPage(workspace.id, "home"); }}>
-                      <House className="size-4" strokeWidth={1.5} />
-                      <span>{t("workspace.overview")}</span>
-                    </SidebarMenuSubButton>
-                  </SidebarMenuSubItem>,
-                  projectReviews: <SidebarMenuSubItem key="projectReviews">
-                    <SidebarMenuSubButton draggable onDragStart={event => startProjectViewDrag(event.dataTransfer, workspace.id, "reviews")} className={PROJECT_FEATURE_CLASS} isActive={isSelected && ctx.activeProjectFeature === "reviews"} onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "reviews")} onClick={() => { void ctx.onOpenProjectPage(workspace.id, "reviews"); }}>
-                      <TableProperties className="size-4" strokeWidth={1.5} />
-                      <span>{t("projects.tab_review")}</span>
-                    </SidebarMenuSubButton>
-                  </SidebarMenuSubItem>,
-                  projectTasks: <SidebarMenuSubItem key="projectTasks">
-                    <SidebarMenuSubButton draggable onDragStart={event => startProjectViewDrag(event.dataTransfer, workspace.id, "tasks")} className={PROJECT_FEATURE_CLASS} isActive={isSelected && ctx.activeProjectFeature === "tasks"} onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "tasks")} onClick={() => { void ctx.onOpenProjectPage(workspace.id, "tasks"); }}>
-                      <ListTodo className="size-4" strokeWidth={1.5} />
-                      <span>{t("projects.tasks")}</span>
-                    </SidebarMenuSubButton>
-                  </SidebarMenuSubItem>,
-                  projectFiles: <SidebarMenuSubItem key="projectFiles">
-                    <ProjectFileDropTarget hint projectId={workspace.id}><SidebarMenuSubButton draggable onDragStart={event => startProjectViewDrag(event.dataTransfer, workspace.id, "files")} className={PROJECT_FEATURE_CLASS} isActive={isSelected && ctx.activeProjectFeature === "files"} onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "files")} onClick={() => ctx.onOpenProjectFiles(workspace.id)}>
-                      <Files className="size-4" strokeWidth={1.5} />
-                      <span>{t("projects.files")}</span>
-                    </SidebarMenuSubButton></ProjectFileDropTarget>
-                  </SidebarMenuSubItem>,
-                  projectSessions: <li key="projectSessions">
-                    <div className="group/project-sessions-heading relative">
-                      <ProjectFileDropTarget hint projectId={workspace.id} mode="chat"><SidebarMenuSubButton draggable onDragStart={event => startProjectViewDrag(event.dataTransfer, workspace.id, "sessions")} className={cn(PROJECT_FEATURE_CLASS, "pe-14")} isActive={isSelected && ctx.activeProjectFeature === "sessions"} onClick={() => void ctx.onOpenProjectPage(workspace.id, "sessions")}>
-                        <MessageSquare className="size-4" strokeWidth={1.5} />
-                        <span className="min-w-0 flex-1 truncate">{t("projects.sessions")}</span>{!showSessions && unread && <UnreadDot unread />}
-                      </SidebarMenuSubButton></ProjectFileDropTarget>
-                      {config.collapseProjectSessions && <Button variant="ghost" size="icon-xs" className="absolute right-0.5 top-1/2 size-6 -translate-y-1/2 text-muted-foreground" aria-label={t(showSessions ? "project_browser.collapse_sessions" : "project_browser.expand_sessions")} aria-expanded={showSessions} onClick={() => setSessionsOpen(!showSessions)}><ChevronRight className={cn("size-3.5 transition-transform", showSessions && "rotate-90")} /></Button>}
-                      <DropdownMenu>
-                        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" className={cn("absolute top-1/2 size-6 -translate-y-1/2 text-muted-foreground opacity-0 group-hover/project-sessions-heading:opacity-100 group-focus-within/project-sessions-heading:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100", config.collapseProjectSessions ? "right-7" : "right-0.5")} aria-label={t("projects.session_actions")}><MoreHorizontal className="size-3.5" /></Button>} />
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem disabled={ctx.newChatDisabled} onClick={() => ctx.onCreateChatInWorkspace(workspace.id)}><SquarePen />{t("session.new_task")}</DropdownMenuItem>
-                          {ctx.onOpenCreateGroupModal && <DropdownMenuItem onClick={() => ctx.onOpenCreateGroupModal?.(workspace.id)}><FolderPlus />{t("session_management.create_group")}</DropdownMenuItem>}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </div>
-                    <Collapsible open={config.collapseProjectSessions && showSessions}><CollapsibleContent>
-                      <div className="mb-1 ml-[18px] mt-1.5 border-l border-sidebar-border pl-1">
-                        <WorkspaceSessions group={group} loading={showInitialLoading} />
-                      </div>
-                    </CollapsibleContent></Collapsible>
-                  </li>,
-                  })[key]}</React.Fragment>)}
-                </SidebarMenuSub>}
-                {!config.collapseProjectSessions && <RecentProjectSessions group={group} loading={showInitialLoading} />}
+            <CollapsibleContent className="lw-sidebar-fold">
+              <div className="pt-0.5 pb-1">
+                <WorkspaceSessions group={group} loading={showInitialLoading} />
               </div>
             </CollapsibleContent>
           </Collapsible>
@@ -1205,7 +1212,7 @@ function SessionGroupSeparator({ label, count, expanded, unread = false, onToggl
         <button
           type="button"
           onClick={onRemove}
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/5 hover:text-destructive group-hover/separator:opacity-100 group-focus-within/separator:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring [@media(hover:none)]:opacity-100"
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/5 hover:text-destructive group-hover/separator:opacity-100 group-has-[:focus-visible]/separator:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring [@media(hover:none)]:opacity-100"
           aria-label={t("session_management.remove_group")}
         >
           <Trash2 className="size-3" />
@@ -1384,7 +1391,7 @@ function GroupedSessionList({ sessionRows, groups, assignments, pinnedIds, tree,
               expanded={ungroupedExpanded}
               onToggle={() => store.getState().toggleGroupExpanded(workspaceId, UNGROUPED_GROUP_ID)}
             />
-            <CollapsibleContent className="ps-5">
+            <CollapsibleContent className="lw-sidebar-fold ps-5">
               <Reorder.Group
                 as="div"
                 axis="y"
@@ -1416,16 +1423,7 @@ function GroupedSessionList({ sessionRows, groups, assignments, pinnedIds, tree,
                 ))}
               </Reorder.Group>
               {ungroupedRemaining > 0 ? (
-                <SidebarMenuSubItem>
-                  <SidebarMenuSubButton
-                    className="ps-3 text-muted-foreground text-xs"
-                    onClick={() => showMoreInGroup(UNGROUPED_GROUP_ID, ungroupedRows.length)}
-                  >
-                    <span className="truncate">
-                      {t("workspace_list.show_more", { count: Math.min(MAX_SESSIONS_PREVIEW, ungroupedRemaining) })}
-                    </span>
-                  </SidebarMenuSubButton>
-                </SidebarMenuSubItem>
+                <SidebarShowMore className="ps-[31px]" expanded={false} onClick={() => showMoreInGroup(UNGROUPED_GROUP_ID, ungroupedRows.length)} />
               ) : null}
             </CollapsibleContent>
           </Collapsible>
@@ -1476,7 +1474,7 @@ function SessionGroupSection({ group, rows, expanded, unread, workspaceId, store
             onRemove={() => store.getState().removeGroup(workspaceId, group.id)}
             onTitlePointerDown={(event) => dragControls.start(event, { distanceThreshold: 10 })}
           />
-          <CollapsibleContent className="ps-5">
+          <CollapsibleContent className="lw-sidebar-fold ps-5">
             {visibleRows.length > 0
               ? (
                 <>
@@ -1484,7 +1482,7 @@ function SessionGroupSection({ group, rows, expanded, unread, workspaceId, store
                   {remaining > 0 ? (
                     <SidebarMenuSubItem>
                       <SidebarMenuSubButton
-                        className="ps-3 text-muted-foreground text-xs"
+                        className="ps-3 text-muted-foreground/80 text-xs"
                         onClick={onShowMore}
                       >
                         <span className="truncate">
@@ -1506,16 +1504,6 @@ function SessionGroupSection({ group, rows, expanded, unread, workspaceId, store
         </Collapsible>
       </GroupDropZone>
     </Reorder.Item>
-  );
-}
-
-function PinnedIndicator({ isPinned }: { isPinned: boolean }) {
-  if (!isPinned) return null;
-  return (
-    <Pin
-      className="size-3 shrink-0 text-muted-foreground/70"
-      aria-label={t("session_management.pinned")}
-    />
   );
 }
 
@@ -1577,18 +1565,29 @@ function SessionMenuItem({
     },
   };
 
+  const rowClassName = cn(
+    "h-[30px] translate-x-0 gap-1.5 rounded-lg ps-[31px] text-sidebar-foreground data-[size=md]:text-[14px] data-active:font-normal",
+    depth > 0 && "ps-[43px]",
+    hasChildren ? "pe-10" : "pe-3",
+  );
+  const indicators = (
+    <SessionIndicators sessionId={session.id} isPinned={isPinned}>
+      <SessionInboxIndicators unread={unread} status={sessionActivityStatus} isStreaming={isSessionStreaming} isActive={isSessionActive} />
+    </SessionIndicators>
+  );
+
   const item = hasChildren ? (
     <Collapsible
       open={isExpanded}
       onOpenChange={() => ctx.toggleSessionExpanded(session.id)}
       className="group/session-collapsible"
     >
-      <SidebarMenuSubItem {...dragProps}>
+      <SidebarMenuSubItem {...dragProps} className="lw-session-row">
         <SessionContextMenu sessionId={session.id} workspaceId={workspaceId} isPinned={isPinned} isArchived={isArchived}>
           <CollapsibleTrigger
             render={
               <SidebarMenuSubButton
-                className={cn("relative h-7 gap-1.5 rounded-md ps-2 pe-16 text-xs data-[size=md]:text-xs data-active:bg-background data-active:hover:bg-background data-active:active:bg-background data-active:group-hover/menu-sub-item:bg-background", depth > 0 && "ps-5")}
+                className={rowClassName}
                 isActive={isSelected}
                 aria-current={isSelected ? "page" : undefined}
                 onClick={openSession}
@@ -1596,15 +1595,8 @@ function SessionMenuItem({
                 onPointerEnter={prefetchSession}
                 onFocus={prefetchSession}
               >
-                <PinnedIndicator isPinned={isPinned} />
-                <ScheduledSessionIcon sessionId={session.id} />
-                <span
-                  className="min-w-0 flex-1 truncate"
-                  title={displayTitle}
-                >
-                  {displayTitle}
-                </span>
-                <SessionInboxIndicators unread={unread} status={sessionActivityStatus} isStreaming={isSessionStreaming} isActive={isSessionActive} />
+                <span className="lw-session-title min-w-0 flex-1 truncate">{displayTitle}</span>
+                {indicators}
                 <span className="flex items-center justify-center size-6 absolute right-2 top-1/2 -translate-y-1/2">
                   <ChevronRight className="size-4 text-muted-foreground transition-transform duration-200 group-data-open/session-collapsible:rotate-90 hover:text-foreground" />
                 </span>
@@ -1617,12 +1609,12 @@ function SessionMenuItem({
           workspaceId={workspaceId}
           isPinned={isPinned}
           isArchived={isArchived}
-          className="absolute right-9 top-1/2 -translate-y-1/2 opacity-0 group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100"
+          className="end-9"
         />
       </SidebarMenuSubItem>
     </Collapsible>
   ) : (
-    <SidebarMenuSubItem {...dragProps}>
+    <SidebarMenuSubItem {...dragProps} className="lw-session-row">
       <SessionContextMenu sessionId={session.id} workspaceId={workspaceId} isPinned={isPinned} isArchived={isArchived}>
         <SidebarMenuSubButton
           isActive={isSelected}
@@ -1631,16 +1623,10 @@ function SessionMenuItem({
           onDoubleClick={openSessionWindow}
           onPointerEnter={prefetchSession}
           onFocus={prefetchSession}
-          className={cn(
-            "h-7 gap-1.5 rounded-md ps-2 pe-10 text-xs data-[size=md]:text-xs data-active:bg-background data-active:hover:bg-background data-active:active:bg-background data-active:group-hover/menu-sub-item:bg-background",
-            compact && "text-xs",
-            depth > 0 && "ps-5",
-          )}
+          className={rowClassName}
         >
-          <PinnedIndicator isPinned={isPinned} />
-          <ScheduledSessionIcon sessionId={session.id} />
-          <span className="min-w-0 flex-1 truncate" title={displayTitle}>{displayTitle}</span>
-          <SessionInboxIndicators unread={unread} status={sessionActivityStatus} isStreaming={isSessionStreaming} isActive={isSessionActive} />
+          <span className="lw-session-title min-w-0 flex-1 truncate">{displayTitle}</span>
+          {indicators}
         </SidebarMenuSubButton>
       </SessionContextMenu>
       <SessionActions
@@ -1648,7 +1634,7 @@ function SessionMenuItem({
         workspaceId={workspaceId}
         isPinned={isPinned}
         isArchived={isArchived}
-        className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100"
+        className="end-1.5"
       />
     </SidebarMenuSubItem>
   );
@@ -1693,18 +1679,16 @@ function ArchivedSessionsSection({
         render={
           <button
             type="button"
-            className="group/separator flex w-full cursor-pointer items-center gap-1.5 px-2 pb-1 pt-2.5 rounded transition-colors hover:bg-sidebar-accent/50"
+            className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-lg ps-[31px] pe-3 text-[13px] text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
           >
-            <Archive className="size-3 shrink-0 text-muted-foreground" />
-            <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-              {t("session_management.archived_label")}
-            </span>
-            <span className="text-[10px] tabular-nums text-muted-foreground/70">{sessions.length}</span>
+            <Archive className="size-3.5 shrink-0" />
+            <span className="truncate">{t("session_management.archived_label")}</span>
+            <span className="text-xs tabular-nums">{sessions.length}</span>
             <ChevronRight className="ml-auto size-3.5 text-muted-foreground transition-transform duration-200 group-data-open/archived:rotate-90" />
           </button>
         }
       />
-      <CollapsibleContent>
+      <CollapsibleContent className="lw-sidebar-fold">
         {sessions.map((session) => (
           <SessionMenuItem
             key={session.id}
@@ -1739,9 +1723,26 @@ function WorkspaceSessions({ group, loading = false, showAll = false }: {
   const rows = flattenSessionRows(group.sessions, showAll || groups.length ? Number.MAX_SAFE_INTEGER : limit, tree, ctx.expandedSessionIds, forcedExpandedSessionIds, pinnedIds, orderIds);
   const remaining = Math.max(0, getRootSessions(active).length - limit);
   const visibleRootIds = rows.filter((row) => row.depth === 0).map((row) => row.session.id);
+  const loadingChats = loading || (group.status === "loading" && !group.sessions.length);
+  const empty = !groups.length && !rows.length;
   return (
-    <SidebarMenuSub aria-label={t("projects.sessions")}>
-      {loading || (group.status === "loading" && !group.sessions.length) ? <li className="px-3 py-2 text-xs text-muted-foreground">{t("workspace.loading_tasks")}</li> : groups.length ? (
+    <SidebarMenuSub aria-label={t("projects.sessions")} className="mx-0 translate-x-0 border-0 px-0">
+      {loadingChats || (empty && group.status === "error") ? (
+        <li className="min-h-[30px] py-1.5 ps-[31px] pe-3 text-[13px] leading-[18px] wrap-anywhere text-muted-foreground">
+          {loadingChats ? t("workspace.loading_tasks") : getWorkspaceTaskLoadErrorDisplay(group.workspace, group.error).message}
+        </li>
+      ) : empty ? (
+        <SidebarMenuSubItem>
+          <SidebarMenuSubButton
+            className="h-7 translate-x-0 gap-1.5 ps-[31px] pe-3 [&>svg]:size-3.5"
+            disabled={ctx.newChatDisabled}
+            onClick={() => ctx.onCreateChatInWorkspace(workspaceId)}
+          >
+            <Plus aria-hidden="true" />
+            <span className="min-w-0 truncate">{t("session.new_task")}</span>
+          </SidebarMenuSubButton>
+        </SidebarMenuSubItem>
+      ) : groups.length ? (
         <GroupedSessionList sessionRows={rows} groups={groups} assignments={assignments} pinnedIds={pinnedIds} tree={tree} workspaceId={workspaceId} forcedExpandedSessionIds={forcedExpandedSessionIds} store={useSessionManagementStore} showAll={showAll} />
       ) : (
         <Reorder.Group as="div" axis="y" values={visibleRootIds} onReorder={(ids) => {
@@ -1749,12 +1750,9 @@ function WorkspaceSessions({ group, loading = false, showAll = false }: {
           useSessionManagementStore.getState().reorderSessions(workspaceId, [...ids, ...getRootSessions(active).map((session) => session.id).filter((id) => !visible.has(id))]);
         }}>
           {rows.map((row) => <SessionMenuItem key={row.session.id} session={row.session} depth={row.depth} tree={tree} workspaceId={workspaceId} forcedExpandedSessionIds={forcedExpandedSessionIds} isPinned={pinnedIds.has(row.session.id)} draggable={row.depth === 0} />)}
-          {!rows.length ? <li className="px-3 py-2 text-xs text-muted-foreground">{group.status === "error" ? getWorkspaceTaskLoadErrorDisplay(group.workspace, group.error).message : t("projects.no_sessions")}</li> : null}
         </Reorder.Group>
       )}
-      {!showAll && !groups.length && remaining > 0 ? <li className="px-3 pt-1 pb-2">
-        <button type="button" className="text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring" onClick={() => setLimit((value) => value + MAX_SESSIONS_PREVIEW)}>{t("workspace_list.show_more", { count: Math.min(MAX_SESSIONS_PREVIEW, remaining) })}</button>
-      </li> : null}
+      {!showAll && !groups.length && (remaining > 0 || limit > 5) ? <SidebarShowMore className="ps-[31px]" expanded={remaining === 0} onClick={() => setLimit((value) => remaining > 0 ? value + MAX_SESSIONS_PREVIEW : 5)} /> : null}
       {archived.length ? <ArchivedSessionsSection sessions={archived} tree={tree} workspaceId={workspaceId} forcedExpandedSessionIds={forcedExpandedSessionIds} expanded={archivedOpen} onToggle={() => setArchivedOpen((value) => !value)} /> : null}
     </SidebarMenuSub>
   );
@@ -1763,22 +1761,27 @@ function WorkspaceSessions({ group, loading = false, showAll = false }: {
 function PinnedProjectRow({ workspace }: { workspace: WorkspaceInfo }) {
   const ctx = useSidebarContext();
   const location = useLocation();
-  const toggleFavorite = useProjectFavoritesStore(state => state.toggleFavorite);
+  const removing = useProjectRemoving(workspace.id);
   const active = location.pathname === workspaceProjectRoute(workspace.id);
   const backgroundRunning = useSessionInboxStore(state => runningWorkspace(state, workspaceServerId(workspace)));
   const unread = useUnreadChats(ctx.workspaceSessionGroups.find(group => group.workspace.id === workspace.id)?.sessions ?? []);
-  return <SidebarMenuItem className="group/project-row">
-    <ContextMenu>
-      <ContextMenuTrigger render={<SidebarMenuButton className="h-8 gap-2 pr-10 text-[13px]" isActive={active} aria-current={active ? "page" : undefined} onClick={() => void ctx.onOpenProjectPage(workspace.id, "home")} onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "home")}><span className="min-w-0 flex-1 truncate">{workspaceLabel(workspace)}</span><SessionInboxIndicators unread={unread} status={backgroundRunning ? "thinking" : "idle"} isStreaming={backgroundRunning} isActive={backgroundRunning} /></SidebarMenuButton>} />
-      <ContextMenuContent className="w-56">
-        <ContextMenuItem onClick={() => void ctx.onOpenProjectPage(workspace.id, "home")}><FolderOpen className="size-4" />{t("projects.open_project")}</ContextMenuItem>
-        {ctx.onOpenProjectWindow && <ContextMenuItem onClick={() => ctx.onOpenProjectWindow?.(workspace.id, "home")}><AppWindowMac className="size-4" />{t("sidebar.open_in_new_window")}</ContextMenuItem>}
-        <ContextMenuSeparator />
-        <ContextMenuItem onClick={() => toggleFavorite(workspace.id)}><PinOff className="size-4" />{t("sidebar.unpin_project")}</ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
-    <WorkspaceActionsMenu workspace={workspace} className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover/project-row:opacity-100 group-focus-within/project-row:opacity-100 data-popup-open:opacity-100 [@media(hover:none)]:opacity-100" />
-  </SidebarMenuItem>;
+  return (
+    <SidebarMenuItem>
+      <ProjectRow workspace={workspace} removing={removing}>
+        <SidebarMenuButton
+          className="h-[30px] gap-2 px-2 pe-3 text-[14px] data-active:font-normal group-hover/workspace-header:bg-sidebar-accent group-hover/workspace-header:pe-16 group-has-[:focus-visible]/workspace-header:pe-16 [@media(hover:none)]:pe-16"
+          disabled={removing}
+          isActive={active}
+          aria-current={active ? "page" : undefined}
+          onClick={() => void ctx.onOpenProjectPage(workspace.id, "home")}
+          onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "workspace")}
+        >
+          <span className="min-w-0 flex-1 truncate">{workspaceLabel(workspace)}</span>
+          <SessionInboxIndicators unread={unread} status={backgroundRunning ? "thinking" : "idle"} isStreaming={backgroundRunning} isActive={backgroundRunning} />
+        </SidebarMenuButton>
+      </ProjectRow>
+    </SidebarMenuItem>
+  );
 }
 
 function GlobalSessionRow({ session, workspace }: { session: SessionListItem; workspace: WorkspaceInfo }) {
@@ -1786,29 +1789,20 @@ function GlobalSessionRow({ session, workspace }: { session: SessionListItem; wo
   const pinned = usePinnedSessionIds();
   const status = ctx.sessionStatusById?.[session.id];
   const unread = useSessionInboxStore(state => unreadSession(state, session.id));
-  return <SidebarMenuItem className="group/session-row" draggable onDragStart={event => startSessionDrag(event.dataTransfer, workspace.id, session.id)}>
+  return <SidebarMenuItem className="lw-session-row group/session-row" draggable onDragStart={event => startSessionDrag(event.dataTransfer, workspace.id, session.id)}>
     <SessionContextMenu sessionId={session.id} workspaceId={workspace.id} isPinned={pinned.has(session.id)} isArchived={false}>
-        <SidebarMenuButton className="h-8 gap-1.5 pr-10 text-[13px]" aria-current={ctx.selectedSessionId === session.id && ctx.selectedWorkspaceId === workspace.id ? "page" : undefined} isActive={ctx.selectedSessionId === session.id && ctx.selectedWorkspaceId === workspace.id} onClick={() => ctx.onOpenSession(workspace.id, session.id)} onDoubleClick={event => {
+        <SidebarMenuButton className="h-[30px] gap-1.5 px-2 pe-3 text-[14px] data-active:font-normal group-hover/session-row:bg-sidebar-accent" aria-description={workspaceLabel(workspace)} aria-current={ctx.selectedSessionId === session.id && ctx.selectedWorkspaceId === workspace.id ? "page" : undefined} isActive={ctx.selectedSessionId === session.id && ctx.selectedWorkspaceId === workspace.id} onClick={() => ctx.onOpenSession(workspace.id, session.id)} onDoubleClick={event => {
           if (!ctx.onOpenSessionWindow) return;
           event.preventDefault();
           event.stopPropagation();
           ctx.onOpenSessionWindow(workspace.id, session.id);
         }} onPointerEnter={() => ctx.onPrefetchSession?.(workspace.id, session.id)}>
-          <ScheduledSessionIcon sessionId={session.id} />
-          <span className="min-w-0 flex-1 truncate" title={`${getDisplaySessionTitle(session.title)} · ${workspaceLabel(workspace)}`}>{getDisplaySessionTitle(session.title)}</span>
-          <SessionInboxIndicators unread={unread} status={isSessionActivityStatus(status) ? status : undefined} isStreaming={isStreamingSessionStatus(status)} isActive={isSessionActivityStatus(status) && status !== "idle"} />
+          <span className="lw-session-title min-w-0 flex-1 truncate">{getDisplaySessionTitle(session.title)}</span>
+          <SessionIndicators sessionId={session.id}>
+            <SessionInboxIndicators unread={unread} status={isSessionActivityStatus(status) ? status : undefined} isStreaming={isStreamingSessionStatus(status)} isActive={isSessionActivityStatus(status) && status !== "idle"} />
+          </SessionIndicators>
         </SidebarMenuButton>
     </SessionContextMenu>
-    <SessionActions sessionId={session.id} workspaceId={workspace.id} isPinned={pinned.has(session.id)} isArchived={false} className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover/session-row:opacity-100 group-focus-within/session-row:opacity-100 data-popup-open:opacity-100" />
+    <SessionActions sessionId={session.id} workspaceId={workspace.id} isPinned={pinned.has(session.id)} isArchived={false} className="end-1.5" />
   </SidebarMenuItem>;
-}
-
-function RecentProjectSessions({ group, loading }: { group: WorkspaceSessionGroup; loading?: boolean }) {
-  const [limit, setLimit] = React.useState(5);
-  const sessions = allProjectSessions([group]);
-  return <SidebarMenu className="gap-0.5 py-1 pl-2">
-    {sessions.slice(0, limit).map(({ session, workspace }) => <GlobalSessionRow key={session.id} session={session} workspace={workspace} />)}
-    {!sessions.length && <li className="px-2 py-2 text-xs text-muted-foreground">{loading || group.status === "loading" ? t("workspace.loading_tasks") : group.status === "error" ? getWorkspaceTaskLoadErrorDisplay(group.workspace, group.error).message : t("projects.no_sessions")}</li>}
-    {sessions.length > limit && <li><Button variant="ghost" className="h-7 px-2 text-xs text-muted-foreground" onClick={() => setLimit(value => value + 5)}>{t("sidebar.show_more")}</Button></li>}
-  </SidebarMenu>;
 }

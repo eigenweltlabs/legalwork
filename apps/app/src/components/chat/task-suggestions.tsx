@@ -1,11 +1,11 @@
 "use client"
 
-import { ArrowRight, ArrowUpRight, Cpu, Plug, Ticket, Wrench } from "lucide-react"
+import { ArrowRight, Cpu, FileText, PenLine, Plug, Table2, Ticket, Wrench } from "lucide-react"
 import { useContext } from "react"
 import { ChatWorkspaceContext } from "./chat-workspace-context"
 import { motion, type Variants } from "motion/react"
 import { useMessageList } from "@/components/chat/message-list-provider"
-import { TaskIllustration, type TaskIllustrationKind } from "@/components/chat/task-illustration"
+import type { TaskIllustrationKind } from "@/components/chat/task-illustration"
 import { Button } from "@/components/ui/button"
 import { IconTile } from "@/react-app/design-system/surface"
 import { cn } from "@/lib/utils"
@@ -51,6 +51,7 @@ const entrance = {
 } satisfies Variants
 
 const supportIcons = { grid: Wrench, redline: Cpu, summary: Ticket };
+const taskIcons = { grid: Table2, redline: PenLine, summary: FileText };
 
 export function TaskSuggestionCards({ className, providerConnectedCount, onConnect, onSelect, variant }: {
   className?: string
@@ -78,30 +79,21 @@ export function TaskSuggestionCards({ className, providerConnectedCount, onConne
           </Button>
         </motion.div>
       ) : null}
-      <motion.p variants={entrance} className="lw-task-suggestions-label">{t(variant === "support" ? "support.starter_label" : "task_suggestions.label")}</motion.p>
-      <div className="grid min-w-0 grid-cols-1 gap-3 @xl:grid-cols-3">
+      {/* Plain rows: an icon in the task's colour and one line of copy, like a
+          launcher, rather than illustrated cards. */}
+      <ul className="lw-task-list" aria-label={t(variant === "support" ? "support.starter_label" : "task_suggestions.label")}>
         {suggestions(variant ?? workspace).map((suggestion) => {
-          const SupportIcon = variant === "support" ? supportIcons[suggestion.kind] : null;
+          const Icon = (variant === "support" ? supportIcons : taskIcons)[suggestion.kind];
           return (
-            <motion.div key={suggestion.kind} variants={entrance} className="min-w-0">
-              <Button variant="ghost" className="lw-task-card" data-task-kind={suggestion.kind} onClick={() => onSelect(suggestion.prompt)}>
-                <span className="lw-task-card-art">
-                  {SupportIcon ? (
-                    <span className="flex size-full items-center justify-center bg-muted/70">
-                      <SupportIcon className="size-7 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" />
-                    </span>
-                  ) : <TaskIllustration kind={suggestion.kind} />}
-                  <span className="lw-task-card-action" aria-hidden="true"><ArrowUpRight className="lw-task-card-arrow" size={14} /></span>
-                </span>
-                <span className="lw-task-card-copy">
-                  <span className="lw-task-card-title">{suggestion.title}</span>
-                  <span className="lw-task-card-description">{suggestion.description}</span>
-                </span>
+            <motion.li key={suggestion.kind} variants={entrance} className="min-w-0">
+              <Button variant="ghost" className="lw-task-row" data-task-kind={suggestion.kind} title={suggestion.description} onClick={() => onSelect(suggestion.prompt)}>
+                <Icon className="lw-task-row-icon" strokeWidth={1.8} aria-hidden="true" />
+                <span className="min-w-0 truncate">{suggestion.title}</span>
               </Button>
-            </motion.div>
+            </motion.li>
           );
         })}
-      </div>
+      </ul>
     </div>
   )
 }

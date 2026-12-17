@@ -33,7 +33,7 @@ export function ArtifactFrame({ title, icon, meta, actions, expandable, children
     >
       {expanded && <ExpandedDocumentBar label={t("artifact.exit_fullscreen")} onRestore={() => setExpanded(false)} />}
       {origin}
-      <PanelHeader wrapActions title={title} icon={icon} meta={meta}>
+      <PanelHeader wrapActions title={title} icon={icon} meta={meta} afterTitle={<div className="flex flex-[1_0_auto] items-center gap-0.5" data-artifact-title-tools />}>
         {actions}
         {expandable && (
           <Tooltip>
