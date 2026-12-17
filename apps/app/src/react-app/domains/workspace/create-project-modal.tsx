@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Briefcase, Loader2, Plus, Undo2 } from "lucide-react";
+import { Briefcase, Check, Loader2, Plus, Undo2 } from "lucide-react";
 import { folderFields, validateBackOfficeValues, type BackOfficeRecord } from "@legalwork/types/back-office";
 import type { FolderLink } from "@legalwork/types/file-storage";
 import type { ProjectFolderInput, ProjectRecordReference } from "@legalwork/types/workspace";
@@ -104,10 +104,13 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
   };
   const link = (next?: ProjectMatter) => {
     if (next?.record.id !== linked?.record.id) {
-      setSkipFolders(false); setOmitted([]); setMain(""); setFiled(undefined); setLegacyFolder(undefined);
+      setSkipFolders(false); setOmitted([]); setFiled(undefined); setLegacyFolder(undefined);
+      if (!extras.some(folder => folderKey(folder) === main)) setMain("");
       if (!customName?.trim()) setCustomName(undefined);
     }
-    if (next?.fresh) setSearch("");
+    setSearch("");
+    setEditor(undefined);
+    setNewClient(undefined);
     setLinked(next);
     setSelected(next?.record);
     go("project");
@@ -120,7 +123,9 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
   const close = () => {
     if (busy) return;
     if (confirmClose) { setConfirmClose(false); return; }
-    if (selected || customName || extras.length || edit && recordName(edit.record) || newClient && recordName(newClient))
+    if (step === "client") { setNewClient(undefined); back(); return; }
+    if (step === "matter" || step === "filing") { setEditor(undefined); setNewClient(undefined); back(); return; }
+    if (linked || selected || customName?.trim() || extras.length || edit && recordName(edit.record) || newClient && recordName(newClient))
       setConfirmClose(true);
     else props.onClose();
   };
@@ -190,7 +195,7 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
     }
     setNewClient(undefined);
     const automatic = field?.automatic && (places.loading || canFile && places.roots.some(root => root.id === field.storageId && root.writable));
-    setEditor({ from: "connect", draft: { record: draftRecord(state, matterObject, search.trim()), fresh: true,
+    setEditor({ from: "connect", draft: { record: draftRecord(state, matterObject, search.trim() || customName?.trim() || ""), fresh: true,
       useMatterProject: matterObject.createProjects, filing: { mode: automatic ? "create" : "none" } } });
     go("matter");
   };
@@ -290,12 +295,12 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
     } catch (cause) { setError(folderError(cause)); }
   };
 
-  const title = step === "connect" ? t("projects.new.connect") : step === "client" ? t("projects.new.client")
+  const title = step === "client" ? t("projects.new.client")
     : step === "matter" ? t(editor?.from === "project" ? "projects.new.edit_matter" : "projects.new.matter")
-    : step === "filing" ? t("projects.new.matter_folder") : t("projects.create");
+    : step === "filing" ? t("projects.new.matter_folder") : t("projects.new.title");
   const ids = edit && !edit.fresh ? clientIds(edit) : [];
   return <>
-    <Dialog open onOpenChange={open => { if (!open) close(); }}>
+    <Dialog key={step} open onOpenChange={open => { if (!open) close(); }}>
       <DialogContent className="max-h-[calc(100dvh-3rem)] gap-6 overflow-y-auto rounded-3xl p-7 sm:max-w-xl sm:p-8" showCloseButton={!busy}>
         {confirmClose ? <>
           <DialogHeader>
@@ -307,7 +312,21 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
             <Button type="button" variant="destructive" onClick={props.onClose}>{t("projects.new.discard")}</Button>
           </DialogFooter>
         </> : <>
-          <DialogHeader>
+          <DialogHeader className="gap-5 pr-7">
+            {(step === "connect" || step === "project") && <ol className="flex items-center gap-2 text-xs font-medium">
+              <li aria-current={step === "connect" ? "step" : undefined} className="flex items-center gap-2 text-muted-foreground aria-[current=step]:text-foreground">
+                <span className="grid size-5 place-items-center rounded-full bg-primary text-primary-foreground">
+                  {step === "project" ? <Check className="size-3.5" /> : 1}
+                </span>
+                {t("back_office.matters.singular")}
+              </li>
+              <li aria-hidden className="h-px w-6 bg-border" />
+              <li aria-current={step === "project" ? "step" : undefined} className="flex items-center gap-2 text-muted-foreground aria-[current=step]:text-foreground">
+                <span className="grid size-5 place-items-center rounded-full border border-border aria-[current=step]:border-primary aria-[current=step]:bg-primary aria-[current=step]:text-primary-foreground"
+                  aria-current={step === "project" ? "step" : undefined}>2</span>
+                {t("projects.project")}
+              </li>
+            </ol>}
             <DialogTitle className="text-2xl font-semibold tracking-tight">{title}</DialogTitle>
             <DialogDescription className={step === "filing" ? "" : "sr-only"}>
               {step === "filing" && edit ? recordName(edit.record) : t("projects.create")}
@@ -317,18 +336,21 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
             if (event.target !== event.currentTarget) return;
             event.preventDefault(); advance();
           }}>
-            <div className="min-w-0 space-y-5" inert={busy} key={step}>
-              {step === "connect" && <>
+            <div className="min-w-0 space-y-5" inert={busy}>
+              {step === "connect" && <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-medium">{t("projects.new.connect")}</h3>
+                  {matterObject && <Button type="button" size="sm" variant="outline" onClick={createMatter}><Plus />{t("projects.new.matter")}</Button>}
+                </div>
                 {directory.isLoading ? <Loader2 className="mx-auto my-6 size-5 animate-spin text-muted-foreground" />
                   : source && available ? <MatterSearch source={source} scope={scope} query={search} selected={selected} draft={linked?.fresh ? linked.record : undefined}
-                    onQuery={value => { setSearch(value); setSelected(undefined); }} onSelect={setSelected}
-                    onNew={matterObject ? createMatter : undefined} />
+                    onQuery={value => { setSearch(value); setSelected(undefined); }} onSelect={setSelected} />
                   : <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
                     <p role="status">{t(requireMatter ? "projects.connections.unavailable" : "projects.matters.unavailable")}</p>
                     <Button type="button" variant="outline" size="sm" onClick={() => void directory.refetch()}>{t("back_office.history.retry")}</Button>
                   </div>}
                 {requireMatter && <p className="text-xs text-muted-foreground">{t("filing.matter_missing")}</p>}
-              </>}
+              </div>}
               {step === "client" && newClient && source && clientObject && <>
                 <DraftFields object={clientObject} record={newClient} source={source} onChange={record => { setNewClient(record); setError(""); }} />
                 {duplicate && <p role="status" className="text-sm text-muted-foreground">{t("projects.new.duplicate_client")}</p>}
@@ -348,7 +370,7 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
                     <InputGroupInput autoFocus required maxLength={120} aria-label={t("projects.name")} placeholder={t("projects.name")}
                       value={name} className="h-full px-4 text-base" onChange={event => { setCustomName(event.target.value); setError(""); }} />
                   </InputGroup>
-                  {lookup && !linked?.useMatterProject && Boolean(projects.data?.total) && <p className="text-xs text-muted-foreground">{t("projects.new.already_linked")}</p>}
+                  {lookup && !projectName && !linked?.useMatterProject && Boolean(projects.data?.total) && <p className="text-xs text-muted-foreground">{t("projects.new.already_linked")}</p>}
                 </div>
                 {linked && <div className="space-y-2">
                   <div className="text-sm font-medium">{t("back_office.matters.singular")}</div>

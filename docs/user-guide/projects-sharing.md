@@ -8,16 +8,20 @@ A project is not a folder. It is connected to one or more folders: in **LegalSto
 
 ## Create and set up a project
 
-Choose **+** beside **Projects** to open **Connect a matter**.
+Choose **+** beside **Projects** to open **Create a project**. The first step is **Matter**.
 
-1. Search by matter name, client or file number. Select one result and choose **Continue**. You can also choose **New matter**, or **Continue without matter** if your firm allows it.
-2. Check **Project name**. For a matter with no project yet, LegalWork suggests the matter name. You can change it. If the matter already has a project, enter a name for the new one.
-3. Review **Folders**. You can create a project with a linked matter and no matter folder. If you also leave the project folders empty, LegalWork uses a private folder on this computer and leaves the matter unchanged.
-4. Choose **Create project**. You can add further matter links later in **Project Home > Project details**.
+- Under **Connect a matter**, search by matter name, client or file number, select a result and choose **Continue**. You can also choose **New matter**.
+- Choose **Continue without matter** to go straight to the project name and folders. This option is available unless your firm requires a matter.
+
+In the **Project** step, enter or edit **Project name**. For a matter with no project yet, LegalWork suggests the matter name. If the matter already has a project, enter a name for the new one. Review **Folders** and choose **Create project**. You can leave the folders empty even when you connect a matter.
+
+Use **Back** to return to the matter picker. The name you typed and any folders you added separately stay in the draft. You can add further matter links later in **Project Home > Project details**.
 
 ### Create a matter or client along the way
 
-Choose **New matter**, enter **Matter name** and fill in any fields your firm requires. Use **Choose client** to find a client. For a new one, choose **New client**, enter **Client name** and choose **Continue** to return to the matter. If the name already exists, choose **Use existing client**.
+In the **Matter** step, choose **New matter**. In the new dialog, check **Matter name** and fill in any fields your firm requires. If you already entered a project name, it can be used as the starting name for the matter.
+
+Use **Choose client** to find a client. For a new one, choose **New client**, enter **Client name** and choose **Continue** to return to the matter. If the name already exists, choose **Use existing client**.
 
 Under **Matter folder**, choose how to file the matter.
 
@@ -25,11 +29,11 @@ Under **Matter folder**, choose how to file the matter.
 - **Choose existing** opens the folder list on the same screen. Select a folder or open it with its arrow and choose **Use this folder**. Go back from the top level to switch storage.
 - **No folder** leaves the matter without a folder, even when automatic filing is on. A client required only for filing is optional here.
 
-Choose **Continue** to review the project. **Edit** returns to the new matter. **Change** returns to matter selection. Closing the dialog lets you **Keep editing** or **Discard draft**. LegalWork starts saving your choices when you choose **Create project**. If a later step fails, the records or folders already saved remain available. Retry in the same dialog to reuse them.
+Choose **Continue** to review the project. Use **Edit** to reopen a new matter. LegalWork starts saving your choices when you choose **Create project**. If creation fails after some records or folders have been saved, retry in the same dialog to reuse them. Closing a project draft lets you **Keep editing** or **Discard draft**.
 
 ### Choose project folders
 
-A linked matter's accessible folders appear under **Folders**. Private links stay private. If the matter has no folder, choose **Create matter folder** to set one up, or go straight to **Create project**. If storage is unavailable, you can retry or choose **Continue without matter folders**.
+A linked matter's accessible folders appear under **Folders**. Private links stay private. A matter folder is optional. If you leave all project folders empty, LegalWork uses a private folder on this computer without changing the matter’s folder links. If the matter has no folder, choose **Create matter folder** to set one up, or go straight to **Create project**. If storage is unavailable, you can retry or choose **Continue without matter folders**.
 
 Use **Add folder…** or **Add another folder…** for folders that belong to this project only. Choose LegalStorage, a connected storage, a network drive, a sync folder or a folder on this computer. If only local folders are available, your computer's folder picker opens directly. Select a folder by name or double-click to browse inside it. Where you can create folders, choose **New folder**, enter its name and choose **Use this location**.
 

@@ -3432,6 +3432,7 @@ const de = {
   "projects.connections.link_record": "{name} verknüpfen",
   "projects.connections.matter_details": "Aus den verknüpften Akten",
   "projects.connections.unavailable": "Datensätze sind derzeit nicht verfügbar. Nach Wiederherstellung der Verbindung erneut versuchen.",
+  "projects.new.title": "Projekt erstellen",
   "projects.new.connect": "Akte verknüpfen",
   "projects.new.skip": "Ohne Akte fortfahren",
   "projects.new.matter": "Neue Akte",

@@ -3430,6 +3430,7 @@ export default {
   "projects.connections.link_record": "Link {name}",
   "projects.connections.matter_details": "From the linked matters",
   "projects.connections.unavailable": "Records are unavailable. Try again after reconnecting.",
+  "projects.new.title": "Create a project",
   "projects.new.connect": "Connect a matter",
   "projects.new.skip": "Continue without matter",
   "projects.new.matter": "New matter",

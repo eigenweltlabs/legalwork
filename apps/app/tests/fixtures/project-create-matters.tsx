@@ -159,13 +159,19 @@ const byLabel = (label: string) => {
 try {
   setLocale("en");
   await reopen();
+  const title = () => document.querySelector('[data-slot="dialog-title"]')?.textContent;
+  assert.equal(title(), "Create a project");
   assert.ok(text().includes("Connect a matter"));
+  assert.ok(input(t("projects.matters.search")));
+  assert.ok(button("New matter"));
+  assert.ok(!text().includes("How do you want to create your project?"));
   assert.equal(document.querySelector('input[aria-label="Project name"]'), null);
   assert.ok(button("Continue").disabled);
   assert.ok(!text().includes("Archived case"));
   assert.ok(!text().includes("Template"));
   assert.ok(!text().includes("Set up from existing files"));
   await click("Continue without matter");
+  assert.ok(!document.querySelector('input[aria-label="' + t("projects.matters.search") + '"]'));
   await type("Project name", "Internal");
   await create();
   assert.deepEqual(submissions.at(-1), { name: "Internal", templateId: null, templateLanguage: "en", folderMode: "default" });
@@ -206,6 +212,19 @@ try {
     { kind: "legal-storage", name: "Clients", path: "Clients", folderId: clientsFolderId },
     { kind: "local", name: "Alpha", path: "/Users/test/Nextcloud/Akten/Alpha", private: true },
   ]);
+  await reopen(); await select(alpha.id);
+  await click(t("project_folders.add_another"));
+  await click(t("files.legalwork_storage") + t("project_folders.legal_storage_hint"));
+  await click("Project only");
+  await click(t("folders.use_named", { name: "Project only" }));
+  await click("Back"); await click("Continue without matter");
+  assert.equal(input("Project name").value, "");
+  assert.ok(!text().includes("Clients"));
+  await type("Project name", "Separate");
+  await create();
+  assert.equal(submissions.at(-1)?.matters, undefined);
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Project only" }]);
+
   await reopen();
   await type(t("projects.matters.search"), "ABC 042");
   assert.ok(text().includes("ABC GmbH · Ref. 2026/042"), text().slice(-400));
@@ -228,7 +247,10 @@ try {
   await type("Project name", "Second project");
   await click("Create matter folder");
   assert.ok(button("Continue").disabled, "An unfiled matter needs a client only when filing");
+  assert.equal(title(), "Matter folder");
+  assert.ok(!document.querySelector('input[aria-label="Project name"]'));
   await click(byLabel(t("filing.select_client")));
+  assert.ok(Array.from(document.querySelectorAll('[data-slot="dialog-title"]')).some(el => el.textContent === "Choose client"));
   const abcOption = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(el => el.textContent?.includes("ABC GmbH"));
   assert.ok(abcOption, text().slice(-500)); await click(abcOption);
   await settle(260); await next();
@@ -246,7 +268,11 @@ try {
   await click("Clients");
   await click("No folder"); await click("Choose existing");
   assert.ok(text().includes("Legal storage / Clients"), text().slice(-700));
-  await click("New client"); await type("Client name", "Forest GmbH"); await next();
+  await click("New client");
+  assert.equal(title(), "New client");
+  assert.ok(!document.querySelector('input[aria-label="Matter name"]'));
+  await type("Client name", "Forest GmbH"); await next();
+  assert.equal(title(), "New matter");
   assert.equal(input("Matter name").value, "Appeal");
   assert.ok(text().includes("Legal storage / Clients"));
   assert.equal(recordWrites, before);

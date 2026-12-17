@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Check, ChevronDown, Loader2, Plus, Search, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Loader2, Plus, Search, X } from "lucide-react";
 import { BackOfficeRecordSchema, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "@legalwork/types/back-office";
 import { Button } from "@/components/ui/button";
 import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -66,9 +67,9 @@ export function DraftFields({ record, source, object, onChange }: {
   </RecordSourceContext.Provider>;
 }
 
-export function MatterSearch({ source, scope, query, onQuery, selected, draft, onSelect, onNew }: {
+export function MatterSearch({ source, scope, query, onQuery, selected, draft, onSelect }: {
   source: RecordSource; scope: string; query: string; onQuery: (value: string) => void;
-  selected?: BackOfficeRecord; draft?: BackOfficeRecord; onSelect: (record: BackOfficeRecord) => void; onNew?: () => void;
+  selected?: BackOfficeRecord; draft?: BackOfficeRecord; onSelect: (record: BackOfficeRecord) => void;
 }) {
   const term = useDebounced(query.trim(), 180);
   const [recent] = useState(() => recentMatterIds(scope));
@@ -80,24 +81,21 @@ export function MatterSearch({ source, scope, query, onQuery, selected, draft, o
   const loading = found.pending || term !== query.trim();
   const search = t("projects.matters.search");
   return <div className="space-y-3">
-    <div className="flex items-center gap-2">
-      <InputGroup className="min-w-0 flex-1">
-        <InputGroupAddon><Search /></InputGroupAddon>
-        <InputGroupInput autoFocus aria-label={search} placeholder={search} value={query} onChange={event => onQuery(event.target.value)}
-          onKeyDown={event => {
-            if (event.nativeEvent.isComposing || loading || !matches.length) return;
-            if (event.key === "Enter" && !selected) { event.preventDefault(); onSelect(matches[0].record); }
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-            event.preventDefault();
-            const index = matches.findIndex(item => item.record.id === selected?.id);
-            const delta = event.key === "ArrowDown" ? 1 : -1;
-            const next = index < 0 ? (delta > 0 ? 0 : matches.length - 1) : (index + delta + matches.length) % matches.length;
-            onSelect(matches[next].record);
-            document.getElementById(`pick-${matches[next].record.id}`)?.scrollIntoView({ block: "nearest" });
-          }} />
-      </InputGroup>
-      {onNew && <Button type="button" variant="outline" onClick={onNew}><Plus />{t("projects.new.matter")}</Button>}
-    </div>
+    <InputGroup className="h-10 rounded-xl">
+      <InputGroupAddon><Search /></InputGroupAddon>
+      <InputGroupInput autoFocus aria-label={search} placeholder={search} value={query} onChange={event => onQuery(event.target.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || loading || !matches.length) return;
+          if (event.key === "Enter" && !selected) { event.preventDefault(); onSelect(matches[0].record); }
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          event.preventDefault();
+          const index = matches.findIndex(item => item.record.id === selected?.id);
+          const delta = event.key === "ArrowDown" ? 1 : -1;
+          const next = index < 0 ? (delta > 0 ? 0 : matches.length - 1) : (index + delta + matches.length) % matches.length;
+          onSelect(matches[next].record);
+          document.getElementById(`pick-${matches[next].record.id}`)?.scrollIntoView({ block: "nearest" });
+        }} />
+    </InputGroup>
     <div className="max-h-72 overflow-y-auto rounded-xl border border-border p-1.5" role="group" aria-label={t("back_office.matters.plural")}>
       {found.error ? <Button type="button" variant="ghost" onClick={() => void found.retry()}>{t("back_office.history.retry")}</Button>
         : loading ? <Loader2 className="mx-auto my-6 size-4 animate-spin text-muted-foreground" />
@@ -105,7 +103,7 @@ export function MatterSearch({ source, scope, query, onQuery, selected, draft, o
         : matches.map(({ record, clientNames, reference }) => {
           const detail = [record.id === draft?.id && t("projects.new.matter"), clientNames.join(", "), reference && t("projects.matters.reference", { reference })].filter(Boolean).join(" · ");
           return <Button id={`pick-${record.id}`} type="button" key={record.id} variant="ghost" aria-pressed={record.id === selected?.id}
-            className="h-auto min-h-11 w-full justify-start gap-3 px-3 py-2 text-left aria-pressed:bg-muted" onClick={() => onSelect(record)}>
+            className="h-auto min-h-12 w-full justify-start gap-3 rounded-lg px-3 py-2 text-left text-foreground aria-pressed:border-primary/35 aria-pressed:bg-primary/10" onClick={() => onSelect(record)}>
             <ObjectIcon id="matters" className="size-4 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1"><span className="block truncate">{recordName(record)}</span>
               {detail && <span className="block truncate text-xs font-normal text-muted-foreground">{detail}</span>}</span>
@@ -134,14 +132,15 @@ export function ClientPicker({ source, value, allowed, onChange, onNew }: {
       {create && <Button variant="ghost" size="sm" type="button" onClick={create}><Plus />{t("projects.new.client")}</Button>}
     </div>
     <div className="flex items-center gap-1">
-      <Popover open={open} onOpenChange={next => { setOpen(next); if (!next) setQuery(""); }}>
-        <PopoverTrigger render={<Button type="button" variant="outline" className="min-w-0 flex-1 justify-start font-normal" aria-label={t("filing.select_client")} />}>
+      <Dialog open={open} onOpenChange={next => { setOpen(next); if (!next) setQuery(""); }}>
+        <DialogTrigger render={<Button type="button" variant="outline" className="min-w-0 flex-1 justify-start font-normal" aria-label={t("filing.select_client")} />}>
           <ObjectIcon id="clients" className="size-4 shrink-0 text-muted-foreground" />
-          <span className="flex-1 truncate text-left">{value ? recordName(value.record) : t("filing.select_client")}</span><ChevronDown />
-        </PopoverTrigger>
-        <PopoverContent align="start" className="w-[var(--anchor-width)] min-w-64 p-1" onKeyDown={event => event.stopPropagation()}>
+          <span className="flex-1 truncate text-left">{value ? recordName(value.record) : t("filing.select_client")}</span><ChevronRight />
+        </DialogTrigger>
+        <DialogContent className="max-h-[calc(100dvh-3rem)] overflow-y-auto rounded-3xl p-7 sm:p-8">
+          <DialogHeader><DialogTitle className="text-2xl font-semibold tracking-tight">{t("filing.select_client")}</DialogTitle></DialogHeader>
           <Command filter={null} value={query} onValueChange={(next, details) => { if (details.reason !== "item-press") setQuery(next); }}>
-            <CommandInput aria-label={label} placeholder={label} />
+            <CommandInput autoFocus aria-label={label} placeholder={label} />
             <CommandList className="max-h-56 overflow-y-auto">
               {options.filter(record => recordName(record).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())).map(record =>
                 <CommandItem key={record.id} value={record.id} onClick={() => { onChange({ record, fresh: false }); setQuery(""); setOpen(false); }}>
@@ -153,8 +152,8 @@ export function ClientPicker({ source, value, allowed, onChange, onNew }: {
               {create && <CommandItem value="new" onClick={create}><Plus />{t("projects.new.client")}</CommandItem>}
             </CommandList>
           </Command>
-        </PopoverContent>
-      </Popover>
+        </DialogContent>
+      </Dialog>
       {value && <Button variant="ghost" size="icon-sm" type="button" aria-label={t("common.remove")} onClick={() => onChange()}><X /></Button>}
     </div>
   </div>;
