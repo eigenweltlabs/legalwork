@@ -1,17 +1,19 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Folder, FolderOpen, FolderPlus, Loader2, Pencil, Undo2, Users } from "lucide-react";
+import { Folder, FolderPlus, Loader2, Pencil, Undo2 } from "lucide-react";
 import { folderFields } from "@legalwork/types/back-office";
 import type { FolderLink } from "@legalwork/types/file-storage";
 import type { FirstProjectDetails, ProjectField, ProjectFolderInput, ProjectRecordReference } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { RecordFolderPicker } from "../back-office/record-folder-picker";
 import { currentLocale, t } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { ObjectIcon } from "../back-office/object-icon";
 import { creatableRecordObject } from "../back-office/record-creation-values";
+import { RecordFolderPicker } from "../back-office/record-folder-picker";
 import { queryRecords, useRecordsById } from "../back-office/record-pages";
+import { BackOfficeTheme } from "../back-office/twenty-controls";
 import { folderError } from "../files/folder-plan";
 import { rememberMatter } from "./matter-picker-options";
 import { RequiredFields, draftRecord, recordName, type RecordChoice } from "./project-creation-record-picker";
@@ -48,6 +50,18 @@ type Props = {
 
 export function CreateProjectModal(props: Props) {
   return props.open ? <ProjectForm {...props} /> : null;
+}
+
+function ProjectProperty({ icon, label, inputId, children }: {
+  icon: ReactNode; label: string; inputId?: string; children: ReactNode;
+}) {
+  return <div className="group/property grid min-w-0 items-start rounded-lg px-2 transition-colors hover:bg-foreground/[0.03] focus-within:bg-foreground/[0.045] @min-[360px]:grid-cols-[7rem_minmax(0,1fr)]">
+    <label htmlFor={inputId} className={cn(
+      "flex h-7 items-center gap-2 text-sm text-muted-foreground group-focus-within/property:text-foreground @min-[360px]:h-9",
+      inputId && "cursor-text",
+    )}>{icon}{label}</label>
+    <div className="min-w-0 space-y-1.5 empty:hidden">{children}</div>
+  </div>;
 }
 
 function ProjectForm(props: Props) {
@@ -299,74 +313,91 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
 
   const { plan } = preview;
   const path = plan && pathLabel(places, plan.location);
-  const title = t("projects.new.title");
+  const id = useId();
+  const matterInput = `${id}-matter`;
+  const clientInput = `${id}-client`;
+  const folderInput = picker.available && rows.length < 30 ? `${id}-folders` : undefined;
   const connectionError = !directory.isLoading && !source;
   return <>
     <Dialog open onOpenChange={open => { if (!open && !busy) props.onClose(); }}>
-      <DialogContent className="max-h-[calc(100dvh-3rem)] grid-rows-[auto_minmax(0,1fr)] gap-6 rounded-3xl p-7 sm:max-w-xl sm:p-8" showCloseButton={!busy}>
-        <DialogHeader>
-          <DialogTitle className="text-2xl font-semibold tracking-tight">{title}</DialogTitle>
+      <DialogContent className="max-h-[calc(100dvh-3rem)] max-w-xl grid-rows-[auto_minmax(0,1fr)] gap-3 p-5 sm:max-w-xl sm:p-6" showCloseButton={!busy}>
+        <DialogHeader className="pe-8">
+          <DialogTitle className="flex items-center gap-2 text-sm font-medium tracking-normal text-muted-foreground">
+            <ObjectIcon id="projects" size={16} />{t("projects.new.title")}
+          </DialogTitle>
           <DialogDescription className="sr-only">{t("project_folders.create_description")}</DialogDescription>
         </DialogHeader>
-        <form className="flex min-h-0 min-w-0 flex-col gap-6" aria-busy={busy} onSubmit={event => {
+        <form className="flex min-h-0 min-w-0 flex-col" aria-busy={busy} onSubmit={event => {
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
           void submit();
         }}>
-          <div className="-mx-1 min-w-0 space-y-5 overflow-y-auto p-1" inert={busy}>
-            <ProjectSearchInput {...searchProps} field="title" label={t("projects.name")} placeholder={t("projects.name")}
-              value={name} onChange={value => { setCustomName(value); setError(""); }} />
-            {connectionError ? <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
+          <div className="@container -mx-2 min-w-0 space-y-1 overflow-y-auto pb-5" inert={busy}>
+            <div className="px-2 pb-3">
+              <ProjectSearchInput {...searchProps} field="title" label={t("projects.name")} placeholder={t("projects.name")}
+                value={name} onChange={value => { setCustomName(value); setError(""); }} />
+            </div>
+            {connectionError ? <div className="flex items-center justify-between gap-2 px-2 text-sm text-muted-foreground">
               <p role="status">{t("projects.matters.unavailable")}</p>
               <Button type="button" variant="outline" size="sm" onClick={() => void directory.refetch()}>{t("back_office.history.retry")}</Button>
-            </div> : <>
-              <div className="space-y-2">
-                <div className="text-sm font-medium">{t("back_office.matters.singular")}{requireMatter && " *"}</div>
-                {linked ? <>
-                  <ConnectedRecord name={recordName(linked.record)} icon={<ObjectIcon id="matters" />} fresh={linked.fresh} onRemove={() => chooseMatter()} />
-                  {linked.fresh && source && matterObject && <RequiredFields object={matterObject} source={source} record={linked.record}
-                    onChange={record => { setLinked({ ...linked, record }); setError(""); }} />}
-                </> : <ProjectSearchInput {...searchProps} field="matters" label={t("projects.new.matter_name")} value={search.matters}
-                  placeholder={projectName && matterObject ? t("projects.new.suggest_matter", { name: projectName }) : t("projects.new.find_matter")}
-                  onChange={value => updateQuery("matters", value)} />}
-                {requireMatter && !linked && <p className="text-xs text-muted-foreground">{t("filing.matter_missing")}</p>}
-              </div>
-              <div className="space-y-2">
-                <div className="text-sm font-medium">{t("back_office.clients.singular")}</div>
-                {!!(related.length || direct.length) && <div className="flex flex-wrap gap-1.5">
-                  {loadingClients && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+            </div> : <BackOfficeTheme>
+              <div className="space-y-1">
+                <ProjectProperty icon={<ObjectIcon id="matters" />} inputId={linked ? undefined : matterInput}
+                  label={t("back_office.matters.singular") + (requireMatter ? " *" : "")}>
+                  {linked ? <>
+                    <div className="flex min-h-9 items-center">
+                      <ConnectedRecord record={linked.record} fresh={linked.fresh} onRemove={() => chooseMatter()} />
+                    </div>
+                    {linked.fresh && source && matterObject && <RequiredFields object={matterObject} source={source} record={linked.record}
+                      onChange={record => { setLinked({ ...linked, record }); setError(""); }} />}
+                  </> : <ProjectSearchInput {...searchProps} field="matters" id={matterInput} label={t("projects.new.matter_name")} value={search.matters}
+                    placeholder={projectName && matterObject ? t("projects.new.suggest_matter", { name: projectName }) : t("projects.new.find_matter")}
+                    onChange={value => updateQuery("matters", value)} />}
+                  {requireMatter && !linked && <p className="pb-1.5 text-xs text-muted-foreground">{t("filing.matter_missing")}</p>}
+                </ProjectProperty>
+                <ProjectProperty icon={<ObjectIcon id="clients" />} label={t("back_office.clients.singular")} inputId={clientInput}>
+                  <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1">
+                    {loadingClients && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+                    {inheritedClients.map(record => <ConnectedRecord key={record.id} record={record} />)}
+                    {direct.map(choice => <ConnectedRecord key={choice.record.id} record={choice.record} fresh={choice.fresh}
+                      onRemove={() => {
+                        if (!related.length && direct[0] === choice) clearFiling();
+                        setClients(items => items.filter(item => item !== choice));
+                      }} />)}
+                    <div className="min-w-0 flex-[1_1_10rem]">
+                      <ProjectSearchInput {...searchProps} field="clients" id={clientInput} label={t("projects.new.client_name")}
+                        placeholder={t(projectClients.length ? "projects.new.add_client" : "projects.new.find_client")} value={search.clients}
+                        onChange={value => updateQuery("clients", value)} />
+                    </div>
+                  </div>
                   {clientLoadFailed && <div role="alert" className="flex items-center gap-2 text-sm text-muted-foreground">
                     {t("projects.connections.unavailable")}
                     <Button type="button" size="sm" variant="outline" onClick={() => void relatedRecords.refetch()}>{t("back_office.history.retry")}</Button>
                   </div>}
-                  {inheritedClients.map(record => <ConnectedRecord key={record.id} name={recordName(record)} icon={<Users />} />)}
-                  {direct.map(choice => <ConnectedRecord key={choice.record.id} name={recordName(choice.record)} icon={<Users />} fresh={choice.fresh}
-                    onRemove={() => {
-                      if (!related.length && direct[0] === choice) clearFiling();
-                      setClients(items => items.filter(item => item !== choice));
-                    }} />)}
-                </div>}
-                {direct.map(choice => choice.fresh && clientObject && source &&
-                  <RequiredFields key={choice.record.id} object={clientObject} record={choice.record} source={source}
-                    onChange={record => { setClients(items => items.map(item => item === choice ? { ...item, record } : item)); setError(""); }} />)}
-                <ProjectSearchInput {...searchProps} field="clients" label={t("projects.new.client_name")}
-                  placeholder={t(projectClients.length ? "projects.new.add_client" : "projects.new.find_client")} value={search.clients}
-                  onChange={value => updateQuery("clients", value)} />
-                {linked && !linked.fresh && !related.length && direct[0] &&
-                  <p className="text-xs text-muted-foreground">{t("projects.new.link_client", { name: recordName(direct[0].record) })}</p>}
+                  {direct.map(choice => choice.fresh && clientObject && source &&
+                    <RequiredFields key={choice.record.id} object={clientObject} record={choice.record} source={source}
+                      onChange={record => { setClients(items => items.map(item => item === choice ? { ...item, record } : item)); setError(""); }} />)}
+                  {linked && !linked.fresh && !related.length && direct[0] &&
+                    <p className="break-words pb-1.5 text-xs text-muted-foreground">{t("projects.new.link_client", { name: recordName(direct[0].record) })}</p>}
+                </ProjectProperty>
               </div>
-            </>}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-sm font-medium">{t("project_folders.title")}</div>
-                {(skipFolders || !!omitted.length) && <Button type="button" size="sm" variant="ghost"
-                  onClick={() => { setSkipFolders(false); setOmitted([]); }}><Undo2 />{t("projects.new.restore")}</Button>}
-              </div>
-              {rows.length > 0 && <ul className="divide-y divide-border rounded-xl border border-border">
+            </BackOfficeTheme>}
+            <ProjectProperty icon={<Folder size={15} aria-hidden />} label={t("project_folders.title")} inputId={folderInput}>
+              {rows.length > 0 && <ul className="divide-y divide-border/60">
                 {rows.map((row, index) => <ProjectFolderRow key={row.key} item={row} main={!index && rows.length > 1}
                   onEdit={row.key === "filing" ? () => setEditPath(true) : undefined}
                   onMain={index ? () => setMain(row.key) : undefined} onRemove={() => remove(row.key)} />)}
               </ul>}
+              {folderInput && <div className="flex items-center gap-2">
+                <ProjectSearchInput {...searchProps} field="folders" id={folderInput} label={t("project_folders.title")}
+                  value={search.folders} placeholder={t(rows.length ? "project_folders.add_another" : "projects.new.find_folder")}
+                  onChange={value => updateQuery("folders", value)} />
+                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => {
+                  setActive(undefined); void picker.choose().catch(cause => setError(folderError(cause)));
+                }}>{t("projects.browse")}</Button>
+              </div>}
+              {(skipFolders || !!omitted.length) && <Button type="button" size="xs" variant="ghost"
+                onClick={() => { setSkipFolders(false); setOmitted([]); }}><Undo2 />{t("projects.new.restore")}</Button>}
               {waiting || folderLoadFailed ? <div className="flex flex-wrap items-center gap-2 text-sm">
                 {waiting ? <Loader2 className="mr-auto size-4 animate-spin text-muted-foreground" /> : <>
                   <p role="alert" className="mr-auto text-destructive">{t("projects.new.load_folders")}</p>
@@ -374,11 +405,6 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
                 </>}
                 <Button type="button" size="sm" variant="ghost" onClick={() => setSkipFolders(true)}>{t("projects.new.skip_folders")}</Button>
               </div> : null}
-              {picker.available && rows.length < 30 && <ProjectSearchInput {...searchProps} field="folders" label={t("project_folders.title")}
-                value={search.folders} placeholder={t("projects.new.find_folder")} onChange={value => updateQuery("folders", value)}
-                action={<Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => {
-                  setActive(undefined); void picker.choose().catch(cause => setError(folderError(cause)));
-                }}><FolderOpen />{t("projects.browse")}</Button>} />}
               {offer && canFileLegacy && <Button type="button" size="sm" variant="outline" onClick={() => setLegacyPicker(true)}>
                 <FolderPlus />{t("projects.new.create_matter_folder")}
               </Button>}
@@ -387,14 +413,14 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
                 <option value="">{t("filing.choose_client")}</option>
                 {inheritedClients.map(record => <option key={record.id} value={record.id}>{recordName(record)}</option>)}
               </select>}
-              {offer && canFile && plan && (preview.ready || plan.status === "folder") && path && <div className="flex items-center gap-2 rounded-xl border border-dashed border-border px-3 py-2">
+              {offer && canFile && plan && (preview.ready || plan.status === "folder") && path && <div className="flex items-center gap-2 rounded-lg bg-muted/60 px-2 py-1.5">
                 <FolderPlus className="size-4 shrink-0 text-muted-foreground" />
                 <div className="min-w-0 flex-1">
                   <div className="text-xs text-muted-foreground">{t("projects.new.matter_folder")}</div>
-                  <div className="truncate text-sm" title={path}>{path}</div>
+                  <div className="text-sm break-words" title={path}>{path}</div>
                 </div>
-                <Button type="button" size="icon-sm" variant="ghost" aria-label={t("projects.new.edit_path")} onClick={() => setEditPath(true)}><Pencil /></Button>
-                <Button type="button" size="sm" variant="outline" onClick={() => {
+                <Button type="button" size="icon-xs" variant="ghost" aria-label={t("projects.new.edit_path")} onClick={() => setEditPath(true)}><Pencil /></Button>
+                <Button type="button" size="xs" variant="outline" onClick={() => {
                   if (!linked || !preview.workspaceId) return;
                   setLinked({ ...linked, filing: plan.status === "folder"
                     ? { mode: "existing", existing: { selection: plan.location, workspaceId: preview.workspaceId, private: plan.privateParent } }
@@ -402,30 +428,30 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
                   setError("");
                 }}>{t(plan.status === "folder" ? "folders.connect_found" : "files.create")}</Button>
               </div>}
-              {pending && !preview.ready && <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              {pending && !preview.ready && <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                 <span className="mr-auto" role="status">{preview.checking ? t("filing.checking") : preview.error || t("filing.path_changed")}</span>
                 <Button type="button" variant="ghost" size="sm" onClick={clearFiling}>{t("common.remove")}</Button>
                 <Button type="button" variant="outline" size="sm" onClick={() => setEditPath(true)}>{t("filing.review")}</Button>
               </div>}
-              {offer && canFile && preview.error && <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              {offer && canFile && preview.error && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span className="mr-auto">{preview.error}</span>
                 <Button type="button" variant="ghost" size="sm" onClick={() => setEditPath(true)}>{t("projects.new.edit_path")}</Button>
                 <Button type="button" variant="ghost" size="sm" onClick={() => void preview.retry()}>{t("back_office.history.retry")}</Button>
               </div>}
               {rows.length < 30 && [...suggestedFolders.values()].slice(0,4).map(folder =>
-                <div key={folderKey(folder)} className="flex items-center gap-2 rounded-xl border border-dashed border-border px-3 py-2">
+                <div key={folderKey(folder)} className="flex items-center gap-2 rounded-lg bg-muted/60 px-2 py-1.5">
                   <Folder className="size-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0 flex-1">
                     <div className="text-xs text-muted-foreground">{t("projects.new.client_folder")}</div>
                     <div className="truncate text-sm" title={folder.location}>{folder.name}</div>
                   </div>
-                  <Button type="button" size="sm" variant="outline" onClick={() => addFolder(folder)}>{t("folders.connect_found")}</Button>
+                  <Button type="button" size="xs" variant="outline" onClick={() => addFolder(folder)}>{t("folders.connect_found")}</Button>
                 </div>)}
               {rows.length > 30 && <p role="alert" className="text-sm text-destructive">{t("projects.new.limit")}</p>}
-            </div>
+            </ProjectProperty>
           </div>
-          {(error || props.error) && <p role="alert" className="text-sm text-destructive">{error || props.error}</p>}
-          <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
+          {(error || props.error) && <p role="alert" className="pb-3 text-sm break-words text-destructive">{error || props.error}</p>}
+          <DialogFooter className="-mx-5 -mb-5 flex-row justify-end gap-2 bg-transparent px-5 py-4 sm:-mx-6 sm:-mb-6 sm:px-6">
             <Button type="button" variant="ghost" disabled={busy} onClick={props.onClose}>{t("common.cancel")}</Button>
             <Button type="submit" disabled={disabled}>
               {busy && <Loader2 className="animate-spin" />}{t(busy ? "projects.creating" : "projects.create")}

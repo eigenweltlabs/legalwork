@@ -139,10 +139,10 @@ export function filingRow(filing: Filing, preview: Preview, places: Places) {
 export function ProjectFolderRow({ item, main, onMain, onRemove, onEdit }: {
   item: ReturnType<typeof projectFolderRow>; main: boolean; onMain?: () => void; onRemove: () => void; onEdit?: () => void;
 }) {
-  return <li className="flex min-h-14 min-w-0 items-center gap-3 py-2 pl-4 pr-2">
-    <FolderKindIcon kind={item.kind} drive={item.drive} provider={item.provider} className="size-6" />
+  return <li className="flex min-h-10 min-w-0 items-center gap-2 py-1">
+    <FolderKindIcon kind={item.kind} drive={item.drive} provider={item.provider} className="size-5" />
     <span className="min-w-0 flex-1">
-      <span className="flex min-w-0 items-center gap-2">
+      <span className="flex min-w-0 items-center gap-1.5">
         <span className="truncate text-sm" title={item.name}>{item.name}</span>
         {main && <Badge variant="secondary">{t("project_folders.main")}</Badge>}
         {item.pending && <Badge variant="secondary">{t("projects.new.to_create")}</Badge>}
@@ -150,10 +150,10 @@ export function ProjectFolderRow({ item, main, onMain, onRemove, onEdit }: {
       </span>
       <span className="block truncate text-xs text-muted-foreground" title={item.location}>{item.location}</span>
     </span>
-    <div className="flex shrink-0 text-muted-foreground">
-      {onMain && <Button type="button" variant="ghost" size="icon-sm" title={t("filing.make_main")} aria-label={t("filing.make_main")} onClick={onMain}><ArrowUp /></Button>}
-      {onEdit && <Button type="button" variant="ghost" size="icon-sm" aria-label={t("projects.new.edit_path")} onClick={onEdit}><Pencil /></Button>}
-      <Button type="button" variant="ghost" size="icon-sm" aria-label={t("project_folders.remove_named", { name: item.name })} onClick={onRemove}><X /></Button>
+    <div className="flex shrink-0 items-center text-muted-foreground">
+      {onMain && <Button type="button" variant="ghost" size="icon-xs" title={t("filing.make_main")} aria-label={t("filing.make_main")} onClick={onMain}><ArrowUp /></Button>}
+      {onEdit && <Button type="button" variant="ghost" size="icon-xs" aria-label={t("projects.new.edit_path")} onClick={onEdit}><Pencil /></Button>}
+      <Button type="button" variant="ghost" size="icon-xs" aria-label={t("project_folders.remove_named", { name: item.name })} onClick={onRemove}><X /></Button>
     </div>
   </li>;
 }

@@ -164,7 +164,12 @@ try {
   await reopen();
   const title = () => document.querySelector('[data-slot="dialog-title"]')?.textContent;
   assert.equal(title(), "Create a project");
-  assert.ok(input("Project name") && input("Matter name") && input("Client name") && input("Folders"));
+  assert.ok(input("Project name"));
+  for (const [label, field] of [["Matter", "Matter name"], ["Client", "Client name"], ["Folders", "Folders"]]) {
+    const row = Array.from(document.querySelectorAll("label")).find(item => item.textContent === label);
+    assert.ok(row, `Missing ${label} row`);
+    assert.equal(row.control, input(field), `Clicking ${label} targets the inline search`);
+  }
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
   assert.ok(button("Create project").disabled);
   await type("Project name", "Internal");
@@ -178,6 +183,8 @@ try {
   await click(options()[0]); await settle(260);
   assert.equal(input("Project name").value, "Alpha");
   assert.ok(text().includes("ABC GmbH"));
+  assert.equal(input("Client name").placeholder, t("projects.new.add_client"));
+  assert.ok(Array.from(document.querySelectorAll("[title]")).some(el => el.getAttribute("title") === t("projects.connections.matter_details")));
   await create();
   assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id]);
   assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });

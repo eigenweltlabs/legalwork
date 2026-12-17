@@ -1,12 +1,14 @@
-import { useId, useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useQueries, useQueryClient, type InfiniteData } from "@tanstack/react-query";
-import { Briefcase, Check, Folder, Loader2, Plus, Search, Users, X } from "lucide-react";
+import { Folder, Link2, Loader2, Plus, Users, X } from "lucide-react";
 import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import type { StoragePage } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Autocomplete, AutocompleteInput, AutocompleteItem, AutocompleteList, AutocompletePopup } from "@/components/ui/autocomplete";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
+import { RecordAvatar } from "../back-office/record-colors";
 import { ObjectIcon } from "../back-office/object-icon";
 import { useDebounced, useSearchedRecords, type RecordSource } from "../back-office/record-pages";
 import { matterPickerOptions, recentMatterIds } from "./matter-picker-options";
@@ -120,18 +122,16 @@ export function useProjectSuggestions(props: {
   return { options, loading, failed };
 }
 
-export function ProjectSearchInput({ field, label, value, placeholder, onChange, active, onActive, results, action, disabled }: {
+export function ProjectSearchInput({ id, field, label, value, placeholder, onChange, active, onActive, results }: {
   field: SearchField; label: string; value: string; placeholder: string; onChange: (value: string) => void;
   active?: SearchField; onActive: (field?: SearchField) => void; results: ReturnType<typeof useProjectSuggestions>;
-  action?: ReactNode; disabled?: boolean;
+  id?: string;
 }) {
-  const id = useId();
   const title = field === "title";
   const { options, loading, failed } = results;
   const show = active === field && (options.length > 0 || !title && (loading || failed || !!value.trim()));
-  const icon = title ? <Briefcase /> : field === "matters" ? <ObjectIcon id="matters" /> : field === "clients" ? <Users /> : <Search />;
-  return <div className="relative">
-    <Autocomplete filter={null} value={value} open={show} disabled={disabled}
+  return <div className="min-w-0 flex-1">
+    <Autocomplete filter={null} value={value} open={show}
       onOpenChange={open => { if (open) onActive(field); else if (active === field) onActive(); }}
       onValueChange={(next, details) => {
         if (details.reason === "item-press") return;
@@ -140,18 +140,23 @@ export function ProjectSearchInput({ field, label, value, placeholder, onChange,
       <AutocompleteInput id={id} autoFocus={title} aria-label={label} placeholder={placeholder} autoComplete="off"
         onFocus={() => onActive(field)} onClick={() => onActive(field)}
         onBlur={() => { if (active === field) onActive(); }}
-        maxLength={field === "folders" ? 512 : 120} startAddon={icon}
-        className={`w-full rounded-xl bg-background ${title ? "h-12 font-medium sm:text-base" : "h-10"} ${action ? "pe-28" : ""}`} />
-      <AutocompletePopup className="w-(--anchor-width) overflow-hidden rounded-xl border-border shadow-lg">
+        maxLength={field === "folders" ? 512 : 120}
+        className={cn(
+          "w-full truncate rounded-md border-0 bg-transparent px-0 shadow-none focus-visible:ring-0",
+          title
+            ? "h-11 text-2xl font-semibold tracking-tight placeholder:text-muted-foreground/65 md:text-2xl"
+            : "h-9 text-sm placeholder:text-muted-foreground/80 focus:placeholder:text-muted-foreground/60",
+        )} />
+      <AutocompletePopup className="w-[max(var(--anchor-width),20rem)] overflow-hidden rounded-xl border-border shadow-lg">
         <AutocompleteList className="max-h-64 overflow-y-auto">
-          {options.map(item => <AutocompleteItem key={item.id} value={item.id} className="min-w-0 cursor-pointer gap-3 rounded-lg px-3 py-2"
+          {options.map(item => <AutocompleteItem key={item.id} value={item.id} className="min-w-0 cursor-pointer gap-2.5 rounded-lg px-2.5 py-1.5"
             onClick={() => { onActive(); item.pick(); }}>
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground [&_svg]:size-4">{item.icon}</span>
+            <span className="grid size-6 shrink-0 place-items-center text-muted-foreground [&_svg]:size-4">{item.icon}</span>
             <span className="min-w-0 flex-1">
               <span className="block truncate font-medium">{item.label}</span>
               <span className="block truncate text-xs text-muted-foreground">{item.detail}</span>
             </span>
-            <span className="text-xs font-medium text-muted-foreground">{t(item.create ? "files.create" : "folders.connect_found")}</span>
+            <span className="shrink-0 text-xs font-medium text-muted-foreground">{t(item.create ? "files.create" : "folders.connect_found")}</span>
           </AutocompleteItem>)}
           {loading && <div role="status" className="flex justify-center p-2"><Loader2 className="size-4 animate-spin text-muted-foreground" /></div>}
           {!options.length && !loading && <div className="p-3 text-sm text-muted-foreground">
@@ -160,16 +165,18 @@ export function ProjectSearchInput({ field, label, value, placeholder, onChange,
         </AutocompleteList>
       </AutocompletePopup>
     </Autocomplete>
-    {action && <div className="absolute inset-y-0 end-1.5 flex items-center">{action}</div>}
   </div>;
 }
 
-export function ConnectedRecord({ name, icon, fresh, onRemove }: { name: string; icon: ReactNode; fresh?: boolean; onRemove?: () => void }) {
-  return <span className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted/40 py-1 ps-2 pe-1 text-sm">
-    <span className="shrink-0 text-muted-foreground [&_svg]:size-3.5">{icon}</span>
+export function ConnectedRecord({ record, fresh, onRemove }: { record: BackOfficeRecord; fresh?: boolean; onRemove?: () => void }) {
+  const name = recordName(record);
+  return <span className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md bg-foreground/5 ps-1.5 pe-0.5 text-sm">
+    <RecordAvatar size="xs" shape="square" name={name} colorSeed={record.id} />
     <span className="truncate" title={name}>{name}</span>
     {fresh && <span className="text-xs text-muted-foreground">{t("review.column_new")}</span>}
     {onRemove ? <Button type="button" variant="ghost" size="icon-xs" aria-label={t("project_folders.remove_named", { name })} onClick={onRemove}><X /></Button>
-      : <Check className="me-1 size-3.5 text-muted-foreground" />}
+      : <span className="me-1.5 text-muted-foreground" title={t("projects.connections.matter_details")}>
+          <Link2 className="size-3.5" aria-label={t("projects.connections.matter_details")} />
+        </span>}
   </span>;
 }

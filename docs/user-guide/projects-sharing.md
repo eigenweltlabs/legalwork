@@ -8,17 +8,17 @@ A project is not a folder. It is connected to one or more folders: in **LegalSto
 
 ## Create and set up a project
 
-Choose **+** beside **Projects** to open **Create a project**. Enter a **Project name** and choose **Create project**. The name alone is enough unless your firm requires a matter.
+Choose **+** beside **Projects** to open **Create a project**. Type the **Project name** at the top and choose **Create project**. The name alone is enough unless your firm requires a matter. To add details, click the **Matter**, **Client** or **Folders** row below the name.
 
 As you type the name, matching matters appear first, followed by clients and folders. Choose **Connect** on a result. Connecting a matter from these suggestions fills in the project name. If the matter already has a project, the suggested name ends in **– Project 2**, and so on. You can edit the name. Connecting a client or folder leaves the name you typed in place.
 
 ### Create a matter or client along the way
 
-Use **Matter** to search separately and keep the project name you entered. To start a new matter, click the field and choose **Create** beside the suggested project name, or type another name and choose **Create**. Fill in any extra fields your firm requires.
+Click **Matter** to search without changing the project name you entered. To start a new matter, choose **Create** beside the suggested name or type a different name and choose **Create**. Fill in any extra fields your firm requires.
 
 In **Client**, search for a client and choose **Connect**, or enter a new name and choose **Create**. You can link clients directly to the project without a matter.
 
-- If the matter has clients, they appear automatically. Adding more clients here links them only to the project.
+- Clients from the matter appear automatically with a link icon. Choose **Add another client…** to link someone else to this project only. Use **×** to remove a client you added here.
 - If the matter has no clients, the first client you add is linked to both the matter and the project. Additional clients are linked only to the project.
 
 Only selected suggestions count. **Create project** saves your choices. If a later step fails, retry in the same dialog to reuse records or folders already saved. Closing the dialog discards unsaved changes.
@@ -29,7 +29,7 @@ A connected matter's accessible folders appear under **Folders**. Private links 
 
 When a matter has no folder, LegalWork can suggest a path using your firm's [filing settings](back-office.md). Select a client first if the path requires one. Choose **Create** to include the suggested folder, **Connect** if it already exists, or **Edit path** to change the destination. You can also leave the suggestion alone and create the project without a matter folder. If the matter's folders fail to load, retry or choose **Continue without matter folders**.
 
-Search **Folders** for a folder by name or choose **Browse** to explore deeper paths, connected storage and folders on this computer. Repeat to add more folders. If you leave the list empty, LegalWork uses a private folder on this computer and leaves the matter's folder links unchanged.
+In **Folders**, search by name or choose **Browse** to explore deeper paths, connected storage and folders on this computer. The row shows each selected folder and its location. Use **Add another folder…** to search again. If you leave the list empty, LegalWork uses a private folder on this computer and leaves the matter's folder links unchanged.
 
 The first folder is **Main**, where new files go. Use **Make main** to change it. Removing a folder with × leaves the original folder and any existing matter link intact. **Restore matter folders** brings omitted folders back.
 
