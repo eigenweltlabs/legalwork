@@ -167,6 +167,14 @@ export function useFolderPicker(props: { client: LegalworkServerClient | null; w
 
 export type Place = { kind: "legal-storage" } | { kind: "drive"; root: StorageRoot } | { kind: "cloud"; source: FolderSource };
 
+export function folderPlaces(places: ReturnType<typeof useFolderPlaces>) {
+  const sources: Place[] = [];
+  if (places.legalStorage) sources.push({ kind: "legal-storage" });
+  for (const root of places.drives) sources.push({ kind: "drive", root });
+  for (const source of places.sources) sources.push({ kind: "cloud", source });
+  return sources;
+}
+
 export type FolderBrowserPlace = { storageId: string; workspaceId: string; name: string };
 export function browserPlace(place: Place, workspaceId: string | null): FolderBrowserPlace {
   if (place.kind === "cloud") return { storageId: place.source.connectionId, workspaceId: place.source.sourceWorkspaceId, name: place.source.name };
@@ -180,6 +188,15 @@ export type PlannedProjectFolder = Pick<PickedFolder, "name" | "location" | "kin
   destination: FolderLocation;
   resolve: (folder: BrowserChoice["folder"]) => PickedFolder;
 };
+
+export function plannedAt(place: Place, location: FolderBrowserPlace, name: string, path: string): PlannedProjectFolder {
+  return {
+    name, location: [location.name, ...folderCrumbs(path).slice(0, -1).map(crumb => crumb.name)].join(" › "),
+    kind: place.kind === "drive" ? "local" : place.kind, workspaceId: location.workspaceId,
+    destination: { storageId: location.storageId, path },
+    resolve: folder => pickedAt(place, location, { folder, made: true }),
+  };
+}
 
 export function pickedAt(place: Place, location: FolderBrowserPlace, { folder, info, made }: BrowserChoice): PickedFolder {
   const selection = { storageId: location.storageId, path: folder.path };
@@ -277,14 +294,8 @@ export function FolderPickerDialog(props: {
     if (!props.reconnect && !props.onPlan && place.kind === "drive" && place.root.kind === "disk") setOffer(picked);
     else props.onPick(picked);
   };
-  const defer = props.onPlan && place && location ? (name: string, path: string) => {
-    props.onPlan?.({
-      name, location: [location.name, ...folderCrumbs(path).slice(0, -1).map(crumb => crumb.name)].join(" › "),
-      kind: place.kind === "drive" ? "local" : place.kind, workspaceId: location.workspaceId,
-      destination: { storageId: location.storageId, path },
-      resolve: folder => pickedAt(place, location, { folder, made: true }),
-    });
-  } : undefined;
+  const defer = props.onPlan && place && location ? (name: string, path: string) =>
+    props.onPlan?.(plannedAt(place, location, name, path)) : undefined;
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) props.onClose(); }}>
     <DialogContent className="max-h-[calc(100dvh-3rem)] gap-5 overflow-y-auto rounded-3xl p-7 sm:max-w-lg sm:p-8" showCloseButton={!busy}>
       <DialogHeader>

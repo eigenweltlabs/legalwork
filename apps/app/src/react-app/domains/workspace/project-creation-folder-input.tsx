@@ -1,0 +1,332 @@
+import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { ArrowUp, ChevronRight, Eye, Folder, FolderPlus, Laptop, Loader2, Lock, Pencil, Plus, Search, X } from "lucide-react";
+import { pickDirectory } from "@/app/lib/desktop";
+import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
+import { useFolderNameCheck } from "../files/folder-browser";
+import { folderCrumbs, folderError } from "../files/folder-plan";
+import { useStorageFolder } from "../files/storage-folder-picker";
+import {
+  destinationOf, folderKey, pathLabel, type Filing, type FolderChip, type Preview, type ProjectFolderChoice,
+} from "./project-creation-folders";
+import { entryFolder, foldFolder, folderSource, useInlineFolderSearch, type FolderSource } from "./project-creation-folder-search";
+import {
+  computerFolder, folderNameFrom, folderPlaces, FolderKindIcon, pickedAt, plannedAt, type PickedFolder, type useFolderPlaces,
+} from "./project-folder-picker";
+
+type Editor = { key?: string; source?: FolderSource; path: string; name: string | null };
+type Action = {
+  label: string; detail?: string; icon: ReactNode; hint?: string;
+  select: () => void; browse?: () => void; group?: string;
+};
+type Offer = { key: string; name: string; preview?: Preview };
+type Props = {
+  client: LegalworkServerClient; scope: string; places: ReturnType<typeof useFolderPlaces>; inputId?: string;
+  roots: { storageId: string; root: string }[]; rows: FolderChip[]; offers: Offer[]; suggestions: PickedFolder[];
+  legacyStorage: boolean; onOpen: () => void; onMain: (key: string) => void; onRemove: (key: string) => void;
+  onChoose: (choice: ProjectFolderChoice | Filing, replace?: string) => boolean;
+};
+
+function Chip({ row, main, editing, last, edit, remove }: {
+  row: FolderChip; main: boolean; editing: boolean; last: boolean; edit: () => void; remove: () => void;
+}) {
+  const full = [row.location, row.name].filter(Boolean).join(" / ");
+  return <span className={cn("inline-flex max-w-full min-w-0 items-center gap-1", last && "@min-[430px]:max-w-[calc(100%-7rem)]")}>
+    <span className={cn("inline-flex h-7 min-w-0 items-center gap-0.5 rounded-md bg-foreground/5 ps-1.5 pe-0.5 text-sm",
+      editing && "bg-ring/5 ring-1 ring-ring/50")}>
+      <button type="button" className="flex min-w-0 items-center gap-1.5 text-left" title={full} onClick={edit}>
+        <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+        {row.location && <span className="hidden min-w-0 shrink-[3] truncate text-xs text-muted-foreground @min-[430px]:inline">{row.location}</span>}
+        {row.location && <span className="hidden text-xs text-muted-foreground @min-[430px]:inline"> / </span>}
+        <span className="min-w-0 truncate">{row.name}</span>
+      </button>
+      {row.pending && <span className="ms-1 text-xs text-muted-foreground">{t("review.column_new")}</span>}
+      {row.readOnly && <Eye className="ms-1 size-3.5 shrink-0 text-muted-foreground" aria-label={t("project_folders.read_only")} />}
+      <Button type="button" variant="ghost" size="icon-xs" aria-label={t("projects.new.edit_path")} onClick={edit}><Pencil /></Button>
+      <Button type="button" variant="ghost" size="icon-xs" aria-label={t("projects.new.remove_folder", { name: row.name })} onClick={remove}><X /></Button>
+    </span>
+    {main && <span className="shrink-0 text-xs text-muted-foreground">{t("project_folders.main")}</span>}
+  </span>;
+}
+
+/** The project form owns the selections. Navigation and unconfirmed edits stay here until a choice is made. */
+export function ProjectFolderInputRow(props: Props) {
+  const { client, places, rows, offers } = props;
+  const [editor, setEditor] = useState<Editor>();
+  const [query, setQuery] = useState("");
+  const [highlight, setHighlight] = useState(-1);
+  const [error, setError] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const area = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const editing = rows.find(row => row.key === editor?.key);
+  const offer = offers.find(item => item.key === editor?.key);
+  const preview = editing?.preview ?? offer?.preview;
+  const legacy = Boolean(offer && !offer.preview);
+  const sources = folderPlaces(places).filter(place => !legacy || place.kind === "drive" || (place.kind === "legal-storage" && props.legacyStorage))
+    .map(place => folderSource(place, places));
+  const source = editor?.source;
+  const parent = editor?.path ?? "";
+  const trail = folderCrumbs(parent);
+  const text = query.trim();
+  const name = !text && source ? editor?.name ?? null : null;
+  const workspaceId = source?.workspaceId ?? "";
+  const storageId = source?.storageId ?? "";
+  const check = useFolderNameCheck(client, workspaceId, storageId, parent, name, preview?.target && {
+    initial: preview.plan, workspaceId: preview.workspaceId ?? "", target: preview.target, refreshing: preview.checking,
+  });
+  const listing = useStorageFolder(client, workspaceId, storageId, parent, Boolean(source && !check.pendingParent));
+  const here = listing.data?.pages[0]?.folder;
+  const writable = places.roots.find(root => root.id === storageId)?.writable !== false &&
+    (check.pendingParent || (listing.data && !here?.limited && here?.permission !== "limited" && here?.permission !== "viewer"));
+  const filter = foldFolder(text);
+  const matches = (value: string) => foldFolder(value).includes(filter);
+  const locations = sources.filter(item => matches(item.name) || (item.place.kind === "drive" && item.place.root.service && matches(item.place.root.service)));
+  const byLocation = text && locations.some(place => foldFolder(place.name) === filter);
+  const search = useInlineFolderSearch(client, props.scope, !editor || check.pendingParent || byLocation ? [] : source ? [source] : sources, text, parent, props.roots);
+
+  const close = () => {
+    setEditor(undefined); setQuery(""); setHighlight(-1); setError("");
+  };
+  const focus = () => input.current?.focus({ preventScroll: true });
+  const open = (row?: FolderChip | Offer) => {
+    const destination = row && "destination" in row ? row.destination : row?.preview?.plan?.location;
+    const source = sources.find(item => item.storageId === destination?.storageId);
+    const path = source && destination ? destination.path.split("/").slice(0, -1).join("/") : "";
+    const naming = row && ("pending" in row ? row.pending : row.preview?.plan?.status !== "folder");
+    const name = naming ? (destination ? folderCrumbs(destination.path).at(-1)?.name : folderNameFrom(row.name)) : null;
+    props.onOpen();
+    setEditor({ source, path, key: row?.key, name: name ?? null });
+    setQuery(""); setError(""); setHighlight(-1);
+  };
+  const go = (next?: FolderSource, path = "") => {
+    setEditor({ key: editor?.key, source: next, path, name: legacy ? editor?.name ?? null : null });
+    setQuery(""); setError(""); setHighlight(-1); focus();
+  };
+  useEffect(() => {
+    if (!editor) return;
+    if (editor.name === null || !editor.source) input.current?.focus({ preventScroll: true });
+    const outside = (event: Event) => {
+      if (area.current && !event.composedPath().includes(area.current)) close();
+    };
+    // Let pointer clicks finish before shrinking the centered form under the pointer.
+    const tabAway = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Tab") document.addEventListener("focusin", outside, { once: true });
+    };
+    document.addEventListener("click", outside);
+    document.addEventListener("keydown", tabAway);
+    return () => {
+      document.removeEventListener("click", outside);
+      document.removeEventListener("keydown", tabAway);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [editor]);
+  useEffect(() => {
+    if (highlight >= 0) document.getElementById(`${listId}-${highlight}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [highlight, listId]);
+
+  function accept(choice: ProjectFolderChoice | Filing, key = editor?.key) {
+    if (props.onChoose(choice, key)) close();
+  }
+  function connect(folder: PickedFolder) {
+    if (!preview) { accept(folder); return; }
+    const selection = folder.selection ?? (folder.input.kind === "local" ? { localPath: folder.input.path } : undefined);
+    if (!preview.target || !selection) { setError(t("filing.unavailable")); return; }
+    const origin = preview.plan?.location;
+    const base = origin?.path.split("/").slice(0, -1).join("/");
+    const underPrivate = preview.plan?.privateParent && "storageId" in selection && selection.storageId === origin?.storageId &&
+      (!base || selection.path === base || selection.path.startsWith(base + "/"));
+    const workspaceId = "storageId" in selection ? sources.find(item => item.storageId === selection.storageId)?.workspaceId : places.workspaceId;
+    if (!workspaceId) { setError(t("filing.unavailable")); return; }
+    accept({ mode: "existing", existing: { selection, workspaceId, private: Boolean(folder.input.private || underPrivate) } });
+  }
+  async function computer() {
+    try {
+      const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
+      if (typeof picked === "string" && picked) connect(computerFolder(picked));
+    } catch (cause) { setError(folderError(cause)); }
+  }
+  const problem = check.validation ? (name ? check.validation : "") : check.checking ? ""
+    : check.lookup.error ? folderError(check.lookup.error)
+    : check.status === "file" ? t("filing.file_exists") : check.status === "limited" ? t("filing.folder_limited")
+    : check.status === "unavailable" ? check.plan?.error || t("filing.unavailable")
+    : check.naming && check.status === "new" && !writable && listing.data ? t("project_folders.copy_not_here") : "";
+  const ready = source && check.naming && !check.checking && !check.validation && !problem &&
+    (check.status === "folder" || (writable && (!preview || check.plan?.token)));
+  function applyName() {
+    if (!ready || !source) return;
+    if (preview && check.plan) {
+      accept(check.status === "folder" ? { mode: "existing", existing: {
+        selection: check.plan.location, workspaceId, private: check.plan.privateParent,
+      } } : { mode: "create", workspaceId, destination: check.destination });
+    } else if (check.entry) {
+      const folder = entryFolder(source, check.entry);
+      if (folder) connect(folder);
+      else setError(t("filing.unavailable"));
+    } else accept(plannedAt(source.place, source, check.leaf, check.path));
+  }
+
+  const actions: Action[] = [];
+  const seen = new Set(rows.filter(row => row.key !== editor?.key).map(row => row.key));
+  const folderAction = (folder: PickedFolder, group?: string) => {
+    const key = folderKey(folder);
+    const location = destinationOf(folder, places);
+    const place = sources.find(item => item.storageId === location?.storageId);
+    if (seen.has(key) || rows.some(row => row.key !== editor?.key && location &&
+      row.destination?.storageId === location.storageId && row.destination.path === location.path)) return;
+    seen.add(key);
+    actions.push({ group, label: folder.name, detail: !source || text ? folder.location : undefined,
+      icon: <Folder />, hint: t("folders.connect_found"), select: () => connect(folder),
+      browse: place && location ? () => go(place, location.path) : undefined });
+  };
+  if (editor && (!source || text)) {
+    for (const item of locations) {
+      actions.push({ group: t("projects.new.locations"), label: item.name, select: () => go(item),
+        icon: <FolderKindIcon kind={item.place.kind === "drive" ? "local" : item.place.kind}
+          drive={item.place.kind === "drive" ? item.place.root : undefined}
+          provider={item.place.kind === "cloud" ? item.place.source.provider : undefined} className="size-4" /> });
+    }
+    if (places.computer && !legacy && matches(t("folders.location_local"))) {
+      actions.push({ group: t("projects.new.locations"), label: t("folders.location_local"), icon: <Laptop />, select: () => void computer() });
+    }
+    if (!editor.key && !text) for (const item of offers) {
+      const plan = item.preview?.plan;
+      if (item.preview && !plan) continue;
+      const found = plan?.status === "folder";
+      actions.push({ group: t("projects.new.matter_folder"), label: plan ? folderCrumbs(plan.location.path).at(-1)?.name ?? item.name
+        : t("projects.new.create_matter_folder"), detail: plan ? pathLabel(places, plan.location) : item.name,
+        icon: found ? <Folder /> : <FolderPlus />, hint: t(found ? "folders.connect_found" : "projects.new.edit_path"),
+        select: () => {
+          if (found && plan && item.preview?.workspaceId) {
+            accept({ mode: "existing", existing: { selection: plan.location, workspaceId: item.preview.workspaceId, private: plan.privateParent } }, item.key);
+          } else open(item);
+        },
+      });
+    }
+    if (!legacy && !source) for (const folder of props.suggestions) {
+      if (matches(folder.name)) folderAction(folder, t("projects.new.client_folder"));
+    }
+    if (text) {
+      for (const folder of search.folders) folderAction(folder, t("projects.new.folder_results"));
+    } else for (const folder of search.recent.slice(0, 4)) folderAction(folder, t("projects.new.recent_folders"));
+  } else if (source && !check.pendingParent) {
+    for (const page of listing.data?.pages ?? []) for (const entry of page.entries) {
+      if (entry.kind !== "folder") continue;
+      const folder = entryFolder(source, entry);
+      if (folder && !seen.has(folderKey(folder))) folderAction(folder);
+      else actions.push({ label: entry.name, icon: folder ? <Folder /> : <Lock />, select: () => go(source, entry.path) });
+    }
+  }
+  const loading = places.loading || (text ? search.loading : source && listing.isLoading);
+  const more = text ? search.more : source && listing.hasNextPage ? () => void listing.fetchNextPage() : undefined;
+  const onKey = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    const { key } = event;
+    if (key === "ArrowUp" || key === "ArrowDown") {
+      event.preventDefault();
+      if (!editor) open();
+      if (actions.length) setHighlight(key === "ArrowDown" ? (highlight + 1) % actions.length
+        : (highlight <= 0 ? actions.length : highlight) - 1);
+    } else if (key === "Enter") {
+      event.preventDefault();
+      if (!editor) open();
+      else if (!loading || highlight >= 0) actions[Math.max(highlight, 0)]?.select();
+    } else if (key === "ArrowRight" && actions[highlight]?.browse) {
+      event.preventDefault(); actions[highlight].browse?.();
+    } else if ((key === "ArrowLeft" || key === "Backspace") && !query && source) {
+      event.preventDefault(); go(trail.length ? source : undefined, trail.at(-2)?.path);
+    }
+  };
+  const full = rows.length >= 30 && !editing;
+  return <div ref={area} onKeyDown={event => {
+    if (event.key === "Escape" && editor) {
+      event.preventDefault(); event.stopPropagation(); focus(); close();
+    }
+  }}>
+    <div className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      {rows.map((row, i) => <Chip key={row.key} row={row} last={i === rows.length - 1} main={!i && rows.length > 1} editing={editing === row}
+        edit={() => open(row)} remove={() => { close(); props.onRemove(row.key); }} />)}
+      {props.inputId && !full && <div className="flex min-w-0 flex-[1_1_6.5rem] items-center gap-1">
+        {editor && <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
+        <input ref={input} id={props.inputId} role="combobox" aria-expanded={!!editor} aria-autocomplete="list"
+          aria-controls={editor ? listId : undefined} aria-activedescendant={actions[highlight] ? `${listId}-${highlight}` : undefined}
+          className="h-9 min-w-0 flex-1 truncate bg-transparent text-sm outline-none placeholder:text-muted-foreground/80"
+          aria-label={t("project_folders.title")} value={query} autoComplete="off" maxLength={512}
+          placeholder={t(rows.length ? "back_office.search" : "projects.new.find_folder")}
+          onKeyDown={onKey} onFocus={() => { if (!editor) open(); }} onClick={() => { if (!editor) open(); }}
+          onChange={event => { if (!editor) open(); setError(""); setQuery(event.target.value); setHighlight(-1); }} />
+        <Button type="button" size="icon-xs" variant="ghost" aria-label={t(editor ? "projects.new.close_folders" : "project_folders.add")}
+          onClick={() => { if (editor) close(); else open(); }}>{editor ? <X /> : <Plus />}</Button>
+      </div>}
+    </div>
+    {editor && <div className="mb-1 min-w-0 rounded-xl border border-border bg-popover p-1 text-sm text-popover-foreground shadow-sm">
+      {source && !text && <div className="flex flex-wrap items-center border-b border-border/70 pb-1 text-xs text-muted-foreground">
+        <button type="button" className="rounded px-1.5 py-1 hover:bg-muted" onClick={() => go()}>{t("projects.new.locations")}</button>
+        {[{ name: source.name, path: "" }, ...trail].map(crumb => <Fragment key={crumb.path}>
+          <ChevronRight className="size-3 shrink-0" />
+          <button type="button" className="max-w-full truncate rounded px-1.5 py-1 last:text-foreground hover:bg-muted"
+            onClick={() => go(source, crumb.path)}>{crumb.name}</button>
+        </Fragment>)}
+      </div>}
+      <div id={listId} role="listbox" aria-label={t("project_folders.title")} className="max-h-64 overflow-y-auto overscroll-contain">
+        {actions.map((action, index) => <Fragment key={`${index}-${action.group}-${action.label}`}>
+          {action.group && actions[index - 1]?.group !== action.group &&
+            <div className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground first:pt-1">{action.group}</div>}
+          <div role="option" aria-selected={highlight === index} id={`${listId}-${index}`}
+            className={cn("flex min-w-0 items-center rounded-md pe-1 hover:bg-muted", highlight === index && "bg-muted")}>
+            <button type="button" className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left"
+              onClick={action.select}>
+              <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-4">{action.icon}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{action.label}</span>
+                {action.detail && <span className="block truncate text-xs text-muted-foreground" title={action.detail}>{action.detail}</span>}
+              </span>
+              {action.hint ? <span className="shrink-0 text-xs text-muted-foreground">{action.hint}</span>
+                : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />}
+            </button>
+            {action.browse && <Button type="button" size="icon-xs" variant="ghost"
+              aria-label={t("folders.open_named", { name: action.label })} onClick={action.browse}><ChevronRight /></Button>}
+          </div>
+        </Fragment>)}
+        {loading && <Loader2 role="status" className="mx-auto my-2 size-4 animate-spin text-muted-foreground" />}
+        {check.pendingParent && !text && <div className="p-2 text-xs text-muted-foreground">{t("filing.pending_parent")}</div>}
+        {!actions.length && !loading && !check.pendingParent && !listing.isError && !search.partial &&
+          <div className="p-2 text-xs text-muted-foreground">{t(text ? "projects.new.no_folders" : "folders.place_empty")}</div>}
+        {more && <Button type="button" variant="ghost" size="xs" className="w-full" disabled={!!loading || listing.isFetchingNextPage} onClick={more}>{t("files.load_more")}</Button>}
+      </div>
+      {(text ? search.partial : listing.isError) && <div className="flex items-center justify-between gap-2 p-1 text-xs text-muted-foreground">
+        <span role="alert">{text ? t("projects.new.partial_search") : folderError(listing.error)}</span>
+        <Button type="button" variant="ghost" size="xs" onClick={() => text ? search.retry() : void listing.refetch()}>{t("back_office.history.retry")}</Button>
+      </div>}
+      {source && !text && <div className="flex flex-wrap items-center gap-1 border-t border-border/70 px-1 pt-1.5 pb-0.5">
+        {name !== null ? <>
+          <Input autoFocus value={name} onChange={event => { setEditor({ ...editor, name: event.target.value }); setError(""); }}
+            aria-label={t("folders.new_folder_name")} placeholder={t("folders.new_folder_name")} maxLength={120}
+            className="h-8 min-w-0 flex-[1_1_8rem] text-sm" onKeyDown={event => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); applyName(); }
+            }} />
+          {!check.pendingParent && <Button type="button" size="icon-xs" variant="ghost" aria-label={t("filing.stop_naming")}
+            onClick={() => { setEditor({ ...editor, name: null }); focus(); }}><X /></Button>}
+          <Button type="button" variant="outline" size="xs" disabled={!ready} onClick={applyName}>
+            {check.checking && <Loader2 className="animate-spin" />}{t(check.status === "folder" ? "folders.choose_folder" : "projects.new.use_path")}
+          </Button>
+        </> : <>
+          {writable && <Button type="button" size="xs" variant="ghost" onClick={() => setEditor({ ...editor, name: "" })}><FolderPlus />{t("files.new_folder")}</Button>}
+          {parent && listing.data && !here?.limited && here?.permission !== "limited" && !check.pendingParent &&
+            <Button type="button" size="xs" variant="outline" className="ms-auto" onClick={() => {
+              const crumb = trail.at(-1);
+              if (!crumb || (source.place.kind === "legal-storage" && !here?.folderId)) { setError(t("filing.unavailable")); return; }
+              connect(pickedAt(source.place, source, { folder: { ...crumb, id: here?.folderId }, info: here }));
+            }}>{t("folders.use_folder")}</Button>}
+        </>}
+      </div>}
+      {editing && rows[0] !== editing && <Button type="button" variant="ghost" size="xs"
+        onClick={() => { props.onMain(editing.key); close(); }}><ArrowUp />{t("filing.make_main")}</Button>}
+      {(error || problem) ? <p role="alert" className="p-1.5 text-xs break-words text-destructive">{error || problem}</p>
+        : name && check.status === "folder" && !check.checking && <p role="status" className="p-1.5 text-xs text-muted-foreground">{t("filing.folder_exists")}</p>}
+    </div>}
+  </div>;
+}

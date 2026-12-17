@@ -29,6 +29,33 @@ export type FolderFiling = {
 export type BrowserChoice = { folder: FolderCrumb; info?: StorageFolder; made?: boolean };
 export type FolderCheck = (location: FolderLocation, id?: string, localPath?: string) => boolean;
 
+/** Both the inline project picker and the full browser check the exact same destination before accepting a name. */
+export function useFolderNameCheck(client: LegalworkServerClient, workspaceId: string, storageId: string, parent: string,
+  name: string | null, filing?: { initial?: CheckedFolder; target: FolderTarget; workspaceId: string; refreshing?: boolean }) {
+  const leaf = name?.normalize("NFC") ?? "";
+  const naming = name !== null;
+  const validation = naming ? folderNameError(leaf) : "";
+  const path = [parent, leaf].filter(Boolean).join("/");
+  const settled = useDebounced(path, 200);
+  const initial = filing?.initial;
+  const unchanged = initial && filing.workspaceId === workspaceId && initial.location.storageId === storageId && path === initial.location.path;
+  const destination = { storageId, path };
+  const lookup = useQuery({
+    queryKey: ["folder-match", client.baseUrl, workspaceId, storageId, path, filing?.target],
+    retry: false, gcTime: 0, staleTime: Infinity, networkMode: "always",
+    enabled: naming && !validation && !unchanged && path === settled,
+    queryFn: async () => filing
+      ? { plan: await checkFolderPlan(client, workspaceId, filing.target, destination) }
+      : { entry: await folderMatch(client, workspaceId, storageId, parent, leaf) },
+  });
+  const checking = naming && !validation && (filing?.refreshing || (!unchanged && (path !== settled || lookup.isFetching || lookup.isPending)));
+  const plan = unchanged ? initial : lookup.data?.plan;
+  const entry = lookup.data?.entry;
+  const status = plan?.status ?? (entry?.limited || entry?.permission === "limited" ? "limited" : entry?.kind ?? "new");
+  const pendingParent = initial?.location.storageId === storageId && (plan ?? initial).pendingParents.includes(parent);
+  return { leaf, naming, validation, path, initial, unchanged, destination, lookup, checking, plan, entry, status, pendingParent };
+}
+
 /** One selection model for an existing folder, the open folder and a proposed child. */
 export function FolderBrowser(props: {
   client: LegalworkServerClient;
@@ -57,27 +84,8 @@ export function FolderBrowser(props: {
   const hint = useId();
   const cache = useQueryClient();
   const parent = trail.at(-1)?.path ?? "";
-  const leaf = name?.normalize("NFC") ?? "";
-  const naming = name !== null && !selected;
-  const validation = naming ? folderNameError(leaf) : "";
-  const path = [parent, leaf].filter(Boolean).join("/");
-  const settled = useDebounced(path, 200);
-  const initial = filing?.initial;
-  const unchanged = initial && filing.workspaceId === workspaceId && initial.location.storageId === storageId && path === initial.location.path;
-  const destination = { storageId, path };
-  const lookup = useQuery({
-    queryKey: ["folder-match", client.baseUrl, workspaceId, storageId, path, filing?.target],
-    retry: false, gcTime: 0, staleTime: Infinity, networkMode: "always",
-    enabled: naming && !validation && !unchanged && path === settled,
-    queryFn: async () => filing
-      ? { plan: await checkFolderPlan(client, workspaceId, filing.target, destination) }
-      : { entry: await folderMatch(client, workspaceId, storageId, parent, leaf) },
-  });
-  const checking = naming && !validation && (filing?.refreshing || (!unchanged && (path !== settled || lookup.isFetching || lookup.isPending)));
-  const plan = unchanged ? initial : lookup.data?.plan;
-  const entry = lookup.data?.entry;
-  const status = plan?.status ?? (entry?.limited ? "limited" : entry?.kind ?? "new");
-  const pendingParent = initial?.location.storageId === storageId && (plan ?? initial).pendingParents.includes(parent);
+  const { leaf, naming, validation, path, initial, unchanged, destination, lookup, checking, plan, entry, status, pendingParent } =
+    useFolderNameCheck(client, workspaceId, storageId, parent, selected ? null : name, filing);
   const listing = useStorageFolder(client, workspaceId, storageId, parent, !pendingParent);
   const here = listing.data?.pages[0]?.folder;
   const writable = props.writable !== false && (pendingParent || (listing.data && !here?.limited && here?.permission !== "viewer"));
@@ -170,7 +178,7 @@ export function FolderBrowser(props: {
       action={!naming && writable && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={newFolder}>
         <FolderPlus />{t("files.new_folder")}
       </Button>}>
-      {naming && <form className="sticky top-0 z-10 mb-1 flex items-center gap-2 rounded-lg bg-muted px-3 py-1.5"
+      {naming && name !== null && <form className="sticky top-0 z-10 mb-1 flex items-center gap-2 rounded-lg bg-muted px-3 py-1.5"
         onSubmit={event => { event.preventDefault(); event.stopPropagation(); void confirm(); }}>
         <FolderPlus className="size-5 shrink-0 text-muted-foreground" />
         <Input autoFocus value={name} maxLength={120} disabled={busy} aria-label={t("folders.new_folder_name")} placeholder={t("folders.new_folder_name")}

@@ -1,17 +1,14 @@
 import { queryOptions, useQueries } from "@tanstack/react-query";
-import { ArrowUp, Eye, Pencil, X } from "lucide-react";
 import type { FolderField } from "@legalwork/types/back-office";
 import type { FolderLocation, RecordFolder } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import type { BackOfficeDirectory } from "../back-office/api";
 import { useDebounced } from "../back-office/record-pages";
 import { checkFolderPlan, folderCrumbs, folderError, type FilingDecision, type FolderTarget } from "../files/folder-plan";
 import { recordName, type RecordChoice } from "./project-creation-record-picker";
 import {
-  computerFolder, driveOf, FolderKindIcon, LEGAL_STORAGE,
+  computerFolder, driveOf, LEGAL_STORAGE,
   type PickedFolder, type PlannedProjectFolder, type useFolderPlaces,
 } from "./project-folder-picker";
 
@@ -27,6 +24,7 @@ export type ProjectMatter = RecordChoice & {
   client?: RecordChoice;
   filingClientId?: string;
   filing: Filing;
+  omitFiling?: boolean;
   filed?: PickedFolder;
   legacyFolder?: PlannedProjectFolder;
   useMatterProject?: boolean;
@@ -59,11 +57,12 @@ export function pickedFolder(folder: RecordFolder): PickedFolder {
   if (folder.kind === "cloud") return {
     input: { kind: "cloud", connectionId: folder.connectionId, path: folder.path, ...visibility },
     kind: "cloud", name: folder.name, location: folder.path, readOnly: folder.readOnly,
+    selection: { storageId: folder.connectionId, path: folder.path },
   };
   return {
     input: { kind: "legal-storage", folderId: folder.folderId, ...visibility }, kind: "legal-storage", name: folder.name,
     location: [t("files.legalwork_storage"), ...folderCrumbs(folder.path).slice(0, -1).map(crumb => crumb.name)].join(" › "),
-    storagePath: folder.path, records: folder.records, readOnly: folder.readOnly,
+    selection: { storageId: LEGAL_STORAGE, path: folder.path }, storagePath: folder.path, records: folder.records, readOnly: folder.readOnly,
   };
 }
 
@@ -125,47 +124,43 @@ export function matchesFiling(folder: ProjectFolderChoice, location: ReturnType<
   return selection?.storageId === location.storageId && selection.path === location.path;
 }
 
-export function projectFolderRow(folder: ProjectFolderChoice, places: Places) {
-  const local = "input" in folder && folder.input.kind === "local" ? folder.input.path : undefined;
+export type FolderChip = {
+  key: string;
+  name: string;
+  location: string;
+  destination?: FolderLocation;
+  pending: boolean;
+  readOnly?: boolean;
+  preview?: Preview;
+};
+
+export function destinationOf(folder: ProjectFolderChoice, places: Places): FolderLocation | undefined {
+  if ("destination" in folder) return folder.destination;
+  if (folder.selection) return folder.selection;
+  if (folder.input.kind !== "local") return;
+  const drive = driveOf(places.drives, folder.input.path);
+  if (!drive?.localPath) return;
+  return { storageId: drive.id, path: folder.input.path.slice(drive.localPath.length).replace(/\\/g, "/").replace(/^\/+/, "") };
+}
+
+export function projectFolderRow(folder: ProjectFolderChoice, places: Places): FolderChip {
+  const destination = destinationOf(folder, places);
+  const parent = destination?.path.split("/").slice(0, -1).join("/");
   return {
-    key: folderKey(folder), name: folder.name, location: folder.location, kind: folder.kind,
-    readOnly: "input" in folder && folder.readOnly, provider: "input" in folder ? folder.provider : undefined,
-    drive: driveOf(places.drives, local), pending: "destination" in folder,
+    key: folderKey(folder), name: folder.name, destination,
+    location: destination ? pathLabel(places, { ...destination, path: parent ?? "" }) : folder.location,
+    readOnly: "input" in folder && folder.readOnly, pending: "destination" in folder,
   };
 }
 
-export function filingRow(filing: Filing, preview: Preview, places: Places, key: string) {
-  const location = filingLocation(filing, preview);
+export function filingRow(filing: Filing, preview: Preview, places: Places, key: string): FolderChip | undefined {
+  const location = filingLocation(filing, preview) ?? filing.destination;
   if (!location) return;
-  if ("localPath" in location) return { ...projectFolderRow(computerFolder(location.localPath), places), key };
+  if ("localPath" in location) return { ...projectFolderRow(computerFolder(location.localPath), places), key, preview };
   const path = folderCrumbs(location.path);
-  const drive = places.drives.find(root => root.id === location.storageId);
-  const kind: PickedFolder["kind"] = drive ? "local" : location.storageId === LEGAL_STORAGE ? "legal-storage" : "cloud";
   return {
-    key, kind, name: path.at(-1)?.name ?? location.path, pending: filing.mode === "create" && preview.plan?.status === "new",
+    key, name: path.at(-1)?.name ?? location.path, pending: filing.mode === "create",
     location: pathLabel(places, { ...location, path: path.at(-2)?.path ?? "" }),
-    drive, readOnly: false, provider: places.sources.find(source => source.connectionId === location.storageId)?.provider,
+    destination: location, preview,
   };
-}
-
-export function ProjectFolderRow({ item, main, onMain, onRemove, onEdit }: {
-  item: ReturnType<typeof projectFolderRow>; main: boolean; onMain?: () => void; onRemove: () => void; onEdit?: () => void;
-}) {
-  return <li className="flex min-h-10 min-w-0 items-center gap-2 py-1">
-    <FolderKindIcon kind={item.kind} drive={item.drive} provider={item.provider} className="size-5" />
-    <span className="min-w-0 flex-1">
-      <span className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate text-sm" title={item.name}>{item.name}</span>
-        {main && <Badge variant="secondary">{t("project_folders.main")}</Badge>}
-        {item.pending && <Badge variant="secondary">{t("projects.new.to_create")}</Badge>}
-        {item.readOnly && <Badge variant="secondary"><Eye aria-hidden />{t("project_folders.read_only")}</Badge>}
-      </span>
-      <span className="block truncate text-xs text-muted-foreground" title={item.location}>{item.location}</span>
-    </span>
-    <div className="flex shrink-0 items-center text-muted-foreground">
-      {onMain && <Button type="button" variant="ghost" size="icon-xs" title={t("filing.make_main")} aria-label={t("filing.make_main")} onClick={onMain}><ArrowUp /></Button>}
-      {onEdit && <Button type="button" variant="ghost" size="icon-xs" aria-label={t("projects.new.edit_path")} onClick={onEdit}><Pencil /></Button>}
-      <Button type="button" variant="ghost" size="icon-xs" aria-label={t("project_folders.remove_named", { name: item.name })} onClick={onRemove}><X /></Button>
-    </div>
-  </li>;
 }

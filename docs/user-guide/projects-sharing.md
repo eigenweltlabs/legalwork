@@ -26,13 +26,17 @@ Only selected suggestions count. **Create project** saves your choices. If a lat
 
 ### Choose project folders
 
-Accessible folders from all connected matters appear once under **Folders**. Private links stay private. Suggested client folders are optional. Choose **Connect** to include one.
+Folders from your selected matters appear in **Folders**. Shared folders appear once and private links stay private. Use **×** to leave a folder out of this project. The original folder and its matter link stay intact. **Restore matter folders** brings back omitted links. If folders fail to load, retry or choose **Continue without matter folders**.
 
-When a matter has no folder, LegalWork can suggest a path using your firm's [filing settings](back-office.md). Select a client first if the path requires one. Choose **Create** to include the suggested folder, **Connect** if it already exists, or **Edit path** to change the destination. You can also leave the suggestion alone and create the project without a matter folder. If the matter's folders fail to load, retry or choose **Continue without matter folders**.
+When your firm's [filing settings](back-office.md) enable automatic creation, a missing matter folder appears with **New** beside the proposed path. Choose a client first if the path needs one. Click the pencil to change the folder name or location, or **×** to skip it. LegalWork creates the folder when you choose **Create project**. If the suggested folder already exists, choose **+** and **Connect** to use it.
 
-In **Folders**, search by name or choose **Browse** to explore deeper paths, connected storage and folders on this computer. The row shows each selected folder and its location. Use **Add another folder…** to search again. If you leave the list empty, LegalWork uses a private folder on this computer and leaves the matter's folder links unchanged.
+To add more folders, type a folder or storage name in the **Folders** row or click **+**. The list opens below the row. You can also choose a suggested client folder here.
 
-The first folder is **Main**, where new files go. Use **Make main** to change it. Removing a folder with × leaves the original folder and any existing matter link intact. **Restore matter folders** brings omitted folders back.
+- Select a storage location, such as **LegalStorage** or **Nextcloud**. Use the arrow beside a folder to see its subfolders and the path at the top to go back. Choose **Connect** to add a folder. **This computer** opens your computer's folder chooser.
+- Type at least two characters to search unopened folders. Search checks a limited number of folders at a time. Choose **Show more** to continue or open a location to narrow the search.
+- In a writable location, choose **New folder**, enter the name and select **Use this location**. If the folder exists, select **Choose folder** to use it. Escape closes the list and discards any unconfirmed path edit.
+
+The first folder is **Main**, where new files go. To change it, click the pencil on another folder and select **Make main**. If you leave the list empty, LegalWork uses a private folder on this computer.
 
 LegalWork keeps its engine files and project state in its own local application-data folder. Your documents stay in the folders you chose. Downloads, saved recordings and exported images go to the main folder; temporary processing files stay in local project storage.
 

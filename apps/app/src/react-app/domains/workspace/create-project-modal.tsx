@@ -1,6 +1,6 @@
-import { Fragment, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Folder, FolderPlus, Loader2, Pencil, Undo2 } from "lucide-react";
+import { Folder, Loader2, Undo2 } from "lucide-react";
 import { folderFields } from "@legalwork/types/back-office";
 import type { FolderLink } from "@legalwork/types/file-storage";
 import type { FirstProjectDetails, ProjectField, ProjectFolderInput, ProjectRecordReference } from "@legalwork/types/workspace";
@@ -11,7 +11,7 @@ import { currentLocale, t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ObjectIcon } from "../back-office/object-icon";
 import { creatableRecordObject } from "../back-office/record-creation-values";
-import { RecordFolderPicker } from "../back-office/record-folder-picker";
+import { ProjectFolderInputRow } from "./project-creation-folder-input";
 import { queryRecords, useRecordsById } from "../back-office/record-pages";
 import { BackOfficeTheme } from "../back-office/twenty-controls";
 import { folderError } from "../files/folder-plan";
@@ -19,11 +19,11 @@ import { rememberMatter } from "./matter-picker-options";
 import { RequiredFields, draftRecord, recordName, type RecordChoice } from "./project-creation-record-picker";
 import { ProjectRecordInput, ProjectSearchInput, useProjectSuggestions, type SearchField } from "./project-creation-suggestions";
 import {
-  clientIds, filingLocation, filingRow, folderKey, matchesFiling, pathLabel, pickedFolder, ProjectFolderRow, projectFolderRow, useProjectFilings,
-  type ProjectFolderChoice, type ProjectMatter,
+  clientIds, destinationOf, filingLocation, filingRow, folderKey, matchesFiling, pickedFolder, projectFolderRow, useProjectFilings,
+  type Filing, type ProjectFolderChoice, type ProjectMatter,
 } from "./project-creation-folders";
 import { fileMatterFolder, makeProjectFolder, saveProjectRecords } from "./project-creation-save";
-import { folderNameFrom, FolderPickerDialog, useFolderPicker, type PickedFolder, type PlannedProjectFolder } from "./project-folder-picker";
+import { useFolderPlaces, type PickedFolder, type PlannedProjectFolder } from "./project-folder-picker";
 import { useProjectBackOffice } from "./project-record-field";
 
 export type CreateProjectInput = {
@@ -92,18 +92,15 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
   const matterObject = creatableRecordObject(state, "matters");
   const clientObject = creatableRecordObject(state, "clients");
   const [active, setActive] = useState<SearchField>();
-  const [search, setSearch] = useState({ matters: "", clients: "", folders: "" });
+  const [search, setSearch] = useState({ matters: "", clients: "" });
   const [linked, setLinked] = useState<ProjectMatter[]>([]);
   const [clients, setClients] = useState<RecordChoice[]>([]);
   const [excludedClients, setExcludedClients] = useState<string[]>([]);
-  const [editPath, setEditPath] = useState<string>();
   const [customName, setCustomName] = useState<string>();
   const [extras, setExtras] = useState<ProjectFolderChoice[]>([]);
   const [skipFolders, setSkipFolders] = useState(false);
   const [omitted, setOmitted] = useState<string[]>([]);
   const [main, setMain] = useState("");
-  // Older models mark a matter directly on a new LegalStorage or drive folder.
-  const [legacyPicker, setLegacyPicker] = useState<string>();
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
@@ -137,7 +134,7 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
     setError("");
   };
   const clearFiling = (id: string) => {
-    updateMatter(id, { filing: { mode: "none" } });
+    updateMatter(id, { filing: { mode: "none" }, omitFiling: true });
     if (main === `filing:${id}`) setMain("");
   };
   const vacant = linked.filter(item => !clientIds(item).length);
@@ -177,24 +174,8 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
     setClients(items => items.filter(item => item.record.id !== id));
     setError("");
   };
-  const addFolder = (item: ProjectFolderChoice) => {
-    setSearch(prev => ({ ...prev, folders: "" }));
-    const key = folderKey(item);
-    if (filings.some(filing => matchesFiling(item, filing.location)) || rows.some(row => row.key === key)) { setError(t("filing.duplicate")); return; }
-    if (inherited.some(folder => folderKey(folder) === key)) setOmitted(omitted.filter(id => id !== key));
-    else setExtras([...extras, item]);
-    setError("");
-  };
-  const picker = useFolderPicker({
-    client, workspaceId: workspaceId ?? null, onPick: addFolder, onPlan: addFolder,
-    linked: (location, id, path) => chosen.some(folder => {
-      if ("destination" in folder) return folder.destination.storageId === location.storageId && folder.destination.path === location.path;
-      const input = folder.input;
-      return input.kind === "legal-storage" ? location.storageId === "firm" && input.folderId === id
-        : input.kind === "cloud" ? input.connectionId === location.storageId && input.path === location.path : input.kind === "local" && input.path === path;
-    }),
-  });
-  const { places } = picker;
+  const places = useFolderPlaces(client, workspaceId ?? null);
+  const availablePlaces = places.legalStorage || places.drives.length > 0 || places.sources.length > 0 || places.computer;
   const lookup = first && !first.fresh ? first.record.id : undefined;
   const projects = useQuery({
     queryKey: ["back-office", client?.baseUrl, "projects-for-matter", scope, lookup],
@@ -218,7 +199,7 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
   const suggested = first ? recordName(first.record).slice(0, 120 - suffix.length) + suffix : "";
   const name = customName ?? suggested;
   const projectName = name.trim();
-  const canFile = Boolean(field && places.workspaceId && picker.available);
+  const canFile = Boolean(field && places.workspaceId && availablePlaces);
   const legacyStorage = places.legalStorage && state?.scope !== "local";
   const canFileLegacy = Boolean(model && model.templateVersion < 14 && places.workspaceId && (legacyStorage || places.drives.length));
   const inheritedByKey = new Map<string, PickedFolder>();
@@ -236,19 +217,22 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
     }
     const pending = matter.filing.mode !== "none" && !matter.filed;
     const offer = !skipFolders && !result.isLoading && !result.isError && !available.length && !pending && !matter.legacyFolder;
-    // A suggested folder remains optional until explicitly accepted.
+    // The preview checks the destination without creating a folder or record.
     const candidate: ProjectMatter = { ...matter, client: assigned, filing: offer && canFile ? { mode: "create" } : matter.filing };
     return { id, key: `filing:${id}`, matter, ids, candidate, pending, offer };
   });
   const previews = useProjectFilings(client, state, field, places, plans.map(item => item.candidate), projectName);
   const filings = plans.map((item, index) => {
     const preview = previews[index];
-    const location = filingLocation(item.matter.filing, preview);
-    const row = item.pending && filingRow(item.matter.filing, preview, places, item.key);
-    return { ...item, preview, location, row };
+    // A matching existing folder always needs an explicit choice, even with automatic filing.
+    const automatic = item.offer && field?.automatic && !item.matter.omitFiling;
+    const autoCreate = automatic && preview.ready && preview.plan?.status === "new";
+    const filing = autoCreate ? item.candidate.filing : item.matter.filing;
+    const pending = item.pending || Boolean(autoCreate);
+    const location = filingLocation(filing, preview);
+    const row = pending && filingRow(filing, preview, places, item.key);
+    return { ...item, preview, filing, pending, location, row, checking: automatic && preview.checking };
   });
-  const editing = filings.find(item => item.id === editPath);
-  const legacy = linked.find(item => item.record.id === legacyPicker);
   const inherited = [...inheritedByKey.values()];
   const includes = inherited.filter(item => !omitted.includes(folderKey(item)));
   const legacyFolders = linked.flatMap(item => item.legacyFolder ? [item.legacyFolder] : []);
@@ -264,10 +248,38 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
       const owner = linked.find(item => item.legacyFolder && folderKey(item.legacyFolder) === key);
       if (owner) updateMatter(owner.record.id, { legacyFolder: undefined });
       if (inherited.some(folder => folderKey(folder) === key)) setOmitted([...omitted, key]);
-      setExtras(extras.filter(folder => folderKey(folder) !== key));
+      setExtras(items => items.filter(folder => folderKey(folder) !== key));
     }
     if (key === main) setMain("");
     setError("");
+  };
+
+  const chooseFolder = (choice: ProjectFolderChoice | Filing, replace?: string) => {
+    const owner = filings.find(item => item.key === replace);
+    const location = "mode" in choice ? choice.existing?.selection ?? choice.destination : destinationOf(choice, places);
+    const duplicate = rows.some(row => row.key !== replace && (
+      (!("mode" in choice) && folderKey(choice) === row.key) ||
+      (location && "storageId" in location && row.destination?.storageId === location.storageId && row.destination.path === location.path)
+    ));
+    if (duplicate) { setError(t("filing.duplicate")); return false; }
+    if ("mode" in choice) {
+      if (!owner) return false;
+      updateMatter(owner.id, { filing: choice, omitFiling: false });
+    } else {
+      const key = folderKey(choice);
+      const legacyId = owner?.id ?? linked.find(item => item.legacyFolder && folderKey(item.legacyFolder) === replace)?.record.id;
+      if (replace && replace !== key && !owner) remove(replace);
+      if (canFileLegacy && legacyId && "destination" in choice) {
+        updateMatter(legacyId, { legacyFolder: choice });
+      } else if (inheritedByKey.has(key)) {
+        setOmitted(items => items.filter(other => other !== key));
+      } else {
+        setExtras(items => [...items.filter(item => folderKey(item) !== key), choice]);
+      }
+      if (replace && rows[0]?.key === replace) setMain(key);
+    }
+    setError("");
+    return true;
   };
 
   const keys = rows.map(row => row.key);
@@ -297,21 +309,22 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
   };
   const term = active === "title" ? projectName : active === "matters" ? search.matters || (first ? "" : projectName) : active ? search[active] : "";
   const matchesName = (choice: RecordChoice) => recordName(choice.record).toLocaleLowerCase() === term.trim().toLocaleLowerCase();
+  const roots = [field, settings("clients")].flatMap(item => item?.root ? [item] : []);
   const results = useProjectSuggestions({
     active, source, scope, client, places, term, matterIds, clientIds: projectClients, folderKeys: keys,
-    roots: [field, settings("clients")].flatMap(item => item?.root ? [item] : []),
+    roots,
     onMatter: record => chooseMatter({ record, fresh: false, filing: { mode: "none" } }),
-    onClient: record => addClient({ record, fresh: false }), onFolder: addFolder,
+    onClient: record => addClient({ record, fresh: false }), onFolder: folder => chooseFolder(folder),
     create: active === "matters" && matterObject && !linked.some(matchesName) ? createMatter
       : active === "clients" && clientObject && !selectedClients.some(matchesName) ? createClient : undefined,
   });
   const searchProps = { active, onActive: setActive, results };
-  const updateQuery = (key: "matters" | "clients" | "folders", value: string) => {
+  const updateQuery = (key: "matters" | "clients", value: string) => {
     setSearch(prev => ({ ...prev, [key]: value })); setError("");
   };
   const disabled = busy || !client || !projectName || directory.isLoading || (requireMatter && !first) ||
     (!!lookup && customName === undefined && projects.isLoading) || waiting || folderLoadFailed ||
-    filings.some(item => item.pending && !item.preview.ready) || rows.length > 30 || loadingClients || clientLoadFailed;
+    filings.some(item => item.checking || (item.pending && !item.preview.ready)) || rows.length > 30 || loadingClients || clientLoadFailed;
   const submit = async () => {
     if (!client || disabled || lock.current) return;
     lock.current = true; setSaving(true); setError(""); setActive(undefined);
@@ -324,7 +337,7 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
         });
         for (const [index, item] of filings.entries()) {
           if (!item.pending) continue;
-          const folder = await fileMatterFolder(client, cache, saved[index], item.preview);
+          const folder = await fileMatterFolder(client, cache, { ...saved[index], filing: item.filing }, item.preview);
           prepared.set(item.key, folder);
           updateMatter(item.id, { filed: folder, filing: { mode: "none" } });
           if (main === item.key) setMain(folderKey(folder));
@@ -365,16 +378,16 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
       for (const id of matterIds) rememberMatter(scope, id);
     } catch (cause) {
       setError(folderError(cause));
-      for (const item of filings) if (item.pending && item.matter.filing.mode === "create") void item.preview.retry();
+      for (const item of filings) if (item.pending && item.filing.mode === "create") void item.preview.retry();
     } finally { lock.current = false; setSaving(false); }
   };
 
   const id = useId();
   const matterInput = `${id}-matter`;
   const clientInput = `${id}-client`;
-  const folderInput = picker.available && rows.length < 30 ? `${id}-folders` : undefined;
+  const folderInput = availablePlaces ? `${id}-folders` : undefined;
   const connectionError = !directory.isLoading && !source;
-  return <>
+  return (
     <Dialog open onOpenChange={open => { if (!open && !busy) props.onClose(); }}>
       <DialogContent className="max-h-[calc(100dvh-3rem)] max-w-xl grid-rows-1 gap-0 px-5 pt-3.5 pb-5 sm:max-w-xl sm:px-6 sm:pb-6" showCloseButton={!busy}>
         <DialogTitle className="sr-only">{t("projects.new.title")}</DialogTitle>
@@ -429,22 +442,13 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
               </div>
             </BackOfficeTheme>}
             <ProjectProperty icon={<Folder size={15} aria-hidden />} label={t("project_folders.title")} inputId={folderInput}>
-              {rows.length > 0 && <ul className="divide-y divide-border/60">
-                {rows.map((row, index) => {
-                  const filing = filings.find(item => item.row === row);
-                  return <ProjectFolderRow key={row.key} item={row} main={!index && rows.length > 1}
-                    onEdit={filing ? () => setEditPath(filing.id) : undefined}
-                    onMain={index ? () => setMain(row.key) : undefined} onRemove={() => remove(row.key)} />;
-                })}
-              </ul>}
-              {folderInput && <div className="flex items-center gap-2">
-                <ProjectSearchInput {...searchProps} field="folders" id={folderInput} label={t("project_folders.title")}
-                  value={search.folders} placeholder={t(rows.length ? "project_folders.add_another" : "projects.new.find_folder")}
-                  onChange={value => updateQuery("folders", value)} />
-                <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => {
-                  setActive(undefined); void picker.choose().catch(cause => setError(folderError(cause)));
-                }}>{t("projects.browse")}</Button>
-              </div>}
+              {client && <ProjectFolderInputRow client={client} scope={scope} places={places} roots={roots} inputId={folderInput}
+                rows={rows} onRemove={remove} onMain={setMain} onChoose={chooseFolder}
+                suggestions={[...suggestedFolders.values()]} legacyStorage={legacyStorage}
+                offers={filings.flatMap(item => item.offer && !item.pending && (canFileLegacy || canFile) ? [{
+                  key: item.key, name: recordName(item.matter.record), preview: canFileLegacy ? undefined : item.preview,
+                }] : [])}
+                onOpen={() => { setActive(undefined); setError(""); }} />}
               {(skipFolders || !!omitted.length) && <Button type="button" size="xs" variant="ghost"
                 onClick={() => { setSkipFolders(false); setOmitted([]); }}><Undo2 />{t("projects.new.restore")}</Button>}
               {waiting || folderLoadFailed ? <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -454,53 +458,25 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
                 </>}
                 <Button type="button" size="sm" variant="ghost" onClick={() => setSkipFolders(true)}>{t("projects.new.skip_folders")}</Button>
               </div> : null}
-              {filings.map(({ id, matter, ids, offer, pending, preview }) => {
-                const { plan } = preview;
-                const path = plan && pathLabel(places, plan.location);
-                return <Fragment key={id}>
-                  {offer && canFileLegacy && <Button type="button" size="sm" variant="outline" onClick={() => setLegacyPicker(id)}>
-                    <FolderPlus />{t("projects.new.create_matter_folder")}
-                  </Button>}
-                  {offer && canFile && ids.length > 1 && <select className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm"
-                    aria-label={t("filing.choose_client")} value={matter.filingClientId ?? ""} onChange={event => updateMatter(id, { filingClientId: event.target.value })}>
-                    <option value="">{t("filing.choose_client")}</option>
-                    {relatedClients.filter(record => ids.includes(record.id)).map(record => <option key={record.id} value={record.id}>{recordName(record)}</option>)}
-                  </select>}
-                  {offer && canFile && plan && (preview.ready || plan.status === "folder") && path && <div className="flex items-center gap-2 rounded-lg bg-muted/60 px-2 py-1.5">
-                    <FolderPlus className="size-4 shrink-0 text-muted-foreground" />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs text-muted-foreground">{linked.length > 1 ? recordName(matter.record) : t("projects.new.matter_folder")}</div>
-                      <div className="text-sm break-words" title={path}>{path}</div>
-                    </div>
-                    <Button type="button" size="icon-xs" variant="ghost" aria-label={t("projects.new.edit_path")} onClick={() => setEditPath(id)}><Pencil /></Button>
-                    <Button type="button" size="xs" variant="outline" onClick={() => {
-                      if (!preview.workspaceId) return;
-                      updateMatter(id, { filing: plan.status === "folder"
-                        ? { mode: "existing", existing: { selection: plan.location, workspaceId: preview.workspaceId, private: plan.privateParent } }
-                        : { mode: "create", destination: plan.location, workspaceId: preview.workspaceId } });
-                    }}>{t(plan.status === "folder" ? "folders.connect_found" : "files.create")}</Button>
-                  </div>}
-                  {pending && !preview.ready && <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                    <span className="mr-auto" role="status">{preview.checking ? t("filing.checking") : preview.error || t("filing.path_changed")}</span>
-                    <Button type="button" variant="ghost" size="sm" onClick={() => clearFiling(id)}>{t("common.remove")}</Button>
-                    <Button type="button" variant="outline" size="sm" onClick={() => setEditPath(id)}>{t("filing.review")}</Button>
-                  </div>}
-                  {offer && canFile && preview.error && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span className="mr-auto">{preview.error}</span>
-                    <Button type="button" variant="ghost" size="sm" onClick={() => setEditPath(id)}>{t("projects.new.edit_path")}</Button>
-                    <Button type="button" variant="ghost" size="sm" onClick={() => void preview.retry()}>{t("back_office.history.retry")}</Button>
-                  </div>}
-                </Fragment>;
+              {filings.map(({ id, matter, ids, offer, pending, preview, checking }) => {
+                if (checking) return <div key={id} role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2 className="size-3 animate-spin" />{t("filing.checking")}
+                  <Button type="button" size="xs" variant="ghost" onClick={() => clearFiling(id)}>{t("common.remove")}</Button>
+                </div>;
+                if (offer && canFile && ids.length > 1 && !matter.filingClientId && !matter.omitFiling) return (
+                  <select key={id} className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm"
+                    aria-label={t("filing.choose_client")} value="" onChange={event => updateMatter(id, { filingClientId: event.target.value })}>
+                    <option value="">{t("filing.choose_client")} · {recordName(matter.record)}</option>
+                    {relatedClients.filter(record => ids.includes(record.id)).map(record =>
+                      <option key={record.id} value={record.id}>{recordName(record)}</option>)}
+                  </select>);
+                if (!(pending && !preview.ready) && !(offer && !matter.omitFiling && preview.error)) return null;
+                return <div key={id} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span className="mr-auto" role="status">{preview.checking ? t("filing.checking") : preview.error || t("filing.path_changed")}</span>
+                  <Button type="button" variant="ghost" size="xs" onClick={() => clearFiling(id)}>{t("common.remove")}</Button>
+                  {preview.target && <Button type="button" variant="ghost" size="xs" onClick={() => void preview.retry()}>{t("back_office.history.retry")}</Button>}
+                </div>;
               })}
-              {rows.length < 30 && [...suggestedFolders.values()].slice(0,4).map(folder =>
-                <div key={folderKey(folder)} className="flex items-center gap-2 rounded-lg bg-muted/60 px-2 py-1.5">
-                  <Folder className="size-4 shrink-0 text-muted-foreground" />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs text-muted-foreground">{t("projects.new.client_folder")}</div>
-                    <div className="truncate text-sm" title={folder.location}>{folder.name}</div>
-                  </div>
-                  <Button type="button" size="xs" variant="outline" onClick={() => addFolder(folder)}>{t("folders.connect_found")}</Button>
-                </div>)}
               {rows.length > 30 && <p role="alert" className="text-sm text-destructive">{t("projects.new.limit")}</p>}
             </ProjectProperty>
           </div>
@@ -514,23 +490,5 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
         </form>
       </DialogContent>
     </Dialog>
-    {editing && client && editing.preview.target && <RecordFolderPicker client={client} places={places} target={editing.preview.target}
-      draft={{ destination: editing.matter.filing.destination }} busy={false} error="" clearError={() => setError("")}
-      onClose={() => setEditPath(undefined)} onSave={(request, id) => {
-        updateMatter(editing.id, { filing: request.action === "attach"
-          ? { mode: "existing", existing: { selection: request.selection, workspaceId: id, private: request.visibility === "private" } }
-          : { mode: "create", workspaceId: id, destination: request.destination } });
-        setEditPath(undefined);
-      }} />}
-    {picker.dialog}
-    {legacy && client && <FolderPickerDialog client={client} newFolder={folderNameFrom(recordName(legacy.record))}
-      places={{ ...places, computer: false, sources: [], legalStorage: legacyStorage }}
-      onClose={() => setLegacyPicker(undefined)}
-      onPick={folder => { setLegacyPicker(undefined); addFolder(folder); }}
-      onPlan={folder => {
-        setLegacyPicker(undefined);
-        if (rows.some(row => row.key === folderKey(folder))) setError(t("filing.duplicate"));
-        else updateMatter(legacy.record.id, { legacyFolder: folder });
-      }} />}
-  </>;
+  );
 }

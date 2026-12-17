@@ -42,6 +42,7 @@ const madeFolders = new Map<string, { path: string; name: string; kind: "folder"
 /** The folders that name a matter, by its id. */
 const recordFolders = new Map<string, RecordFolder[]>();
 let modern = true;
+let automatic = true;
 let required = false;
 const filing: FolderFieldRequest[] = [];
 const madeFolderId = crypto.randomUUID();
@@ -75,7 +76,8 @@ const client = {
   storageRoots: async () => ({ roots: [{ id: "firm", name: "Legal storage", kind: "firm" as const, writable: true },
     { id: "disk:nextcloud", name: "Nextcloud", kind: "disk" as const, service: "Nextcloud", writable: true, localPath: "/Users/test/Nextcloud" }] }),
   storageChildren: async (_workspaceId: string, id: string, path: string) => id === "disk:nextcloud"
-    ? { entries: path ? [] : [{ path: "Akten", name: "Akten", kind: "folder" as const, size: null, modifiedAt: null }, { path: "Vollmacht.pdf", name: "Vollmacht.pdf", kind: "file" as const, size: 10, modifiedAt: null }, ...madeFolders.get(path) ?? []], folder: {} }
+    ? { entries: path === "Akten" ? [{ path: "Akten/Invoices", name: "Invoices", kind: "folder" as const, size: null, modifiedAt: null }]
+      : path ? [] : [{ path: "Akten", name: "Akten", kind: "folder" as const, size: null, modifiedAt: null }, { path: "Vollmacht.pdf", name: "Vollmacht.pdf", kind: "file" as const, size: 10, modifiedAt: null }, ...madeFolders.get(path) ?? []], folder: {} }
     : ({ entries: [...(path ? [] : [{ path: "Clients", name: "Clients", kind: "folder" as const, size: null, modifiedAt: null, id: clientsFolderId }]), ...madeFolders.get(path) ?? []], folder: { permission: "manager" as const } }),
   createStorageFolder: async (_workspaceId: string, _id: string, path: string) => {
     const parent = path.split("/").slice(0, -1).join("/");
@@ -84,6 +86,7 @@ const client = {
   },
   backOffice: async (path: string, options?: { body?: unknown }) => {
     if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: modern ? { ...store.model("local"), objects: store.model("local").objects.map(object =>
+      !automatic && object.id === "matters" ? { ...object, folderFields: [{ id: "folders", label: "Folders", automatic: false }] } :
       required && object.id === "projects" ? { ...object, folderFields: [{ id: "folders", label: "Folders", requireMatter: true }] } : object) } : {...store.model("local"),templateVersion:13},
       views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
     const answer = answerRecordQuery(store, "local", actor, path, options?.body);
@@ -150,7 +153,8 @@ const create = async () => {
 const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
 const choose = async (label: string, match: string, cta = "Connect") => {
   await type(label, match);
-  const el = options().find(item => item.textContent?.includes(match) && item.textContent.includes(cta));
+  const option = options().find(item => item.textContent?.includes(match) && item.textContent.includes(cta));
+  const el = label === "Folders" ? option?.querySelector("button") : option;
   assert.ok(el, `${match} / ${cta}: ${text().slice(-800)}`);
   await click(el); await settle(260);
 };
@@ -158,6 +162,17 @@ const select = async (matter: string) => choose("Matter name", matter);
 const byLabel = (label: string) => {
   const el = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(el => el.getAttribute("aria-label") === label);
   assert.ok(el, label + ": " + text().slice(-600)); return el;
+};
+const removeFolder = (name: string) => click(byLabel(t("projects.new.remove_folder", { name })));
+const openFolders = async () => {
+  await click(byLabel(t("project_folders.add")));
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
+  assert.equal(input("Folders").getAttribute("aria-expanded"), "true");
+};
+const folderOption = async (label: string) => {
+  const button = options().find(option => option.textContent?.includes(label))?.querySelector("button");
+  assert.ok(button, label + ": " + text().slice(-600));
+  await click(button);
 };
 try {
   setLocale("en");
@@ -190,6 +205,10 @@ try {
   assert.equal(input("Matter name").placeholder, t("projects.new.add_matter"));
   const removeRecord = (name: string) => byLabel(t("project_folders.remove_named", { name }));
   assert.ok(removeRecord("ABC GmbH"));
+  await click(byLabel(t("projects.new.edit_path")));
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
+  await click(byLabel(t("projects.new.close_folders")));
+  await removeFolder("Alpha");
   await create();
   assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id]);
   assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
@@ -205,6 +224,7 @@ try {
   await reopen(); await type("Project name", "ABC");
   await click(options().find(item => item.textContent?.startsWith("ABC GmbH"))!); await settle();
   assert.equal(input("Project name").value, "ABC");
+  await openFolders();
   assert.ok(text().includes("Client folder"));
   await create();
   assert.equal(submissions.at(-1)?.matters, undefined);
@@ -212,7 +232,7 @@ try {
   assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
 
   await reopen(); await type("Project name", "Advisory"); await choose("Client name", "ABC GmbH");
-  await click("Connect"); await create();
+  await openFolders(); await folderOption("Clients"); await create();
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }]);
   assert.equal(submissions.at(-1)?.name, "Advisory");
   recordFolders.clear();
@@ -220,7 +240,9 @@ try {
   await reopen(); await choose("Project name", "Clients");
   assert.equal(input("Project name").value, "Clients");
   await choose("Folders", "Akten");
-  await click(byLabel(t("filing.make_main"))); await create();
+  await click(Array.from(document.querySelectorAll<HTMLButtonElement>("button")).filter(el =>
+    el.getAttribute("aria-label") === t("projects.new.edit_path")).at(-1)!);
+  await click(t("filing.make_main")); await create();
   assert.deepEqual(submissions.at(-1)?.folders, [
     { kind:"local", path:"/Users/test/Nextcloud/Akten" }, { kind:"legal-storage", folderId:clientsFolderId },
   ]);
@@ -231,6 +253,7 @@ try {
   await reopen(); await select("Alpha"); await select("Beta");
   assert.equal(input("Project name").value, "Alpha");
   await click(removeRecord("ABC GmbH"));
+  await removeFolder("Alpha");
   await create();
   assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id, beta.id]);
   assert.equal(submissions.at(-1)?.projectFields, undefined);
@@ -269,8 +292,7 @@ try {
   await type("Project name", "Second project");
   await choose("Client name", "ABC GmbH");
   assert.equal(recordWrites, 0); assert.equal(filing.length, 0);
-  await click("Create"); await settle(260);
-  assert.ok(text().includes(t("projects.new.to_create")));
+  assert.ok(byLabel(t("projects.new.edit_path")));
   await create();
   assert.deepEqual(store.raw("local", beta.id)?.values.clients, [abc.id]);
   assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
@@ -285,6 +307,7 @@ try {
   await choose("Client name", "Forest GmbH", "Create");
   assert.ok(text().includes("Legal storage / Forest GmbH / Appeal"), text().slice(-500));
   assert.equal(recordWrites, before); assert.equal(filing.length, 1);
+  await removeFolder("Appeal");
   await create();
   const id = submissions.at(-1)?.matters?.recordIds[0]; assert.ok(id);
   const row = store.raw("local", id);
@@ -310,7 +333,10 @@ try {
   assert.ok(text().includes("Different"), text().slice(-440));
   await click(byLabel(t("projects.new.edit_path"))); await settle(260);
   assert.equal(input(t("folders.new_folder_name")).value, "Different");
-  await click("Cancel");
+  await act(async () => { input(t("folders.new_folder_name")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  await settle();
+  assert.equal(input("Folders").getAttribute("aria-expanded"), "false");
+  assert.equal(closeRequests, 1);
   assert.equal(recordWrites, before + 2); assert.equal(filing.length, 1);
   await create();
   const provision = filing.at(-1);
@@ -318,8 +344,8 @@ try {
   assert.deepEqual(provision.destination, { storageId: "firm", path: "ABC GmbH/Different" });
   assert.equal(recordWrites, before + 3);
 
-  await reopen(); await type("Project name", "Project only"); await click("Browse");
-  await click(t("files.legalwork_storage") + t("project_folders.legal_storage_hint"));
+  await reopen(); await type("Project name", "Project only"); await openFolders();
+  await click(t("files.legalwork_storage"));
   await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Project only");
   await click(t("projects.new.use_path")); assert.equal(madeFolders.size, 0);
   await create();
@@ -327,10 +353,10 @@ try {
 
   exists = true;
   await reopen(); await select("Alpha");
-  await click("Connect"); await create();
+  await openFolders(); await folderOption("Alpha"); await create();
   assert.equal(filing.at(-1)?.action, "attach");
   exists = false; rejectProject = true;
-  await reopen(); await select("Alpha"); await click("Create"); await settle(260);
+  await reopen(); await select("Alpha"); await settle(260);
   const count = filing.length;
   await create(); await settle();
   assert.ok(text().includes("Workspace unavailable"), text().slice(-500));
@@ -349,8 +375,8 @@ try {
   await reopen(); await type("Project name", "Title"); assert.ok(button("Create project").disabled);
   await select("Alpha"); assert.equal(input("Project name").value, "Title"); await create();
   required = false; modern = false; await reopen(); await select("Alpha");
-  await click("Create matter folder");
-  await click("Nextcloud" + t("files.sync_folder_hint", { service: "Nextcloud" }));
+  await openFolders(); await folderOption("Create matter folder");
+  await click("Nextcloud");
   await settle(260);
   assert.equal(input(t("folders.new_folder_name")).value, "Alpha");
   await click(t("projects.new.use_path"));
@@ -365,6 +391,23 @@ try {
   assert.deepEqual(drafts?.map(row => [row?.name, row?.requiredDetail, row?.clients]), [
     ["Purchase", "Buyer", [abc.id]], ["Sale", "Seller", [abc.id]],
   ]);
+  await reopen(); await type("Project name", "Billing"); await type("Folders", "Nextcloud");
+  await click("Nextcloud");
+  await click(byLabel(t("folders.open_named", { name: "Akten" })));
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
+  await click(byLabel(t("projects.new.close_folders")));
+  await reopen(); await type("Project name", "Billing"); await type("Folders", "Invoices"); await settle(100);
+  await folderOption("Invoices"); await create();
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten/Invoices" }]);
+  automatic = false;
+  const beforeManual = filing.length;
+  await reopen(); await select("Alpha"); await create();
+  assert.equal(submissions.at(-1)?.folderMode, "default");
+  assert.equal(filing.length, beforeManual, "Disabling automatic filing keeps a suggestion optional");
+  await reopen(); await select("Alpha"); await openFolders(); await folderOption("Alpha");
+  await settle(260); await click(t("projects.new.use_path")); await settle(260);
+  assert.equal(filing.length, beforeManual, "An inline edit only stages the choice");
+  await create(); assert.equal(filing.length, beforeManual + 1);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

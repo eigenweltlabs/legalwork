@@ -14,9 +14,9 @@ import { useDebounced, useSearchedRecords, type RecordSource } from "../back-off
 import { matterPickerOptions, recentMatterIds } from "./matter-picker-options";
 import { folderKey } from "./project-creation-folders";
 import { recordName, type RecordChoice } from "./project-creation-record-picker";
-import { browserPlace, pickedAt, type PickedFolder, type Place, type useFolderPlaces } from "./project-folder-picker";
+import { browserPlace, folderPlaces, pickedAt, type PickedFolder, type useFolderPlaces } from "./project-folder-picker";
 
-export type SearchField = "title" | "matters" | "clients" | "folders";
+export type SearchField = "title" | "matters" | "clients";
 type Places = ReturnType<typeof useFolderPlaces>;
 type Option = { id: string; label: string; detail?: string; icon: ReactNode; iconLabel: string; create?: boolean; pick: () => void };
 const norm = (value: string) => value.trim().normalize("NFC").toLocaleLowerCase();
@@ -25,12 +25,7 @@ const byName = (query: string, name: string) => norm(name) === norm(query) ? 0 :
 // Index the configured roots and folders already browsed. A new search term never starts a drive walk.
 function useFolderMatches(client: LegalworkServerClient | null, scope: string, places: Places, query: string, roots: { storageId: string; root: string }[]) {
   const cache = useQueryClient();
-  const sources: Place[] = [];
-  if (client && query.length >= 2) {
-    if (places.legalStorage) sources.push({ kind: "legal-storage" });
-    for (const root of places.drives) sources.push({ kind: "drive", root });
-    for (const source of places.sources) sources.push({ kind: "cloud", source });
-  }
+  const sources = client && query.length >= 2 ? folderPlaces(places) : [];
   const indexes = useQueries({ queries: sources.map(place => {
     const location = browserPlace(place, places.workspaceId);
     const { workspaceId, storageId } = location;
@@ -87,7 +82,7 @@ export function useProjectSuggestions(props: {
   const clientSource = (active === "clients" || global) && ready ? source : undefined;
   const matters = useSearchedRecords(matterSource, { objectId: "matters", query, limit: 25 });
   const clients = useSearchedRecords(clientSource, { objectId: "clients", query, limit: 25 });
-  const folders = useFolderMatches(props.client, scope, props.places, global || active === "folders" ? query : "", props.roots);
+  const folders = useFolderMatches(props.client, scope, props.places, global ? query : "", props.roots);
   const recent = useMemo(() => recentMatterIds(scope), [scope]);
   const options: Option[] = [];
   const words = norm(query).split(/\s+/);
@@ -142,7 +137,7 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, onCha
       <AutocompleteInput id={id} autoFocus={title} aria-label={label} placeholder={placeholder} autoComplete="off"
         onFocus={() => onActive(field)} onClick={() => onActive(field)}
         onBlur={() => { if (active === field) onActive(); }}
-        maxLength={field === "folders" ? 512 : 120}
+        maxLength={120}
         className={cn(
           "w-full truncate rounded-md border-0 bg-transparent px-0 shadow-none focus-visible:ring-0",
           title
@@ -162,7 +157,7 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, onCha
           </AutocompleteItem>)}
           {loading && <div role="status" className="flex justify-center p-2"><Loader2 className="size-4 animate-spin text-muted-foreground" /></div>}
           {!options.length && !loading && <div className="p-3 text-sm text-muted-foreground">
-            {t(failed ? "projects.connections.unavailable" : field === "folders" ? "projects.new.no_folders" : "back_office.no_matches")}
+            {t(failed ? "projects.connections.unavailable" : "back_office.no_matches")}
           </div>}
         </AutocompleteList>
       </AutocompletePopup>
