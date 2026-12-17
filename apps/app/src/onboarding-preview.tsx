@@ -2,6 +2,7 @@
 // Dev-only fixture, deliberately absent from production Vite inputs.
 // Uses the real onboarding steps without creating projects or changing device settings.
 import { StrictMode, useRef, useState } from "react";
+import { previewFirstProjects } from "@/react-app/design-system/first-project-fixture";
 import { FirstProjectStep } from "@/react-app/domains/onboarding/first-projects";
 import { createLegalworkServerClient, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { createRoot } from "react-dom/client";
@@ -54,12 +55,14 @@ function OnboardingPreview() {
     <>
       <div className="fixed right-6 top-5 z-50 rounded-full border border-border bg-background/90 px-3 py-1 text-[10px] text-muted-foreground">Preview · Simulated setup</div>
       {step === "projects" ? <FirstProjectStep progress={progress("projects")} onBack={back("projects")}
-        onSkip={() => next("projects")} onCreate={previewAction}
-        pending={pending} projects={suggest && !pending ? [
-          { name: "Riverside lease renewal", client: "Northbank Studio", matter: "Commercial lease" },
-          { name: "Alder supplier agreement", client: "Alder Works", matter: null },
-          { name: "Atlas trademark", client: null, matter: null },
-        ] : []} />
+        onSkip={() => next("projects")} onCreate={project => {
+          // Only fixture IDs can cross into the simulated workspace.
+          const index = previewFirstProjects.indexOf(project);
+          if (index < 0) return previewAction();
+          const search = new URLSearchParams({ "first-project": String(index), theme: "light", lang: document.documentElement.lang });
+          window.location.assign("session-preview.html?" + search);
+        }}
+        pending={pending} projects={suggest && !pending ? previewFirstProjects : []} />
       : step === "ai" && params.has("sync-flow") ? <SyncFlowPreview />
       : step === "mail" || step === "storage" ? <ConnectionsStep key={step} stage={step} suggestProjects={suggest} client={null} workspaceId="" preview={previewAction} progress={progress(step)} onBack={back(step)} onDone={() => next(step)} />
       : step === "office" ? <OfficeStep progress={progress("office")} onBack={back("office")} onDone={() => next("office")} />

@@ -73,12 +73,14 @@ test("Drive requests only recent metadata, excluding folders", async () => {
   const result = await recentCloudFiles("google-drive", async path => {
     const params = new URL(path, "https://example.com").searchParams;
     expect(params.get("orderBy")).toBe("modifiedTime desc");
-    expect(params.get("fields")).toBe("files(name,modifiedTime)");
+    expect(params.get("fields")).toBe("files(name,modifiedTime,mimeType)");
     expect(params.get("pageSize")).toBe("25");
     expect(params.get("q")).toContain("mimeType != 'application/vnd.google-apps.folder'");
-    return { files: [{ name: "Lease.docx", modifiedTime: date }] };
+    return { files: [{ name: "Lease.docx", modifiedTime: date },
+      { name: "Draft agreement", modifiedTime: date, mimeType: "application/vnd.google-apps.document" }] };
   }, signal);
-  expect(result).toEqual([{ name: "Lease.docx", modifiedAt: Date.parse(date) }]);
+  expect(result).toEqual([{ name: "Lease.docx", modifiedAt: Date.parse(date) },
+    { name: "Draft agreement", modifiedAt: Date.parse(date), googleDoc: true }]);
 });
 
 test("OneDrive and SharePoint never mix personal and site search results", async () => {

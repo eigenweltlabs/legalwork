@@ -32,7 +32,9 @@ Choose **Create your own project** to enter a name yourself. Client and matter a
 
 If your Eigenwelt subscription includes Luna and prompt suggestions are enabled, LegalWork looks for external client matters in the background as soon as you connect a supported account. It checks subject lines and filenames for matching matter references. Luna can receive up to 25 complete Gmail or Outlook conversations, including recent threads you’ve replied to, and the names of up to 25 recently edited files from Google Drive, OneDrive or SharePoint. LegalWork skips incomplete and oversized threads, excludes attachments and file contents, and never scans local folders for suggestions.
 
-In the new project's empty chat, you can choose a starter to put it in the chat box. Review or edit it before sending.
+Creating the project opens a new chat in its workspace. With **Display task suggestions** turned on in **Settings > Customization**, you’ll see three ways to start. For a suggested matter, Luna uses the same email threads or cloud filenames to suggest tasks such as drafting a reply or continuing a document. For a project you create yourself, the suggestions use the details you entered.
+
+Choose a suggestion to put the request in the chat box. Review or edit it, then send it when you’re ready. Choosing a suggestion alone does not send an email or change a file.
 
 ## Set up meeting recording
 

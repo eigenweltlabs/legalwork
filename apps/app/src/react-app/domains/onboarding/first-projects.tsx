@@ -68,7 +68,14 @@ export function useFirstProjects(client: LegalworkServerClient | null, view: Eig
   const priority = (project: FirstProjectSuggestion) => Number(Boolean(project.client)) + Number(Boolean(project.matter));
   for (const project of [...mail.projects, ...files.projects].sort((a, b) => priority(b) - priority(a))) {
     const key = project.name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-    if (!unique.has(key)) unique.set(key, project);
+    const existing = unique.get(key);
+    if (!existing) unique.set(key, project);
+    // Keep a mail and a file action when both searches independently identify the same matter.
+    else if ((existing.client || existing.matter) && existing.client === project.client && existing.matter === project.matter &&
+      existing.starters?.length === 3 && project.starters?.length === 3) {
+      const file = project.starters.find(item => item.action === "continue") ?? project.starters[0];
+      unique.set(key, { ...existing, starters: [existing.starters[0], file, existing.starters[1]] });
+    }
   }
   const pending = collecting && (status.isLoading || mail.pending || files.pending);
   return { available, projects: [...unique.values()], pending };

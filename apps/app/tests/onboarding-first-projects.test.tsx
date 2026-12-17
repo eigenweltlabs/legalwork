@@ -20,11 +20,23 @@ const { FirstProjectStep, suggestedProjectInput, useFirstProjects } = await impo
 const { usageLimitFixture } = await import("../src/react-app/design-system/usage-limit-fixture");
 
 const choice = { name: "Harbour lease", client: "Willow", matter: "Lease renewal" };
+const thread = "Harbour lease renewal [MAT-771]";
+const file = "Harbour lease draft.docx";
+const mailProject: FirstProjectSuggestion = { ...choice, starters: [
+  { action: "reply", topic: "rent increase", reference: thread },
+  { action: "tasks", topic: "lease renewal", reference: thread },
+  { action: "recap", topic: "repairs", reference: thread },
+] };
+const fileProject: FirstProjectSuggestion = { ...choice, starters: [
+  { action: "continue", topic: "Harbour lease", reference: file },
+  { action: "review", topic: "break clause", reference: file },
+  { action: "extract", topic: "Harbour lease", reference: file },
+] };
 const noop = () => {};
 
 test("one choice fills only the supported names, with no records, folder links or action payload", () => {
   for (const client of [null, choice.client]) for (const matter of [null, choice.matter]) {
-    const input = suggestedProjectInput({ ...choice, client, matter });
+    const input = suggestedProjectInput({ ...mailProject, client, matter });
     const projectFields: ProjectField[] = [];
     if (client) projectFields.push({ id: "client", type: "text", label: "Client", value: client });
     if (matter) projectFields.push({ id: "matter", type: "text", label: "Matter", value: matter });
@@ -239,27 +251,80 @@ test("prompt preference, disconnect and sign-out discard earlier suggestions", a
   } finally { await close(); }
 });
 
-test("chat starters only appear in the new project and clicking one just fills the draft", async () => {
-  const { FirstProjectContext } = await import("../src/components/chat/chat-workspace-context");
-  const { TaskSuggestionCards } = await import("../src/components/chat/task-suggestions");
+test("the same matter can offer both a reply and a file action without mixing clients", async () => {
+  const { render, connect, box, calls, selected, close } = setup();
+  try {
+    await render("mail");
+    await connect("gmail", "google-drive");
+    await act(async () => calls[0].finish([mailProject]));
+    await act(async () => calls[1].finish([fileProject]));
+    await render("projects");
+    const choose = () => act(async () => [...box.querySelectorAll("button")].find(button => button.textContent?.includes(choice.name))?.click());
+    await choose();
+    expect(selected[0].starters?.map(row => row.action)).toEqual(["reply", "continue", "tasks"]);
+    await connect("gmail", "onedrive");
+    await act(async () => calls[2].finish([{ ...fileProject, client: "Different client" }]));
+    await choose();
+    expect(selected[1]).toEqual(mailProject);
+  } finally { await close(); }
+});
+
+test("only the first workspace chat gets the three starter drafts, with no automatic submission", async () => {
+  const { FirstProjectContext, ChatWorkspaceContext } = await import("../src/components/chat/chat-workspace-context");
+  const { TaskSuggestions } = await import("../src/components/chat/task-suggestions");
+  const { MessageListProvider } = await import("../src/components/chat/message-list-provider");
+  const { setLocale } = await import("../src/i18n");
   const box = document.createElement("div");
   const root = createRoot(box);
   const prompts: string[] = [];
-  const render = (workspaceId: string, variant?: "support") => act(async () => root.render(
-    <FirstProjectContext.Provider value="created">
-      <TaskSuggestionCards workspaceId={workspaceId} variant={variant} providerConnectedCount={1}
-        onConnect={noop} onSelect={text => prompts.push(text)} />
+  const render = (project: FirstProjectSuggestion, workspaceId = "created", sessionId = "first",
+    variant?: "support", scope: "wiki" | "project" | "timekeeping" = "project", show = true) => act(async () => root.render(
+    <FirstProjectContext.Provider value={{ workspaceId: "created", sessionId: "first", project }}>
+      <ChatWorkspaceContext.Provider value={scope}>
+        <MessageListProvider workspaceId={workspaceId} sessionId={sessionId} providerConnectedCount={1} displaySuggestions={show}
+          developerMode={false} showThinking={false} dispatchAction={noop} setPrompt={text => prompts.push(text)}
+          onEditUserMessage={noop} onForkAtMessage={noop} onRevertToUserMessage={noop}>
+          <TaskSuggestions variant={variant} />
+        </MessageListProvider>
+      </ChatWorkspaceContext.Provider>
     </FirstProjectContext.Provider>));
+  const clickFirst = () => act(async () => box.querySelector("button")?.click());
   try {
-    await render("another");
-    expect(box.textContent).not.toContain("Draft a client update");
-    await render("created", "support");
-    expect(box.textContent).not.toContain("Draft a client update");
-    await render("created");
+    await render(mailProject, "another");
+    expect(box.textContent).not.toContain("rent increase");
+    await render(mailProject, "created", "later");
+    expect(box.textContent).not.toContain("rent increase");
+    await render(mailProject, "created", "first", "support");
+    expect(box.textContent).not.toContain("rent increase");
+    await render(mailProject, "created", "first", undefined, "wiki");
+    expect(box.textContent).not.toContain("rent increase");
+    await render(mailProject, "created", "first", undefined, "project", false);
+    expect(box.querySelectorAll("li")).toHaveLength(0);
+    await render(mailProject);
     expect(box.querySelectorAll("li")).toHaveLength(3);
+    expect(box.textContent).toContain("Draft a reply about rent increase");
     expect(prompts).toEqual([]);
-    const update = [...box.querySelectorAll("button")].find(button => button.textContent === "Draft a client update");
-    await act(async () => update?.click());
-    expect(prompts).toEqual(["Draft a client update"]);
-  } finally { await act(async () => root.unmount()); }
+    await clickFirst();
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(thread);
+    expect(prompts[0]).toContain("without sending");
+    await render(fileProject);
+    expect(box.textContent).toContain("Continue drafting Harbour lease");
+    await clickFirst();
+    expect(prompts[1]).toContain(file);
+    expect(prompts[1]).toContain("Leave the file unchanged");
+    expect(prompts[1]).not.toContain(thread);
+    await render(choice);
+    expect(box.querySelectorAll("li")).toHaveLength(3);
+    expect(box.textContent).toContain("Plan the first steps for Harbour lease");
+    await clickFirst();
+    expect(prompts[2]).toContain("Willow");
+    expect(prompts[2]).toContain("Lease renewal");
+    expect(prompts[2]).not.toContain("connected");
+    setLocale("de");
+    await render(mailProject);
+    expect(box.textContent).toContain("Antwort zu");
+    await clickFirst();
+    expect(prompts[3]).toContain("ohne ihn zu versenden");
+  } finally { setLocale("en"); await act(async () => root.unmount()); }
 });

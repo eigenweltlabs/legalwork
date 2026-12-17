@@ -1,4 +1,4 @@
-import { workspaceFileRoot } from "@legalwork/types/workspace";
+import { type FirstProjectSuggestion, workspaceFileRoot } from "@legalwork/types/workspace";
 import { timePage } from "../domains/back-office/time-routes";
 import { useRequestsAccess } from "../domains/requests/requests-access";
 import { FirmRequestsPage } from "../domains/requests/firm-requests";
@@ -191,7 +191,7 @@ import { useServedModelsReload } from "@/react-app/domains/connections/use-serve
 import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay";
 import { EngineProjectRecovery } from "@/react-app/domains/workspace/engine-project-approval";
 import { SyncProviderSetup } from "@/react-app/domains/connections/provider-auth/sync-provider-setup";
-import { FirstProjectContext } from "@/components/chat/chat-workspace-context";
+import { FirstProjectContext, type FirstProjectChat } from "@/components/chat/chat-workspace-context";
 import { FirstProjectStep, suggestedProjectInput, useFirstProjects } from "@/react-app/domains/onboarding/first-projects";
 import { ConnectionsStep } from "@/react-app/domains/onboarding/connections-step";
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
@@ -1045,8 +1045,9 @@ export function SessionRoute() {
     return () => window.removeEventListener("keydown", replay);
   }, [local.prefs.onboardingStage]);
   const onboardingStage = previewStage ?? resumeOnboardingStage(local.prefs.onboardingStage, onboardingFlow);
+  const [firstProjectPhase, setFirstProjectPhase] = useState<ProjectCreatePhase | null>(null);
   const firstProjects = useFirstProjects(client, eigenweltEntitlementsQuery.data,
-    !sidebarWorkspaces.length || previewStage ? onboardingStage : "done", local.prefs.promptSuggestions);
+    !sidebarWorkspaces.length || firstProjectPhase || previewStage ? onboardingStage : "done", local.prefs.promptSuggestions);
   const setOnboardingStage = useCallback((stage: OnboardingStage | "done") => {
     if (previewStage) {
       setPreviewStage(stage === "done" ? null : stage);
@@ -1059,13 +1060,15 @@ export function SessionRoute() {
     }));
   }, [local.setPrefs, previewStage]);
   const onboardingAiMethod = useRef<"connected" | "own_model" | "existing">("existing");
-  const continueOnboarding = (from: OnboardingStage, projectId?: string) => {
+  const finishOnboarding = () => {
+    setOnboardingStage("done");
+    if (!previewStage) captureAnalyticsEvent("onboarding_completed", { ai: onboardingAiMethod.current });
+  };
+  const continueOnboarding = (from: OnboardingStage) => {
     const next = nextOnboardingStage(from, onboardingFlow);
-    setOnboardingStage(next);
-    if (next === "done") {
-      if (!previewStage) captureAnalyticsEvent("onboarding_completed", { ai: onboardingAiMethod.current });
-      navigate(projectId ? workspaceProjectRoute(projectId) : "/home", { replace: true });
-    }
+    if (next !== "done") return setOnboardingStage(next);
+    finishOnboarding();
+    navigate("/home", { replace: true });
   };
   const backInOnboarding = (from: OnboardingStage) => {
     const previous = previousOnboardingStage(from, onboardingFlow);
@@ -1929,17 +1932,21 @@ export function SessionRoute() {
   );
 
 
-  const handleCreateChatInWorkspace = useCallback(async (workspaceId: string, options?: { initialPrompt?: string; shareRecordingId?: string; paneId?: string; support?: boolean }) => {
+  const [firstProjectChat, setFirstProjectChat] = useState<FirstProjectChat | null>(null);
+  const handleCreateChatInWorkspace = useCallback(async (workspaceId: string, options?: {
+    initialPrompt?: string; shareRecordingId?: string; paneId?: string; support?: boolean;
+    onboarding?: { workspace: WorkspaceInfo; project: FirstProjectSuggestion };
+  }) => {
     const embedded = Boolean(timeSection && timeChatWorkspace?.id === workspaceId);
-    const workspace = embedded ? timeChatWorkspace : workspaces.find((item) => item.id === workspaceId);
+    // The creation response is available before React has rendered the new workspace list.
+    const workspace = options?.onboarding?.workspace ?? (embedded ? timeChatWorkspace : workspaces.find((item) => item.id === workspaceId));
     if (workspace?.preset === "main-assistant" || workspaceId === assistant.data?.workspace.id) {
       setNewChatOpen(true);
       return;
     }
     if (
       !workspace ||
-      loading ||
-      retryingWorkspaceIds.includes(workspaceId)
+      (!options?.onboarding && (loading || retryingWorkspaceIds.includes(workspaceId)))
     ) {
       return;
     }
@@ -2002,7 +2009,10 @@ export function SessionRoute() {
           id: `chat:${session.id}`, type: "chat", sessionId: session.id, label: session.title || t("session.default_title"),
         }, options.paneId);
       }
-      if (!embedded) navigateToWorkspaceSession(workspaceId, session.id);
+      if (options?.onboarding) {
+        setFirstProjectChat({ workspaceId, sessionId: session.id, project: options.onboarding.project });
+        navigateToWorkspaceSession(workspaceId, session.id, { replace: true });
+      } else if (!embedded) navigateToWorkspaceSession(workspaceId, session.id);
       focusPromptSoon();
       void refreshRouteState();
       return session.id;
@@ -2390,12 +2400,10 @@ export function SessionRoute() {
     }
   }, [baseUrl, client, hostToken, local, navigateToWorkspaceSession, showCreatedWorkspace, rememberPendingCreatedSession, token]);
 
-  const [firstProjectId, setFirstProjectId] = useState<string | null>(null);
   const [researchCountry, setResearchCountry] = useState(local.prefs.researchCountry);
   const finishProjectSetup = () => local.setPrefs(previous => ({ ...previous, projectSetupSeen: true }));
-  const [firstProjectPhase, setFirstProjectPhase] = useState<ProjectCreatePhase | null>(null);
   const [firstProjectError, setFirstProjectError] = useState<string | null>(null);
-  const handleCreateFirstProject = async (input: CreateProjectInput) => {
+  const handleCreateFirstProject = async (input: CreateProjectInput, project?: FirstProjectSuggestion) => {
     if (firstProjectPhase) return;
     setFirstProjectPhase("project");
     setFirstProjectError(null);
@@ -2415,9 +2423,14 @@ export function SessionRoute() {
       showCreatedWorkspace(created);
       captureAnalyticsEvent("workspace_created", { source: "onboarding", surface: analyticsSurface() });
       finishProjectSetup();
-      if (onboardingStage === "projects") {
-        setFirstProjectId(id);
-        continueOnboarding("projects", id);
+      if (project) {
+        const sessionId = await handleCreateChatInWorkspace(id, { onboarding: { workspace: created, project } });
+        if (!sessionId) {
+          // Creation succeeded. Keep the workspace usable and let Retry create only the chat.
+          setFirstProjectChat({ workspaceId: id, sessionId: null, project });
+          navigate(workspaceSessionRoute(id) + "?view=workspace", { replace: true });
+        }
+        finishOnboarding();
       } else {
         navigate(homeRoute(id), { replace: true });
       }
@@ -2638,7 +2651,7 @@ export function SessionRoute() {
   };
 
   return (
-    <FirstProjectContext.Provider value={firstProjectId}>
+    <FirstProjectContext.Provider value={firstProjectChat}>
     <WorkspaceProvider
       client={opencodeClient}
       opencodeBaseUrl={opencodeBaseUrl}
@@ -2698,7 +2711,7 @@ export function SessionRoute() {
           if (!previewStage) finishProjectSetup();
           continueOnboarding("projects");
         }}
-        onCreate={project => void handleCreateFirstProject(suggestedProjectInput(project))} />
+        onCreate={project => void handleCreateFirstProject(suggestedProjectInput(project), project)} />
     ) : null}
     {onboardingStage === "done" && showWikis && !effectiveLoading && !local.prefs.researchSetupSeen && !local.prefs.researchCountry ? (
       <ResearchDatabasesStep client={selectedWorkspaceEndpoint?.client ?? client}

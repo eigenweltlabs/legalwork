@@ -4,7 +4,7 @@ import { gmailThread } from "./mail.js";
 import { nativePagePath } from "./native.js";
 import type { ConnectorRequest } from "./request.js";
 
-export type RecentProjectFile = { name: string; modifiedAt: number };
+export type RecentProjectFile = { name: string; modifiedAt: number; googleDoc?: boolean };
 type Email = Awaited<ReturnType<typeof gmailThread>>[number];
 export type RecentThread = { modifiedAt: number; messages: Omit<Email, "html">[] };
 
@@ -104,12 +104,15 @@ export async function recentCloudFiles(provider: string, request: ConnectorReque
   if (provider === "google-drive") {
     const query = new URLSearchParams({
       q: "trashed = false and mimeType != 'application/vnd.google-apps.folder' and mimeType != 'application/vnd.google-apps.shortcut'",
-      orderBy: "modifiedTime desc", fields: "files(name,modifiedTime)", spaces: "drive",
+      orderBy: "modifiedTime desc", fields: "files(name,modifiedTime,mimeType)", spaces: "drive",
       includeItemsFromAllDrives: "true", supportsAllDrives: "true", pageSize: "25",
     });
     const data = await request("/drive/v3/files?" + query, { signal });
-    const files = z.object({ files: z.array(z.object({ name: z.string(), modifiedTime: z.string() })).default([]) }).parse(data);
-    return files.files.map(file => ({ name: file.name, modifiedAt: Date.parse(file.modifiedTime) }));
+    const files = z.object({ files: z.array(z.object({ name: z.string(), modifiedTime: z.string(), mimeType: z.string().optional() })).default([]) }).parse(data);
+    return files.files.map(file => ({
+      name: file.name, modifiedAt: Date.parse(file.modifiedTime),
+      ...(file.mimeType === "application/vnd.google-apps.document" ? { googleDoc: true } : {}),
+    }));
   }
   if (provider === "onedrive-personal") {
     const base = request.apiOrigin === "https://api.onedrive.com" ? "/v1.0/drive" : "/v1.0/me/drive";

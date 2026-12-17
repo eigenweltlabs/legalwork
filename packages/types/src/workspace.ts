@@ -17,10 +17,18 @@ export type { ProjectField, ProjectRecordReference } from "./project-templates.j
  */
 export type WorkspaceKind = "local";
 
+/** A suggested draft for the first chat. The reference is a subject or filename, never a message body. */
+export type FirstProjectStarter = {
+  action: "reply" | "tasks" | "recap" | "continue" | "review" | "extract" | "outline";
+  topic: string;
+  reference: string;
+};
+
 export type FirstProjectSuggestion = {
   name: string;
   client: string | null;
   matter: string | null;
+  starters?: FirstProjectStarter[];
 };
 
 /** Read-only discriminator for archived records from versions with remote agent workspaces. */

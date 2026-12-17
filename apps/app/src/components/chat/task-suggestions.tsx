@@ -1,7 +1,8 @@
 "use client"
 
-import { ArrowRight, Cpu, FileText, PenLine, Plug, Table2, Ticket, Wrench } from "lucide-react"
+import { ArrowRight, Cpu, FilePenLine, FileSearch, FileText, ListChecks, Mail, PenLine, Plug, Table2, Ticket, Wrench } from "lucide-react"
 import { useContext } from "react"
+import type { FirstProjectStarter, FirstProjectSuggestion } from "@legalwork/types/workspace"
 import { ChatWorkspaceContext, FirstProjectContext } from "./chat-workspace-context"
 import { motion, type Variants } from "motion/react"
 import { useMessageList } from "@/components/chat/message-list-provider"
@@ -11,9 +12,29 @@ import { IconTile } from "@/react-app/design-system/surface"
 import { cn } from "@/lib/utils"
 import { t } from "@/i18n";
 
-// Built per render, not once at import: `t()` reads the current language.
-function firstProjectStarter(kind: TaskIllustrationKind, prompt: string) {
-  return { kind, title: prompt, description: prompt, prompt }
+const starterIcons = {
+  reply: Mail, tasks: ListChecks, recap: FileText,
+  continue: FilePenLine, outline: PenLine, review: FileSearch, extract: ListChecks,
+  plan: ListChecks, email: Mail, documents: FileText,
+} satisfies Record<FirstProjectStarter["action"] | "plan" | "email" | "documents", typeof Mail>
+
+function firstProjectStarters(project: FirstProjectSuggestion) {
+  function card(action: keyof typeof starterIcons, topic: string, context: string) {
+    const title = t(`onboarding.chat_${action}`, { topic })
+    const prompt = context + " " + t(`onboarding.chat_${action}_prompt`, { topic })
+    return { icon: starterIcons[action], title, description: prompt, prompt }
+  }
+  if (project.starters?.length === 3) {
+    return project.starters.map(({ action, topic, reference }) => {
+      const mail = action === "reply" || action === "tasks" || action === "recap"
+      const context = t(mail ? "onboarding.chat_thread" : "onboarding.chat_file",
+        { project: project.name, reference: JSON.stringify(reference) })
+      return card(action, topic, context)
+    })
+  }
+  const details = [...new Set([project.name, project.client, project.matter].filter(Boolean))].join(" · ")
+  const context = t("onboarding.chat_project", { project: details })
+  return [card("plan", project.name, context), card("email", project.name, context), card("documents", project.name, context)]
 }
 
 const suggestions = (workspace: "project" | "wiki" | "timekeeping" | "support"): { title: string; description: string; kind: TaskIllustrationKind; prompt: string }[] => workspace === "support" ? [
@@ -57,8 +78,9 @@ const entrance = {
 const supportIcons = { grid: Wrench, redline: Cpu, summary: Ticket };
 const taskIcons = { grid: Table2, redline: PenLine, summary: FileText };
 
-export function TaskSuggestionCards({ className, providerConnectedCount, onConnect, onSelect, variant, workspaceId }: {
+export function TaskSuggestionCards({ className, providerConnectedCount, onConnect, onSelect, variant, workspaceId, sessionId }: {
   workspaceId?: string
+  sessionId?: string
   className?: string
   variant?: "support"
   providerConnectedCount: number
@@ -66,12 +88,10 @@ export function TaskSuggestionCards({ className, providerConnectedCount, onConne
   onSelect: (prompt: string) => void
 }) {
   const workspace = useContext(ChatWorkspaceContext)
-  const firstProjectId = useContext(FirstProjectContext)
-  const items = workspace === "project" && !variant && firstProjectId && firstProjectId === workspaceId ? [
-    firstProjectStarter("grid", t("onboarding.project_questions")),
-    firstProjectStarter("redline", t("onboarding.project_update")),
-    firstProjectStarter("summary", t("onboarding.project_summary")),
-  ] : suggestions(variant ?? workspace)
+  const first = useContext(FirstProjectContext)
+  const items = workspace === "project" && !variant && first && first.workspaceId === workspaceId && first.sessionId === (sessionId ?? null)
+    ? firstProjectStarters(first.project)
+    : suggestions(variant ?? workspace)
   return (
     <div className={cn("lw-task-suggestions @container", className)}>
       {providerConnectedCount === 0 ? (
@@ -94,12 +114,13 @@ export function TaskSuggestionCards({ className, providerConnectedCount, onConne
           launcher, rather than illustrated cards. */}
       <ul className="lw-task-list" aria-label={t(variant === "support" ? "support.starter_label" : "task_suggestions.label")}>
         {items.map((suggestion) => {
-          const Icon = (variant === "support" ? supportIcons : taskIcons)[suggestion.kind];
+          const kind = "kind" in suggestion ? suggestion.kind : undefined;
+          const Icon = "icon" in suggestion ? suggestion.icon : (variant === "support" ? supportIcons : taskIcons)[suggestion.kind];
           return (
-            <motion.li key={suggestion.kind} variants={entrance} className="min-w-0">
-              <Button variant="ghost" className="lw-task-row" data-task-kind={suggestion.kind} title={suggestion.description} onClick={() => onSelect(suggestion.prompt)}>
+            <motion.li key={kind ?? suggestion.title} variants={entrance} className="min-w-0 max-w-full">
+              <Button variant="ghost" className={cn("lw-task-row", !kind && "h-auto min-h-10 py-2")} data-task-kind={kind} title={suggestion.description} onClick={() => onSelect(suggestion.prompt)}>
                 <Icon className="lw-task-row-icon" strokeWidth={1.8} aria-hidden="true" />
-                <span className="min-w-0 truncate">{suggestion.title}</span>
+                <span className={kind ? "min-w-0 truncate" : "min-w-0 whitespace-normal break-words text-left leading-snug"}>{suggestion.title}</span>
               </Button>
             </motion.li>
           );
@@ -110,7 +131,7 @@ export function TaskSuggestionCards({ className, providerConnectedCount, onConne
 }
 
 export function TaskSuggestions({ className, variant }: { className?: string; variant?: "support" }) {
-  const { workspaceId, displaySuggestions, providerConnectedCount, dispatchAction, setPrompt } = useMessageList()
+  const { workspaceId, sessionId, displaySuggestions, providerConnectedCount, dispatchAction, setPrompt } = useMessageList()
   if (!displaySuggestions) return null
 
   return (
@@ -118,6 +139,7 @@ export function TaskSuggestions({ className, variant }: { className?: string; va
       className={className}
       variant={variant}
       workspaceId={workspaceId}
+      sessionId={sessionId}
       providerConnectedCount={providerConnectedCount}
       onConnect={() => dispatchAction({ target: "settings", action: "open", section: "providers" })}
       onSelect={setPrompt}
