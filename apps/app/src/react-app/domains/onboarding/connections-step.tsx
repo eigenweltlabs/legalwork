@@ -80,7 +80,10 @@ function StorageSources({ client, workspaceId, children }: {
   const drives = locations
     .filter(root => (root.kind === "disk" && root.localPath) || root.kind === "drive")
     .sort((a, b) => a.name.localeCompare(b.name) || driveKey(a).localeCompare(driveKey(b)));
-  const extra = locations.filter(root => root.kind !== "disk" && root.kind !== "drive" && root.kind !== "linked" && root.kind !== "firm" && !root.id.startsWith("connector:"));
+  // Firm S3 buckets are provisioned outside setup. Keep personal connections visible after adding them.
+  const extra = locations.filter(root =>
+    root.kind !== "disk" && root.kind !== "drive" && root.kind !== "linked" && root.kind !== "firm" &&
+    !root.id.startsWith("connector:") && !(root.kind === "s3" && root.id.startsWith("team:")));
   const others = (providers.data?.providers ?? []).filter(provider => !connectorDefinitions.some(source => source.id === provider.id));
   const open = async (target: StorageChoice) => {
     if (await orgPolicyAllows("storage.allowPersonal")) setChoice(target);

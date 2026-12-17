@@ -163,6 +163,22 @@ test("a detected network drive stays in its row after the server moves it to sav
   });
 });
 
+test("the file step omits firm S3 buckets but shows the user's own S3 connection", async () => {
+  const { client } = fixture();
+  client.storageRoots = async () => ({ roots: [
+    { id: "team:first", kind: "s3", name: "Firm archive", writable: false },
+    { id: "team:second", kind: "s3", name: "Firm S3", writable: true },
+    { id: "personal", kind: "s3", name: "Personal S3", writable: true },
+  ] });
+  client.storageOAuthProviders = async () => ({ providers: [] });
+  await setup(client, "storage", async () => {
+    expect(document.body.textContent).not.toContain("Firm archive");
+    expect(document.body.textContent).not.toContain("Firm S3");
+    expect(document.body.textContent).toContain("Personal S3");
+    expect(document.body.textContent).toContain("Google Drive");
+  });
+});
+
 test("both connection steps explain the source without a switch or extra click", async () => {
   for (const stage of ["mail", "storage"] as const) {
     const { client } = fixture();
