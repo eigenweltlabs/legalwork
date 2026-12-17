@@ -381,6 +381,34 @@ try {
   await create();
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Project only" }]);
 
+  // A new folder can be opened to add more new folders inside. The project creates all of them, outermost first.
+  await reopen(); await type("Project name", "Nested"); await openFolders();
+  await click(t("files.legalwork_storage"));
+  await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Outer");
+  await click(byLabel(t("folders.open_named", { name: "Outer" })));
+  assert.ok(text().includes(t("projects.new.new_folder_here")), text().slice(-400));
+  await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Inner");
+  await click(byLabel(t("folders.open_named", { name: "Inner" })));
+  await click(t("folders.use_folder"));
+  assert.ok(text().includes("Legal storage / Outer"), text().slice(-400));
+  assert.equal(madeFolders.has("Outer"), false);
+  await create();
+  assert.ok(madeFolders.get("")?.some(folder => folder.path === "Outer"));
+  assert.deepEqual(madeFolders.get("Outer")?.map(folder => folder.path), ["Outer/Inner"]);
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Outer/Inner" }]);
+
+  // A suggested matter folder can move into a new folder too.
+  await reopen(); await choose("Matter name", "Lease", "Create"); await type("Required detail", "Civil");
+  await choose("Client name", "ABC GmbH");
+  await editFolder(); await settle(260);
+  await type(t("folders.new_folder_name"), "2026");
+  await click(byLabel(t("folders.open_named", { name: "2026" }))); await settle(260);
+  await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Lease"); await settle(260);
+  await click(t("projects.new.use_path")); await settle(270);
+  assert.ok(text().includes("Legal storage / ABC GmbH / 2026"), text().slice(-400));
+  await create();
+  assert.deepEqual(filing.at(-1)?.destination, { storageId: "firm", path: "ABC GmbH/2026/Lease" });
+
   exists = true;
   await reopen(); await select("Alpha");
   await openFolders(); await addFolder("Alpha"); await create();

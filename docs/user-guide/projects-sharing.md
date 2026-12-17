@@ -36,7 +36,7 @@ To add more folders, click **Add another folder…** in the **Folders** field or
 
 - Select a storage location, such as **LegalStorage** or **Nextcloud**. Click a folder name or its arrow to see subfolders and use the path at the top to go back. Click **✓** beside a folder to add it, or open it and choose **Use this folder**. **This computer** opens your computer's folder chooser.
 - Type at least two characters to search unopened folders. Search checks a limited number of folders at a time. Choose **Show more** to continue or open a location to narrow the search.
-- In a writable location, choose **New folder**, enter the name and select **Use this location**. If the folder exists, select **Choose folder** to use it. Escape closes the list and discards any unconfirmed path edit.
+- In a writable location, choose **New folder**, enter the name and select **Use this location**. If the folder exists, select **Choose folder** to use it. To put new folders inside it, select **Open** instead, add the next folder the same way and finish with **Use this location** or **Use this folder**. New folders show **New** and are created with the project. Escape closes the list and discards any unconfirmed path edit.
 
 The first folder is **Main**, where new files go. To change it, click another folder and select **Make main**. If you leave the list empty, LegalWork uses a private folder on this computer.
 

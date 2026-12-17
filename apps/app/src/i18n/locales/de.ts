@@ -3411,6 +3411,8 @@ const de = {
   "projects.new.add_client": "Weiteren Mandanten hinzufügen…",
   "projects.new.link_client": "{name} wird auch mit dieser Akte verknüpft.",
   "projects.new.find_folder": "Ordner suchen oder hinzufügen…",
+  "projects.new.open_folder": "Öffnen",
+  "projects.new.new_folder_here": "Dieser neue Ordner wird mit dem Projekt angelegt.",
   "projects.new.no_folders": "Keine passenden Ordner.",
   "projects.new.locations": "Speicherorte",
   "projects.new.recent_folders": "Zuletzt geöffnete Ordner",

@@ -130,6 +130,8 @@ export type FolderChip = {
   location: string;
   destination?: FolderLocation;
   pending: boolean;
+  /** New folders above a pending one. */
+  fresh?: number;
   readOnly?: boolean;
   preview?: Preview;
 };
@@ -150,6 +152,7 @@ export function projectFolderRow(folder: ProjectFolderChoice, places: Places): F
     key: folderKey(folder), name: folder.name, destination,
     location: destination ? pathLabel(places, { ...destination, path: parent ?? "" }) : folder.location,
     readOnly: "input" in folder && folder.readOnly, pending: "destination" in folder,
+    fresh: "destination" in folder ? folder.fresh : undefined,
   };
 }
 

@@ -18,7 +18,8 @@ import {
   computerFolder, folderNameFrom, folderPlaces, FolderKindIcon, pickedAt, plannedAt, type PickedFolder, type useFolderPlaces,
 } from "./project-folder-picker";
 
-type Editor = { key?: string; source?: FolderSource; path: string; name: string | null };
+/** `made` counts the new folders at the end of `path`. They are created with the project. */
+type Editor = { key?: string; source?: FolderSource; path: string; name: string | null; made?: number };
 type Action = {
   label: string; detail?: string; icon: ReactNode; kind?: "folder" | "edit";
   select: () => void; browse?: () => void; group?: string;
@@ -89,22 +90,28 @@ export function ProjectFolderInputRow(props: Props) {
   const source = editor?.source;
   const parent = editor?.path ?? "";
   const trail = folderCrumbs(parent);
+  const made = editor?.made ?? 0;
   const text = query.trim();
   const name = !text && source ? editor?.name ?? null : null;
+  // Inside a new folder, the check covers that folder, so it can be used like a typed name.
+  const inNew = made > 0 && name === null && !text;
+  const fresh = inNew ? made - 1 : made;
   const workspaceId = source?.workspaceId ?? "";
   const storageId = source?.storageId ?? "";
-  const check = useFolderNameCheck(client, workspaceId, storageId, parent, name, preview?.target && {
-    initial: preview.plan, workspaceId: preview.workspaceId ?? "", target: preview.target, refreshing: preview.checking,
-  });
-  const listing = useStorageFolder(client, workspaceId, storageId, parent, Boolean(source && !check.pendingParent));
+  const check = useFolderNameCheck(client, workspaceId, storageId, inNew ? trail.at(-2)?.path ?? "" : parent,
+    inNew ? trail.at(-1)?.name ?? null : name, preview?.target && {
+      initial: preview.plan, workspaceId: preview.workspaceId ?? "", target: preview.target, refreshing: preview.checking,
+    }, fresh > 0);
+  const newHere = made > 0 || check.pendingParent;
+  const listing = useStorageFolder(client, workspaceId, storageId, parent, Boolean(source && !newHere));
   const here = listing.data?.pages[0]?.folder;
   const writable = places.roots.find(root => root.id === storageId)?.writable !== false &&
-    (check.pendingParent || (listing.data && !here?.limited && here?.permission !== "limited" && here?.permission !== "viewer"));
+    (newHere || (listing.data && !here?.limited && here?.permission !== "limited" && here?.permission !== "viewer"));
   const filter = foldFolder(text);
   const matches = (value: string) => foldFolder(value).includes(filter);
   const locations = sources.filter(item => matches(item.name) || (item.place.kind === "drive" && item.place.root.service && matches(item.place.root.service)));
   const byLocation = text && locations.some(place => foldFolder(place.name) === filter);
-  const search = useInlineFolderSearch(client, props.scope, !editor || check.pendingParent || byLocation ? [] : source ? [source] : sources, text, parent, props.roots);
+  const search = useInlineFolderSearch(client, props.scope, !editor || newHere || byLocation ? [] : source ? [source] : sources, text, parent, props.roots);
 
   const close = () => {
     setEditor(undefined); setQuery(""); setHighlight(-1); setError("");
@@ -117,11 +124,11 @@ export function ProjectFolderInputRow(props: Props) {
     const naming = row && ("pending" in row ? row.pending : row.preview?.plan?.status !== "folder");
     const name = naming ? (destination ? folderCrumbs(destination.path).at(-1)?.name : folderNameFrom(row.name)) : null;
     props.onOpen();
-    setEditor({ source, path, key: row?.key, name: name ?? null });
+    setEditor({ source, path, key: row?.key, name: name ?? null, made: row && "pending" in row && path ? row.fresh : undefined });
     setQuery(""); setError(""); setHighlight(-1);
   };
-  const go = (next?: FolderSource, path = "", key = editor?.key) => {
-    setEditor({ key, source: next, path, name: legacy ? editor?.name ?? null : null });
+  const go = (next?: FolderSource, path = "", key = editor?.key, made = 0) => {
+    setEditor({ key, source: next, path, name: legacy ? editor?.name ?? null : null, made });
     setQuery(""); setError(""); setHighlight(-1); focus();
   };
   useEffect(() => {
@@ -174,6 +181,18 @@ export function ProjectFolderInputRow(props: Props) {
     : check.naming && check.status === "new" && !writable && listing.data ? t("project_folders.copy_not_here") : "";
   const ready = source && check.naming && !check.checking && !check.validation && !problem &&
     (check.status === "folder" || (writable && (!preview || check.plan?.token)));
+  const enterable = name && source && !check.checking && !check.validation && !problem &&
+    (check.status === "folder" || (check.status === "new" && writable));
+  /** Go into the folder being named. A new one is created with the project, along with any folder in it. */
+  function enterName() {
+    if (!enterable || !source || !editor) return;
+    const found = check.status === "folder" && (check.plan?.location.path ?? check.entry?.path);
+    if (found) go(source, found);
+    else {
+      setEditor({ ...editor, path: check.path, name: null, made: made + 1 });
+      setQuery(""); setError(""); setHighlight(-1); focus();
+    }
+  }
   function applyName() {
     if (!ready || !source) return;
     if (preview && check.plan) {
@@ -184,7 +203,7 @@ export function ProjectFolderInputRow(props: Props) {
       const folder = entryFolder(source, check.entry);
       if (folder) connect(folder);
       else setError(t("filing.unavailable"));
-    } else accept(plannedAt(source.place, source, check.leaf, check.path));
+    } else accept(plannedAt(source.place, source, check.leaf, check.path, fresh));
   }
 
   const actions: Action[] = [];
@@ -232,7 +251,7 @@ export function ProjectFolderInputRow(props: Props) {
     if (text) {
       for (const folder of search.folders) folderAction(folder, t("projects.new.folder_results"));
     } else for (const folder of search.recent.slice(0, 4)) folderAction(folder, t("projects.new.recent_folders"));
-  } else if (source && !check.pendingParent) {
+  } else if (source && !newHere) {
     for (const page of listing.data?.pages ?? []) for (const entry of page.entries) {
       if (entry.kind !== "folder") continue;
       const folder = entryFolder(source, entry);
@@ -258,7 +277,7 @@ export function ProjectFolderInputRow(props: Props) {
     } else if (key === "ArrowRight" && actions[activeIndex]?.browse && (!query || highlight >= 0)) {
       event.preventDefault(); actions[activeIndex].browse?.();
     } else if ((key === "ArrowLeft" || key === "Backspace") && !query && source) {
-      event.preventDefault(); go(trail.length ? source : undefined, trail.at(-2)?.path);
+      event.preventDefault(); go(trail.length ? source : undefined, trail.at(-2)?.path, editor?.key, Math.max(0, made - 1));
     }
   };
   const full = rows.length >= 30 && !editing;
@@ -283,10 +302,13 @@ export function ProjectFolderInputRow(props: Props) {
     {editor && <FolderDropdown anchor={area} popup={popup}>
       {source && !text && <div className="flex flex-wrap items-center border-b border-border/70 pb-1 text-xs text-muted-foreground">
         <button type="button" className="rounded px-1.5 py-1 hover:bg-muted" onClick={() => go()}>{t("projects.new.locations")}</button>
-        {[{ name: source.name, path: "" }, ...trail].map(crumb => <Fragment key={crumb.path}>
+        {[{ name: source.name, path: "" }, ...trail].map((crumb, index) => <Fragment key={crumb.path}>
           <ChevronRight className="size-3 shrink-0" />
           <button type="button" className="max-w-full truncate rounded px-1.5 py-1 last:text-foreground hover:bg-muted"
-            onClick={() => go(source, crumb.path)}>{crumb.name}</button>
+            onClick={() => go(source, crumb.path, editor.key, Math.max(0, made - trail.length + index))}>
+            {crumb.name}
+            {index > trail.length - made && <span className="ms-1 text-muted-foreground">{t("review.column_new")}</span>}
+          </button>
         </Fragment>)}
       </div>}
       <div id={listId} role="listbox" aria-label={t("project_folders.title")} className="max-h-64 overflow-y-auto overscroll-contain">
@@ -313,8 +335,8 @@ export function ProjectFolderInputRow(props: Props) {
           </div>
         </Fragment>)}
         {loading && <Loader2 role="status" className="mx-auto my-2 size-4 animate-spin text-muted-foreground" />}
-        {check.pendingParent && !text && <div className="p-2 text-xs text-muted-foreground">{t("filing.pending_parent")}</div>}
-        {!actions.length && !loading && !check.pendingParent && !listing.isError && !search.partial &&
+        {newHere && !text && <div className="p-2 text-xs text-muted-foreground">{t(inNew ? "projects.new.new_folder_here" : "filing.pending_parent")}</div>}
+        {!actions.length && !loading && !newHere && !listing.isError && !search.partial &&
           <div className="p-2 text-xs text-muted-foreground">{t(text ? "projects.new.no_folders" : "folders.place_empty")}</div>}
         {more && <Button type="button" variant="ghost" size="xs" className="w-full" disabled={!!loading || listing.isFetchingNextPage} onClick={more}>{t("files.load_more")}</Button>}
       </div>
@@ -329,14 +351,19 @@ export function ProjectFolderInputRow(props: Props) {
             className="h-8 min-w-0 flex-[1_1_8rem] text-sm" onKeyDown={event => {
               if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); applyName(); }
             }} />
-          {!check.pendingParent && <Button type="button" size="icon-xs" variant="ghost" aria-label={t("filing.stop_naming")}
+          {(made > 0 || !check.pendingParent) && <Button type="button" size="icon-xs" variant="ghost" aria-label={t("filing.stop_naming")}
             onClick={() => { setEditor({ ...editor, name: null }); focus(); }}><X /></Button>}
+          <Button type="button" variant="ghost" size="xs" disabled={!enterable} onClick={enterName}
+            aria-label={t("folders.open_named", { name: check.leaf || name })}>{t("projects.new.open_folder")}<ChevronRight /></Button>
           <Button type="button" variant="outline" size="xs" disabled={!ready} onClick={applyName}>
             {check.checking && <Loader2 className="animate-spin" />}{t(check.status === "folder" ? "folders.choose_folder" : "projects.new.use_path")}
           </Button>
         </> : <>
           {writable && <Button type="button" size="xs" variant="ghost" onClick={() => setEditor({ ...editor, name: "" })}><FolderPlus />{t("files.new_folder")}</Button>}
-          {parent && listing.data && !here?.limited && here?.permission !== "limited" && !check.pendingParent &&
+          {inNew && <Button type="button" size="xs" variant="outline" className="ms-auto" disabled={!ready} onClick={applyName}>
+            {check.checking && <Loader2 className="animate-spin" />}{t("folders.use_folder")}
+          </Button>}
+          {parent && listing.data && !here?.limited && here?.permission !== "limited" && !newHere &&
             <Button type="button" size="xs" variant="outline" className="ms-auto" onClick={() => {
               const crumb = trail.at(-1);
               if (!crumb || (source.place.kind === "legal-storage" && !here?.folderId)) { setError(t("filing.unavailable")); return; }

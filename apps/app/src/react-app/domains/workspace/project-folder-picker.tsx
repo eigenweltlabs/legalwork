@@ -186,12 +186,14 @@ export function browserPlace(place: Place, workspaceId: string | null): FolderBr
 export type PlannedProjectFolder = Pick<PickedFolder, "name" | "location" | "kind"> & {
   workspaceId: string;
   destination: FolderLocation;
+  /** New folders above this one. */
+  fresh?: number;
   resolve: (folder: BrowserChoice["folder"]) => PickedFolder;
 };
 
-export function plannedAt(place: Place, location: FolderBrowserPlace, name: string, path: string): PlannedProjectFolder {
+export function plannedAt(place: Place, location: FolderBrowserPlace, name: string, path: string, fresh = 0): PlannedProjectFolder {
   return {
-    name, location: [location.name, ...folderCrumbs(path).slice(0, -1).map(crumb => crumb.name)].join(" › "),
+    name, fresh, location: [location.name, ...folderCrumbs(path).slice(0, -1).map(crumb => crumb.name)].join(" › "),
     kind: place.kind === "drive" ? "local" : place.kind, workspaceId: location.workspaceId,
     destination: { storageId: location.storageId, path },
     resolve: folder => pickedAt(place, location, { folder, made: true }),

@@ -23,7 +23,7 @@ import {
   type Filing, type ProjectFolderChoice, type ProjectMatter,
 } from "./project-creation-folders";
 import { fileMatterFolder, makeProjectFolder, saveProjectRecords } from "./project-creation-save";
-import { useFolderPlaces, type PickedFolder, type PlannedProjectFolder } from "./project-folder-picker";
+import { useFolderPlaces, type PickedFolder } from "./project-folder-picker";
 import { useProjectBackOffice } from "./project-record-field";
 
 export type CreateProjectInput = {
@@ -103,7 +103,7 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const lock = useRef(false);
-  const created = useRef(new Set<PlannedProjectFolder>());
+  const created = useRef(new Set<string>());
   const busy = saving || props.submitting;
   const first = linked[0];
   const matterIds = linked.map(item => item.record.id);

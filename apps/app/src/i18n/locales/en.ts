@@ -3409,6 +3409,8 @@ export default {
   "projects.new.add_client": "Add another client…",
   "projects.new.link_client": "{name} will also be linked to this matter.",
   "projects.new.find_folder": "Find or add a folder…",
+  "projects.new.open_folder": "Open",
+  "projects.new.new_folder_here": "This new folder is created with the project.",
   "projects.new.no_folders": "No matching folders.",
   "projects.new.locations": "Locations",
   "projects.new.recent_folders": "Recent folders",

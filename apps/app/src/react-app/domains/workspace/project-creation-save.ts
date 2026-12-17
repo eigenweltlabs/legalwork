@@ -83,17 +83,25 @@ export async function fileMatterFolder(
   return pickedFolder({ ...entry.folder, private: entry.folder.private || entry.visibility === "private" });
 }
 
-/** Provider creation is deferred even for extra project-only folders. Never adopt a folder that appeared meanwhile. */
+/**
+ * Provider creation is deferred even for extra project-only folders. Never adopt a folder that appeared meanwhile.
+ * New parents come first. `created` remembers each path, so a retry continues where it stopped.
+ */
 export async function makeProjectFolder(
-  client: LegalworkServerClient, cache: QueryClient, proposal: PlannedProjectFolder, created: Set<PlannedProjectFolder>,
+  client: LegalworkServerClient, cache: QueryClient, proposal: PlannedProjectFolder, created: Set<string>,
 ) {
-  const { destination: { storageId, path }, workspaceId, name } = proposal;
-  const parent = path.split("/").slice(0, -1).join("/");
-  if (!created.has(proposal)) {
-    if (await folderMatch(client, workspaceId, storageId, parent, name)) throw new Error(t("filing.path_changed"));
-    await client.createStorageFolder(workspaceId, storageId, path);
-    created.add(proposal);
-    void cache.invalidateQueries({ queryKey: ["storage-children", workspaceId, storageId, parent] });
+  const { destination: { storageId, path }, workspaceId, name, fresh = 0 } = proposal;
+  const parts = path.split("/");
+  const parent = parts.slice(0, -1).join("/");
+  for (let depth = parts.length - fresh; depth <= parts.length; depth++) {
+    const at = parts.slice(0, depth).join("/");
+    const above = parts.slice(0, depth - 1).join("/");
+    const key = JSON.stringify([workspaceId, storageId, at]);
+    if (created.has(key)) continue;
+    if (await folderMatch(client, workspaceId, storageId, above, parts[depth - 1])) throw new Error(t("filing.path_changed"));
+    await client.createStorageFolder(workspaceId, storageId, at);
+    created.add(key);
+    void cache.invalidateQueries({ queryKey: ["storage-children", workspaceId, storageId, above] });
   }
   const folder = await folderMatch(client, workspaceId, storageId, parent, name);
   if (folder?.kind !== "folder" || folder.limited) throw new Error(t("filing.refresh_created"));
