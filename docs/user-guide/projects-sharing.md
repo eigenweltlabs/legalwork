@@ -84,9 +84,9 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 | Dashboards | Open saved live dashboards or snapshot reports. |
 | Back Office tab | Choose **+ > Back Office** in the workspace tab bar to use the directory in your workspace. |
 
-Hover over a project in the sidebar and click the house icon (**Project overview**) to open **Project Home**. Select a matter or client under the project name to open its record in Back Office.
+A project with no open tab shows **Project Home**. To open it as a tab, hover over the project in the sidebar and click the house icon (**Project overview**). Select a matter or client under the project name to open its record in Back Office.
 
-If you opened **Home** as a workspace tab, selecting a project section, linked record or recent chat replaces **Home** in that same tab. Sending a message opens the new chat there too. If sending fails, your draft stays on **Home** for you to retry.
+If you opened **Home** as a workspace tab, selecting a project section, linked record or recent chat replaces **Home** in that same tab. Sending a message opens the new chat there too. Without a **Home** tab, your choice opens as the project's first tab, and **Home** comes back when you close the last tab. If sending fails, your draft stays on **Home** for you to retry.
 
 Type a message and press **Enter** or click **Send message** to start a chat in this project. Use **+** to attach files. **Recent chats** shows the four most recently updated chats that haven’t been archived. Click one to resume it, or choose **All chats** to search and filter the full list.
 

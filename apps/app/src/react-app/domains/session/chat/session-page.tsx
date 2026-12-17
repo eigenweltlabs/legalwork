@@ -1175,6 +1175,7 @@ export function SessionPage(props: SessionPageProps) {
             projectId={props.selectedWorkspaceId}
             renderRequests={props.renderRequests}
             renderProjectView={wikiWorkspace ? undefined : (view, active) => renderProjectView(view, true, active)}
+            renderHome={wikiWorkspace || assistantWorkspace ? undefined : active => renderProjectView("home", true, active)}
             renderBackOffice={(tab, active) => props.legalworkServerClient
               ? <BackOfficeWorkspaceTab client={props.legalworkServerClient} scope={workspaceScope} tab={tab} active={active} />
               : <p className="p-6">{t("projects.connecting")}</p>}
@@ -1240,9 +1241,11 @@ export function SessionPage(props: SessionPageProps) {
       </Button>
     );
   };
+  // Home is a tab, or the project's start screen while no tab is open: then the chat opens as its first tab.
   const replaceHomeWithChat = (id: string) => {
     const info = sessionInfo(id);
-    replaceProjectHomeTab(workspaceScope, chatPanelTab(id, getDisplaySessionTitle(info?.title), info?.parentID ?? undefined));
+    const tab = chatPanelTab(id, getDisplaySessionTitle(info?.title), info?.parentID ?? undefined);
+    if (!replaceProjectHomeTab(workspaceScope, tab)) openTab(workspaceScope, tab);
   };
   const renderProjectView = (view: ProjectView, inWorkspace = true, active = true) => view === "dashboards" ? (
     props.legalworkServerClient && props.runtimeWorkspaceId ? <ProjectDashboards client={props.legalworkServerClient} workspaceId={props.runtimeWorkspaceId} onOpen={view => { openTab(workspaceScope, viewPanelTab(props.legalworkServerClient!.baseUrl, { owner: view.owner, viewId: view.id }, view.title)); if (!timeWorkspaceActive) navigate(workspaceSessionRoute(props.selectedWorkspaceId) + "?view=workspace"); }} /> : <p className="p-6">{t("projects.connecting")}</p>

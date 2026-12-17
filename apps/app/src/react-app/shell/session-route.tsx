@@ -2517,9 +2517,11 @@ export function SessionRoute() {
   const projectPage = projectViewFromPath(location.pathname);
   const hasHomeTab = usePanelTabStore(state => state.sessions[workspacePanelKey(selectedWorkspaceId)]?.tabs.some(
     tab => tab.type === "project-view" && tab.view === "home"));
-  const homeComposerActive = homePage || projectPage === "home" || hasHomeTab;
+  // With no tab open, a project shows Home as its start screen.
+  const noProjectTabs = usePanelTabStore(state => !state.sessions[workspacePanelKey(selectedWorkspaceId)]?.tabs.length);
   const composerProjectId = homePage ? homeProjectId : selectedWorkspaceId;
   const homeAssistant = !composerProjectId || workspaces.find(item => item.id === composerProjectId)?.preset === "main-assistant";
+  const homeComposerActive = homePage || projectPage === "home" || hasHomeTab || noProjectTabs && !homeAssistant;
   const homeModel = useChatModelPreferences(homeAssistant, homeComposerActive ? providerListQuery.data : undefined);
   const { picker: homePicker, startup: homeModelStartup } = useClassPicker({
     client, account: eigenweltEntitlementsQuery, providers: providerListQuery,
