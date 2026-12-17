@@ -177,6 +177,7 @@ const fieldTranslationKeys: Record<string, string> = {
   "Court / authority": "projects.schema.court",
   "External reference": "projects.schema.external_reference",
   "Objective": "projects.schema.objective",
+  "Priority": "projects.schema.priority",
   "Project owner": "projects.schema.project_owner",
   "Target date": "projects.schema.target_date",
   "Counterparty": "projects.schema.counterparty",

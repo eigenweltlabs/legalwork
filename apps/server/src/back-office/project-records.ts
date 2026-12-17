@@ -1,7 +1,8 @@
 // Every project is a record of the protected `projects` type (docs/back-office.md,
-// "Project records"). The record holds the project's details; `.legalwork/project.json`
-// keeps the field definitions, the details that have no place in the firm-wide type,
-// and a copy of the record's values, which older code paths and project sync read.
+// "Project records"). The record holds the project's details, each in a field of the type
+// (a detail without one gets one: project-record-fields.ts); `.legalwork/project.json`
+// keeps the field definitions, what cannot go into the record yet, and a copy of the
+// record's values, which older code paths and project sync read.
 import { syncWork, syncWorkSignal } from "../sync-work.js";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
@@ -18,13 +19,12 @@ import { backOfficeStore, existingBackOfficeStore, type BackOfficeStore } from "
 import { matterProjectId } from "./matter-projects.js";
 import { readableRecordsOf } from "./record-query.js";
 import { scheduleBackOfficeSync } from "./sync.js";
+import { holdsProjectField, placeProjectFields, projectLinkField } from "./project-record-fields.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import { backOfficeMatterProject, backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, builtInBackOfficeObject, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeAccessRole, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 
 const PROJECTS = "projects";
-type NewProject = { templateId?: unknown; automatic?: NonNullable<ReturnType<typeof backOfficeMatterProject>> };
-/** The `projectType` option of each built-in project template. */
-const PROJECT_TYPES: Record<string, string> = { legal_matter: "Legal Matter", internal: "Internal Project", contracts: "Contract & Deal", research: "Research & Analysis" };
+type NewProject = { automatic?: NonNullable<ReturnType<typeof backOfficeMatterProject>> };
 type ProjectValue = ProjectField["value"];
 type Directory = { scope: string; actor: BackOfficeActor; store: BackOfficeStore; directoryId: string; object: BackOfficeObject };
 /**
@@ -49,22 +49,70 @@ const isProject = (workspace: WorkspaceInfo) =>
  * type match a field of the type is that field. Null: it stays in project.json.
  */
 function recordField(object: BackOfficeObject, field: ProjectField, fields: ProjectField[]): BackOfficeField | undefined {
-  const usable = (target: BackOfficeField | undefined) => target?.visibility === "normal" ? target : undefined;
-  if (field.type === "backoffice" && (field.objectId === "matters" || field.objectId === "clients")
-      && fields.find(other => other.type === "backoffice" && other.objectId === field.objectId) === field)
-    return field.multiple ? usable(object.fields.find(target => target.id === field.objectId && target.type === "relation" && target.target === field.objectId && target.multiple)) : undefined;
+  const link = projectLinkField(field, fields);
+  if (link) {
+    const target = object.fields.find(target => target.id === link && target.type === "relation" && target.target === link && target.multiple);
+    return target?.visibility === "normal" ? target : undefined;
+  }
   if (["name", "matters", "clients", "projectType"].includes(field.id)) return undefined;
-  const target = usable(object.fields.find(target => target.id === field.id));
-  if (!target) return undefined;
-  if (field.type === "backoffice") return target.type === "relation" && target.target === field.objectId && target.multiple === field.multiple ? target : undefined;
-  if (field.type === "select") return target.type === "select" && (field.options ?? []).every(option => target.options.includes(option)) ? target : undefined;
-  return target.type === field.type ? target : undefined;
+  const target = object.fields.find(target => target.id === field.id);
+  return target && holdsProjectField(target, field) ? target : undefined;
+}
+
+/** Field changes the type refused in this run: not tried again until the next start. */
+const refusedFields = new Set<string>();
+
+/**
+ * Details without a field of the type get one (placeProjectFields), in one model change for
+ * all these projects' details. Only for who may change the data model (at a firm, its model
+ * administrators): for anyone else the details stay in project.json. Best effort; returns
+ * the directory with the type as it is now.
+ */
+async function addProjectFields(config: ServerConfig, directory: Directory, projects: ProjectField[][]): Promise<Directory> {
+  const { scope, actor, store } = directory;
+  if (!actor.model || actor.agentId || !projects.some(fields => fields.length)) return directory;
+  const model = store.model(scope), object = builtInBackOfficeObject(model, PROJECTS);
+  if (!object) return directory;
+  const objectIds = new Set(model.objects.filter(item => !item.archived).map(item => item.id));
+  let fields = object.fields;
+  for (const details of projects) fields = placeProjectFields(fields, details, objectIds).fields;
+  const change = canonicalBackOfficeAudit(fields);
+  if (change === canonicalBackOfficeAudit(object.fields) || refusedFields.has(`${scope}\0${change}`)) return { ...directory, object };
+  try {
+    store.saveModel(scope, actor, { ...model, objects: model.objects.map(item => item === object ? { ...item, fields } : item) }, model.revision);
+    changed(config, directory);
+  } catch (error) {
+    refusedFields.add(`${scope}\0${change}`);
+    console.warn("[back-office] The projects type could not take a project's details yet.", error instanceof Error ? error.message : error);
+  }
+  return { ...directory, object: builtInBackOfficeObject(store.model(scope), PROJECTS) ?? object };
+}
+
+/**
+ * A project's details each go into a field of the type: one without gets it (addProjectFields),
+ * and a detail held by a field of another id takes that id in project.json (so on every computer,
+ * and at the firm through project sync). A detail the type cannot hold yet keeps its id.
+ */
+async function placeProjectDetails(config: ServerConfig, directory: Directory, workspace: WorkspaceInfo, details: ProjectDetails) {
+  const placed = await addProjectFields(config, directory, [details.fields]);
+  const model = placed.store.model(placed.scope);
+  const { ids } = placeProjectFields(placed.object.fields, details.fields, new Set(model.objects.filter(item => !item.archived).map(item => item.id)));
+  const renames = new Map(details.fields.flatMap(field => {
+    const to = ids[field.id], target = to && to !== field.id ? placed.object.fields.find(target => target.id === to) : undefined;
+    return target && holdsProjectField(target, field) ? [[field.id, to] as const] : [];
+  }));
+  if (!renames.size) return { directory: placed, details };
+  const fields = details.fields.map(field => ({ ...field, id: renames.get(field.id) ?? field.id }));
+  const updated = await updateProjectDetails(workspace.path, { revision: details.revision, fields });
+  await noteProjectDetailsSaved(config, workspace.id, details.fields, updated.fields);
+  return { directory: placed, details: updated };
 }
 
 /** A record's value as the project field shows it. */
 function fromRecord(field: ProjectField, value: BackOfficeValue | undefined, directoryId: string): ProjectValue {
   if (field.type === "backoffice") {
-    const ids = Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+    // A relation to several records holds their ids, one to a single record its id.
+    const ids = Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : typeof value === "string" && value ? [value] : [];
     return ids.length ? { directoryId, recordIds: ids } : null;
   }
   return typeof value === "string" || typeof value === "number" ? value : null;
@@ -80,7 +128,8 @@ function toRecord(field: ProjectField, directory: Directory): BackOfficeValue | 
   if (typeof field.value !== "object") return field.value;
   if (field.value.directoryId !== directory.directoryId || field.type !== "backoffice") return undefined;
   const ids = readable(directory, field.objectId, field.value.recordIds);
-  return ids.length === field.value.recordIds.length ? ids : undefined;
+  if (ids.length !== field.value.recordIds.length) return undefined;
+  return field.multiple ? ids : ids.length === 1 ? ids[0] : undefined;
 }
 
 /** The ids of records of this object that a relation may link to here. */
@@ -171,18 +220,21 @@ export function syncProjectRecord(config: ServerConfig, workspace: WorkspaceInfo
   }));
 }
 
-async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details: ProjectDetails, created: NewProject): Promise<ProjectDetails | null> {
-  const id = details.projectId;
-  const directory = id ? await projectDirectory(config) : null;
-  if (!id || !directory) return null;
-  const { scope, actor, store, object } = directory;
+async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, identified: ProjectDetails, created: NewProject): Promise<ProjectDetails | null> {
+  const id = identified.projectId;
+  const found = id ? await projectDirectory(config) : null;
+  if (!id || !found) return null;
+  const { scope, actor, store } = found;
   const link = (await projectSyncStore(config)).linkByWorkspace(workspace.id);
   // Its owner's computer, or one where it is not at the firm. A copy on its way here (an id, no link yet) waits.
-  const owner = link ? link.role === "owner" : !details.syncProjectId;
+  const owner = link ? link.role === "owner" : !identified.syncProjectId;
   let record = store.raw(scope, id);
   if (record && (record.objectId !== PROJECTS || !store.canRead(scope, record, actor))) return null;
   // Not at the firm yet, but in this computer's own directory: publishing local records takes it there.
   if (!record && scope !== "local" && (!owner || store.raw("local", id))) return null;
+  const placed = await placeProjectDetails(config, found, workspace, identified);
+  const { directory } = placed, { object } = directory;
+  let { details } = placed;
   const previous = record ? loadState(directory, id) : null;
   const state: State = { fields: {}, base: previous?.base ?? {} };
   // Each field keeps its place; one that can move in now does (all its references are records of this directory).
@@ -201,8 +253,6 @@ async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, details
     // A firm makes this record when it receives the matter. It may still be on its way here.
     if (created.automatic?.id === id) Object.assign(writes, created.automatic.values);
     writes.name = nameOf(workspace);
-    const type = typeof created.templateId === "string" ? PROJECT_TYPES[created.templateId] : undefined;
-    if (type && object.fields.some(field => field.id === "projectType" && field.options.includes(type))) writes.projectType = type;
     for (const { field, targetId } of assigned) {
       const value = toRecord(field, directory);
       if (value !== undefined) writes[targetId] = value;
@@ -287,11 +337,22 @@ export function syncProjectRecords(config: ServerConfig, ids?: ReadonlySet<strin
   const run = syncWorkSignal(config, signal);
   if (run.aborted) return Promise.resolve();
   return syncWork(config, "project records", (async () => {
+    const workspaces: WorkspaceInfo[] = [], projects: ProjectField[][] = [];
     for (const workspace of config.workspaces.filter(isProject)) {
+      if (workspaceId !== undefined && workspace.id !== workspaceId) continue;
+      const details = await readProjectDetails(workspace.path).catch(() => null);
+      if (ids && !ids.has(details?.projectId ?? "")) continue;
+      workspaces.push(workspace);
+      if (details) projects.push(details.fields);
+    }
+    // The fields all their details need, in one change of the type rather than one per project.
+    if (projects.length > 1 && !run.aborted) {
+      const directory = await projectDirectory(config).catch(() => null);
+      if (directory) await addProjectFields(config, directory, projects).catch(() => undefined);
+    }
+    for (const workspace of workspaces) {
       // The server's run ended: the other projects at its next start.
       if (run.aborted) return;
-      if (workspaceId !== undefined && workspace.id !== workspaceId) continue;
-      if (ids && !ids.has((await readProjectDetails(workspace.path).catch(() => null))?.projectId ?? "")) continue;
       await syncProjectRecord(config, workspace, {}, { signal: run, background: true }).catch(() => undefined);
     }
   })());

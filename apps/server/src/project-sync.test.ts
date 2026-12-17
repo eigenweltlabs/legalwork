@@ -887,7 +887,8 @@ describe("project sync between computers", () => {
     const store = await backOfficeStore(owner.config);
     const record = () => store.raw("local", id);
     expect(projects.get(id)?.record.id).toBe(id);
-    expect(record()?.values).toEqual({ name: "Akte", subject: "Kündigung" });
+    // Its own detail without a field of the type gets one (docs/back-office.md, "Project records").
+    expect(record()?.values).toEqual({ name: "Akte", subject: "Kündigung", court_notes: "Room 4" });
 
     // An older LegalWork version (it knows no record) edits the firm's projects.fields.
     const stored = projects.get(id);

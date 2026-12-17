@@ -50,20 +50,25 @@ const subject = (value: string): ProjectField => ({ id: "subject", label: "Subje
 const status: ProjectField = { id: "status", label: "Status", type: "select", options: ["Offen", "Erledigt"], value: "Offen" };
 const notes: ProjectField = { id: "court_notes", label: "Court notes", type: "text", value: "Room 4" };
 
-test("a new project is one record holding its details; what has no place there stays in project.json", async () => {
+test("a new project is one record holding its details, each in a field of the type; what cannot go there stays in project.json", async () => {
   const { config, store } = await computer("new");
   const directoryId = await backOfficeDirectoryIdentity(config, "local", store);
   const matter = store.saveRecord("local", LOCAL, { objectId: "matters", revision: 0, values: { name: "Müller ./. Schmidt" } });
-  const akte = await project(config, "Akte", [matterField(directoryId, [matter.id]), subject("Kündigung"), status, notes]);
+  const elsewhere: ProjectField = { id: "court", label: "Court / authority", type: "backoffice", objectId: "companies", multiple: true, value: { directoryId: "local:another-computer", recordIds: [crypto.randomUUID()] } };
+  const akte = await project(config, "Akte", [matterField(directoryId, [matter.id]), subject("Kündigung"), status, notes, elsewhere]);
 
-  const details = await syncProjectRecord(config, akte, { templateId: "legal_matter" });
+  const details = await syncProjectRecord(config, akte);
   expect(details.projectId).toBeString();
   const [record] = projects(store);
   expect(record?.id).toBe(details.projectId ?? "");
-  expect(record?.values).toEqual({ name: "Akte", matters: [matter.id], projectType: "Legal Matter", subject: "Kündigung" });
+  // Status and Court notes had no field: the type got one for each. A reference into another directory stays in project.json.
+  expect(record?.values).toEqual({ name: "Akte", matters: [matter.id], subject: "Kündigung", status: "Offen", court_notes: "Room 4" });
   expect(record?.access).toBe("members");
+  const type = store.model("local").objects.find(object => object.id === "projects");
+  expect(type?.fields.filter(field => ["status", "court_notes"].includes(field.id)).map(({ id, label, type, options }) => ({ id, label, type, options })))
+    .toEqual([{ id: "status", label: "Status", type: "select", options: ["Offen", "Erledigt"] }, { id: "court_notes", label: "Court notes", type: "text", options: [] }]);
   // The details read as they did: the same fields, with the same values.
-  expect(details.fields).toEqual([matterField(directoryId, [matter.id]), subject("Kündigung"), status, notes]);
+  expect(details.fields).toEqual([matterField(directoryId, [matter.id]), subject("Kündigung"), status, notes, elsewhere]);
 
   // Again (another route, the next start): nothing changes, no second record.
   const revision = record?.revision;
@@ -327,4 +332,102 @@ test("a project's record asked for by the user while its storage moves is answer
     expect(projects(store)).toEqual([]);
   });
   expect((await asked)?.projectId).toBe(projects(store)[0]?.id);
+});
+
+test("existing projects' own details move into fields of the type: one change of the type for all, one field per detail and name", async () => {
+  const { config, store } = await computer("own-details");
+  const directoryId = await backOfficeDirectoryIdentity(config, "local", store);
+  const counsel = store.saveRecord("local", LOCAL, { objectId: "people", revision: 0, values: { name: "Dr. Weber" } });
+  const assessment = crypto.randomUUID(), hearing = crypto.randomUUID(), otherAssessment = crypto.randomUUID();
+  // Projects of an older version: no id yet, their details only in project.json.
+  const first = await project(config, "Weber ./. Stadt", [
+    { id: assessment, label: "Internal assessment", labelSource: "custom", type: "text", value: "Strong case" },
+    { id: "status", label: "Sachstand", labelSource: "suggested", type: "select", options: ["Offen", "In Bearbeitung", "Wartend", "Abgeschlossen"], value: "Wartend" },
+    { id: "court", label: "Court / authority", labelSource: "suggested", type: "text", value: "LG Berlin" },
+    { id: hearing, label: "Hearing", labelSource: "custom", type: "date", value: "2027-01-15" },
+    { id: "budget", label: "Budget", labelSource: "suggested", type: "number", value: 5000 },
+    { id: "opposing_counsel", label: "Opposing counsel", labelSource: "custom", type: "backoffice", objectId: "people", multiple: false, value: { directoryId, recordIds: [counsel.id] } },
+  ]);
+  const second = await project(config, "Lease review", [
+    { id: otherAssessment, label: "internal  Assessment", labelSource: "custom", type: "text", value: "Weak" },
+    { id: "status", label: "Status", labelSource: "suggested", type: "select", options: ["Open", "In progress", "Waiting", "Closed"], value: "Closed" },
+  ]);
+  const before = store.model("local").revision;
+
+  // The startup pass (projects in the list's order: the newer first).
+  await syncProjectRecords(config);
+  await settleSyncWork(config);
+
+  // One change of the type, with a field for each detail it lacked.
+  const model = store.model("local");
+  expect(model.revision).toBe(before + 1);
+  const custom = `custom_${otherAssessment.replaceAll("-", "")}`, date = `custom_${hearing.replaceAll("-", "")}`;
+  const added = model.objects.find(object => object.id === "projects")?.fields.slice(-6).map(({ id, label, type, target, multiple, options }) => ({ id, label, type, target, multiple, options }));
+  expect(added).toEqual([
+    { id: custom, label: "internal Assessment", type: "text", target: undefined, multiple: false, options: [] },
+    { id: "status", label: "Status", type: "select", target: undefined, multiple: false, options: ["Open", "In progress", "Waiting", "Closed", "Offen", "In Bearbeitung", "Wartend", "Abgeschlossen"] },
+    // Court is a reference to companies in the type: the text detail of that name gets a field of its own.
+    { id: "court_2", label: "Court / authority", type: "text", target: undefined, multiple: false, options: [] },
+    { id: date, label: "Hearing", type: "date", target: undefined, multiple: false, options: [] },
+    { id: "budget", label: "Budget", type: "number", target: undefined, multiple: false, options: [] },
+    { id: "opposing_counsel", label: "Opposing counsel", type: "relation", target: "people", multiple: false, options: [] },
+  ]);
+
+  // Each record holds its project's details.
+  const firstDetails = await readProjectDetails(first.path), secondDetails = await readProjectDetails(second.path);
+  const record = (id: string | undefined) => store.raw("local", id ?? "");
+  expect(record(firstDetails.projectId)?.values).toEqual({ name: "Weber ./. Stadt", [custom]: "Strong case", status: "Wartend", court_2: "LG Berlin", [date]: "2027-01-15", budget: 5000, opposing_counsel: counsel.id });
+  // The same detail in another project, by its name, is the same field.
+  expect(record(secondDetails.projectId)?.values).toEqual({ name: "Lease review", [custom]: "Weak", status: "Closed" });
+
+  // project.json names each detail by its field's id, and keeps its name, type, choices and value.
+  expect(firstDetails.fields.map(field => [field.id, field.label, field.type, field.value])).toEqual([
+    [custom, "Internal assessment", "text", "Strong case"], ["status", "Sachstand", "select", "Wartend"], ["court_2", "Court / authority", "text", "LG Berlin"],
+    [date, "Hearing", "date", "2027-01-15"], ["budget", "Budget", "number", 5000], ["opposing_counsel", "Opposing counsel", "backoffice", { directoryId, recordIds: [counsel.id] }],
+  ]);
+  expect(secondDetails.fields.map(field => [field.id, field.label, field.value])).toEqual([[custom, "internal  Assessment", "Weak"], ["status", "Status", "Closed"]]);
+
+  // The next start changes nothing.
+  const revisions = projects(store).map(row => [row.id, row.revision]);
+  await syncProjectRecords(config);
+  await settleSyncWork(config);
+  expect(store.model("local").revision).toBe(before + 1);
+  expect(projects(store).map(row => [row.id, row.revision])).toEqual(revisions);
+
+  // From then on the detail is the record's, both ways.
+  const id = firstDetails.projectId ?? "";
+  store.saveRecord("local", LOCAL, { id, objectId: "projects", revision: record(id)?.revision ?? 0, values: { [custom]: "Settled" } });
+  expect((await syncProjectRecord(config, first)).fields[0]?.value).toBe("Settled");
+});
+
+test("a detail added to one project later gets its field too, and the project takes its id", async () => {
+  const { config, store } = await computer("added-detail");
+  const akte = await project(config, "Akte", [subject("Kündigung")]);
+  await syncProjectRecord(config, akte);
+  const details = await readProjectDetails(akte.path), fieldId = crypto.randomUUID();
+  await updateProjectDetails(akte.path, { revision: details.revision, fields: [...details.fields, { id: fieldId, label: "Deadline note", labelSource: "custom", type: "text", value: "Call court" }] });
+  const synced = await syncProjectRecord(config, akte);
+  const custom = `custom_${fieldId.replaceAll("-", "")}`;
+  expect(synced.fields.map(field => field.id)).toEqual(["subject", custom]);
+  expect(store.raw("local", synced.projectId ?? "")?.values[custom]).toBe("Call court");
+});
+
+test("at a firm only who may change the data model adds fields; for anyone else the details stay in project.json", async () => {
+  const member = await firmComputer("member-details", "ben", false);
+  const own: ProjectField = { id: "custom_reference", label: "Our reference", labelSource: "custom", type: "text", value: "B-17" };
+  const akte = await project(member.config, "Akte", [subject("Kündigung"), own]);
+  const before = member.store.model("firm").revision;
+  const details = await syncProjectRecord(member.config, akte);
+  expect(member.store.model("firm").revision).toBe(before);
+  expect(member.store.raw("firm", details.projectId ?? "")?.values).toEqual({ name: "Akte", subject: "Kündigung" });
+  expect(details.fields).toEqual([subject("Kündigung"), own]);
+  expect(member.store.pending("firm", 100, member.actor).map(entry => entry.change.kind)).toEqual(["record"]);
+});
+
+test("at a firm a model administrator's computer sends the new fields before the record that uses them", async () => {
+  const admin = await firmComputer("admin-details", "anna");
+  const akte = await project(admin.config, "Akte", [{ id: "custom_reference", label: "Our reference", labelSource: "custom", type: "text", value: "A-1" }]);
+  const details = await syncProjectRecord(admin.config, akte);
+  expect(admin.store.raw("firm", details.projectId ?? "")?.values).toEqual({ name: "Akte", custom_reference: "A-1" });
+  expect(admin.store.pending("firm", 100, admin.actor).map(entry => entry.change.kind)).toEqual(["model", "record"]);
 });
