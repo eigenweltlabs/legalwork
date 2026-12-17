@@ -344,3 +344,45 @@ test("draft filing previews use the saved layout and leave no folders or records
     clientId: matter.id, draftMatter: { name: "Wrong object" },
   })).rejects.toThrow("Choose a client");
 });
+
+test("a chosen location inside new folders plans and creates each of them in order", async () => {
+  const { dir, store } = await setup();
+  const { storage, calls } = provider();
+  const existing = new Set(["Clients"]);
+  const create = storage.create;
+  storage.create = async (base, name) => {
+    const made = await create(base, name);
+    existing.add(made.path);
+    return made;
+  };
+  storage.lookup = async ({ path }) => {
+    const parent = path.split("/").slice(0, -1).join("/");
+    if (parent && !existing.has(parent)) throw new Error("Looked inside a missing folder: " + path);
+    return existing.has(path) ? { kind: "folder", name: path.split("/").at(-1) ?? path, path, size: null, modifiedAt: null } : null;
+  };
+  const client = store.saveRecord("firm", owner, { objectId: "clients", revision: 0, values: { name: "ABC" } });
+  const matter = store.saveRecord("firm", owner, { objectId: "matters", revision: 0, values: { name: "Lease", clients: [client.id] } });
+  const field = dir.field(matter);
+  const destination = { storageId: "firm", path: "Clients/New A/New B/Lease" };
+  const plan = await provision(dir, storage, matter, field, { action: "preview", destination });
+  expect(plan?.status).toBe("new");
+  expect(plan?.locations.map(place => place.path)).toEqual(["Clients/New A", "Clients/New A/New B", "Clients/New A/New B/Lease"]);
+  expect(plan?.locations[plan.targetIndex]?.path).toBe(destination.path);
+  expect(plan?.pendingParents).toEqual(["Clients/New A", "Clients/New A/New B"]);
+  await provision(dir, storage, matter, field, { action: "provision", destination, expectedPlan: plan?.token });
+  expect(calls).toEqual(["firm/Clients/New A", "firm/Clients/New A/New B", "firm/Clients/New A/New B/Lease"]);
+  expect(dir.list(matter.id)).toHaveLength(1);
+  expect(dir.list(client.id)).toHaveLength(0);
+
+  // Inside the client folder this filing plans, the client folder keeps its link.
+  const other = store.saveRecord("firm", owner, { objectId: "clients", revision: 0, values: { name: "Forest" } });
+  const appeal = store.saveRecord("firm", owner, { objectId: "matters", revision: 0, values: { name: "Appeal", clients: [other.id] } });
+  const inside = { storageId: "firm", path: "Forest/2026/Appeal" };
+  const nested = await provision(dir, storage, appeal, field, { action: "preview", destination: inside });
+  expect(nested?.locations.map(place => place.path)).toEqual(["Forest", "Forest/2026", "Forest/2026/Appeal"]);
+  expect(nested?.pendingParents).toEqual(["Forest", "Forest/2026"]);
+  await provision(dir, storage, appeal, field, { action: "provision", destination: inside, expectedPlan: nested?.token });
+  expect(calls.slice(3)).toEqual(["firm/Forest", "firm/Forest/2026", "firm/Forest/2026/Appeal"]);
+  expect(dir.list(other.id)).toHaveLength(1);
+  expect(dir.list(appeal.id)).toHaveLength(1);
+});

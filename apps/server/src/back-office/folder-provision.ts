@@ -75,25 +75,67 @@ function chooseDestination(steps: FolderStep[], index: number, destination: Fold
   return steps;
 }
 
+/**
+ * A chosen location may sit inside folders that do not exist yet. Plan each of them, up to an existing folder,
+ * or up to a folder this filing already plans, which then keeps its own parents and record link.
+ */
+async function addNewParents(lookup: NonNullable<FilingStorage["lookup"]>, planned: FolderStep[], steps: FolderStep[]) {
+  const first = steps[0];
+  const owner = planned.filter(item => item.destination.storageId === first.base.storageId &&
+    (first.base.path + "/").startsWith(item.destination.path + "/"))
+    .sort((a, b) => b.destination.path.length - a.destination.path.length)[0];
+  for (let step = first; step.base.path;) {
+    const place = step.base;
+    if (owner?.destination.path === place.path) {
+      step.base = owner.destination;
+      for (let item: FolderStep | undefined = owner; item; item = planned.find(other => other.destination === item?.base)) steps.unshift(item);
+      return;
+    }
+    // A lookup inside a missing folder fails, so its parent is tried next. The full check later confirms every step.
+    const found = owner ? undefined : await lookup(place).catch(() => undefined);
+    if (found?.kind === "folder" && !found.limited) return;
+    const parts = place.path.split("/");
+    const name = parts.pop()!;
+    if (!found && (segment(name) !== name || /^~lw~[A-Za-z0-9_-]+~/.test(name))) throw refuse("Choose a valid folder name.");
+    step = { base: { storageId: place.storageId, path: parts.join("/") }, name, destination: place };
+    steps.unshift(step);
+    // Without an error the parent exists. The full check reports a file or a limited folder in the way.
+    if (found !== undefined) return;
+  }
+}
+
 /** Recheck the provider before a confirmed write, including the parents of a suggested folder. */
 export async function folderCreationPlan(storage: FilingStorage, initial: FolderStep[], index: number, input: FilingInput) {
   const steps = input.destination ? chooseDestination(initial, index, input.destination) : initial;
-  const targetIndex = steps === initial ? index : 0;
+  if (input.destination && input.action !== "preview" && !input.expectedPlan) throw refuse("Review the folder location first.");
+  // Keep the suggested location navigable when its storage is disconnected.
+  const unavailable = (error: unknown) => {
+    if (input.action !== "preview" || !(error instanceof ApiError)) throw error;
+    const preview: FolderCreationPlan = {
+      locations: steps.map(({ destination }) => destination), targetIndex: steps === initial ? index : steps.length - 1,
+      token: "", status: "unavailable", error: error.message, pendingParents: [],
+    };
+    return { preview, steps: [] };
+  };
+  if (steps !== initial && storage.lookup) {
+    try {
+      await addNewParents(storage.lookup.bind(storage), initial.slice(0, index), steps);
+    } catch (error) {
+      return unavailable(error);
+    }
+  }
+  const targetIndex = steps === initial ? index : steps.length - 1;
   const target = steps[targetIndex];
   const missing = new Set<Destination>();
   const existing = new Map<FolderStep, StorageEntry>();
   const locations = steps.map(({ destination }) => destination);
-  if (input.destination && input.action !== "preview" && !input.expectedPlan) throw refuse("Review the folder location first.");
   if (storage.lookup) {
     for (const step of steps) {
       let found: StorageEntry | null;
       try {
         found = missing.has(step.base) ? null : await storage.lookup(step.destination);
       } catch (error) {
-        if (input.action !== "preview" || !(error instanceof ApiError)) throw error;
-        // Keep the suggested location navigable when its storage is disconnected.
-        const preview: FolderCreationPlan = { locations, targetIndex, token: "", status: "unavailable", error: error.message, pendingParents: [] };
-        return { preview, steps: [] };
+        return unavailable(error);
       }
       if (found) {
         existing.set(step, found);
@@ -221,7 +263,7 @@ export async function previewDraftMatter(
   const now = new Date().toISOString();
   const draft = (objectId: string, id: string, name: string): RecordRow => {
     const object = dir.model.objects.find(item => item.id === objectId && !item.archived);
-    if (!object || object.external) throw refuse("This record type cannot be created here.");
+    if (!object) throw refuse("This record type cannot be created here.");
     return { objectId, id, sourceId: null, values: { name }, ownerId: dir.actor.userId, access: "org", members: [],
       revision: 0, schemaRevision: dir.model.revision, createdAt: now, updatedAt: now, archivedAt: null };
   };

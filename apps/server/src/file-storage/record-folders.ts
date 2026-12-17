@@ -258,7 +258,10 @@ export class RecordFolders {
           const { preview, steps } = await folderCreationPlan(this, [{ base, name, destination: folderDestination(base, name) }], 0, input);
           if (input.action === "preview") return { entries: [], preview };
           dir.parent(parent.id);
-          selection = await this.create(steps[0].base, steps[0].name);
+          // New parents of a chosen location come first. The project uses the last folder.
+          let made = await this.create(steps[0].base, steps[0].name);
+          for (const step of steps.slice(1)) made = await this.create(step.base, step.name);
+          selection = made;
         }
         const locator = "localPath" in selection
           ? await captureDrive(dir, await realpath(selection.localPath))
