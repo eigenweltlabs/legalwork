@@ -3432,7 +3432,7 @@ export default {
   "projects.connections.unavailable": "Records are unavailable. Try again after reconnecting.",
   "projects.new.title": "Create a project",
   "projects.new.connect": "Connect a matter",
-  "projects.new.skip": "Continue without matter",
+  "projects.new.skip": "Continue without a matter",
   "projects.new.matter": "New matter",
   "projects.new.edit_matter": "Edit matter",
   "projects.new.client": "New client",

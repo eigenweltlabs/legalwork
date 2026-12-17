@@ -162,7 +162,8 @@ try {
   const title = () => document.querySelector('[data-slot="dialog-title"]')?.textContent;
   assert.equal(title(), "Create a project");
   assert.ok(text().includes("Connect a matter"));
-  assert.ok(input(t("projects.matters.search")));
+  const skip = button("Continue without a matter");
+  assert.ok(skip.compareDocumentPosition(input(t("projects.matters.search"))) & Node.DOCUMENT_POSITION_FOLLOWING);
   assert.ok(button("New matter"));
   assert.ok(!text().includes("How do you want to create your project?"));
   assert.equal(document.querySelector('input[aria-label="Project name"]'), null);
@@ -170,7 +171,7 @@ try {
   assert.ok(!text().includes("Archived case"));
   assert.ok(!text().includes("Template"));
   assert.ok(!text().includes("Set up from existing files"));
-  await click("Continue without matter");
+  await click("Continue without a matter");
   assert.ok(!document.querySelector('input[aria-label="' + t("projects.matters.search") + '"]'));
   await type("Project name", "Internal");
   await create();
@@ -217,7 +218,7 @@ try {
   await click(t("files.legalwork_storage") + t("project_folders.legal_storage_hint"));
   await click("Project only");
   await click(t("folders.use_named", { name: "Project only" }));
-  await click("Back"); await click("Continue without matter");
+  await click("Back"); await click("Continue without a matter");
   assert.equal(input("Project name").value, "");
   assert.ok(!text().includes("Clients"));
   await type("Project name", "Separate");
@@ -352,7 +353,7 @@ try {
   assert.equal(recordWrites, writes + 1);
 
   required = true; await reopen();
-  assert.ok(!text().includes("Continue without matter"));
+  assert.ok(!text().includes("Continue without a matter"));
   await select(alpha.id);
   const linksBefore = filing.length;
   await create();

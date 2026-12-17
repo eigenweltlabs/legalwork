@@ -10,8 +10,8 @@ A project is not a folder. It is connected to one or more folders: in **LegalSto
 
 Choose **+** beside **Projects** to open **Create a project**. The first step is **Matter**.
 
+- Choose **Continue without a matter** at the top to go straight to the project name and folders. This option is available unless your firm requires a matter.
 - Under **Connect a matter**, search by matter name, client or file number, select a result and choose **Continue**. You can also choose **New matter**.
-- Choose **Continue without matter** to go straight to the project name and folders. This option is available unless your firm requires a matter.
 
 In the **Project** step, enter or edit **Project name**. For a matter with no project yet, LegalWork suggests the matter name. If the matter already has a project, enter a name for the new one. Review **Folders** and choose **Create project**. You can leave the folders empty even when you connect a matter.
 

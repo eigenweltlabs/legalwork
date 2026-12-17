@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Briefcase, Check, Loader2, Plus, Undo2 } from "lucide-react";
+import { ArrowRight, Briefcase, Check, Loader2, Plus, Undo2 } from "lucide-react";
 import { folderFields, validateBackOfficeValues, type BackOfficeRecord } from "@legalwork/types/back-office";
 import type { FolderLink } from "@legalwork/types/file-storage";
 import type { ProjectFolderInput, ProjectRecordReference } from "@legalwork/types/workspace";
@@ -337,6 +337,12 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
             event.preventDefault(); advance();
           }}>
             <div className="min-w-0 space-y-5" inert={busy}>
+              {step === "connect" && !requireMatter && <Button type="button" variant="outline"
+                className="h-12 w-full justify-start gap-3 rounded-xl px-4" disabled={directory.isLoading || busy} onClick={() => link()}>
+                <Briefcase className="size-4 text-muted-foreground" />
+                {t("projects.new.skip")}
+                <ArrowRight className="ml-auto size-4" />
+              </Button>}
               {step === "connect" && <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-medium">{t("projects.new.connect")}</h3>
@@ -414,9 +420,7 @@ function ProjectSteps({ client, workspaceId, directory, scope, ...props }: Props
             </div>
             {(error || step === "project" && props.error) && <p role="alert" className="text-sm text-destructive">{error || props.error}</p>}
             <DialogFooter className="mx-0 mb-0 mt-7 gap-3 border-0 bg-transparent p-0">
-              {step === "connect" ? !requireMatter && <Button type="button" variant="ghost" disabled={directory.isLoading || busy}
-                onClick={() => link()}>{t("projects.new.skip")}</Button>
-                : <Button type="button" variant="ghost" disabled={busy} onClick={back}>{t("common.back")}</Button>}
+              {step !== "connect" && <Button type="button" variant="ghost" disabled={busy} onClick={back}>{t("common.back")}</Button>}
               <Button type="submit" disabled={disabled}>
                 {busy && <Loader2 className="animate-spin" />}
                 {step === "project" ? t(busy ? "projects.creating" : "projects.create")
