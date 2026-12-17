@@ -763,7 +763,7 @@ function AppSidebarContent(props: AppSidebarProps) {
     : "";
   const sidebarBrandAlt = sidebarBrandName || DEFAULT_SHELL_CONFIG.sidebarBrandName;
 
-  const newChatSection = shellConfig.navNewChat ? <SidebarMenuItem key="navNewChat" className="lw-sidebar-actions mx-2 flex items-center p-[3px]">
+  const newChatSection = shellConfig.navNewChat ? <SidebarMenuItem key="navNewChat" className="lw-sidebar-actions flex items-center p-[3px]">
             <SidebarMenuButton className="h-[30px] min-w-0 flex-1 justify-center gap-1.5 rounded-[9px] px-2 text-[13.5px] font-medium text-foreground transition-colors hover:bg-sidebar-accent [&_svg]:size-[15px] [&_svg]:text-foreground" onClick={props.onOpenCreateWorkspace} aria-label={t("projects.create")} title={t("projects.create")}>
               <FolderPlus strokeWidth={1.85} aria-hidden="true" />
               <span className="min-w-0 truncate">{t("sidebar.project_short")}</span>
@@ -907,7 +907,7 @@ function AppSidebarContent(props: AppSidebarProps) {
         {customizingNavigation ? <SidebarCustomization onDone={finishCustomizingNavigation} /> : <>
         <div className="flex shrink-0 flex-col mac:titlebar-no-drag">
         <div className="shrink-0 px-2 pb-1 mac:titlebar-no-drag">
-          <div className={cn("lw-sidebar-brand flex gap-2.5 px-3", showSidebarBrandName ? "items-center py-2" : "items-center py-0") }>
+          <div className={cn("lw-sidebar-brand flex gap-2.5", showSidebarBrandName ? "items-center py-2" : "items-center py-0") }>
             <img
               src={sidebarBrandLogoSrc}
               alt={`${sidebarBrandAlt} logo`}
