@@ -344,7 +344,7 @@ export async function moveEarlierDetails(config: ServerConfig, directory: Direct
   if (Object.keys(writes).length) store.saveRecord(scope, actor, { id: project.id, objectId: "projects", revision: project.revision, values: writes });
   if (Object.keys(writes).length || placed.length || create || parties.length || Object.keys(matterValues).length) changed();
   // project.json keeps its Matters and Clients (the record's) and what could not move. Marked even with nothing
-  // else to move, so a field added later in Customize fields stays the project's.
+  // else to move, so a field added later stays the project's.
   const matterLink = links.find(field => field.type === "backoffice" && field.objectId === "matters");
   const add = (field: ProjectField): ProjectField => {
     if (field !== matterLink || field.type !== "backoffice" || !matter || (field.value && field.value.directoryId !== directory.directoryId)) return field;
