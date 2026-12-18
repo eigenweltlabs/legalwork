@@ -5,6 +5,7 @@ import { z } from "@legalwork/types/back-office";
 import {
   Archive,
   CalendarDays,
+  ChevronLeft,
   Home,
   History,
   LockKeyhole,
@@ -57,7 +58,7 @@ export function RecordDetail({
   children?: React.ReactNode;
   /** Share, with who sees the record, at the panel's foot. */
   share?: React.ReactNode;
-  /** The record on its own page: it fills the tab, without resizing, expanding or closing. */
+  /** The record on its own page: it fills the tab, without resizing or expanding, and goes back to its list instead of closing. */
   page?: boolean;
   readOnlyFields?: readonly string[];
   nativeHistory?: React.ReactNode;
@@ -166,6 +167,13 @@ export function RecordDetail({
         }}
       />}
       <div className="bo-detail-toolbar">
+        {page && <Button
+          size="sm"
+          variant="ghost"
+          aria-label={t("back_office.back_to_list", { name: object.plural })}
+          onClick={onClose}
+          startIcon={<ChevronLeft size={16} />}
+        >{object.plural}</Button>}
         <Avatar
           size="xs"
           name={String(record.values.name)}

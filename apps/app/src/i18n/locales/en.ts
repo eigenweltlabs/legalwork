@@ -825,6 +825,7 @@ export default {
   "back_office.workspace_session_required": "Open the workspace for this chat before showing Back Office there.",
   "back_office.expand_record": "Expand record",
   "back_office.close_record": "Close record",
+  "back_office.back_to_list": "Back to {name}",
   "back_office.creation_date": "Creation date",
   "back_office.last_update": "Last update",
   "back_office.record_options": "Record options",

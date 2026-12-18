@@ -138,12 +138,15 @@ try {
   }
   await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={["/workspace/example/session/chat"]}><LinkedMatterTab /></MemoryRouter></QueryClientProvider>));
   assert.equal(input("Matter name").value, "Acquisition");
-  await click("Close record");
+  assert.ok(document.querySelector("aside.bo-detail-page"), "In a tab a record fills the tab");
+  assert.equal(document.querySelector(".bo-object-header"), null, "The record's list is not shown beside it");
+  await click("Back to Matters");
   assert.equal(document.querySelector("aside.bo-detail"), null);
+  assert.ok(document.querySelector(".bo-object-header"), "Back shows the list again");
   await click("Open linked record");
   assert.equal(input("Matter name").value, "Acquisition", "Clicking the same saved citation reopens a closed record");
   const tabTitle = document.querySelector('output[aria-label="Back Office tab title"]');
-  assert.equal(tabTitle?.textContent, "Matters");
+  assert.equal(tabTitle?.textContent, "Acquisition", "A record's page names the tab after the record");
   await click("People");
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   assert.equal(tabTitle?.textContent, "People", "Selecting a table updates the workspace tab title");

@@ -38,7 +38,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Back Office > record > History | Inspect changes, compare previous values, check attribution and download signed history | [Back Office history](back-office.md#history-and-verification) |
 | Project Home | Start a chat, open linked matters and clients, see the next deadline and review sync warnings | [Projects](projects-sharing.md) |
 | Workspace tab bar > + in a project | Go to the pane's Home tab, or open one, ready to type | [Project pages](projects-sharing.md#use-the-project-pages) |
-| Project Home > a matter or client | The record's page in a tab of its own, named after the record | [Project pages](projects-sharing.md#use-the-project-pages) |
+| Project Home > a matter or client | The record full screen in a Back Office tab named after it | [Project pages](projects-sharing.md#use-the-project-pages) |
 | Project Home > All chats or Folders & files | Resume recent chats, open the full Chats tab or browse connected folders in the Project Files sidebar | [Project pages](projects-sharing.md#use-the-project-pages) |
 | Project Home > Tabular Reviews | Create a review or reopen a saved table in its own tab | [Tabular Review](reviews.md#create-and-run-a-review) |
 | Project Home > the four apps and More | Open an app beside Home; see every app and pin up to four to Home | [Project pages](projects-sharing.md#use-the-project-pages) |

@@ -23,7 +23,7 @@ export function backOfficePathFor({ objectId, viewId, recordId }: z.infer<typeof
   return "/back-office/" + objectId + (query.size ? "?" + query : "");
 }
 
-/** A record on its own page: the whole tab, without its list. Project Home opens a project's matters and clients so. */
+/** A record on its own page: it fills the tab in place of its list. Project Home opens a project's matters and clients so. */
 export function backOfficeRecordPath(objectId: string, recordId: string) {
   return `/back-office/${objectId}?${new URLSearchParams({ record: recordId, page: "record" })}`;
 }
@@ -44,6 +44,11 @@ export function BackOfficeTabNavigationProvider({ path = defaultBackOfficePath, 
   children: ReactNode;
 }) {
   return <BackOfficeTabNavigation.Provider value={{ path, onNavigate }}>{children}</BackOfficeTabNavigation.Provider>;
+}
+
+/** Whether the Back Office shows in a workspace tab, where a record opens on its own page. */
+export function useInBackOfficeTab() {
+  return useContext(BackOfficeTabNavigation) !== null;
 }
 
 export function useBackOfficeLocation() {

@@ -815,6 +815,7 @@ const de = {
   "back_office.workspace_session_required": "Öffnen Sie den Arbeitsbereich dieses Chats, um dort Back Office anzuzeigen.",
   "back_office.expand_record": "Datensatzbereich vergrößern",
   "back_office.close_record": "Datensatz schließen",
+  "back_office.back_to_list": "Zurück zu {name}",
   "back_office.creation_date": "Erstellt am",
   "back_office.last_update": "Zuletzt aktualisiert",
   "back_office.record_options": "Datensatzoptionen",

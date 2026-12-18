@@ -16,7 +16,7 @@ import { workspaceCalendarRoute } from "../../shell/workspace-routes";
 import { requestCalendarItem } from "../calendar/calendar-item-request";
 import { Fragment, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
-import { useBackOfficeLocation, useBackOfficeNavigate, useBackOfficeSearchParams } from "./back-office-navigation";
+import { useBackOfficeLocation, useBackOfficeNavigate, useBackOfficeSearchParams, useInBackOfficeTab } from "./back-office-navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { folderFields, z } from "@legalwork/types/back-office";
 import {
@@ -159,8 +159,6 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const moreSelected = !timesheet && !primaryObjectIcons.has(selected) && selected !== "data-model";
   const [params, setParams] = useBackOfficeSearchParams();
   const recordParam = params.get("record");
-  // A record on its own page (backOfficeRecordPath) fills the tab, without the list.
-  const recordPage = Boolean(recordParam) && params.get("page") === "record";
   const archivedParam = params.get("archived") === "true";
   const [detailId, setDetailId] = useState<string | null>(recordParam),
     [error, setError] = useState("");
@@ -193,7 +191,17 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       return next;
     }, { replace: true });
   };
+  // In a workspace tab a record fills the tab in place of its list; its address keeps the list's view to go back to.
+  const inTab = useInBackOfficeTab();
+  const recordPage = (Boolean(recordParam) && params.get("page") === "record") || (inTab && Boolean(detailId));
   const openRecord = (record: BackOfficeRecord) => {
+    if (inTab) {
+      const next = new URLSearchParams(record.objectId === selected ? params : undefined);
+      next.set("record", record.id);
+      next.set("page", "record");
+      navigate(`/back-office/${record.objectId}?${next}`);
+      return;
+    }
     setDetailId(record.id);
     setDetailType(record.objectId);
     changeLinkedRecord(record.id);
@@ -574,7 +582,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
           className={billingSettings ? "flex w-full min-w-0 max-w-3xl flex-col" : timesheet ? "relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : `bo ${detail ? "bo-has-detail" : ""}`}
           style={directoryStyle}
         >
-          {!timesheet && !embeddedObject && !recordPage && <nav className="bo-tabs" aria-label="Back Office">
+          {!timesheet && !embeddedObject && <nav className="bo-tabs" aria-label="Back Office">
             {Array.from(primaryObjectIcons.keys(), id => (
               <Button
                 key={id}
@@ -815,7 +823,16 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               onReviewLocal={pendingDetail ? () => { setError(""); setSyncDetailsOpen(true); } : undefined}
               finance={data.permissions.finance}
               userId={data.permissions.userId}
-              onClose={() => { setDetailId(null); setDraft(null); setFocusNameId(null); changeLinkedRecord(null); }}
+              onClose={() => {
+                setDetailId(null); setDraft(null); setFocusNameId(null);
+                if (!recordPage) changeLinkedRecord(null);
+                else if (recordParam) setParams(current => {
+                  const next = new URLSearchParams(current);
+                  next.delete("record");
+                  next.delete("page");
+                  return next;
+                });
+              }}
               onSave={save}
               onOpen={openRecord}
               // Tasks and other project-managed records can share links without editing their audience.
