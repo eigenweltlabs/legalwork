@@ -16,9 +16,49 @@ Loaded date ranges stay cached in memory for the app session without a time limi
 
 Open a connected event to read its full description, dates and times, time zone, location, organizer, attendees and responses, recurrence and reminders when provided. Meeting links, description links and supplied attachment links are clickable. Outlook attachments that are only identified as present can be viewed with **Open in Outlook Calendar**. The preview groups the schedule, location, organizer, reminders and files alongside the description. **Repeats** shows the interval, selected weekdays and end condition when the source supplies the rule. For rules not supplied with an occurrence, use the source calendar to inspect the full schedule. Choose **Show all** to expand a long attendee list. The preview scrolls to keep every detail accessible. Personal calendar events remain associated with their connected account and calendar.
 
+## Add, change or delete Google and Outlook events
+
+You can work on events in a connected Google or Outlook calendar directly from Calendar, without opening the calendar app. This works for every calendar the account may change (calendars you own or were given edit access to). Holiday calendars, subscriptions and calendars shared with you read-only stay view-only; their events say **This calendar is read-only here** and keep **Open in Google Calendar** or **Open in Outlook Calendar**.
+
+**Add an event**
+
+1. In the day or week view, click an empty time or drag over a time range. You can also choose **New** at the top, or the **+** next to a day.
+2. In the **Calendar** chip, choose the Google or Outlook calendar. The same list also has your projects; choosing a project turns the entry into a LegalWork deadline and keeps the title, notes and date you entered.
+3. Enter the title and, if useful, notes and a location. Set the date and the start and end time, or choose **All day** and set the first and last day. An end time earlier than the start moves the end to the next day.
+4. Choose a reminder, or keep **Calendar default** to use the calendar's own setting. Outlook allows one reminder per event. For a Google calendar that offers it, choose **Google Meet** to add a meeting link.
+5. Choose **Add event**. The event appears right away and is saved in the provider calendar.
+
+A project is never required. Calendar remembers the calendar you used last and offers it next time.
+
+**Change an event**
+
+1. Open the event and choose **Edit**.
+2. Change the title, notes, location, date and time, all-day setting or reminder, then choose **Save**.
+3. For a repeating event, **Applies to** asks whether the change is for **This event** or **All events in the series**. Moving one event of a series by an hour or a day moves every event of the series by the same amount. Switching a whole series between all-day and timed is done in the calendar app.
+
+If the event has guests and you are the organizer, Google asks whether to **Send the change to** the guests (off by default). Outlook sends the change to the guests itself, and the form says so.
+
+If someone else changed the event in the meantime, LegalWork does not overwrite it. Close the event, open it again and repeat your change on the latest version.
+
+**Delete an event**
+
+1. Open the event and choose **Delete event**, or select the event in the calendar and press Delete.
+2. Confirm in the dialog. For a repeating event, choose **This event** or **All events in the series**.
+3. If you are the organizer and the event has guests, Google lets you choose whether to **Send a cancellation**. Outlook always sends the guests a cancellation when the organizer deletes a meeting.
+
+For an event you were invited to, LegalWork offers **Remove from my calendar** instead. It only removes your copy; the meeting stays in place for the organizer and the other guests. Only the organizer can change an invitation's details.
+
+LegalWork can't undo a deletion.
+
+**If changes are refused**
+
+- **Changes to Google Calendar (or Outlook Calendar) are turned off for LegalWork**: choose **Allow changes** in the form, or turn on write access for the connector in **Settings > Integrations**.
+- **This account hasn't granted LegalWork permission to change events**: reconnect the account in **Add > Plugins** with a connection that includes calendar write access.
+- **This LegalWork server is read-only**: events can't be changed through this server.
+
 ## Add a deadline
 
-1. Open the intended project's Calendar and choose the new-deadline action. In the combined calendar, choose the project in the dialog.
+1. Open the intended project's Calendar and choose the new-deadline action (**New** when a writable Google or Outlook calendar is connected, otherwise **Add deadline**). In the combined calendar, choose the project in the **Calendar** chip.
 2. Enter a clear title, the confirmed due date and useful context. Set the assignee and reminders where needed. Check the time zone and any existing time-of-day information.
 3. Attach the source document by selecting a project file, uploading it or dropping it into the dialog. Link a relevant project chat if useful.
 4. Choose **Link records** to select the related Back Office records. You can search across models or narrow the list to one model.

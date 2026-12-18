@@ -6,7 +6,7 @@ import { accountInput, nativeId, nativePagePath, parseNative } from "./native.js
 
 export const calendarListInput = accountInput.extend({ maxResults: z.number().int().min(1).max(50).default(25), pageToken: z.string().max(8192).optional() }).strict();
 const calendarAccount = accountInput.extend({ calendarId: nativeId.default("primary") });
-const eventFields = {
+export const calendarEventFields = {
   title: z.string().trim().min(1).max(500), description: z.string().max(20_000).optional(), location: z.string().max(1000).optional(),
   start: z.union([z.iso.date(), z.iso.datetime({ offset: true })]), end: z.union([z.iso.date(), z.iso.datetime({ offset: true })]),
   allDay: z.boolean().default(false), timeZone: z.string().max(100).optional(), reminders: z.array(z.number().int().min(0).max(40320)).max(20).optional(),
@@ -17,17 +17,17 @@ export const calendarEventsInput = calendarAccount.extend({
 }).strict().refine((value) => Date.parse(value.timeMax) > Date.parse(value.timeMin), "The end must be after the start.");
 export const calendarEventInput = calendarAccount.extend({ eventId: nativeId }).strict();
 export const calendarCreateInput = calendarAccount.extend({
-  ...eventFields,
+  ...calendarEventFields,
 }).strict().refine((value) => {
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
   return dateOnly.test(value.start) === value.allDay && dateOnly.test(value.end) === value.allDay && Date.parse(value.end) > Date.parse(value.start);
 }, "Use dates for all-day events, offset timestamps for timed events, and an end after the start.");
-export const googleCalendarUpdateInput = calendarEventInput.extend(z.object(eventFields).partial().shape).extend({ googleMeet: z.boolean().default(false) }).strict();
+export const googleCalendarUpdateInput = calendarEventInput.extend(z.object(calendarEventFields).partial().shape).extend({ googleMeet: z.boolean().default(false) }).strict();
 
 const googleDate = z.object({ date: z.string().optional(), dateTime: z.string().optional(), timeZone: z.string().optional() });
 const googleEvent = z.object({ id: z.string(), summary: z.string().optional(), description: z.string().optional(), location: z.string().optional(),
   start: googleDate.optional(), end: googleDate.optional(), status: z.string().optional(), htmlLink: z.string().optional(),
-  etag: z.string().optional(), recurrence: z.array(z.string()).optional(), recurringEventId: z.string().optional(), originalStartTime: googleDate.optional(), eventType: z.string().optional(),
+  etag: z.string().optional(), guestsCanModify: z.boolean().optional(), recurrence: z.array(z.string()).optional(), recurringEventId: z.string().optional(), originalStartTime: googleDate.optional(), eventType: z.string().optional(),
   attendees: z.array(z.object({ email: z.string().optional(), displayName: z.string().optional(), responseStatus: z.string().optional(), optional: z.boolean().optional() })).optional(), organizer: z.object({ email: z.string().optional(), displayName: z.string().optional(), self: z.boolean().optional() }).optional(),
   attachments: z.array(z.object({ title: z.string().optional(), fileUrl: z.string().optional() })).optional(), source: z.object({ title: z.string().optional(), url: z.string().optional() }).optional(),
   reminders: z.object({ useDefault: z.boolean().optional(), overrides: z.array(z.object({ method: z.string(), minutes: z.number() })).optional() }).optional(),
@@ -35,7 +35,7 @@ const googleEvent = z.object({ id: z.string(), summary: z.string().optional(), d
 });
 const outlookDate = z.object({ dateTime: z.string(), timeZone: z.string() });
 const outlookPerson = z.object({ emailAddress: z.object({ name: z.string().optional(), address: z.string().optional() }) });
-const outlookEvent = z.object({ id: z.string(), subject: z.string().nullish(), body: z.object({ content: z.string(), contentType: z.string() }).nullish(),
+const outlookEvent = z.object({ id: z.string(), "@odata.etag": z.string().optional(), isOrganizer: z.boolean().optional(), seriesMasterId: z.string().nullish(), subject: z.string().nullish(), body: z.object({ content: z.string(), contentType: z.string() }).nullish(),
   start: outlookDate, end: outlookDate, isAllDay: z.boolean().optional(), isCancelled: z.boolean().optional(),
   type: z.enum(["singleInstance", "occurrence", "exception", "seriesMaster"]).optional(),
   originalStartTimeZone: z.string().max(255).optional(),
@@ -46,12 +46,14 @@ const outlookEvent = z.object({ id: z.string(), subject: z.string().nullish(), b
 });
 
 function googleSummary(event: z.infer<typeof googleEvent>) {
+  // organizer.self is relative to the calendar holding this copy, not to the viewer.
+  const isOrganizer = event.organizer?.self ?? !event.organizer;
   const conferenceUrl = event.conferenceData?.entryPoints?.find(entry => entry.entryPointType === "video")?.uri ?? event.hangoutLink;
   const conference = { status: event.conferenceData?.createRequest?.status?.statusCode ?? (conferenceUrl || event.conferenceData ? "success" : "none"), ...(event.conferenceData?.conferenceSolution?.key.type ? { type: event.conferenceData.conferenceSolution.key.type } : event.hangoutLink ? { type: "hangoutsMeet" } : {}), ...(conferenceUrl ? { url: conferenceLink(conferenceUrl) } : {}) };
   return { id: event.id, title: event.summary ?? "", description: event.description ?? "", descriptionType: "html", location: event.location ?? "",
     start: event.start?.dateTime ?? event.start?.date ?? null, end: event.end?.dateTime ?? event.end?.date ?? null,
     timeZone: event.start?.timeZone ?? null, allDay: Boolean(event.start?.date), status: event.status ?? "confirmed", webUrl: event.htmlLink ?? null,
-    etag: event.etag ?? null, recurrence: event.recurrence ?? [], recurringEventId: event.recurringEventId ?? null, originalStartTime: event.originalStartTime ?? null, eventType: event.eventType ?? "default", attendees: event.attendees ?? [], organizer: event.organizer ?? null, reminders: event.reminders ?? null, conference, attachments: event.attachments ?? [], source: event.source ?? null };
+    etag: event.etag ?? null, recurrence: event.recurrence ?? [], recurringEventId: event.recurringEventId ?? null, originalStartTime: event.originalStartTime ?? null, eventType: event.eventType ?? "default", isOrganizer, canEdit: isOrganizer || event.guestsCanModify === true, seriesId: event.recurringEventId ?? null, attendees: event.attendees ?? [], organizer: event.organizer ?? null, reminders: event.reminders ?? null, conference, attachments: event.attachments ?? [], source: event.source ?? null };
 }
 function conferenceLink(value: string) {
   const url = new URL(value);
@@ -70,6 +72,7 @@ function outlookSummary(event: z.infer<typeof outlookEvent>) {
     conference: { status: event.onlineMeeting?.joinUrl || event.onlineMeetingUrl ? "success" : "none", url: event.onlineMeeting?.joinUrl ?? event.onlineMeetingUrl ?? null },
     reminders: event.isReminderOn === undefined ? null : { useDefault: false, overrides: event.isReminderOn && event.reminderMinutesBeforeStart !== undefined ? [{ method: "popup", minutes: event.reminderMinutesBeforeStart }] : [] },
     hasAttachments: event.hasAttachments,
+    etag: event["@odata.etag"] ?? null, isOrganizer: event.isOrganizer ?? true, canEdit: event.isOrganizer ?? true, seriesId: event.seriesMasterId ?? null,
   };
 }
 async function outlookDisplayEvent(request: ConnectorRequest, path: string, event: z.infer<typeof outlookEvent>) {
@@ -83,6 +86,10 @@ async function outlookDisplayEvent(request: ConnectorRequest, path: string, even
     return outlookSummary(original);
   }
   return outlookSummary(event);
+}
+function eventVersion(etag: string) {
+  if (!etag || /[\r\n]/.test(etag)) throw new ApiError(409, "connector_calendar_version", "Read this event again before changing it.");
+  return etag;
 }
 function googleEventsPath(calendarId: string) { return `/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`; }
 function outlookCalendarPath(calendarId: string) { return calendarId === "primary" ? "/v1.0/me/calendar" : `/v1.0/me/calendars/${encodeURIComponent(calendarId)}`; }
@@ -120,9 +127,12 @@ export const googleCalendarAdapter = {
       ...(input.reminders ? { reminders: { useDefault: false, overrides: input.reminders.map(minutes => ({ method: "popup", minutes })) } } : {}),
     } })));
   },
-  async update(request: ConnectorRequest, input: z.infer<typeof calendarEventInput>, etag: string, changes: Record<string, unknown>, requestId?: string) {
-    if (!etag || /[\r\n]/.test(etag)) throw new ApiError(409, "connector_calendar_version", "Read this event again before preparing changes.");
-    return googleSummary(parseNative(googleEvent, await request(`${googleEventsPath(input.calendarId)}/${encodeURIComponent(input.eventId)}?sendUpdates=none&conferenceDataVersion=1`, { method: "PATCH", headers: { "If-Match": etag }, body: { ...changes, ...googleMeetRequest(requestId) } })));
+  async update(request: ConnectorRequest, input: z.infer<typeof calendarEventInput>, etag: string, changes: Record<string, unknown>, requestId?: string, sendUpdates: "all" | "none" = "none") {
+    return googleSummary(parseNative(googleEvent, await request(`${googleEventsPath(input.calendarId)}/${encodeURIComponent(input.eventId)}?sendUpdates=${sendUpdates}&conferenceDataVersion=1`, { method: "PATCH", headers: { "If-Match": eventVersion(etag) }, body: { ...changes, ...googleMeetRequest(requestId) } })));
+  },
+  /** Removes the event from this calendar. An attendee's copy is removed without cancelling the meeting for others. */
+  async remove(request: ConnectorRequest, input: z.infer<typeof calendarEventInput>, etag: string, sendUpdates: "all" | "none") {
+    await request(`${googleEventsPath(input.calendarId)}/${encodeURIComponent(input.eventId)}?sendUpdates=${sendUpdates}`, { method: "DELETE", headers: { "If-Match": eventVersion(etag) }, empty: true });
   },
 };
 
@@ -161,5 +171,21 @@ export const outlookCalendarAdapter = {
       start: date(input.start), end: date(input.end), isAllDay: input.allDay, attendees: [],
       ...(input.reminders ? { isReminderOn: input.reminders.length > 0, reminderMinutesBeforeStart: input.reminders[0] ?? 0 } : {}),
     } })));
+  },
+  async capabilities(request: ConnectorRequest, input: { calendarId: string }) {
+    const calendar = parseNative(z.object({ canEdit: z.boolean().optional() }), await request(`${outlookCalendarPath(input.calendarId)}?$select=canEdit`));
+    if (!calendar.canEdit) throw new ApiError(403, "connector_calendar_read_only", "This calendar does not allow event changes.");
+    return { canAddMeet: false };
+  },
+  async update(request: ConnectorRequest, input: z.infer<typeof calendarEventInput>, etag: string, changes: Record<string, unknown>) {
+    const path = `${outlookCalendarPath(input.calendarId)}/events/${encodeURIComponent(input.eventId)}`;
+    const headers = { "If-Match": eventVersion(etag), Prefer: 'outlook.timezone="UTC", outlook.body-content-type="text"' };
+    return outlookDisplayEvent(request, path, parseNative(outlookEvent, await request(path, { method: "PATCH", headers, body: changes })));
+  },
+  /** An organizer's meeting can only be removed by cancelling it, which always informs its attendees. */
+  async remove(request: ConnectorRequest, input: z.infer<typeof calendarEventInput>, etag: string, cancel: boolean) {
+    const path = `${outlookCalendarPath(input.calendarId)}/events/${encodeURIComponent(input.eventId)}`;
+    if (cancel) await request(`${path}/cancel`, { method: "POST", body: {}, empty: true });
+    else await request(path, { method: "DELETE", headers: { "If-Match": eventVersion(etag) }, empty: true });
   },
 };

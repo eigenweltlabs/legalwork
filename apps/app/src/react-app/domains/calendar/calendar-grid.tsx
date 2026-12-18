@@ -277,7 +277,7 @@ function MonthGrid(props: GridProps) {
             <button type="button" aria-label={t("calendar.view_day", { date: formatCalendarDay(key, { dateStyle: "full" }) })} onClick={() => props.onDay?.(day)} className={cn("flex size-6 items-center justify-center rounded-full text-xs tabular-nums outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring", key === today && "bg-foreground text-background hover:bg-foreground/80", day.getMonth() !== props.anchor.getMonth() && "text-muted-foreground")}>{day.getDate()}</button>
             {props.onCreate && <DayAdd day={key} onCreate={props.onCreate} />}
           </div>
-          <div className="space-y-0.5">{entries.slice(0, 2).map(item => <CalendarEntry key={item.id} item={item} projectId={props.projectId} compact showProject={props.showProjects} onOpen={trigger => props.onOpen(item, trigger)} />)}</div>
+          <div className="space-y-0.5">{entries.slice(0, 2).map(item => <CalendarEntry key={item.id} item={item} projectId={props.projectId} compact showProject={props.showProjects} appearance={props.entryAppearance?.(item)} onOpen={trigger => props.onOpen(item, trigger)} />)}</div>
           {entries.length > 2 && props.onDay && <MoreEntries count={entries.length - 2} day={day} onDay={props.onDay} />}
         </div>;
       })}

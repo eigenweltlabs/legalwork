@@ -13,6 +13,7 @@ import { connectorOAuthClientInputSchema } from "../connectors/schema.js";
 import { localOAuthClient, saveLocalOAuthClient, removeLocalOAuthClient } from "../connectors/local-oauth.js";
 
 import { connectorSettings, connectorWriteSetting, saveConnectorWriteSetting } from "../connectors/settings.js";
+import { createConnectedCalendarEvent, deleteConnectedCalendarEvent, updateConnectedCalendarEvent } from "../connectors/calendar-events.js";
 import { deliverConnectorEmailDraft, deliverConnectorCalendarDraft, refreshConnectorCalendarDraft, reloadConnectorEmailDraft } from "../connectors/drafts.js";
 import { recordAudit } from "../audit.js";
 
@@ -58,6 +59,10 @@ export function registerConnectorRoutes(options: {
     await recordAudit(workspace.path, { id: randomUUID(), workspaceId: workspace.id, actor: ctx.actor ?? { type: "remote" }, action: `connector.${ctx.params.kind}.${input.data.operation}`, target: result.draft.path, summary: `Connected ${ctx.params.kind} ${input.data.operation}`, timestamp: Date.now() });
     return jsonResponse(result);
   });
+  // Calendar page edits. Host-only, so agents cannot reach them; they use reviewed draft cards instead.
+  add("POST", "/connectors/:connectorId/calendar-events", async (ctx) => jsonResponse(await createConnectedCalendarEvent(config, ctx.params.connectorId, await readOptionalJsonBody(ctx.request)), 201));
+  add("POST", "/connectors/:connectorId/calendar-events/update", async (ctx) => jsonResponse(await updateConnectedCalendarEvent(config, ctx.params.connectorId, await readOptionalJsonBody(ctx.request))));
+  add("POST", "/connectors/:connectorId/calendar-events/delete", async (ctx) => jsonResponse(await deleteConnectedCalendarEvent(config, ctx.params.connectorId, await readOptionalJsonBody(ctx.request))));
   add("GET", "/connectors/:connectorId/settings", async (ctx) => jsonResponse(await connectorWriteSetting(config, ctx.params.connectorId)));
   add("PUT", "/connectors/:connectorId/settings", async (ctx) => jsonResponse(await saveConnectorWriteSetting(config, ctx.params.connectorId, await readOptionalJsonBody(ctx.request))));
   add("GET", "/connectors", async () => jsonResponse(await connectorStatus(config)));
