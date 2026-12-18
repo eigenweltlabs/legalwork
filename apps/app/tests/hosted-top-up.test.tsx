@@ -24,7 +24,9 @@ function platform(initial: HostedTopUp = { status: "none" }) {
   const usage: UsageControlView = usageLimitFixture("pro", true, "eigenwelt").usage;
   usage.me.blockedReason = "wallet_empty";
   usage.walletCents = 0;
-  const state = { purchase: initial, usage, opened: [] as string[], actions: [] as UsageControlAction[] };
+  const opened: string[] = [];
+  const actions: UsageControlAction[] = [];
+  const state = { purchase: initial, usage, opened, actions };
   const write = async (action: UsageControlAction): Promise<unknown> => {
     state.actions.push(action);
     if (action.action === "paymentDetails") return { card: null, pendingTopUps: [] };
@@ -182,4 +184,35 @@ test("a payment still in progress is restored after switching chats and is never
   expect(view.text()).toContain(t("limits.hosted_processing_hint"));
   expect(button(t("limits.continue_checkout"))).toBeUndefined();
   expect(server.state.actions.some((action) => action.action === "checkout")).toBe(false);
+});
+
+test("a new payment page is not reported as unpaid after a manual check of an earlier one", async () => {
+  const server = platform();
+  const view = await render(server);
+  await click(t("limits.topup"));
+  await click(t("limits.continue_checkout"));
+  await click(t("limits.check_payment"));
+  await click(t("limits.cancel_topup"));
+  await click(t("limits.try_payment_again"));
+  await click(t("limits.continue_checkout"));
+  expect(view.text()).toContain(t("limits.hosted_step_paying"));
+  expect(view.text()).not.toContain(t("limits.hosted_not_received"));
+});
+
+test("an earlier payment whose credits have not arrived is followed instead of offering another", async () => {
+  const server = platform();
+  const earlier: HostedTopUp = { status: "paid", operationId: "earlier-purchase", amountCents: 10_000, credited: false };
+  server.transport.write = async (action) => {
+    server.state.actions.push(action);
+    if (action.action === "paymentDetails") return { card: null, pendingTopUps: [] };
+    if (action.action === "checkout") return earlier;
+    if (action.action === "checkoutStatus") return action.operationId ? earlier : { status: "none" };
+    throw new Error(`Unexpected ${action.action}`);
+  };
+  const view = await render(server);
+  await click(t("limits.topup"));
+  await click(t("limits.continue_checkout"));
+  expect(view.text()).toContain(t("limits.topup_paid"));
+  expect(button(t("limits.add_another"))).toBeUndefined();
+  expect(server.state.opened).toEqual([]);
 });

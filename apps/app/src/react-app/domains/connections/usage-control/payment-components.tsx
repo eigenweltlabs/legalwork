@@ -177,7 +177,7 @@ export function CardTopUp(props: Props & {
   // payment already submitted is shown instead, since it can no longer be stopped.
   const [hostedAside, setHostedAside] = useState(false);
   const shownHosted = hostedAside && hosted?.status !== "processing" ? null : hosted;
-  // Automatic checks stop after a while; a manual check or a return to the app resumes them.
+  // Automatic checks stop after a while; a manual check resumes them. A return to the app checks once.
   const [hostedPaused, setHostedPaused] = useState(false);
   // walletCents: the organization's credits, once read (admins only).
   const [another, setAnother] = useState<{ amountCents: number; recent: boolean; walletCents?: number | null } | null>(null);
@@ -282,8 +282,11 @@ export function CardTopUp(props: Props & {
     setStillOpen(false);
     setHostedFailed(false);
     setHostedAside(false);
+    // A manual check of an earlier page must not report this new one as unpaid.
+    setHostedAttempt(0);
     // Instead of charging again, the server answers with a purchase paid moments ago.
-    if (next.status === "paid" && next.operationId !== operationId) {
+    // Until its credits arrive, that purchase is followed like this one.
+    if (next.status === "paid" && next.operationId !== operationId && next.credited) {
       setAnother({ amountCents, recent: true });
       void transport.read().then(view => {
         onUsage?.(view);
@@ -479,7 +482,7 @@ function TopUpForm({ t, run, busy, transport, onPaid, trialUsage, onConfirming, 
   initialAmountCents: number | null;
 }) {
   const { details, failed, reload } = usePaymentDetails(transport);
-  const [value, setValue] = useState(initialAmountCents ? String(initialAmountCents / 100) : trialUsage ? "20" : "100"),
+  const [value, setValue] = useState(initialAmountCents ? (initialAmountCents / 100).toFixed(initialAmountCents % 100 ? 2 : 0) : trialUsage ? "20" : "100"),
     [operationId, setOperationId] = useState(() => crypto.randomUUID()),
     [submitted, setSubmitted] = useState(false),
     [error, setError] = useState("");
