@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { LayoutGrid, Pin } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { Grid2x2Plus, LayoutGrid, Pin } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { t } from "@/i18n";
@@ -8,7 +9,7 @@ import { useWorkspaceOpenItems, type WorkspaceOpenItem } from "../session/panel/
 import { HOME_APP_SLOTS, homeAppRow, useHomeAppsStore } from "./home-apps-store";
 
 /** The order of LegalWork's own apps on Home and in More. Apps from the App Store follow. */
-const ORDER = ["browser", "folders", "back-office", "reviews", "calendar", "tasks", "notes", "recordings", "dashboards", "files", "wiki", "wiki-graph"];
+const ORDER = ["browser", "folders", "back-office", "reviews", "calendar", "tasks", "notes", "recordings", "dashboards", "wiki", "wiki-graph"];
 const rank = (item: WorkspaceOpenItem) => item.group === "app" || !ORDER.includes(item.id) ? ORDER.length : ORDER.indexOf(item.id);
 
 /** The apps under Home's chat box: pins, then what the project used lately. More lists every app, and pins them. */
@@ -18,7 +19,9 @@ export function ProjectHomeApps({ projectId, label, own }: { projectId: string; 
   const pinned = useHomeAppsStore(state => state.pinned);
   const togglePin = useHomeAppsStore(state => state.togglePin);
   const [moreOpen, setMoreOpen] = useState(false);
-  const apps = [...own, ...shared.filter(item => !own.some(entry => entry.id === item.id))].sort((a, b) => rank(a) - rank(b));
+  const navigate = useNavigate();
+  // Files… only asks for one file; Folders & files already opens them all.
+  const apps = [...own, ...shared.filter(item => !own.some(entry => entry.id === item.id))].filter(item => item.id !== "files").sort((a, b) => rank(a) - rank(b));
   const usable = apps.flatMap(app => app.disabled ? [] : [app.id]);
   const row = homeAppRow(usable, recent ?? [], pinned).flatMap(id => apps.filter(app => app.id === id));
   const full = pinned.filter(id => usable.includes(id)).length >= HOME_APP_SLOTS;
@@ -55,10 +58,15 @@ export function ProjectHomeApps({ projectId, label, own }: { projectId: string; 
       <PopoverContent align="end" aria-label={t("projects.all_apps")} className="max-h-[min(70dvh,var(--available-height))] w-64 gap-0 overflow-y-auto p-1.5">
         <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">{t("projects.all_apps")}</div>
         {apps.filter(app => app.group === "page").map(entry)}
-        {yours.length > 0 && <div className="mt-1 border-t border-border pt-1">
+        <div className="mt-1 border-t border-border pt-1">
           <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">{t("sidebar.your_apps")}</div>
           {yours.map(entry)}
-        </div>}
+          {yours.length === 0 && <p className="px-2 pb-1.5 text-xs text-muted-foreground">{t("apps.tab_menu_empty")}</p>}
+          <button type="button" className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2 text-left hover:bg-muted/70" onClick={() => { setMoreOpen(false); navigate("/apps"); }}>
+            <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground"><Grid2x2Plus className="size-4" /></span>
+            <span className="truncate">{t("sidebar.app_store")}</span>
+          </button>
+        </div>
         {full && <p className="px-2 pb-1 pt-2 text-xs text-muted-foreground">{t("projects.home_apps_full")}</p>}
       </PopoverContent>
     </Popover>

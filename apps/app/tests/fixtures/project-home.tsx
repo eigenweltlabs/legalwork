@@ -187,6 +187,9 @@ try {
     await settle();
     const all = document.querySelector(`[aria-label="${t("projects.all_apps")}"]`);
     assert.ok(all);
+    // Your apps always shows, with the way to the App Store, even before the member has an app.
+    assert.ok(all.textContent?.includes(t("apps.tab_menu_empty")));
+    assert.ok([...all.querySelectorAll("button")].some(button => button.textContent === t("sidebar.app_store")));
     assert.deepEqual([...all.querySelectorAll("button[aria-pressed]")].map(button => button.getAttribute("aria-label")),
       [folders, reviews, deadlines, tasks, notes, recordings].map(name => t("projects.pin_home_app", { name })));
     await click(notes, all);
