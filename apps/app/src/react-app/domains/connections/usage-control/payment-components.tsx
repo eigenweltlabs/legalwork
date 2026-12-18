@@ -179,7 +179,8 @@ export function CardTopUp(props: Props & {
   const shownHosted = hostedAside && hosted?.status !== "processing" ? null : hosted;
   // Automatic checks stop after a while; a manual check or a return to the app resumes them.
   const [hostedPaused, setHostedPaused] = useState(false);
-  const [another, setAnother] = useState<{ amountCents: number; recent: boolean } | null>(null);
+  // walletCents: the organization's credits, once read (admins only).
+  const [another, setAnother] = useState<{ amountCents: number; recent: boolean; walletCents?: number | null } | null>(null);
   const [lastAmountCents, setLastAmountCents] = useState<number | null>(null);
   const hostedOperationId = hosted && hosted.status !== "none" ? hosted.operationId : null;
   const awaitingPayment = hosted?.status === "open" || hosted?.status === "processing";
@@ -284,7 +285,10 @@ export function CardTopUp(props: Props & {
     // Instead of charging again, the server answers with a purchase paid moments ago.
     if (next.status === "paid" && next.operationId !== operationId) {
       setAnother({ amountCents, recent: true });
-      void transport.read().then(view => onUsage?.(view)).catch(() => {});
+      void transport.read().then(view => {
+        onUsage?.(view);
+        setAnother(current => current && { ...current, walletCents: view.walletCents });
+      }).catch(() => {});
       return;
     }
     setHosted(next);
@@ -315,7 +319,7 @@ export function CardTopUp(props: Props & {
       const view = await transport.read();
       onUsage?.(view);
       setHosted(null);
-      if (usageIsAvailable(view, limit)) setAnother({ amountCents: previous.amountCents, recent: false });
+      if (usageIsAvailable(view, limit)) setAnother({ amountCents: previous.amountCents, recent: false, walletCents: view.walletCents });
     } catch {
       setHostedFailed(true);
     } finally {
@@ -365,6 +369,10 @@ export function CardTopUp(props: Props & {
           {waiting && !checking && <Button variant="outline" className="w-full" onClick={() => setAttempt(value => value + 1)}>{props.t("limits.check_credits")}</Button>}
           <Button className="w-full" onClick={() => setOpen(false)}>{props.t(props.returnLabel ?? "limits.done")}</Button>
         </div> : another ? <div className="space-y-3">
+          {typeof another.walletCents === "number" && <p role="status" className="flex items-center justify-between gap-3 rounded-xl border bg-muted/30 p-4 text-sm">
+            <span className="text-muted-foreground">{props.t("limits.current_credits")}</span>
+            <span className="font-medium">{money(another.walletCents)}</span>
+          </p>}
           <Button className="w-full" onClick={() => setOpen(false)}>{props.t(props.returnLabel ?? "limits.done")}</Button>
           <Button variant="outline" className="h-auto min-h-9 w-full whitespace-normal py-2" disabled={props.busy}
             onClick={() => void startCheckout(another.amountCents, true).catch(() => setHostedFailed(true))}>

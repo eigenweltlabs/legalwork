@@ -2352,6 +2352,7 @@ const de = {
     "limits.hosted_check_error": "Der Zahlungsstatus konnte nicht geprüft werden. Bitte zahlen Sie nicht erneut, sondern prüfen Sie den Status noch einmal.",
     "limits.topup_again_title": "Sie haben bereits Guthaben",
     "limits.topup_again_available": "Ihre Organisation hat wieder Guthaben, die KI-Nutzung ist verfügbar. Fahren Sie nur fort, wenn Sie weiteres Guthaben hinzufügen möchten.",
+    "limits.current_credits": "Aktuelles Guthaben",
     "limits.topup_again_recent_title": "Erneut Guthaben aufladen?",
     "limits.topup_again_recent": "Vor wenigen Minuten wurde bereits Guthaben aufgeladen. Fahren Sie nur fort, wenn Sie weiteres Guthaben hinzufügen möchten.",
     "limits.add_another": "Weiteres Guthaben hinzufügen",

@@ -2348,6 +2348,7 @@ export default {
     "limits.hosted_check_error": "We couldn’t check the payment status. Please don’t pay again; check the status once more.",
     "limits.topup_again_title": "You already have credits",
     "limits.topup_again_available": "Your organization has credits again, and AI usage is available. Only continue if you want to add more.",
+    "limits.current_credits": "Current credits",
     "limits.topup_again_recent_title": "Add credits again?",
     "limits.topup_again_recent": "A top-up was completed a few minutes ago. Only continue if you want to add more credits.",
     "limits.add_another": "Add more credits",

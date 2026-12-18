@@ -23,6 +23,7 @@ const CHECKOUT_URL = "https://checkout.stripe.com/c/pay/cs_test";
 function platform(initial: HostedTopUp = { status: "none" }) {
   const usage: UsageControlView = usageLimitFixture("pro", true, "eigenwelt").usage;
   usage.me.blockedReason = "wallet_empty";
+  usage.walletCents = 0;
   const state = { purchase: initial, usage, opened: [] as string[], actions: [] as UsageControlAction[] };
   const write = async (action: UsageControlAction): Promise<unknown> => {
     state.actions.push(action);
@@ -40,7 +41,9 @@ function platform(initial: HostedTopUp = { status: "none" }) {
 function fund(view: UsageControlView) {
   view.me.blockedReason = null;
   view.me.extraRemainingCents = 10_000;
+  view.walletCents = 10_000;
 }
+const euros = (cents: number) => new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" }).format(cents / 100);
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
 const button = (label: string) => [...(document.querySelector("[role=\"dialog\"]") ?? document).querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.startsWith(label));
 async function click(label: string) {
@@ -124,6 +127,7 @@ test("Try again after a canceled payment asks first when credits are already ava
   fund(server.state.usage);
   await click(t("limits.try_payment_again"));
   expect(view.text()).toContain(t("limits.topup_again_available"));
+  expect(view.text()).toContain(`${t("limits.current_credits")}${euros(10_000)}`);
   expect(server.state.actions.filter((action) => action.action === "checkout")).toHaveLength(1);
   await click(t("limits.add_another"));
   const checkouts = server.state.actions.filter((action) => action.action === "checkout");
@@ -164,6 +168,8 @@ test("the server's recent payment stops a new checkout until the buyer confirms"
   expect(server.state.opened).toEqual([]);
   expect(view.text()).toContain(t("limits.topup_again_recent_title"));
   expect(view.text()).toContain(t("limits.topup_again_recent"));
+  // Credits from that payment may already be used up: the dialog shows what is left.
+  expect(view.text()).toContain(`${t("limits.current_credits")}${euros(0)}`);
   await click(t("limits.add_another"));
   expect(server.state.opened).toEqual([CHECKOUT_URL]);
 });
