@@ -342,6 +342,7 @@ const ToolResultSchema = z.object({
   issues: z.array(z.object({ code: z.string() })), note: z.string(),
 });
 
+// Four sequential previews each wait at least one second for the real registration tool to poll the window.
 test("the agent's tools show an app from the session's project as a preview, report what a window's mount found, and only the member saves it", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-app-tools-")));
   const workspace = join(root, "project");
@@ -475,7 +476,7 @@ test("the agent's tools show an app from the session's project as a preview, rep
     else process.env.LEGALWORK_UI_CONTROL_DISCOVERY = previous.window;
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 15_000);
 
 test("what the building agent is told about a preview that fails: the errors with where and how, as reference data", () => {
   const note = previewFailureNote({
