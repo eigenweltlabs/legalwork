@@ -22,7 +22,7 @@ import { ProjectTaskDialog } from "./project-task-dialog";
 import { NextProjectDeadline } from "../calendar/upcoming-deadlines";
 import { useRefreshProjectNotes } from "./project-notes-page";
 import { useRequestPanelTab } from "../session/panel/panel-tab-destination";
-import { newBackOfficeTab, projectViewTab } from "../session/panel/panel-tab-store";
+import { backOfficeRecordTab, projectViewTab } from "../session/panel/panel-tab-store";
 import { projectViewLabel } from "../session/panel/project-view";
 import { ReviewNameDialog } from "../reviews/review-documents";
 import { refreshReview, reviewTab } from "../reviews/review-list";
@@ -154,7 +154,7 @@ export function ProjectHome(props: {
         <div className="mb-7 flex flex-col items-center text-center">
           <h1 className="max-w-full text-[clamp(24px,4cqw,32px)] leading-[1.16] font-semibold tracking-[-0.04em] [overflow-wrap:anywhere]">{props.name}</h1>
           {details.data && <ProjectMatterClients linksOnly client={client} fields={details.data.fields} projectId={details.data.projectId}
-            onOpenRecord={path => requestTab(newBackOfficeTab(projectViewLabel("back-office"), path))} />}
+            onOpenRecord={(objectId, id, name) => requestTab(backOfficeRecordTab(objectId, id, name))} />}
           {details.error && <div role="alert" className="mt-2 flex items-center gap-2 text-xs text-destructive">
             {projectErrorMessage(details.error)}
             <Button variant="outline" size="sm" disabled={details.isFetching} onClick={() => void details.refetch()}>{t("workspace_files.try_again")}</Button>

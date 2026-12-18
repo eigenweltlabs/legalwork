@@ -23,6 +23,19 @@ export function backOfficePathFor({ objectId, viewId, recordId }: z.infer<typeof
   return "/back-office/" + objectId + (query.size ? "?" + query : "");
 }
 
+/** A record on its own page: the whole tab, without its list. Project Home opens a project's matters and clients so. */
+export function backOfficeRecordPath(objectId: string, recordId: string) {
+  return `/back-office/${objectId}?${new URLSearchParams({ record: recordId, page: "record" })}`;
+}
+
+/** The record a record page shows (backOfficeRecordPath). */
+export function backOfficeRecordPage(path: string | undefined) {
+  const { pathname = "", search } = parsePath(path ?? "");
+  const params = new URLSearchParams(search);
+  const recordId = params.get("record");
+  return recordId && params.get("page") === "record" ? { objectId: pathname.split("/")[2] ?? "", recordId } : null;
+}
+
 const BackOfficeTabNavigation = createContext<{ path: string; onNavigate: (path: string) => void } | null>(null);
 
 export function BackOfficeTabNavigationProvider({ path = defaultBackOfficePath, onNavigate, children }: {

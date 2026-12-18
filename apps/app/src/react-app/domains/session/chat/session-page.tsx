@@ -23,7 +23,8 @@ import { workspaceViewRoute } from "../../../shell/workspace-routes";
 import { PanelTabDestinationProvider } from "../panel/panel-tab-destination";
 import { WorkspaceViewMenu } from "../panel/workspace-view-menu";
 import { openWorkspaceWindow, restoreWorkspaceWindow } from "../panel/workspace-window";
-import { chatPanelTab, projectViewTab, replaceProjectHomeTab, requestPanelTab, type ProjectView } from "../panel/panel-tab-store";
+import { chatPanelTab, openFromProjectHome, projectViewTab, requestPanelTab, type ProjectView } from "../panel/panel-tab-store";
+import { ProjectHomeTab, type WorkspaceOpenDestination } from "../panel/workspace-open-items";
 import { projectViewLabel } from "../panel/side-panel";
 import { WindowMenubar } from "@/react-app/shell/window-menubar";
 import type { AssistantProfile } from "@legalwork/types/main-assistant";
@@ -402,7 +403,7 @@ export function SessionPage(props: SessionPageProps) {
     writeWikiNavigationOpen(id, open);
     setWikiNavigationStates(current => ({ ...current, [id]: open }));
   };
-  const [wikiPickerPane, setWikiPickerPane] = useState<string | null>(null);
+  const [wikiPicker, setWikiPicker] = useState<WorkspaceOpenDestination | null>(null);
   const hasMainView = Boolean(props.mainView || props.projectsPage || props.projectPage);
   const { config: shellConfig } = useShellConfig();
   const queryClient = useQueryClient();
@@ -419,7 +420,7 @@ export function SessionPage(props: SessionPageProps) {
   useEffect(() => {
     if (assistantWorkspace) usePanelTabStore.getState().setAssistantWorkspace(props.selectedWorkspaceId);
   }, [assistantWorkspace, props.selectedWorkspaceId]);
-  useEffect(() => setWikiPickerPane(null), [workspaceScope]);
+  useEffect(() => setWikiPicker(null), [workspaceScope]);
   const workspacePanel = useSessionPanelState(workspaceScope);
   const interactionKey = useMemo(() => interactionSessionsKey(props.selectedWorkspaceId), [props.selectedWorkspaceId]);
   const interactionSessions = useQueryCacheState<InteractionSessions>(interactionKey, emptyInteractionSessions);
@@ -1154,10 +1155,10 @@ export function SessionPage(props: SessionPageProps) {
   const renderWorkspacePanel = (pages: PageCatalog | undefined, visible: boolean, daySessionId?: string) => (
     <SidePanel
             renderWikiTab={renderWikiTab}
-            onOpenWiki={props.wiki?.client ? setWikiPickerPane : undefined}
-            onOpenWikiGraph={wikiWorkspace && props.wiki?.client ? pane => {
+            onOpenWiki={props.wiki?.client ? setWikiPicker : undefined}
+            onOpenWikiGraph={wikiWorkspace && props.wiki?.client ? ({ pane, edge }) => {
               const client = props.wiki?.client;
-              if (client) openTab(workspaceScope, wikiPanelTab(client.baseUrl, wikiWorkspace.id, { kind: "graph" }, t("wiki.graph")), pane);
+              if (client) openTab(workspaceScope, wikiPanelTab(client.baseUrl, wikiWorkspace.id, { kind: "graph" }, t("wiki.graph")), pane, edge);
             } : undefined}
             key={workspaceScope}
             sessionId={workspaceScope}
@@ -1174,8 +1175,8 @@ export function SessionPage(props: SessionPageProps) {
             onClose={closeRightPane}
             projectId={props.selectedWorkspaceId}
             renderRequests={props.renderRequests}
-            renderProjectView={wikiWorkspace ? undefined : (view, active) => renderProjectView(view, true, active)}
-            renderHome={wikiWorkspace || assistantWorkspace ? undefined : active => renderProjectView("home", true, active)}
+            renderProjectView={wikiWorkspace ? undefined : (view, active, tabId) => renderProjectView(view, true, active, tabId)}
+            projectHome={!wikiWorkspace && !assistantWorkspace}
             renderBackOffice={(tab, active) => props.legalworkServerClient
               ? <BackOfficeWorkspaceTab client={props.legalworkServerClient} scope={workspaceScope} tab={tab} active={active} />
               : <p className="p-6">{t("projects.connecting")}</p>}
@@ -1241,13 +1242,12 @@ export function SessionPage(props: SessionPageProps) {
       </Button>
     );
   };
-  // Home is a tab, or the project's start screen while no tab is open: then the chat opens as its first tab.
-  const replaceHomeWithChat = (id: string) => {
+  // A chat started or reopened on a Home tab takes that tab's place.
+  const openHomeChat = (homeId: string) => (id: string) => {
     const info = sessionInfo(id);
-    const tab = chatPanelTab(id, getDisplaySessionTitle(info?.title), info?.parentID ?? undefined);
-    if (!replaceProjectHomeTab(workspaceScope, tab)) openTab(workspaceScope, tab);
+    openFromProjectHome(workspaceScope, homeId, chatPanelTab(id, getDisplaySessionTitle(info?.title), info?.parentID ?? undefined));
   };
-  const renderProjectView = (view: ProjectView, inWorkspace = true, active = true) => view === "dashboards" ? (
+  const renderProjectView = (view: ProjectView, inWorkspace = true, active = true, tabId?: string) => view === "dashboards" ? (
     props.legalworkServerClient && props.runtimeWorkspaceId ? <ProjectDashboards client={props.legalworkServerClient} workspaceId={props.runtimeWorkspaceId} onOpen={view => { openTab(workspaceScope, viewPanelTab(props.legalworkServerClient!.baseUrl, { owner: view.owner, viewId: view.id }, view.title)); if (!timeWorkspaceActive) navigate(workspaceSessionRoute(props.selectedWorkspaceId) + "?view=workspace"); }} /> : <p className="p-6">{t("projects.connecting")}</p>
   ) : view === "reviews" ? (
     props.legalworkServerClient && props.runtimeWorkspaceId ? <ProjectReviews
@@ -1296,13 +1296,10 @@ export function SessionPage(props: SessionPageProps) {
     props.legalworkServerClient && props.runtimeWorkspaceId ? <PanelTabDestinationProvider
       destination={{ kind: "workspace", workspaceId: props.selectedWorkspaceId }}
       onOpen={(tab, options) => {
-        if (inWorkspace && replaceProjectHomeTab(workspaceScope, tab)) return;
-        if (!inWorkspace && tab.type === "project-view") {
-          navigate(tab.view === "back-office" ? tab.backOfficePath ?? "/back-office" : workspaceViewRoute(props.selectedWorkspaceId, tab.view));
-          return;
-        }
-        requestPanelTab(tab, { kind: "workspace", workspaceId: props.selectedWorkspaceId }, options);
-      }}>
+        if (tabId) openFromProjectHome(workspaceScope, tabId, tab, { preview: options?.preview });
+        else if (tab.type === "project-view") navigate(tab.view === "back-office" ? tab.backOfficePath ?? "/back-office" : workspaceViewRoute(props.selectedWorkspaceId, tab.view));
+        else requestPanelTab(tab, { kind: "workspace", workspaceId: props.selectedWorkspaceId }, options);
+      }}><ProjectHomeTab id={tabId}>
       <ProjectHome
         key={props.selectedWorkspaceId}
         client={props.legalworkServerClient}
@@ -1314,16 +1311,16 @@ export function SessionPage(props: SessionPageProps) {
         name={props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name || props.selectedWorkspaceId}
         onOpenFile={openWorkspaceFileEntry}
         onNewSession={(shareRecording) => props.onCreateProjectSession
-          ? props.onCreateProjectSession(shareRecording, inWorkspace ? replaceHomeWithChat : undefined)
+          ? props.onCreateProjectSession(shareRecording, tabId ? openHomeChat(tabId) : undefined)
           : void props.sidebar.onCreateChatInWorkspace(props.selectedWorkspaceId)}
-        composer={props.renderProjectComposer?.(inWorkspace ? replaceHomeWithChat : undefined)}
+        composer={props.renderProjectComposer?.(tabId ? openHomeChat(tabId) : undefined)}
         sessionsPreview={<ProjectSessionPreview {...projectSessionList} onOpen={id => {
-          if (inWorkspace) replaceHomeWithChat(id);
+          if (tabId) openHomeChat(tabId)(id);
           projectSessionList.onOpen(id);
         }} />}
         onRename={props.onRenameProject}
       />
-    </PanelTabDestinationProvider> : <p className="lw-project-page-content lw-project-page-top text-muted-foreground">{t("projects.connecting")}</p>
+    </ProjectHomeTab></PanelTabDestinationProvider> : <p className="lw-project-page-content lw-project-page-top text-muted-foreground">{t("projects.connecting")}</p>
   ) : null;
 
   const fileSidebars = (
@@ -1784,11 +1781,11 @@ export function SessionPage(props: SessionPageProps) {
       {workflowLibrary && <DocumentPane key={props.selectedWorkspaceId} destination={workflowsPage ? workflowLibraryHost : null}><ControlActionScope active={workflowsPage}>{workflowLibrary}</ControlActionScope></DocumentPane>}
       </SidebarProvider>
 
-      {wikiPickerPane && props.wiki?.client ? <WikiPagePicker client={props.wiki.client} serverUrl={props.wiki.serverUrl} initialWikiId={wikiWorkspace?.id} onClose={() => setWikiPickerPane(null)} onOpen={tab => {
+      {wikiPicker && props.wiki?.client ? <WikiPagePicker client={props.wiki.client} serverUrl={props.wiki.serverUrl} initialWikiId={wikiWorkspace?.id} onClose={() => setWikiPicker(null)} onOpen={tab => {
         const store = usePanelTabStore.getState();
-        if (!store.sessions[workspaceScope]?.panes.some(pane => pane.id === wikiPickerPane)) { toast.error(t("side_panel.drop_target_closed")); return; }
-        store.openTab(workspaceScope, tab, wikiPickerPane);
-        setWikiPickerPane(null);
+        if (!store.sessions[workspaceScope]?.panes.some(pane => pane.id === wikiPicker.pane)) { toast.error(t("side_panel.drop_target_closed")); return; }
+        store.openTab(workspaceScope, tab, wikiPicker.pane, wikiPicker.edge);
+        setWikiPicker(null);
       }} /> : null}
       {props.providerAuthModal ? <ProviderAuthModal {...props.providerAuthModal} /> : null}
 

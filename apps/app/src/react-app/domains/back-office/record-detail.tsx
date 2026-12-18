@@ -35,7 +35,7 @@ import { useLocale } from "@/i18n/use-locale";
 export function RecordDetail({
   client,
   team,
-  historyAccessKey, historyMode = "signed", children, nativeHistory, readOnlyFields, share,
+  historyAccessKey, historyMode = "signed", children, nativeHistory, readOnlyFields, share, page,
   record,
   object,
   records,
@@ -57,6 +57,8 @@ export function RecordDetail({
   children?: React.ReactNode;
   /** Share, with who sees the record, at the panel's foot. */
   share?: React.ReactNode;
+  /** The record on its own page: it fills the tab, without resizing, expanding or closing. */
+  page?: boolean;
   readOnlyFields?: readonly string[];
   nativeHistory?: React.ReactNode;
   record: BackOfficeRecord;
@@ -141,8 +143,8 @@ export function RecordDetail({
       minute: "2-digit",
     });
   return (
-    <aside className="bo-detail" aria-label={t("back_office.record_details", { name: object.label })}>
-      <div
+    <aside className={page ? "bo-detail bo-detail-page" : "bo-detail"} aria-label={t("back_office.record_details", { name: object.label })}>
+      {!page && <div
         className="bo-detail-resize"
         role="separator"
         aria-label={t("back_office.resize_panel")}
@@ -162,7 +164,7 @@ export function RecordDetail({
           target.addEventListener("pointermove", move);
           target.addEventListener("pointerup", end);
         }}
-      />
+      />}
       <div className="bo-detail-toolbar">
         <Avatar
           size="xs"
@@ -206,20 +208,22 @@ export function RecordDetail({
           }}
         />
         {onReviewLocal && <Button size="sm" variant="ghost" onClick={onReviewLocal}>{t("back_office.team_sync")}</Button>}
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={t("back_office.expand_record")}
-          onClick={() => onWidthChange(width === 800 ? 400 : 800)}
-          startIcon={<Maximize2 size={14} />}
-        />
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={t("back_office.close_record")}
-          onClick={onClose}
-          startIcon={<X size={16} />}
-        />
+        {!page && <>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t("back_office.expand_record")}
+            onClick={() => onWidthChange(width === 800 ? 400 : 800)}
+            startIcon={<Maximize2 size={14} />}
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t("back_office.close_record")}
+            onClick={onClose}
+            startIcon={<X size={16} />}
+          />
+        </>}
       </div>
       <Tabs.Root
         value={tab}

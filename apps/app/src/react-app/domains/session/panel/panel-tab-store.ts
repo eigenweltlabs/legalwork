@@ -5,8 +5,8 @@ import { useViewGenerationStore, replaceGenerationTab, type ViewDraftTab } from 
 import { parseViewReference, viewPanelTab, type ViewPanelTab } from "../../views/view-reference";
 import { projectFileSourceSchema, type ProjectFileSource } from "@legalwork/types/project-files";
 import { projectFileTab } from "../../workspace/project-file-tab";
-import { isProjectView, type ProjectView } from "./project-view";
-import { isBackOfficePath } from "../../back-office/back-office-navigation";
+import { isProjectView, projectViewLabel, type ProjectView } from "./project-view";
+import { backOfficeRecordPath, isBackOfficePath } from "../../back-office/back-office-navigation";
 export type { ProjectView } from "./project-view";
 import type { SearchSourceReference } from "@legalwork/types/search";
 import type { AssistantFileSource } from "@legalwork/types/main-assistant";
@@ -50,6 +50,19 @@ export function projectViewTab(view: ProjectView, label: string, backOfficePath?
 export function newBackOfficeTab(label: string, path?: string): ProjectViewTab {
   const tab = projectViewTab("back-office", label, path);
   return { ...tab, id: `${tab.id}:${crypto.randomUUID()}` };
+}
+/** A Back Office record on its own page, titled with its name: one tab per record. */
+export function backOfficeRecordTab(objectId: string, recordId: string, name: string): ProjectViewTab {
+  const tab = projectViewTab("back-office", name, backOfficeRecordPath(objectId, recordId));
+  return { ...tab, id: `${tab.id}:record:${recordId}` };
+}
+/** The Home an empty project shows. A + button adds another Home to its pane (newProjectHomeTab). */
+export const PROJECT_HOME_TAB_ID = "project-view:home";
+export function newProjectHomeTab(): ProjectViewTab {
+  return { ...projectViewTab("home", projectViewLabel("home")), id: `${PROJECT_HOME_TAB_ID}:${crypto.randomUUID()}` };
+}
+export function isProjectHomeTab(tab: PanelTab) {
+  return tab.type === "project-view" && tab.view === "home";
 }
 export type ChatPanelTab = { id: string; type: "chat"; sessionId: string; label: string; parentID?: string };
 export type ReviewPanelTab = { id: string; type: "review"; reviewId: string; label: string };
@@ -168,7 +181,7 @@ function restoredTab(value: unknown): PanelTab | null {
     if (value.type === "app" && typeof value.appId === "string" && value.appId) return appPanelTab(value.appId, value.label);
     if (value.type === "project-view" && isProjectView(value.view)) {
       const tab = projectViewTab(value.view, value.label, typeof value.backOfficePath === "string" ? value.backOfficePath : undefined);
-      return tab.view === "back-office" && value.id.startsWith(`${tab.id}:`) ? { ...tab, id: value.id } : tab;
+      return (tab.view === "back-office" || tab.view === "home") && value.id.startsWith(`${tab.id}:`) ? { ...tab, id: value.id } : tab;
     }
     if (value.type === "chat" && typeof value.sessionId === "string") return chatPanelTab(value.sessionId, value.label, typeof value.parentID === "string" ? value.parentID : undefined);
     if (value.type === "review" && typeof value.reviewId === "string") return { id: value.id, type: "review", reviewId: value.reviewId, label: value.label };
@@ -918,15 +931,33 @@ export const createPanelTabStore = (storage?: () => StateStorage) => create<Pane
 
 export const usePanelTabStore = createPanelTabStore();
 
-/** Home has the same tab ID in every workspace. Replace only the originating
- * workspace's copy, keeping its pane and position even for a chat. */
-export function replaceProjectHomeTab(scope: string, target: PanelTab, store = usePanelTabStore) {
+/** A project without tabs shows its Home as a tab. It is stored once something opens beside it. */
+export function showProjectHome(session: SessionPanelState): SessionPanelState {
+  if (session.tabs.length) return session;
+  const home = projectViewTab("home", projectViewLabel("home"));
+  return { ...session, tabs: [home], activeTabId: home.id, panes: [{ id: session.panes[0].id, tabIds: [home.id], activeTabId: home.id }] };
+}
+
+/** Where Project Home opens what it is asked for: in a new pane to Home's right while the layout has one pane, otherwise next to Home in its pane. */
+export function besideProjectHome(scope: string, homeId: string, store = usePanelTabStore): { pane: string; edge?: DocumentDropEdge } {
+  if (!store.getState().sessions[scope]?.tabs.length) store.getState().openTab(scope, projectViewTab("home", projectViewLabel("home")));
+  const session = store.getState().sessions[scope] ?? EMPTY_SESSION;
+  const pane = session.panes.find(pane => pane.tabIds.includes(homeId)) ?? session.panes.find(pane => pane.id === session.focusedPaneId) ?? session.panes[0];
+  return { pane: pane.id, edge: session.panes.length === 1 ? "right" : undefined };
+}
+
+/** Opens what Project Home asks for. A chat takes the place of its Home tab; anything else opens beside Home, which stays open. An open tab is selected instead. */
+export function openFromProjectHome(scope: string, homeId: string, tab: PanelTab, options?: { preview?: boolean }, store = usePanelTabStore) {
   const panel = store.getState();
-  const home = panel.sessions[scope]?.tabs.find(tab => tab.type === "project-view" && tab.view === "home");
-  if (!home) return false;
-  panel.replaceTab(home.id, target, scope);
-  panel.selectTab(scope, target.id);
-  return true;
+  const session = panel.sessions[scope];
+  if (session?.tabs.some(entry => samePanelTab(scope, tab, entry))) panel.openTab(scope, tab, undefined, undefined, options);
+  else if (tab.type !== "chat") {
+    const { pane, edge } = besideProjectHome(scope, homeId, store);
+    store.getState().openTab(scope, tab, pane, edge, options);
+  } else if (session?.tabs.some(entry => entry.id === homeId)) {
+    panel.replaceTab(homeId, tab, scope);
+    panel.selectTab(scope, tab.id);
+  } else panel.openTab(scope, tab);
 }
 
 export function useSessionPanelState(sessionId: string): SessionPanelState {

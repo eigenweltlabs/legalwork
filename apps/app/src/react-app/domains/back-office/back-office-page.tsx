@@ -159,6 +159,8 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
   const moreSelected = !timesheet && !primaryObjectIcons.has(selected) && selected !== "data-model";
   const [params, setParams] = useBackOfficeSearchParams();
   const recordParam = params.get("record");
+  // A record on its own page (backOfficeRecordPath) fills the tab, without the list.
+  const recordPage = Boolean(recordParam) && params.get("page") === "record";
   const archivedParam = params.get("archived") === "true";
   const [detailId, setDetailId] = useState<string | null>(recordParam),
     [error, setError] = useState("");
@@ -284,10 +286,6 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
       !isInternalBackOfficeObject(object.id, data?.model),
   );
   const object = useMemo(() => rawObject && offeredObject(displayBackOfficeObject(rawObject)), [rawObject, locale]);
-  const tabTitle = selected === "data-model" ? t("back_office.data_model") : object?.plural;
-  useEffect(() => {
-    if (tabTitle) onTitleChange?.(tabTitle);
-  }, [tabTitle, onTitleChange]);
   // In the archive, this computer's own archived records not at the firm yet (first sync).
   const archivedLocal = useQuery({
     queryKey: [...key, "archive", selected, data?.scope, data?.permissions.principalKey, data?.permissions.replicaId, data?.permissions.finance, data?.permissions.model],
@@ -310,6 +308,10 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
         object.id === detail?.objectId &&
         !isInternalBackOfficeObject(object.id, data?.model),
     );
+  const tabTitle = recordPage ? detail && String(detail.values.name) : selected === "data-model" ? t("back_office.data_model") : object?.plural;
+  useEffect(() => {
+    if (tabTitle) onTitleChange?.(tabTitle);
+  }, [tabTitle, onTitleChange]);
   const localCopy = Boolean(pendingDetail);
   const hasFolderFields = Boolean(data && detail && detailObject && detail.revision > 0 && !detail.archivedAt &&
     data.model.templateVersion >= 14 && data.directoryId && folderFields(detailObject).length > 0);
@@ -572,7 +574,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
           className={billingSettings ? "flex w-full min-w-0 max-w-3xl flex-col" : timesheet ? "relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : `bo ${detail ? "bo-has-detail" : ""}`}
           style={directoryStyle}
         >
-          {!timesheet && !embeddedObject && <nav className="bo-tabs" aria-label="Back Office">
+          {!timesheet && !embeddedObject && !recordPage && <nav className="bo-tabs" aria-label="Back Office">
             {Array.from(primaryObjectIcons.keys(), id => (
               <Button
                 key={id}
@@ -627,7 +629,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               {t("back_office.data_model")}
             </Button>
           </nav>}
-          {!timesheet && !embeddedObject && <MovedObjectsNotice moves={data?.movedObjects} onSeen={() => void client.backOffice("/moved-objects/seen", { method: "POST", body: {} }).then(refresh)} />}
+          {!timesheet && !embeddedObject && !recordPage && <MovedObjectsNotice moves={data?.movedObjects} onSeen={() => void client.backOffice("/moved-objects/seen", { method: "POST", body: {} }).then(refresh)} />}
           {!data && (
             <div className="bo-loading">
               {directoryError ? (
@@ -676,7 +678,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               onRecords={show}
             />
           )}
-          {data && object && !timesheet && (
+          {data && object && !timesheet && !recordPage && (
             <>
               {!invoiceRegister && <header className="bo-object-header">
                 <h1>
@@ -793,8 +795,10 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
             </DirectoryDialog>
           )}
           {detailId && !detail && billingErrorText(fetchedDetail.error) && <p role="alert" className="bo-error">{billingErrorText(fetchedDetail.error)}</p>}
+          {recordPage && data && !detail && fetchedDetail.isLoading && <div className="bo-loading"><RefreshCw size={18} className="animate-spin" />{t("back_office.loading")}</div>}
           {data && detail && detailObject && (
             <RecordDetail
+              page={recordPage}
               client={client}
               team={team}
               historyAccessKey={`${data.permissions.principalKey ?? data.permissions.userId}:${data.permissions.replicaId ?? "local"}:${data.permissions.model}:${data.permissions.finance}`}

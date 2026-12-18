@@ -28,8 +28,15 @@ const activeTab = (store: ReturnType<typeof createPanelTabStore>) => {
   return session?.panes.find(pane => pane.id === session.focusedPaneId)?.activeTabId;
 };
 
-test("a new chat in a project without tabs opens its Home tab", () => {
+test("a new chat in a project without tabs keeps the Home it shows already", () => {
   const store = createPanelTabStore(memoryStorage);
+  openProjectHome("project-a", store);
+  expect(store.getState().sessions[scope]?.tabs ?? []).toHaveLength(0);
+});
+
+test("a new chat opens a Home tab when the project's tabs have none", () => {
+  const store = createPanelTabStore(memoryStorage);
+  store.getState().openTab(scope, projectViewTab("workflows", "Workflows"));
   openProjectHome("project-a", store);
   expect(homes(store)).toHaveLength(1);
   expect(activeTab(store)).toBe(homes(store)[0]?.id);

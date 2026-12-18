@@ -17,7 +17,7 @@ export function ProjectMatterClients({ client, fields, projectId, linksOnly, onO
   fields: ProjectField[];
   projectId?: string;
   linksOnly?: boolean;
-  onOpenRecord?: (path: string) => void;
+  onOpenRecord?: (objectId: string, id: string, name: string) => void;
 }) {
   const { data, error, source } = useProjectBackOffice(client);
   const navigate = useNavigate();
@@ -36,7 +36,7 @@ export function ProjectMatterClients({ client, fields, projectId, linksOnly, onO
   const unreadable = new Set([...project?.restricted ?? [], ...matterPage?.restricted ?? [], ...clientPage?.restricted ?? []]);
   const restricted = (value: unknown) => recordIds(value).filter(id => unreadable.has(id));
   const hiddenMatters = restricted(matterIds);
-  const open = (objectId: string, id: string) => (onOpenRecord ?? navigate)(`/back-office/${objectId}?record=${id}`);
+  const open = (objectId: string, id: string, name: string) => onOpenRecord ? onOpenRecord(objectId, id, name) : navigate(`/back-office/${objectId}?record=${id}`);
   if (linksOnly) {
     const clientIds = new Set([...directIds, ...matters.flatMap(matter => recordIds(matter.values.clients))]);
     const linked = [...matters, ...relatedRecords([...clientIds], [...pageRecords(clientPage), ...records], "clients")];
@@ -44,7 +44,7 @@ export function ProjectMatterClients({ client, fields, projectId, linksOnly, onO
     const hidden = [...hiddenMatters, ...restricted([...clientIds])];
     if (!unique.size && !hidden.length) return null;
     return <div className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
-      {[...unique.values()].map(item => <Button key={item.id} variant="ghost" size="sm" className="h-auto min-w-0 max-w-full gap-1.5 px-1 py-0.5 text-[13px] font-normal" onClick={() => open(item.objectId, item.id)}>
+      {[...unique.values()].map(item => <Button key={item.id} variant="ghost" size="sm" className="h-auto min-w-0 max-w-full gap-1.5 px-1 py-0.5 text-[13px] font-normal" onClick={() => open(item.objectId, item.id, String(item.values.name))}>
         <ObjectIcon id={item.objectId} size={15} /><span className="truncate">{String(item.values.name)}</span><ArrowUpRight className="size-3.5 opacity-70" />
       </Button>)}
       {hidden.map(id => <RestrictedChip key={id} />)}
@@ -56,10 +56,10 @@ export function ProjectMatterClients({ client, fields, projectId, linksOnly, onO
   return <div className="mt-3 space-y-1 border-t border-border/60 pt-3">
     <p className="text-xs text-muted-foreground">{t("projects.connections.matter_details")}</p>
     {matters.map(matter => <div key={matter.id} className="flex flex-wrap items-center gap-x-3 text-xs">
-      <Button variant="ghost" size="sm" className="h-auto gap-1.5 px-0 py-1 text-xs" onClick={() => open("matters", matter.id)}><ObjectIcon id="matters" size={13} />{String(matter.values.name)}</Button>
+      <Button variant="ghost" size="sm" className="h-auto gap-1.5 px-0 py-1 text-xs" onClick={() => open("matters", matter.id, String(matter.values.name))}><ObjectIcon id="matters" size={13} />{String(matter.values.name)}</Button>
       {fileNumber && typeof matter.values.fileNumber === "string" && matter.values.fileNumber && <span className="text-muted-foreground">{fileNumber.label}: {matter.values.fileNumber}</span>}
       {relatedRecords(matter.values.clients, records, "clients").map(client =>
-        <Button key={client.id} variant="ghost" size="sm" className="h-auto gap-1.5 px-0 py-1 text-xs" onClick={() => open("clients", client.id)}><ObjectIcon id="clients" size={13} />{String(client.values.name)}</Button>)}
+        <Button key={client.id} variant="ghost" size="sm" className="h-auto gap-1.5 px-0 py-1 text-xs" onClick={() => open("clients", client.id, String(client.values.name))}><ObjectIcon id="clients" size={13} />{String(client.values.name)}</Button>)}
       {restricted(matter.values.clients).map(id => <RestrictedChip key={id} />)}
     </div>)}
     {hiddenMatters.map(id => <div key={id} className="flex flex-wrap items-center gap-x-3 text-xs"><RestrictedChip /></div>)}

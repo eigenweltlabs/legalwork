@@ -37,6 +37,8 @@ Use this map when you know what you want to do but not where to start. The assis
 | Back Office > Data model > object > Settings > Who sees new … | Set who sees new records of a type; Apply to existing | [Who sees what](back-office.md#who-sees-what) |
 | Back Office > record > History | Inspect changes, compare previous values, check attribution and download signed history | [Back Office history](back-office.md#history-and-verification) |
 | Project Home | Start a chat, open linked matters and clients, see the next deadline and review sync warnings | [Projects](projects-sharing.md) |
+| Workspace tab bar > + in a project | Go to the pane's Home tab, or open one, ready to type | [Project pages](projects-sharing.md#use-the-project-pages) |
+| Project Home > a matter or client | The record's page in a tab of its own, named after the record | [Project pages](projects-sharing.md#use-the-project-pages) |
 | Project Home > All chats or Folders & files | Resume recent chats, open the full Chats tab or browse connected folders in the Project Files sidebar | [Project pages](projects-sharing.md#use-the-project-pages) |
 | Project Home > Tabular Reviews | Create a review or reopen a saved table in its own tab | [Tabular Review](reviews.md#create-and-run-a-review) |
 | Back Office > More > Projects | See and edit every project's fields as a table; open a project from its record | [Back Office](back-office.md#projects-in-back-office) |

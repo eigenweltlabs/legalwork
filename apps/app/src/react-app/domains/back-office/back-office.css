@@ -1190,6 +1190,16 @@
   background: var(--t-color-transparent-blue4);
 }
 
+/* A record on its own page (backOfficeRecordPath) fills its tab. */
+.bo-detail.bo-detail-page {
+  position: relative;
+  top: 0;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border-left: 0;
+}
+
 .bo-field-page {
   position: absolute;
   z-index: 15;

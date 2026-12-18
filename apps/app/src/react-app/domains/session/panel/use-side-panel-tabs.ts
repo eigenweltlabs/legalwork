@@ -8,6 +8,7 @@ import {
   usePanelTabStore,
 } from "./panel-tab-store";
 import { getElectronBrowser } from "./utils";
+import type { DocumentDropEdge } from "./document-layout";
 import { confirmDiscardSessionDocuments } from "../artifacts/docx-document-state";
 
 export function useSidePanelTabs(sessionId: string, active = true) {
@@ -53,11 +54,11 @@ export function useSidePanelTabs(sessionId: string, active = true) {
   const reorderTabs = useReorderTabs();
 
   return {
-    createTab: async (url?: string, pane?: string) => {
+    createTab: async (url?: string, pane?: string, edge?: DocumentDropEdge) => {
       const result = await createTab(url);
       const state = await getElectronBrowser()?.getState?.();
       if (state) applyBrowserState(state);
-      if (result && pane) usePanelTabStore.getState().moveTab(sessionId, result.tabId, pane);
+      if (result && pane) usePanelTabStore.getState().moveTab(sessionId, result.tabId, pane, edge);
     },
     closeTab: (tab: PanelTab) => closeTab(sessionId, tab),
     selectTab: (tabId: string) => selectTab(sessionId, tabId),

@@ -22,7 +22,8 @@ Object.defineProperty(globalThis, "localStorage", {
     },
   },
 });
-const { createPanelTabStore, newBackOfficeTab, projectViewTab, chatPanelTab, replaceProjectHomeTab } = await import("../src/react-app/domains/session/panel/panel-tab-store");
+const { createPanelTabStore, newBackOfficeTab, projectViewTab, chatPanelTab, openFromProjectHome, showProjectHome, newProjectHomeTab, backOfficeRecordTab, PROJECT_HOME_TAB_ID } = await import("../src/react-app/domains/session/panel/panel-tab-store");
+const { backOfficeRecordPage } = await import("../src/react-app/domains/back-office/back-office-navigation");
 const { openTaskProject } = await import("../src/react-app/domains/tasks/task-project-navigation");
 const usePanelTabStore = createPanelTabStore();
 
@@ -78,11 +79,11 @@ test("closing the routed chat once survives stale route renders and later naviga
   expect(panels.getState().sessions[scope].tabs).toEqual([]);
 });
 
-test("a Home action replaces just its workspace tab in the same position and pane", () => {
+test("a chat started on a Home tab takes that tab's place and pane; an open chat is selected instead", () => {
   const panels = createPanelTabStore();
   const scope = "workspace:home", other = "workspace:other";
-  const home = projectViewTab("home", "Home");
-  panels.getState().openTab(other, home);
+  const home = newProjectHomeTab(), elsewhere = newProjectHomeTab();
+  panels.getState().openTab(other, elsewhere);
   panels.getState().openTab(scope, projectViewTab("files", "Files"));
   const left = panels.getState().sessions[scope].panes[0].id;
   panels.getState().openTab(scope, projectViewTab("tasks", "Tasks"), left, "right");
@@ -92,7 +93,7 @@ test("a Home action replaces just its workspace tab in the same position and pan
   panels.getState().selectTab(scope, home.id);
   const before = panels.getState().sessions[scope];
   const target = chatPanelTab("first", "First chat");
-  expect(replaceProjectHomeTab(scope, target, panels)).toBe(true);
+  openFromProjectHome(scope, home.id, target, undefined, panels);
   syncRouteChatTab(panels, { scope, sessionId: target.sessionId, label: target.label, previousRoute: null, restoringTab: false });
   const result = panels.getState().sessions[scope];
   expect(result.tree).toEqual(before.tree);
@@ -101,32 +102,75 @@ test("a Home action replaces just its workspace tab in the same position and pan
   expect(result.panes[1]).toMatchObject({ id: right, tabIds: ["project-view:tasks", target.id, "project-view:notes"], activeTabId: target.id });
   expect(result.focusedPaneId).toBe(right);
   expect(result.tabs).toHaveLength(before.tabs.length);
-  expect(panels.getState().sessions[other].tabs).toEqual([home]);
-  expect(replaceProjectHomeTab(scope, target, panels)).toBe(false);
+  expect(panels.getState().sessions[other].tabs).toEqual([elsewhere]);
+  // Reopening that chat from another Home selects it where it is.
+  const second = newProjectHomeTab();
+  panels.getState().openTab(scope, second, left);
+  openFromProjectHome(scope, second.id, target, undefined, panels);
+  const reopened = panels.getState().sessions[scope];
+  expect(reopened.tabs.map(tab => tab.id)).toContain(second.id);
+  expect(reopened.panes.find(pane => pane.id === right)?.activeTabId).toBe(target.id);
+  expect(reopened.focusedPaneId).toBe(right);
 });
 
-test("a record selected on Home keeps its deep link and leaves an existing Back Office tab alone", () => {
+test("an empty project shows Home as a tab, stored once something opens beside it in a pane to its right", () => {
+  const panels = createPanelTabStore(), scope = "workspace:empty";
+  const shown = showProjectHome(panels.getState().sessions[scope] ?? panels.getState().readLayout({ tabs: [] })!);
+  expect(shown.tabs).toEqual([projectViewTab("home", "Home")]);
+  expect(shown.panes).toEqual([{ id: "main", tabIds: [PROJECT_HOME_TAB_ID], activeTabId: PROJECT_HOME_TAB_ID }]);
+  const tasks = projectViewTab("tasks", "Tasks");
+  openFromProjectHome(scope, PROJECT_HOME_TAB_ID, tasks, undefined, panels);
+  const session = panels.getState().sessions[scope];
+  expect(session.tabs.map(tab => tab.id)).toEqual([PROJECT_HOME_TAB_ID, tasks.id]);
+  expect(session.panes).toMatchObject([{ id: "main", tabIds: [PROJECT_HOME_TAB_ID], activeTabId: PROJECT_HOME_TAB_ID }, { tabIds: [tasks.id], activeTabId: tasks.id }]);
+  expect(session.tree).toMatchObject({ type: "split", direction: "horizontal", first: { type: "pane", id: "main" } });
+  expect(session.focusedPaneId).toBe(session.panes[1].id);
+  // Already open: selected, not opened again.
+  panels.getState().selectTab(scope, PROJECT_HOME_TAB_ID);
+  openFromProjectHome(scope, PROJECT_HOME_TAB_ID, projectViewTab("tasks", "Tasks"), undefined, panels);
+  expect(panels.getState().sessions[scope].tabs).toHaveLength(2);
+  expect(panels.getState().sessions[scope].focusedPaneId).toBe(session.panes[1].id);
+  // A chat from an empty project's Home becomes its first tab.
+  const chat = chatPanelTab("first", "First chat");
+  openFromProjectHome("workspace:empty-chat", PROJECT_HOME_TAB_ID, chat, undefined, panels);
+  expect(panels.getState().sessions["workspace:empty-chat"].tabs).toEqual([chat]);
+});
+
+test("with two panes or more, Home opens things next to it in its own pane", () => {
+  const panels = createPanelTabStore(), scope = "workspace:panes";
+  const home = newProjectHomeTab();
+  panels.getState().openTab(scope, home);
+  const left = panels.getState().sessions[scope].panes[0].id;
+  panels.getState().openTab(scope, projectViewTab("notes", "Notes"), left, "right");
+  const right = panels.getState().sessions[scope].panes[1].id;
+  const calendar = projectViewTab("calendar", "Calendar");
+  openFromProjectHome(scope, home.id, calendar, undefined, panels);
+  openFromProjectHome(scope, home.id, { id: "task:t", type: "task", taskId: "t", label: "Task" }, { preview: true }, panels);
+  const session = panels.getState().sessions[scope];
+  expect(session.panes).toHaveLength(2);
+  expect(session.panes[0]).toMatchObject({ id: left, tabIds: [home.id, calendar.id, "task:t"], activeTabId: "task:t", previewTabId: "task:t" });
+  expect(session.panes[1]).toMatchObject({ id: right, tabIds: ["project-view:notes"] });
+});
+
+test("a matter or client opened on Home opens once, as its own record page", () => {
   const panels = createPanelTabStore(), scope = "workspace:records";
+  const id = "5733f1ce-8877-4d28-87b5-e3a746cb8109";
   const existing = newBackOfficeTab("Back Office", "/back-office/people");
-  const path = "/back-office/matters?record=5733f1ce-8877-4d28-87b5-e3a746cb8109";
-  const linked = newBackOfficeTab("Back Office", path);
+  const home = newProjectHomeTab();
   panels.getState().openTab(scope, existing);
-  panels.getState().openTab(scope, projectViewTab("home", "Home"));
-  expect(replaceProjectHomeTab(scope, linked, panels)).toBe(true);
-  expect(panels.getState().sessions[scope].tabs).toEqual([existing, { ...linked, backOfficePath: path }]);
-});
-
-test("choosing an open destination on Home reuses its tab without duplicates", () => {
-  const panels = createPanelTabStore();
-  const scope = "workspace:existing";
-  const target = projectViewTab("calendar", "Calendar");
-  panels.getState().openTab(scope, target);
-  panels.getState().openTab(scope, projectViewTab("sessions", "Chats"));
-  panels.getState().openTab(scope, projectViewTab("home", "Home"));
-  expect(replaceProjectHomeTab(scope, target, panels)).toBe(true);
-  expect(panels.getState().sessions[scope].panes[0]).toMatchObject({
-    activeTabId: target.id, tabIds: ["project-view:sessions", target.id],
-  });
+  panels.getState().openTab(scope, home);
+  const matter = backOfficeRecordTab("matters", id, "Miller v. Smith");
+  expect(matter).toMatchObject({ type: "project-view", view: "back-office", label: "Miller v. Smith" });
+  expect(backOfficeRecordPage(matter.backOfficePath)).toEqual({ objectId: "matters", recordId: id });
+  expect(backOfficeRecordPage(existing.backOfficePath)).toBeNull();
+  openFromProjectHome(scope, home.id, matter, undefined, panels);
+  openFromProjectHome(scope, home.id, backOfficeRecordTab("matters", id, "Miller v. Smith"), undefined, panels);
+  const session = panels.getState().sessions[scope];
+  expect(session.tabs).toEqual([existing, home, matter]);
+  expect(session.panes).toHaveLength(2);
+  expect(session.panes[1]).toMatchObject({ tabIds: [matter.id], activeTabId: matter.id });
+  const restored = panels.getState().readLayout(JSON.parse(JSON.stringify(session)));
+  expect(restored?.tabs).toEqual(session.tabs);
 });
 
 test("opening a recent chat preserves the destination project's split geometry and document tabs", () => {
