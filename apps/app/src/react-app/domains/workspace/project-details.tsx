@@ -33,6 +33,8 @@ import { t } from "@/i18n";
 import { projectErrorMessage } from "./project-errors";
 import { ProjectPermissions, ProjectSyncNotice } from "./project-sync";
 import { announceAppDataChanged } from "../apps/app-bridge";
+import { PanelHeader } from "@/react-app/design-system/panel-chrome";
+import { ClosePanelButton } from "./project-folders-panel";
 
 async function saveProjectField(client: LegalworkServerClient, workspaceId: string, original: ProjectDetails, id: string,
   value: ProjectField["value"], previousSelection?: string[]) {
@@ -82,6 +84,9 @@ export function ProjectDetails(props: {
   name: string;
   onOpenFile: (entry: LegalworkWorkspaceDirectoryEntry) => void;
   onRename?: (name: string) => Promise<boolean>;
+  /** The window header's bar above the sidebar, where its title and buttons go as the Folders sidebar's do. */
+  headerTarget?: HTMLElement | null;
+  onClose?: () => void;
 }) {
   const { client, workspaceId } = props;
   const navigate = useNavigate();
@@ -117,7 +122,33 @@ export function ProjectDetails(props: {
   const paged = page !== null || section !== null || editMetadata !== null || creatingReview || (noteOpen && Boolean(notesFolder)) || taskOpen;
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-background text-sm" data-testid="project-details" aria-label={t("projects.details.title")}>
+    <div className="flex h-full min-h-0 flex-col bg-background text-sm" data-testid="project-details" aria-label={t("projects.details.title")}>
+      <PanelHeader wrapActions headerTarget={props.headerTarget} title={props.name}>
+        <Tooltip>
+          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={favoriteLabel} aria-pressed={isFavorite} onClick={() => toggleFavorite(workspaceId)}>
+            <Pin className={cn("rotate-[32deg]", isFavorite && "fill-current text-foreground")} />
+          </Button>} />
+          <TooltipContent>{favoriteLabel}</TooltipContent>
+        </Tooltip>
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("projects.project_options")}><Ellipsis /></Button>} />
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => setSection("edit")}><Pencil />{t("projects.edit_project")}</DropdownMenuItem>
+            <DropdownMenuItem disabled={!details.data} onClick={() => setEditMetadata(details.data ?? null)}><Settings2 />{t("projects.customize_connections")}</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setSection("scheduled")}><CalendarClock />{t("projects.scheduled_tasks")}</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => navigate(`/settings/billing?project=${encodeURIComponent(workspaceId)}`)}><Settings2 />{t("back_office.billing.settings")}</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => setCreatingReview(true)}><TableProperties />{t("projects.new_tabular_review")}</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setNoteOpen(true)}><StickyNote />{t("projects.add_note")}</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setTaskOpen(true)}><SquareCheck />{t("tasks.new_task")}</DropdownMenuItem>
+            <DropdownMenuItem disabled={recordingStarting || recordingFinalizing} onClick={props.onStartRecording}>
+              {recordingActive ? <Square className="text-red-9" fill="currentColor" /> : <Mic />}{recordLabel}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <ClosePanelButton onClose={props.onClose} />
+      </PanelHeader>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <DetailsPages value={setPage}>
       {paged ? <DetailsPage onBack={back}>{page ?? <>
       <Dialog open={section !== null} onOpenChange={open => { if (!open) setSection(null); }}>
@@ -169,40 +200,16 @@ export function ProjectDetails(props: {
         </DialogContent>
       </Dialog>
       </>}</DetailsPage> : <>
-      <header className="flex flex-col gap-2.5 px-5 pt-4 pb-3">
-        <div className="flex items-start gap-1">
-          <h2 className="min-w-0 flex-1 pt-1 text-[15px] leading-snug font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]">{props.name}</h2>
-          <Tooltip>
-            <TooltipTrigger render={<Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={favoriteLabel} aria-pressed={isFavorite} onClick={() => toggleFavorite(workspaceId)}>
-              <Pin className={cn("size-4 rotate-[32deg]", isFavorite && "fill-current text-foreground")} />
-            </Button>} />
-            <TooltipContent>{favoriteLabel}</TooltipContent>
-          </Tooltip>
-          <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t("projects.project_options")}><Ellipsis /></Button>} />
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => setSection("edit")}><Pencil />{t("projects.edit_project")}</DropdownMenuItem>
-              <DropdownMenuItem disabled={!details.data} onClick={() => setEditMetadata(details.data ?? null)}><Settings2 />{t("projects.customize_connections")}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setSection("scheduled")}><CalendarClock />{t("projects.scheduled_tasks")}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => navigate(`/settings/billing?project=${encodeURIComponent(workspaceId)}`)}><Settings2 />{t("back_office.billing.settings")}</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => setCreatingReview(true)}><TableProperties />{t("projects.new_tabular_review")}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setNoteOpen(true)}><StickyNote />{t("projects.add_note")}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setTaskOpen(true)}><SquareCheck />{t("tasks.new_task")}</DropdownMenuItem>
-              <DropdownMenuItem disabled={recordingStarting || recordingFinalizing} onClick={props.onStartRecording}>
-                {recordingActive ? <Square className="text-red-9" fill="currentColor" /> : <Mic />}{recordLabel}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
+      {/* Notices about the project, when there are any, above its sections. */}
+      <div className="peer flex flex-col gap-2.5 px-5 pt-3 pb-3 empty:hidden">
         {!props.isRemoteWorkspace && <ProjectSyncNotice client={client} workspaceId={workspaceId} onOpenFile={props.onOpenFile} />}
         {details.error && <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
           {projectErrorMessage(details.error)}
           <Button variant="outline" size="sm" disabled={details.isFetching} onClick={() => void details.refetch()}>{t("workspace_files.try_again")}</Button>
         </div>}
-      </header>
+      </div>
 
-      <DetailsSection title={t("sidebar.backOffice")} action={projectRecordId && <Tooltip>
+      <DetailsSection className="peer-empty:border-t-0" title={t("sidebar.backOffice")} action={projectRecordId && <Tooltip>
         <TooltipTrigger render={<Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={t("projects.details.open_back_office")}
           onClick={() => requestTab(backOfficeRecordTab("projects", projectRecordId, props.name))}><SquareArrowOutUpRight /></Button>} />
         <TooltipContent>{t("projects.details.open_back_office")}</TooltipContent>
@@ -228,6 +235,7 @@ export function ProjectDetails(props: {
       </DetailsSection>
       </>}
       </DetailsPages>
+      </div>
     </div>
   );
 }

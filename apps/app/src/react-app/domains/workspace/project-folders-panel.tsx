@@ -372,7 +372,7 @@ function UnconnectedFolderRow(props: { folder: UnconnectedProjectFolder; busy: b
   </FileBrowserRow>;
 }
 
-function ClosePanelButton({ onClose }: { onClose?: () => void }) {
+export function ClosePanelButton({ onClose }: { onClose?: () => void }) {
   return onClose ? <Tooltip>
     <TooltipTrigger render={<Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t("workspace_files.close_panel")}><PanelRightClose /></Button>} />
     <TooltipContent>{t("workspace_files.close_panel")}</TooltipContent>

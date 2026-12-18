@@ -1305,6 +1305,8 @@ export function SessionPage(props: SessionPageProps) {
         name={workspaceName}
         onOpenFile={openWorkspaceFileEntry}
         onRename={props.onRenameProject}
+        headerTarget={!mobile && fileSidebar === "details" ? filesHeaderTarget : null}
+        onClose={closeFileSidebar}
       /> : null}
       files={(
         // Every folder connected to the project, as on its Files page.

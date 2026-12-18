@@ -146,7 +146,9 @@ try {
   // It opens as a page of the sidebar with a back button, not as a dialog over the app.
   assert.equal(document.querySelector('[role="dialog"]'), null);
   assert.equal(container.querySelector(`section[aria-label="${t("sidebar.backOffice")}"]`), null);
-  assert.equal(container.querySelector("h2")?.textContent, t("review.new"));
+  // The project's name and buttons stay in the header above the page.
+  assert.equal(container.querySelector("h2")?.textContent, "Example");
+  assert.equal(container.querySelector('[data-slot="dialog-content"] h2')?.textContent, t("review.new"));
   await click(t("common.back"));
   assert.ok(bySection(t("sidebar.backOffice")));
   const menuAgain = container.querySelector(`button[aria-label="${t("projects.project_options")}"]`);
