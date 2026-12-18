@@ -5768,6 +5768,15 @@ describe("Back Office access at the firm", () => {
       }
     };
 
+    it("moves the firm's older projects while LegalWork's computers sync them: each copy follows, nothing is lost or sent back (layout-move.fixture.ts)", async () => {
+      storage.on = true;
+      try {
+        await runFixture("./layout-move.fixture.ts");
+      } finally {
+        storage.on = false;
+      }
+    }, 600_000);
+
     it("keeps LegalWork's desktops, by protocol 2 and by 1, as the firm serves each user (apps/server container-sync.fixture.ts)", async () => {
       await runFixture("container-sync.fixture.ts");
     }, 600_000);
