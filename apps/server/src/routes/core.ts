@@ -28,6 +28,7 @@ import { addRoute, type Route } from "./registry.js";
 import { connectorSettings } from "../connectors/settings.js";
 import { registerConnectorRoutes } from "./connectors.js";
 import { hasConnectorRuntimeCapability } from "../connectors/capability.js";
+import { connectedAccounts } from "../connectors/account-identity.js";
 import { registerBrowserPasswordRoutes } from "./browser-passwords.js";
 import { collectSupportDiagnostics } from "../support-diagnostics.js";
 
@@ -301,6 +302,14 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
       personalConnections: ctx.actor?.scope === "owner" || hasConnectorRuntimeCapability(config, ctx.request),
       signal: ctx.request.signal,
     }));
+  });
+
+  // The agent's view of the user's own accounts: who each one is and what it may do. Same grant as calling them.
+  addRoute(routes, "GET", "/experimental/extensions/connected-accounts", "client", async (ctx) => {
+    if (ctx.actor?.scope === "viewer" || !(ctx.actor?.scope === "owner" || hasConnectorRuntimeCapability(config, ctx.request))) {
+      throw new ApiError(403, "forbidden", "Only the LegalWork server owner or their managed agent can see personal account connections.");
+    }
+    return jsonResponse(await connectedAccounts(config));
   });
 
   addRoute(routes, "GET", "/integrations/ris", "client", async () => jsonResponse(await risStatus(config)));

@@ -182,7 +182,10 @@ test("chat preview edits use the stored transcript, retain bindings and enforce 
   const context = { sessionID: "chat", system: [] };
   await runtime.hook("session", "context", context);
   const instructions = z.array(z.object({ text: z.string() })).parse(context.system).map(part => part.text).join("\n");
-  expect(instructions).toContain("view_catalog");
+  // The views workflow comes with view_catalog, which view_create points to; the system prompt carries none of it.
+  expect(instructions).toBe("");
+  expect(tool.view_create.description).toContain("view_catalog");
+  expect(JSON.parse(await tool.view_catalog.execute({})).workflow).toContain("Tool success means preview ready, not saved");
   expect(instructions).not.toMatch(/parameterOrder|componentSchemas|square brackets|Card\(title/);
   const catalog = JSON.parse(await tool.view_catalog.execute({ component: "Card" }));
   expect(Object.keys(catalog.componentSchemas)).toEqual(["Card"]);

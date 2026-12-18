@@ -64,6 +64,21 @@ export function connectorIsConnected(connector: ConnectorStatus["connectors"][nu
   return active && connector.connections.length === 1 && !connector.connections[0].needsReconnect;
 }
 
+/** What the agent is told about each personal connector: whose account it is and what it may do there. */
+export const connectedAccountSchema = z.object({
+  id: z.string(), name: z.string(), kind: z.enum(["mail", "calendar", "files"]),
+  /** reconnect: the provider revoked access; inactive: Outlook account saved but this tool switched off; several: legacy extra accounts block use. */
+  state: z.enum(["connected", "reconnect", "inactive", "several", "not_connected"]),
+  email: z.string().nullable(), displayName: z.string().nullable(),
+  /** Why the account's address could not be read, when it could not. */
+  identityError: z.string().nullable(),
+  writeAccess: z.boolean(),
+  /** For file connectors, the storage_* connection_id. */
+  storageConnectionId: z.string().nullable(),
+}).strict();
+export type ConnectedAccount = z.infer<typeof connectedAccountSchema>;
+export const connectedAccountsSchema = z.object({ accounts: z.array(connectedAccountSchema) }).strict();
+
 export const connectorConnectSchema = z.object({
   flowId: z.string(),
   connectUrl: z.url(),

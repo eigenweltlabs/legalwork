@@ -30,12 +30,12 @@ export function draftRootId(id: string, entries: Record<string, ViewGeneration>)
 }
 export function viewDraftTab(id: string, generation: ViewGeneration): ViewDraftTab {
   const root = draftRootId(id, useViewGenerationStore.getState().entries);
-  return { id: root, type: "view-draft", generationId: root, serverUrl: generation.serverUrl, label: generation.title };
+  return { id: root, type: "view-draft", generationId: root, serverUrl: generation.serverUrl, label: generation.title || t("views.dashboard") };
 }
 export function record(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 export function viewProgramInput(value: unknown) {
   const input = record(value) && record(value.input) ? value.input : value;
-  return record(input) ? { program: typeof input.program === "string" ? input.program : "", title: typeof input.title === "string" ? input.title : "Creating view…" } : { program: "", title: "Creating view…" };
+  return record(input) ? { program: typeof input.program === "string" ? input.program : "", title: typeof input.title === "string" ? input.title : "" } : { program: "", title: "" };
 }
 export function viewToolOutcome(output: unknown): { view: ViewRecord } | { preview: ViewPreview } | { error: string } {
   let value = output;

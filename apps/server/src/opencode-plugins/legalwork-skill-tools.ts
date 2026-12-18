@@ -1,5 +1,5 @@
-import { registerPrimaryContext } from "./native-review-worker.js";
 import { Plugin } from "@opencode/plugin";
+import { registerLegalWorkCatalog } from "./legalwork-catalog.js";
 import { nativeTool, nativeToolSignal, nativeObjectOutput } from "./native-tool.js";
 import { SkillLessonInputSchema } from "../skill-lesson-schema.js";
 import { researchExperienceAction } from "../research-experience-schema.js";
@@ -20,14 +20,6 @@ import { resolveWorkspaceId, serverToken, serverUrl, workspaceToolHeaders, type 
 const REQUEST_TIMEOUT_MS = 30_000;
 /** Per-file cap for attached templates (base64 inflates the JSON body). */
 const MAX_RESOURCE_BYTES = 20 * 1024 * 1024;
-
-const SKILL_TOOLS_INSTRUCTION = `## Using installed skills and workflows
-When the user asks to use an installed skill, load and use its configured resources, templates and defaults. Do not ask the user to reconfirm the firm name, branding or template merely because it appears in that package or differs from their account email or organization. Those are configured workflow choices, not missing task scope. Ask only for an actual conflict with the user's request, an unavailable required resource, a necessary task fact that cannot be obtained, or an approval the skill or tool explicitly requires. Installation alone does not authorize unrelated actions; the user's requested scope and actual permissions still apply. When setting up a future event-triggered workflow, missing facts about a future case do not block recording its condition. Resolve them from that event when it arrives.
-
-## Creating skills and workflows
-When the user asks you to create, save, or "remember" a reusable skill or workflow (a repeatable drafting/review task, a firm playbook, a correction), save it through legalwork_skill_create so it is installed in the library with the correct scope and metadata.
-Exception: tabular-review prompts and sets are structured library entries. Load author-review-prompts and use legalwork_review_library_save for those; never create new tabular workflow skills. Existing tabular workflows remain ordinary workflows.
-Workflows are ordinary discoverable skills, not manual-only tasks. Both kinds can be loaded automatically when relevant. Use kind "workflow" for user-facing instructions, playbooks and saved corrections, shown in Workflows; use kind "skill" for supporting capabilities, shown in Settings > Integrations > Skills. Attach the firm's template with resourcePaths when the task drafts from one. Call legalwork_skill_list first if you need to check what already exists.`;
 
 const createArgs = z.object({
   lesson: SkillLessonInputSchema.optional().describe("For a lawyer-approved reusable correction, extend an installed skill or workflow. Saved in Workflows and automatically composed with the base. Supply precise scope and positive and negative regression examples. A code defect also needs an executable fix and tests; prose cannot fix code."),
@@ -78,7 +70,15 @@ const createArgs = z.object({
     .describe("Replace an existing skill of the same name. Defaults to false — an existing name is reported back instead."),
 });
 
-const listArgs = z.object({});
+const describeArgs = z.object({
+  names: z.array(z.string().trim().min(1)).min(1).describe("Exact skill or workflow names from this chat's catalog. For native skills use the listed IDs."),
+}).strict();
+const describedSkill = z.object({
+  name: z.string(),
+  displayName: z.string().optional(),
+  description: z.string(),
+  loader: z.enum(["legalwork_skill_load", "skill"]),
+});
 const packageEntry = z.object({ name: z.string(), directory: z.string(), files: z.array(z.object({ path: z.string(), size: z.number() })) }).passthrough();
 const resourceArgs = z.object({
   name: z.string().min(1).describe("Exact name from a workflow or skill loaded in this chat with legalwork_skill_load."),
@@ -165,15 +165,14 @@ async function attachResources(
   return { attached, warnings };
 }
 export default Plugin.define({id:"legalwork.skills",async setup(ctx){
+const advertised = await registerLegalWorkCatalog(ctx);
 const loaded = new Map<string, Map<string, z.infer<typeof packageEntry>>>();
 function sessionKey(workspace: string, context: OpenCodeContext) {
     if (!context.sessionID || !context.ask) throw new Error("Skill resources require a chat identity and permission checks.");
     return `${workspace}:${context.sessionID}`;
   }
-await registerPrimaryContext(ctx,event=>{event.system.push({type:"text",text:SKILL_TOOLS_INSTRUCTION + "\nFor substantive legal research, load the bundled legal-research skill, discover saved website connections and use a relevant site skill if available. For requests to set up any website login, call legalwork_browser_request_password directly with the user-supplied website_url or a known provider; ask for the URL if missing. Account setup does not require loading research or help skills. Use legalwork_skill_load for installed skills and workflows, then legalwork_skill_read with its exact package file references for attached Markdown and Word resources. Helpers run through legalwork_shell with the returned skills and mount paths, under normal execution permissions.\nBefore calculating legal deadlines, use legalwork_skill_load to read the jurisdiction skill AND its expert corrections. When a lawyer corrects you, distinguish an extracted fact, a matter-specific exception, a reusable rule, and a code defect. Propose the exact correction and project/global scope. On an explicit request to remember/save it, call legalwork_skill_create with kind=workflow, lesson={base, appliesWhen, correction, examples}, and a new descriptive name. The correction appears in Workflows and loads automatically with its base. Preserve the base. Include both the corrected case and a nearby case whose correct behavior must not change. Never claim these examples are executed tests. Reload the composed skill before retrying, including in a new session."});});
-
 await ctx.tool.transform(editor=>{
-editor.add(nativeTool(ctx,{name:"legalwork_skill_load", outputSchema: nativeObjectOutput(z.object({ok:z.literal(true),payload:z.object({chain:z.array(packageEntry)}).passthrough()}).passthrough()),permission:"domain",description: "Load an installed skill or workflow, its expert corrections and its full package of attached resources. Configured research skills also include their persistent website experience log; read it before browsing. Returns exact file references for legalwork_skill_read and shell mounts. Use this for all workflows and skills, including deadlines. Resolves dependencies and refuses changed base versions.",
+editor.add(nativeTool(ctx,{name:"legalwork_skill_load", outputSchema: nativeObjectOutput(z.object({ok:z.literal(true),payload:z.object({chain:z.array(packageEntry)}).passthrough()}).passthrough()),permission:"domain",description: "Load an installed skill or workflow, its expert corrections and its full package of attached resources. When the user asks to use an installed skill, load and use its configured resources, templates and defaults. Do not ask the user to reconfirm the firm name, branding or template merely because it appears in that package or differs from their account email or organization. Ask only for an actual conflict with the user's request, an unavailable required resource, a necessary task fact that cannot be obtained, or an approval the skill or tool explicitly requires. Installation alone does not authorize unrelated actions. When setting up a future event-triggered workflow, missing facts about a future case do not block recording its condition. Configured research skills also include their persistent website experience log; read it before browsing. Returns exact file references for legalwork_skill_read and shell mounts. Use this for all workflows and skills, including deadlines. Resolves dependencies and refuses changed base versions.",
 schema: z.object({ name: z.string().min(1) }),
 async execute(raw: unknown, context: OpenCodeContext) {
         const { name } = z.object({ name: z.string().min(1) }).parse(raw);
@@ -291,10 +290,37 @@ async execute(rawArgs: unknown, context: OpenCodeContext) {
           return JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) });
         }
       }}));
+editor.add(nativeTool(ctx, {
+  name: "legalwork_skill_describe",
+  description: "Compare the full descriptions of specific skills and workflows in one call without loading them. Load a clear match directly.",
+  schema: describeArgs,
+  outputSchema: nativeObjectOutput(z.object({
+    ok: z.literal(true), skills: z.array(describedSkill), unavailable: z.array(z.string()),
+  })),
+  async execute({ names }, context) {
+    const visible = advertised(context.sessionID ?? "");
+    if (!visible) return JSON.stringify({ ok: false, error: "No skill catalog is available for this chat." });
+    const skills: z.infer<typeof describedSkill>[] = [];
+    const unavailable: string[] = [];
+    for (const name of new Set(names)) {
+      const item = visible.get(name);
+      if (!item) {
+        unavailable.push(name);
+        continue;
+      }
+      skills.push({
+        name, description: item.description,
+        loader: item.nativeName ? "skill" : "legalwork_skill_load",
+        displayName: item.nativeName !== name ? item.nativeName : undefined,
+      });
+    }
+    return JSON.stringify({ ok: true, skills, unavailable });
+  },
+}));
 editor.add(nativeTool(ctx,{name:"legalwork_skill_list", outputSchema: nativeObjectOutput(z.object({ok:z.literal(true),skills:z.array(z.object({name:z.string(),description:z.string(),kind:z.string(),scope:z.string().optional()}).passthrough()),workflows:z.array(z.object({name:z.string(),description:z.string(),kind:z.string(),scope:z.string().optional()}).passthrough())}).passthrough()),description:
-        "List the skills and workflows installed in this LegalWork workspace, including the firm's shared library. Use before creating one to avoid duplicating an existing skill or workflow, or when the user asks what skills/workflows they have.",
-schema: listArgs,
-async execute(_rawArgs: unknown, context: OpenCodeContext) {
+        "List the full LegalWork skill and workflow library when asked for an inventory or to check for duplicates before creating one. To compare specific candidates use legalwork_skill_describe.",
+schema: z.object({}).strict(),
+async execute(_input, context) {
         try {
           const workspaceId = await resolveWorkspaceId(context);
           const result = await requestJson(`/workspace/${encodeURIComponent(workspaceId)}/skills?includeGlobal=true`, { context });

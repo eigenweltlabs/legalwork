@@ -140,6 +140,20 @@ test("an agent captures an authorized source into real Markdown through the serv
   ]);
   expect(JSON.parse(await tool.view_catalog.execute({})).components.Board).toContain("Board");
   const input = { version: 1, title: "Closing review", mode: "report", catalog: "legalwork-1", program: 'root = Text("Closing review")', queries: {} };
+  const catalog = JSON.parse(await tool.view_catalog.execute({}));
+  expect(catalog.inputShapes.input.required).toEqual(["version", "title", "mode", "catalog", "program", "queries"]);
+  expect(catalog.inputShapes.input.properties.program.type).toBe("string");
+  expect(JSON.stringify(catalog.inputShapes.queries)).toContain("directoryId");
+  expect(JSON.stringify(catalog.inputShapes.datasets)).toContain("rows");
+  expect(JSON.parse(await tool.view_catalog.execute({ component: "Board" }))).not.toHaveProperty("inputShapes");
+  const wrongOp = JSON.parse(await tool.view_create.execute({ input: { ...input, queries: { open: { source: "backOffice", directoryId: "d1", objectId: "matters", fields: ["title"], filters: [{ field: "status", op: "equals" }] } } } }));
+  expect(wrongOp).toMatchObject({ ok: false, code: "invalid_view_input" });
+  expect(wrongOp.error).toContain("queries.open.filters[0].op");
+  expect(wrongOp.error).not.toContain("Unrecognized key");
+  expect(wrongOp.error).toContain("view_catalog().inputShapes");
+  const wrongSort = JSON.parse(await tool.view_create.execute({ input: { ...input, queries: { open: { fields: ["title"], sort: [{ field: "due", dir: "asc" }] } } } }));
+  expect(wrongSort.error).toContain("queries.open.sort[0]");
+  expect(wrongSort.error).not.toContain("directoryId");
   const { content_is_data, ...dataset } = queried;
   expect(content_is_data).toBe(true);
   const projectPreview = previewResult.parse(await tool.view_create.executeResult({ input: { ...input, datasets: { reviewed: dataset } } }));
@@ -169,6 +183,12 @@ test("an agent captures an authorized source into real Markdown through the serv
   const report = await wikiSave.json();
   const reread = JSON.parse(await tool.view_read.execute({ owner: wikiOwner, view_id: report.id }));
   expect(reread.revision).toBe(report.revision);
+  const revision = { owner: wikiOwner, view_id: report.id, base_revision: report.revision };
+  for (const bad of [{ input: JSON.stringify(input) }, { input: { ...input, program: "" } }, { input, view_id: "bad-id" }]) {
+    await expect(inside.view_update.executeResult({ ...revision, ...bad })).rejects.toThrow();
+  }
+  const badQuery = JSON.parse(await inside.view_update.execute({ ...revision, input: { ...input, queries: { open: { fields: ["title"], sort: [{ field: "due", dir: "asc" }] } } } }));
+  expect(badQuery.error).toContain("queries.open.sort[0]");
   const updated = previewResult.parse(await inside.view_update.executeResult({ owner: wikiOwner, view_id: report.id,
     base_revision: report.revision, input: { ...reportPreview.input, title: "Reviewed closing" } }));
   expect(updated.status).toBe("preview");
