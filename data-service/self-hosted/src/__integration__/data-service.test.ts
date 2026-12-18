@@ -5422,6 +5422,10 @@ describe("Back Office access at the firm", () => {
             const meier = await older(adminToken, "Akte/Meier", { access: "org", orgRole: "viewer" });
             const twin = await older(memberToken, "Akte Müller", { access: "members" });
             const broken = await older(memberToken, "Defekt", { access: "members" });
+            // One whose folder is on a network drive: its documents stayed there.
+            const drive = { ...remote, id: randomUUID(), connectionId: "legalwork:shared-folder", connectionName: "Network drive",
+              folder: { path: "/Akten/Laufwerk", name: "Laufwerk", id: "main", namespace: "x" } };
+            const onDrive = await older(memberToken, "Laufwerk", { access: "org", remote: { version: 1, folders: [drive], context: "", initialization: "none" } });
             const current = randomUUID();
             await json(await call("POST", "/api/projects", memberToken, { id: current, name: "Neu", scope: { ...legacy, documents: false }, access: "members", layout: 2 }), 201);
             resetIntakeRateLimits();
@@ -5442,18 +5446,19 @@ describe("Back Office access at the firm", () => {
             await stored(meier, "Brief.docx", Buffer.from("PDF Vertrag"));
             await stored(meier, "Notes/Plan.md", Buffer.from("Plan"));
             await stored(twin, "Notes/Telefonat.md", Buffer.from("Anderes Telefonat"));
+            await stored(onDrive, "Notes/Laufwerk.md", Buffer.from("Notiz"));
             const gap = await stored(broken, "Fehlt.pdf", Buffer.from("fehlt"), { missing: true });
             await stored(broken, "Da.pdf", Buffer.from("da"));
 
             // Firm admins only; counted first.
             expect((await move(memberToken, false)).status).toBe(403);
-            expect(await json(await move(adminToken, false))).toEqual({ legacy: 4, moved: 0, failed: [] });
+            expect(await json(await move(adminToken, false))).toEqual({ legacy: 5, moved: 0, failed: [] });
             const first = await json<{ legacy: number; moved: number; failed: { projectId: string; name: string; message: string }[] }>(await move(adminToken, true));
-            expect(first).toMatchObject({ legacy: 1, moved: 3, failed: [{ projectId: broken, name: "Defekt" }] });
+            expect(first).toMatchObject({ legacy: 1, moved: 4, failed: [{ projectId: broken, name: "Defekt" }] });
             expect(first.failed[0].message).toContain("1 file(s) could not be copied to Legal storage: Fehlt.pdf");
 
             // Each project in Projects/<name> at its owner's top; a name taken gets "(2)", a slash goes.
-            for (const id of [muller, meier, twin]) expect(await project(id)).toEqual({ layout: 2, scope: expect.objectContaining({ documents: false }), files: 0 });
+            for (const id of [muller, meier, twin, onDrive]) expect(await project(id)).toEqual({ layout: 2, scope: expect.objectContaining({ documents: false }), files: 0 });
             // Its AGENTS.md is its instructions now (and a document still); its record's switches are the project's.
             expect((await owner<{ personalization_prompt: string | null }>("SELECT personalization_prompt FROM projects WHERE id = $1", [muller]))[0].personalization_prompt).toBe("Antworte immer auf Deutsch.");
             expect((await records("projects")).get(muller)?.sharing?.scope).toMatchObject({ documents: false, notes: true });
@@ -5494,6 +5499,11 @@ describe("Back Office access at the firm", () => {
             // What a computer of a colleague is told about the project's folders.
             const listed = await json<{ folders: { kind: string; folderId?: string }[] }>(await call("GET", `/api/projects/${muller}/folders`, thirdToken));
             expect(listed.folders.map((entry) => entry.kind)).toEqual(["legal-storage", "cloud"]);
+            // The one on a drive keeps it as its main folder, and gets no folder in Legal storage.
+            expect((await json<{ folders: { kind: string; id: string }[] }>(await call("GET", `/api/projects/${onDrive}/folders`, memberToken))).folders)
+              .toEqual([expect.objectContaining({ kind: "cloud", id: drive.id, position: 0 })]);
+            expect(await folder(mine, "Laufwerk")).toBeUndefined();
+            expect(notes.get(id(onDrive, "note", "Laufwerk.md"))?.values).toMatchObject({ body: "Notiz" });
 
             // Again: nothing more moves, the broken one fails again; once its content is there, it moves too.
             resetIntakeRateLimits();

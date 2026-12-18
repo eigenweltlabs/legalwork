@@ -42,7 +42,7 @@ import type { DmsCaller } from "../dms/access.ts";
 import { createFolder, ownTopFolder, putFile, shareFolder } from "../dms/service.ts";
 import { confirmChunk, missingChunks, stageChunkCopy } from "../dms/storage.ts";
 import { numberedName } from "../dms/wire.ts";
-import { ProjectRemoteSchema } from "./remote-config.ts";
+import { ProjectRemoteSchema, type ProjectRemoteConfig } from "./remote-config.ts";
 import { clearProjectFiles, storedChunkKeys } from "./storage.ts";
 import { fileCategory, toScope, touchProject } from "./wire.ts";
 
@@ -65,6 +65,9 @@ type ProjectRow = typeof projects.$inferSelect;
 type FileRow = typeof projectFiles.$inferSelect;
 /** A note or Tabular Review (or earlier run) as a row of `project_items` takes it. */
 type Item = { kind: "note" | "review"; key: string; body: string; file: FileRow };
+
+/** The folder on a network drive or in a sync app a project on the older layout was (shared-folders.ts in LegalWork). */
+const isDriveMain = (folder: ProjectRemoteConfig["folders"][number]) => folder.connectionId === "legalwork:shared-folder" && folder.folder.id === "main";
 
 /** A UUID derived from what it names: a second run of a move finds the same folder or connection. */
 function derivedId(...parts: string[]): string {
@@ -213,7 +216,7 @@ async function copyDocuments(owner: DmsCaller, projectId: string, root: string, 
  * Step 2, in one Back Office transaction under the project's lock: false when its files changed
  * since `seen` (they are copied again first). True when it is layout 2 now, or was already.
  */
-async function switchProject(tx: Tx, caller: DataCaller, project: ProjectRow, seen: number, folder: { id: string; name: string }, items: Item[], instructions: string | null): Promise<boolean> {
+async function switchProject(tx: Tx, caller: DataCaller, project: ProjectRow, seen: number, folder: { id: string; name: string } | null, items: Item[], instructions: string | null): Promise<boolean> {
   const [root] = await tx.select().from(backOfficeModels).where(eq(backOfficeModels.orgId, caller.orgId)).for("update");
   const [row] = await tx.select().from(projects).where(eq(projects.id, project.id)).for("update");
   if (!row || row.layout === 2 || row.deletedAt !== null) return true;
@@ -229,14 +232,16 @@ async function switchProject(tx: Tx, caller: DataCaller, project: ProjectRow, se
       updatedBy: item.file.updatedByUserId, updatedAt: item.file.updatedAt,
     }))).onConflictDoNothing();
   }
-  // Its folder in Legal storage first, its main folder; then the folders in cloud services it had, as they were.
-  const clouds = ProjectRemoteSchema.safeParse(row.remoteConfig).data?.folders ?? [];
-  await tx.insert(projectFolders).values([
-    { projectId: project.id, id: movedConnectionId(project.id), orgId: caller.orgId, position: 0, kind: "legal-storage" as const,
-      name: folder.name, folderId: folder.id, addedBy: project.ownerUserId },
-    ...clouds.map((cloud, index) => ({ projectId: project.id, id: cloud.id, orgId: caller.orgId, position: index + 1, kind: "cloud" as const,
-      name: cloud.folder.name, remote: cloud, addedBy: project.ownerUserId })),
-  ]).onConflictDoNothing();
+  // Its folder in Legal storage is its main folder, unless it was a folder on a network drive or in a sync app (its documents
+  // stayed there, never here); then the folders in cloud services and on drives it had, as they were.
+  const clouds = ProjectRemoteSchema.safeParse(row.remoteConfig).data?.folders ?? [], main = clouds.filter(isDriveMain);
+  const connections = [
+    ...main.map((cloud) => ({ id: cloud.id, kind: "cloud" as const, name: cloud.folder.name, remote: cloud })),
+    ...folder ? [{ id: movedConnectionId(project.id), kind: "legal-storage" as const, name: folder.name, folderId: folder.id }] : [],
+    ...clouds.filter((cloud) => !isDriveMain(cloud)).map((cloud) => ({ id: cloud.id, kind: "cloud" as const, name: cloud.folder.name, remote: cloud })),
+  ];
+  if (connections.length > 0) await tx.insert(projectFolders).values(connections.map((connection, position) =>
+    ({ ...connection, projectId: project.id, orgId: caller.orgId, position, addedBy: project.ownerUserId }))).onConflictDoNothing();
   // As records, once the project has its record (else when it gets it, service.ts).
   const seq = root.cursor + 1;
   const written: BackOfficeRecord[] = [
@@ -271,7 +276,6 @@ async function moveProject(caller: DataCaller, id: string): Promise<void> {
     const [project] = await db.select().from(projects).where(and(eq(projects.id, id), eq(projects.orgId, caller.orgId)));
     if (!project || project.layout === 2 || project.deletedAt !== null) return;
     const owner = { orgId: caller.orgId, userId: project.ownerUserId };
-    const folder = await projectFolder(owner, project);
     const files = await db.select().from(projectFiles).where(eq(projectFiles.projectId, id)).orderBy(asc(projectFiles.pathKey));
     const items: Item[] = [], documents: FileRow[] = [], keys = new Set<string>();
     for (const file of files) {
@@ -283,7 +287,10 @@ async function moveProject(caller: DataCaller, id: string): Promise<void> {
       if (item) items.push(item);
       else documents.push(file);
     }
-    const failed = await copyDocuments(owner, id, folder.id, documents);
+    // A project whose folder was on a drive has its documents there: a folder here only for documents it has here.
+    const onDrive = (ProjectRemoteSchema.safeParse(project.remoteConfig).data?.folders ?? []).some(isDriveMain);
+    const folder = onDrive && documents.length === 0 ? null : await projectFolder(owner, project);
+    const failed = folder ? await copyDocuments(owner, id, folder.id, documents) : [];
     const agents = files.find((file) => file.pathKey === "agents.md");
     const instructions = agents && agents.size <= PERSONALIZATION_LIMIT * 4 ? (await bytesOf(agents))?.toString("utf8").trim() || null : null;
     // Nothing leaves the project that is not in Legal storage.
