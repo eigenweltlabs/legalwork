@@ -11,7 +11,7 @@ A project stays on its owner's computer until they choose **Share** next to the 
 
 There is no separate "stop sharing": when the owner removes the last person (and the firm) and saves, the dialog says the project will no longer be shared, and it goes back to being only on this computer.
 
-Chats never sync with a project; a chat is shared on its own, through its own sharing.
+Chats never sync: they stay on the computer where they were written, even in a shared project.
 
 Colleagues with access get the project on their computers without doing anything: a folder in their projects folder, the documents, notes, details and tasks. They can edit everything (viewers' changes are refused by the firm); the owner, a manager or a firm admin who can see it changes who has it and what is shared, in one change. A colleague can leave a project; it is removed from their computer and the firm keeps it.
 
