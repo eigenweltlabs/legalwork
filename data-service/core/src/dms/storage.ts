@@ -70,6 +70,14 @@ async function contentLock(orgId: string, sha256: string): Promise<void> {
 const changedMeanwhile = () => new IntakeError(409, "conflict", "the content changed meanwhile: try again", { reason: "retry" });
 
 /**
+ * The firm puts a chunk it holds elsewhere (a project's, layout-move.ts) where the caller's
+ * upload of it would go, without the bytes passing through the service; confirmChunk takes it from there.
+ */
+export async function stageChunkCopy(caller: DmsCaller, sha256: string, index: number, from: string): Promise<void> {
+  await objectStore().copy(from, stagingKey(caller, sha256, index));
+}
+
+/**
  * The caller uploaded chunk `index` to their staging object. A chunk the firm
  * has already counts as theirs too only with the same bytes; nobody's chunk
  * is ever replaced.

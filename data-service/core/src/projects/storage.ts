@@ -357,6 +357,16 @@ export async function chunkDownloadLinks(projectId: string, sha256: string, size
   return Promise.all(rows.map((row) => objectStore().downloadLink(row.objectKey)));
 }
 
+/** A stored file's chunk objects, in order; null when any is missing. For the firm's own copy (layout-move.ts), never a link. */
+export async function storedChunkKeys(projectId: string, sha256: string, size: number): Promise<string[] | null> {
+  const rows = await db
+    .select({ objectKey: projectBlobChunks.objectKey })
+    .from(projectBlobChunks)
+    .where(and(ofBlob(projectId, sha256), isNotNull(projectBlobChunks.uploadedAt)))
+    .orderBy(asc(projectBlobChunks.chunkIndex));
+  return rows.length === chunkCount(size) ? rows.map((row) => row.objectKey) : null;
+}
+
 const DROPPED = { objectKey: projectBlobChunks.objectKey };
 
 /**
@@ -455,6 +465,19 @@ export async function dropProjectFiles(projectId: string, category?: (path: stri
     return;
   }
   if (gone.length > 0) await dropUnreferenced(projectId, [...new Set(gone.map((row) => row.sha256))]);
+}
+
+/**
+ * Every file of a project leaves it, in the caller's transaction, which holds the project's lock
+ * (layout-move.ts): machines learn each as removed and list everything again. Its content goes
+ * with the deletions the chunks' rows queue (object_deletions), once the transaction commits.
+ */
+export async function clearProjectFiles(tx: Tx, projectId: string): Promise<void> {
+  const gone = await tx.delete(projectFiles).where(eq(projectFiles.projectId, projectId)).returning({ pathKey: projectFiles.pathKey, path: projectFiles.path });
+  gone.sort((a, b) => (a.pathKey < b.pathKey ? -1 : a.pathKey > b.pathKey ? 1 : 0));
+  if (gone.length > 0) await recordRemovals(tx, projectId, gone, await nextFileSeq(tx, projectId, gone.length));
+  await nextFileSeq(tx, projectId, 1, true);
+  await tx.delete(projectBlobChunks).where(eq(projectBlobChunks.projectId, projectId));
 }
 
 /** A deleted firm's project documents, content included. The records stay, empty. */

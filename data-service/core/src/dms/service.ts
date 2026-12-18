@@ -95,6 +95,13 @@ export async function folderInfo(caller: DmsCaller, id: string) {
   return { folder: toFolder(chain, rank), path: crumbs(chain, caller.userId), inherited: inherited(chain, caller.userId) };
 }
 
+/** The caller's own live folder of this name at their top, case aside, or null (layout-move.ts files moved projects in one). */
+export async function ownTopFolder(caller: DmsCaller, name: string): Promise<string | null> {
+  const [row] = await db.select({ id: dmsFolders.id }).from(dmsFolders).where(and(eq(dmsFolders.orgId, caller.orgId), isNull(dmsFolders.parentId),
+    eq(dmsFolders.ownerUserId, caller.userId), isNull(dmsFolders.deletedAt), sql`lower(${dmsFolders.name}) = lower(${name})`)).limit(1);
+  return row?.id ?? null;
+}
+
 /** A new folder: at the caller's top (theirs), or in a folder they edit. The same id again is the same folder. */
 export async function createFolder(caller: DmsCaller, input: { id?: string; parentId: string | null; name: string }) {
   return db.transaction(async () => {

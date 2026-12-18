@@ -55,6 +55,11 @@ vi.mock("@teameigenweltlabs/data-service-core/storage/object-store", async (impo
     get: async (key: string) => storage.objects.get(key) ?? null,
     size: (key: string) => storage.hangs ? new Promise<never>(() => {}) : Promise.resolve(storage.objects.get(key)?.byteLength ?? null),
     remove: async (keys: string[]) => { for (const key of keys) storage.objects.delete(key); },
+    copy: async (from: string, to: string) => {
+      const bytes = storage.objects.get(from);
+      if (!bytes) throw new Error(`no object ${from}`);
+      storage.objects.set(to, Buffer.from(bytes));
+    },
     uploadLink: async (key: string) => `${storage.base}/__fixture/objects/${encodeURIComponent(key)}`,
     downloadLink: async (key: string) => `${storage.base}/__fixture/objects/${encodeURIComponent(key)}`,
   };
@@ -5360,6 +5365,141 @@ describe("Back Office access at the firm", () => {
           expect((await listed(memberToken, after)).folders.map((folder) => folder.id)).not.toContain(own.values.connectionId);
           await json(await call("DELETE", `/api/projects/${after}/folders/${own.values.connectionId}`, memberToken));
           expect((await records("folderConnections")).get(own.id)?.archivedAt).toBeNull();
+        });
+      });
+
+      describe("moving the firm's older projects to Legal storage and Back Office (layout 1 to 2)", () => {
+        const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+        const CHUNK = 8 * 1024 * 1024;
+        const legacy = { documents: true, notes: true, tasks: true, recordings: true, metadata: true, reviews: true };
+        const remote = { id: randomUUID(), connectionId: "conn-1", connectionName: "SharePoint", connectionFingerprint: "f".repeat(64), folder: { path: "/Clients/Acme", name: "Acme" } };
+        /** A file as the older sync left it at the firm: its row, and its content in chunks (`missing`: one never arrived). */
+        const stored = async (projectId: string, path: string, bytes: Buffer, options: { missing?: boolean } = {}) => {
+          const sha = sha256(bytes);
+          for (let index = 0; index * CHUNK < bytes.byteLength; index++) {
+            const key = `projects/${projectId}/${sha}/${index}/${randomUUID()}`;
+            if (!options.missing) storage.objects.set(key, bytes.subarray(index * CHUNK, (index + 1) * CHUNK));
+            await owner(`INSERT INTO project_blob_chunks (project_id, sha256, chunk_index, object_key, uploaded_at) VALUES ($1, $2, $3, $4, now()) ON CONFLICT DO NOTHING`,
+              [projectId, sha, index, key]);
+          }
+          await owner(`UPDATE projects SET file_seq = file_seq + 1 WHERE id = $1`, [projectId]);
+          await owner(`INSERT INTO project_files (project_id, path_key, path, sha256, size, content_type, updated_by_user_id, updated_at, seq)
+            SELECT $1, $2, $3, $4, $5, 'application/octet-stream', $6, '2026-03-04T05:06:07Z', file_seq FROM projects WHERE id = $1`,
+            [projectId, path.toLowerCase(), path, sha, bytes.byteLength, member]);
+          return sha;
+        };
+        /** A project made by an older LegalWork (no layout), with its record. */
+        const older = async (bearer: string, name: string, body: { [key: string]: unknown }) => {
+          const id = randomUUID();
+          await json(await call("POST", "/api/projects", bearer, { id, name, scope: legacy, ...body }), 201);
+          await saved(bearer, create("projects", { name }, { id, access: "members", sharing: { entries: [], follows: false } }));
+          return id;
+        };
+        const move = (bearer: string, apply: boolean) => call("POST", "/api/back-office/project-layout", bearer, { apply });
+        /** A Legal storage folder's files by their path below it, with their content's hash. */
+        const tree = async (folderId: string) => new Map((await owner<{ path: string; sha256: string }>(`WITH RECURSIVE tree(id, path) AS (
+              SELECT id, ''::text FROM dms_folders WHERE id = $1
+              UNION ALL SELECT f.id, tree.path || f.name || '/' FROM dms_folders f JOIN tree ON f.parent_id = tree.id WHERE f.deleted_at IS NULL)
+            SELECT tree.path || fi.name AS path, r.sha256 FROM tree JOIN dms_files fi ON fi.folder_id = tree.id AND fi.deleted_at IS NULL
+              JOIN dms_revisions r ON r.file_id = fi.id AND r.number = fi.current_revision`, [folderId])).map((row) => [row.path, row.sha256]));
+        const folder = async (parentId: string, name: string) =>
+          (await owner<{ id: string; access: string; org_role: string }>("SELECT id, access, org_role FROM dms_folders WHERE parent_id = $1 AND name = $2 AND deleted_at IS NULL", [parentId, name]))[0];
+        const top = async (userId: string, name: string) =>
+          (await owner<{ id: string }>("SELECT id FROM dms_folders WHERE org_id = $1 AND owner_user_id = $2 AND parent_id IS NULL AND name = $3 AND deleted_at IS NULL", [orgId, userId, name]))[0]?.id;
+        const project = async (id: string) =>
+          (await owner<{ layout: number | null; scope: { documents: boolean }; files: number }>(
+            "SELECT layout, scope, (SELECT count(*)::int FROM project_files WHERE project_id = $1) AS files FROM projects WHERE id = $1", [id]))[0];
+        const reviewJson = (id: string, name: string, status: string) => JSON.stringify({ id, name, status, documents: [{}, {}], columns: [{}, {}, {}], rows: [] });
+
+        it("moves each older project once: its documents into Projects/<name> in its owner's Legal storage, shared as the project is; its notes and reviews into records; a broken one waits for the next run", async () => {
+          storage.on = true;
+          try {
+            const [adminToken, memberToken, thirdToken] = await connect("everyone");
+            // The member's own top folder of that name, made before: the moved projects go into it.
+            const mine = (await json<{ folder: { id: string } }>(await call("POST", "/api/dms/folders", memberToken, { name: "projects", parentId: null }), 201)).folder.id;
+            const muller = await older(memberToken, "Akte Müller", { access: "members", members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }],
+              remote: { version: 1, folders: [remote], context: "", initialization: "ready" } });
+            const meier = await older(adminToken, "Akte/Meier", { access: "org", orgRole: "viewer" });
+            const twin = await older(memberToken, "Akte Müller", { access: "members" });
+            const broken = await older(memberToken, "Defekt", { access: "members" });
+            const current = randomUUID();
+            await json(await call("POST", "/api/projects", memberToken, { id: current, name: "Neu", scope: { ...legacy, documents: false }, access: "members", layout: 2 }), 201);
+            resetIntakeRateLimits();
+
+            const review = randomUUID(), run = `history/${review}-${randomUUID()}.json`;
+            const large = randomBytes(CHUNK + 1024);
+            const files: [string, Buffer][] = [
+              ["Vertrag.pdf", Buffer.from("PDF Vertrag")], ["Akte.pdf", large], ["Schriftsätze/Klage.docx", Buffer.from("Klage")],
+              ["Schriftsätze/Anlagen/K1.pdf", Buffer.from("K1")], ["Notes/Skizze.png", Buffer.from("PNG")], ["recordings/Termin/transcript.md", Buffer.from("Transkript")],
+            ];
+            const shas = new Map<string, string>();
+            for (const [path, bytes] of files) shas.set(path, await stored(muller, path, bytes));
+            await stored(muller, "Notes/Telefonat.md", Buffer.from("# Telefonat\nMandant rief an."));
+            await stored(muller, `.legalwork/reviews/${review}.json`, Buffer.from(reviewJson(review, "Prüfung", "needs_review")));
+            await stored(muller, `.legalwork/reviews/${run}`, Buffer.from(reviewJson(review, "Prüfung", "complete")));
+            await stored(muller, ".legalwork/state.json", Buffer.from("{}"));
+            await stored(meier, "Brief.docx", Buffer.from("PDF Vertrag"));
+            await stored(meier, "Notes/Plan.md", Buffer.from("Plan"));
+            await stored(twin, "Notes/Telefonat.md", Buffer.from("Anderes Telefonat"));
+            const gap = await stored(broken, "Fehlt.pdf", Buffer.from("fehlt"), { missing: true });
+            await stored(broken, "Da.pdf", Buffer.from("da"));
+
+            // Firm admins only; counted first.
+            expect((await move(memberToken, false)).status).toBe(403);
+            expect(await json(await move(adminToken, false))).toEqual({ legacy: 4, moved: 0, failed: [] });
+            const first = await json<{ legacy: number; moved: number; failed: { projectId: string; name: string; message: string }[] }>(await move(adminToken, true));
+            expect(first).toMatchObject({ legacy: 1, moved: 3, failed: [{ projectId: broken, name: "Defekt" }] });
+            expect(first.failed[0].message).toContain("1 file(s) could not be copied to Legal storage: Fehlt.pdf");
+
+            // Each project in Projects/<name> at its owner's top; a name taken gets "(2)", a slash goes.
+            for (const id of [muller, meier, twin]) expect(await project(id)).toEqual({ layout: 2, scope: expect.objectContaining({ documents: false }), files: 0 });
+            expect(await project(current)).toMatchObject({ layout: 2 });
+            expect(await project(broken)).toMatchObject({ layout: null, files: 2 });
+            expect(await top(member, "Projects")).toBeUndefined();
+            const mullerFolder = await folder(mine, "Akte Müller"), twinFolder = await folder(mine, "Akte Müller (2)");
+            const meierFolder = await folder(await top(admin, "Projects"), "Akte Meier");
+            expect(Object.fromEntries(await tree(mullerFolder.id))).toEqual(Object.fromEntries(shas));
+            expect(Object.fromEntries(await tree(meierFolder.id))).toEqual({ "Brief.docx": shas.get("Vertrag.pdf") });
+            expect(await tree(twinFolder.id)).toEqual(new Map());
+            // The content itself, both chunks of the large one.
+            const chunks = await owner<{ object_key: string }>("SELECT object_key FROM dms_chunks WHERE org_id = $1 AND sha256 = $2 ORDER BY chunk_index", [orgId, shas.get("Akte.pdf")]);
+            expect(Buffer.concat(chunks.map((row) => storage.objects.get(row.object_key) ?? Buffer.alloc(0))).equals(large)).toBe(true);
+            // Shared as the project is.
+            expect(mullerFolder).toMatchObject({ access: "members" });
+            expect(await owner("SELECT user_id, role FROM dms_folder_members WHERE folder_id = $1 ORDER BY user_id", [mullerFolder.id]))
+              .toEqual([{ user_id: admin, role: "editor" }, { user_id: third, role: "viewer" }]);
+            expect(meierFolder).toMatchObject({ access: "org", org_role: "viewer" });
+            expect((await call("GET", `/api/dms/folders/${mullerFolder.id}`, thirdToken)).status).toBe(200);
+            expect((await call("GET", `/api/dms/folders/${twinFolder.id}`, thirdToken)).status).not.toBe(200);
+
+            // Notes, reviews and earlier runs are records now, its folders connections: the Legal storage one first, then the cloud one.
+            const id = projectItemRecordId;
+            const [notes, reviews, runs, connections] = [await records("notes"), await records("reviews"), await records("reviewRuns"), await records("folderConnections")];
+            expect(notes.get(id(muller, "note", "Telefonat.md"))).toMatchObject({ values: { name: "Telefonat", body: "# Telefonat\nMandant rief an.", project: muller } });
+            expect(notes.get(id(meier, "note", "Plan.md"))?.values).toMatchObject({ body: "Plan", project: meier });
+            expect(notes.get(id(twin, "note", "Telefonat.md"))?.values).toMatchObject({ body: "Anderes Telefonat" });
+            expect(reviews.get(id(muller, "review", `${review}.json`))?.values).toMatchObject({ name: "Prüfung", project: muller });
+            expect(runs.get(id(muller, "run", run))?.values).toMatchObject({ project: muller });
+            const linked = [...connections.values()].filter((record) => record.values.project === muller).sort((a, b) => Number(a.values.position) - Number(b.values.position));
+            expect(linked.map((record) => record.values)).toEqual([
+              expect.objectContaining({ kind: "Legal storage", legalStorageFolder: mullerFolder.id, name: "Akte Müller", position: 0, shared: true }),
+              expect.objectContaining({ kind: "Cloud storage", position: 1, connectionId: remote.id, shared: true }),
+            ]);
+            // What a computer of a colleague is told about the project's folders.
+            const listed = await json<{ folders: { kind: string; folderId?: string }[] }>(await call("GET", `/api/projects/${muller}/folders`, thirdToken));
+            expect(listed.folders.map((entry) => entry.kind)).toEqual(["legal-storage", "cloud"]);
+
+            // Again: nothing more moves, the broken one fails again; once its content is there, it moves too.
+            resetIntakeRateLimits();
+            expect(await json(await move(adminToken, true))).toMatchObject({ legacy: 1, moved: 0, failed: [{ projectId: broken }] });
+            const [missing] = await owner<{ object_key: string }>("SELECT object_key FROM project_blob_chunks WHERE project_id = $1 AND sha256 = $2", [broken, gap]);
+            storage.objects.set(missing.object_key, Buffer.from("fehlt"));
+            expect(await json(await move(adminToken, true))).toEqual({ legacy: 0, moved: 1, failed: [] });
+            expect(Object.fromEntries(await tree((await folder(mine, "Defekt")).id))).toEqual({ "Da.pdf": sha256(Buffer.from("da")), "Fehlt.pdf": gap });
+            expect(await json(await move(adminToken, false))).toEqual({ legacy: 0, moved: 0, failed: [] });
+          } finally {
+            storage.on = false;
+          }
         });
       });
 
