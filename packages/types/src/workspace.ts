@@ -17,6 +17,23 @@ export type { ProjectField, ProjectRecordReference } from "./project-templates.j
  */
 export type WorkspaceKind = "local";
 
+/** Luna writes both strings in full. The icon is a presentation hint only. */
+export type FirstProjectStarter = {
+  title: string;
+  prompt: string;
+  icon?: "mail" | "document" | "list" | "chat";
+};
+
+export type FirstProjectDetails = {
+  name: string;
+  client: string | null;
+  matter: string | null;
+};
+
+export type FirstProjectSuggestion = FirstProjectDetails & {
+  starters?: FirstProjectStarter[];
+};
+
 /** Read-only discriminator for archived records from versions with remote agent workspaces. */
 export function isRetiredRemoteWorkspace(value: unknown): boolean {
   return typeof value === "object" && value !== null && "workspaceType" in value && value.workspaceType === "remote";

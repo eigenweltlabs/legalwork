@@ -6,7 +6,7 @@ Recorder captures audio and produces a transcript. Dictation inserts recognized 
 
 ## Recorder
 
-Open **Recorder** or its panel and complete setup. Use **Settings > Recorder** to select a transcription source and language. For the controls, download states, dictation setup and meeting settings, read [Recorder settings](recorder-settings.md). A local model must be installed; a cloud option must be available to your account and connected.
+With an Eigenwelt account that offers cloud transcription, LegalWork selects it automatically if transcription is not already set up. Press the microphone in chat and grant microphone access when asked. For meetings, open **More apps > Recorder** and complete setup. Use **Settings > Recorder** to select a transcription source and language. For the controls, download states, dictation setup and meeting settings, read [Recorder settings](recorder-settings.md). A local model must be installed; a cloud option must be available to your account and connected.
 
 Choose microphone, system audio or app audio from the sources available on your platform. Grant microphone permission and any audio/screen-capture permission the OS requests. App-specific capture requires a supported macOS version; on Windows, system audio is the route for call audio across applications. Missing or disabled sources cannot be fixed by changing the chat model.
 

@@ -3,7 +3,7 @@ import { realpath } from "node:fs/promises";
 import { basename, posix, relative, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { ProjectFolderLocation } from "@legalwork/types/workspace";
-import { cloudPlace, cloudRoots, isCloudFolder } from "./cloud-folder.js";
+import { cloudPlace, cloudRoots, isCloudFolder, isLegalStorageMount } from "./cloud-folder.js";
 import { isTresoritDrive } from "./cloud-folder-windows.js";
 import { windowsNative } from "./windows-native/index.js";
 
@@ -89,6 +89,9 @@ async function windowsLocation(path: string): Promise<ProjectFolderLocation> {
 export async function folderLocation(path: string): Promise<ProjectFolderLocation> {
   const absolute = (process.platform === "win32" ? win32 : posix).isAbsolute(path) ? resolve(path) : path;
   const canonical = await realpath(absolute).catch(() => absolute);
+  // A shortcut under another provider must not turn our own folder into a
+  // portable reference to that provider.
+  if (isLegalStorageMount(canonical)) return { kind: "cloud" };
   try {
     if (await isCloudFolder(canonical)) {
       const roots = await cloudRoots();

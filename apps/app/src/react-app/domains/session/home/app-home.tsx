@@ -10,7 +10,6 @@ import { ClassModelSelect, StartingModelSelect } from "@/components/class-model-
 import type { ClassPicker, ModelPickerStartup } from "@/react-app/kernel/use-class-picker";
 import { ModelSelect } from "@/components/model-select";
 import { ModelBehaviorSelect } from "@/components/model-behavior-select";
-import { TaskSuggestionCards } from "@/components/chat/task-suggestions";
 import { WelcomeSurface } from "@/components/chat/session-welcome";
 import { MessageContent } from "@/components/ui/message";
 import { PendingStatus } from "@/components/chat/pending-status";
@@ -204,7 +203,6 @@ export function AppHome(props: AppHomeProps) {
             <input ref={fileInput} className="sr-only" type="file" multiple tabIndex={-1} aria-label={t("home.add_files")} disabled={busy} onChange={(event) => { addAttachments(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
             {error ? <p role="alert" className="lw-home-error">{error}</p> : null}
           </form>
-          <TaskSuggestionCards className="lw-home-suggestions" providerConnectedCount={props.providerConnectedCount} onConnect={props.onConnect} onSelect={(prompt) => { if (!busy) { setText(prompt); requestAnimationFrame(focusPrompt); } }} />
         </WelcomeSurface>
       </div>
     </div>

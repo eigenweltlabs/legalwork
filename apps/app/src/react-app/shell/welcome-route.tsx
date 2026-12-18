@@ -20,8 +20,7 @@ import { useBootState } from "./boot-state";
 /**
  * First launch: the welcome screen, then the in-app setup. Setup runs in the
  * Assistant's project, which every member has: signing in and the shared
- * settings need a project's engine, and the member's own first project is
- * made at the end of setup.
+ * settings need a project's engine. A personal project can wait until later.
  */
 export function WelcomeRoute() {
   const navigate = useNavigate();
@@ -112,7 +111,7 @@ export function WelcomeRoute() {
       onStart={handleStart}
       busy={busy}
       error={error}
-      progress={onboardingProgress("welcome", { desktop: isDesktopRuntime(), recorder: true })}
+      progress={onboardingProgress("welcome", { desktop: isDesktopRuntime() })}
       analyticsEnabled={analyticsEnabled}
       onAnalyticsChange={setAnalyticsEnabled}
     />

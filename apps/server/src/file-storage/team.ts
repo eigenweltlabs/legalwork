@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isLegalStorageDrive } from "../legal-storage/native/mount.js";
 import { ApiError } from "../errors.js";
 import { eigenweltDataTarget } from "../eigenwelt-endpoints.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
@@ -227,9 +228,10 @@ export class TeamStorage {
         if (retries) return this.load(workspaceId, generation, retries - 1);
         throw new ApiError(503, "storage_team_unavailable", "Team authorization changed while syncing. Try again.");
       }
+      const connections = feed.data.connections.filter(({ input }) => input.config.kind !== "drive" || !isLegalStorageDrive(input.config.place));
       const snapshot: Snapshot = {
         status: { connected: true, canManage: feed.data.canManage },
-        connections: feed.data.connections.map((item) => ({
+        connections: connections.map((item) => ({
           ...item.input,
           id: `team:${item.id}`,
           workspaceId,

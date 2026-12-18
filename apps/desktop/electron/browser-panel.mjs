@@ -789,6 +789,7 @@ function createWindowBrowserPanel({ app, BaseWindow, WebContentsView, clipboard,
     } catch {
       // already removed
     }
+    syncCornerMasks();
   }
 
   // The renderer reports bounds in CSS pixels, which Electron scales by the main
@@ -817,6 +818,72 @@ function createWindowBrowserPanel({ app, BaseWindow, WebContentsView, clipboard,
     };
   }
 
+  function placeView(view, bounds) {
+    view.setBounds(scaleRendererBounds(bounds));
+    syncCornerMasks();
+  }
+
+  // A page view is a plain rectangle over the window. Where it reaches the rounded
+  // bottom corners of the workspace, a small transparent view on top draws the
+  // corner (fill outside the curve, border along it); the page itself is untouched.
+  const cornerMasks = new Map();
+  const CORNER_COLOR = /^[#a-z0-9(),.%\s-]{1,120}$/i;
+
+  function cornerMaskHtml(side, radius, fill, stroke, flatBottom, line) {
+    return `<!doctype html><html><body style="margin:0;overflow:hidden;background:transparent">`
+      + `<div style="position:absolute;${side}:0;bottom:0;width:${radius * 2}px;height:${radius * 2}px;box-sizing:border-box;`
+      + `border:${line}px solid ${stroke};border-radius:${radius}px;box-shadow:0 0 0 ${radius}px ${fill}"></div>`
+      // Beside the sidebar the window's bottom line runs on under the curve, as the page draws it.
+      + (flatBottom ? `<div style="position:absolute;left:0;right:0;bottom:0;height:${line}px;background:linear-gradient(${stroke},${stroke}),${fill}"></div>` : "")
+      + `</body></html>`;
+  }
+
+  function wantedCorners() {
+    const wanted = new Map();
+    if (!browserViewVisible) return wanted;
+    const visible = paneBounds.size ? [...paneBounds.entries()] : activeBrowserTabId && lastBrowserBounds ? [[activeBrowserTabId, lastBrowserBounds]] : [];
+    for (const [tabId, bounds] of visible) {
+      const view = getBrowserTab(tabId)?.view;
+      if (!view || capturingViews.has(view) || !window()?.contentView.children.includes(view)) continue;
+      for (const corner of Array.isArray(bounds.corners) ? bounds.corners : []) {
+        if ((corner?.side !== "left" && corner?.side !== "right") || ![corner.x, corner.y, corner.radius].every(Number.isFinite) || corner.radius <= 0) continue;
+        if (!CORNER_COLOR.test(String(corner.fill)) || !CORNER_COLOR.test(String(corner.stroke))) continue;
+        wanted.set(corner.side, corner);
+      }
+    }
+    return wanted;
+  }
+
+  function syncCornerMasks() {
+    const mainWindow = window();
+    if (!mainWindow) return;
+    const wanted = wantedCorners();
+    for (const side of ["left", "right"]) {
+      const corner = wanted.get(side);
+      let mask = cornerMasks.get(side);
+      if (!corner) {
+        if (mask && mainWindow.contentView.children.includes(mask.view)) mainWindow.contentView.removeChildView(mask.view);
+        continue;
+      }
+      if (!mask || mask.view.webContents.isDestroyed()) {
+        const view = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false } });
+        view.setBackgroundColor?.("#00000000");
+        mask = { view, html: "" };
+        cornerMasks.set(side, mask);
+      }
+      const box = scaleRendererBounds({ x: corner.x, y: corner.y, width: corner.radius, height: corner.radius });
+      const line = Math.max(1, Math.round(mainWindowZoomFactor()));
+      const html = cornerMaskHtml(side, box.width, corner.fill, corner.stroke, corner.flatBottom === true, line);
+      if (mask.html !== html) {
+        mask.html = html;
+        void mask.view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(() => {});
+      }
+      mask.view.setBounds(box);
+      // Adding a child that is already present raises it above the page views.
+      mainWindow.contentView.addChildView(mask.view);
+    }
+  }
+
   function scaleRendererPoint(point) {
     const zoom = mainWindowZoomFactor();
     return { x: Math.round(point.x * zoom), y: Math.round(point.y * zoom) };
@@ -830,7 +897,7 @@ function createWindowBrowserPanel({ app, BaseWindow, WebContentsView, clipboard,
       const bounds = paneBounds.size ? paneBounds.get(id) : id === activeBrowserTabId ? lastBrowserBounds : null;
       if (!bounds || bounds.width <= 0 || bounds.height <= 0) { detachBrowserView(tab.view); continue; }
       if (!mainWindow.contentView.children.includes(tab.view)) mainWindow.contentView.addChildView(tab.view);
-      tab.view.setBounds(scaleRendererBounds(bounds));
+      placeView(tab.view, bounds);
       tab.view.setVisible?.(true);
     }
   }
@@ -940,7 +1007,7 @@ function createWindowBrowserPanel({ app, BaseWindow, WebContentsView, clipboard,
     const view = getActiveBrowserView();
     attachActiveBrowserView();
     if (bounds.width > 0 && bounds.height > 0) {
-      view?.setBounds(scaleRendererBounds(bounds));
+      if (view) placeView(view, bounds);
     }
     const url = view?.webContents.getURL();
     if (preloadDefault && (!url || url === "about:blank")) {
@@ -975,6 +1042,10 @@ function createWindowBrowserPanel({ app, BaseWindow, WebContentsView, clipboard,
     menuOverlayView = null;
     menuOverlayRequest = null;
     try { overlayView?.webContents.close(); } catch { /* already destroyed */ }
+    for (const mask of cornerMasks.values()) {
+      try { mask.view.webContents.close(); } catch { /* already destroyed */ }
+    }
+    cornerMasks.clear();
     for (const tab of browserTabs.values()) {
       tab.previewRefresh.dispose();
       capture.close(tab.view.webContents);
@@ -1060,13 +1131,13 @@ function createWindowBrowserPanel({ app, BaseWindow, WebContentsView, clipboard,
         if (!paneBounds.has(tabId)) return;
         paneBounds.set(tabId, bounds);
         const view = getBrowserTab(tabId)?.view;
-        if (view && bounds.width > 0 && bounds.height > 0) view.setBounds(scaleRendererBounds(bounds));
+        if (view && bounds.width > 0 && bounds.height > 0) placeView(view, bounds);
         return;
       }
       lastBrowserBounds = bounds;
       const view = getActiveBrowserView();
       if (view && browserViewVisible && bounds.width > 0 && bounds.height > 0) {
-        view.setBounds(scaleRendererBounds(bounds));
+        placeView(view, bounds);
       }
     });
     ipcMain.handle("legalwork:browser:state", () => {

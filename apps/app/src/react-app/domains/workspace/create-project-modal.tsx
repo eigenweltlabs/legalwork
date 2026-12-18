@@ -1,7 +1,7 @@
 import { applyProjectTemplate, localizedTemplateFields, useProjectDefaultsStore } from "./project-defaults-store";
 import { useProjectTemplateCatalog } from "./project-template-catalog";
 import { ProjectTemplateSelect } from "./project-template-select";
-import { projectFieldsSchema, type ProjectField, type ProjectFolderInput, type ProjectRecordReference } from "@legalwork/types/workspace";
+import { projectFieldsSchema, type FirstProjectDetails, type ProjectField, type ProjectFolderInput, type ProjectRecordReference } from "@legalwork/types/workspace";
 import { ProjectCreationRecordPicker } from "./project-creation-record-picker";
 import type { StorageRoot } from "@legalwork/types/file-storage";
 import { FolderKindIcon, driveOf, useFolderPicker, type PickedFolder } from "./project-folder-picker";
@@ -30,6 +30,7 @@ export type CreateProjectInput = {
   name: string;
   templateId?: string | null;
   projectFields?: ProjectField[];
+  firstProjectRecords?: Pick<FirstProjectDetails, "client" | "matter">;
   templateLanguage: "en" | "de";
   matters?: ProjectRecordReference;
   initializeFromFolders?: boolean;

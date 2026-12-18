@@ -1,9 +1,9 @@
 /** @jsxImportSource react */
 /**
  * The plan screen. LegalWork has no free model tier, so while no model is
- * usable (see aiAccessState) this screen lies over the blurred app, and it is
- * the last onboarding step. A free own-model banner below Plus, Pro and Max cards
- * with the same tiers as the platform.
+ * usable (see aiAccessState) this screen lies over the blurred app.
+ * During setup it comes before email, calendars and files. A banner below
+ * the Plus, Pro and Max cards offers the free own-model option.
  *
  *  - Own model is free and opens the provider connection. Closing that
  *    without connecting lands back here: the route keeps the screen up until

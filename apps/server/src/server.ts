@@ -167,6 +167,8 @@ import { registerOfficeToolRoutes } from "./routes/office-tools.js";
 import { BenchmarkRunner, type BenchmarkOpencodeClient } from "./benchmarks/runner.js";
 import { openBenchmarkStore } from "./benchmarks/store.js";
 import { registerBenchmarkRoutes } from "./routes/benchmarks.js";
+import { assertExternalFolder, checkFolderConnection } from "./legal-storage/native/mount.js";
+import { startNativeLocation } from "./legal-storage/native/location.js";
 import { registerStorageRoutes } from "./routes/file-storage.js";
 import { DocumentPreparation } from "./document-preparation/service.js";
 import { ReviewService } from "./reviews/service.js";
@@ -1310,6 +1312,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   });
 
   config.port = server.port;
+  const stopNativeLocation = startNativeLocation(config);
 
   if (config.autoDownloadOcr && !config.readOnly) void ocr.downloadDefaultIfNeeded();
 
@@ -1388,6 +1391,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     invalidateRawHttpTrust: () => rawHttpTransport?.rotate(),
     stop: async () => {
       for (const stop of backgroundStops.splice(0).reverse()) stop();
+      await stopNativeLocation?.();
       await originalImageCleanup?.close();
       await agentSandbox.stop();
       await rawHttpTransport?.close();
@@ -2925,6 +2929,7 @@ function createRoutes(
     const reserved = await Promise.all([workspaceContentPath(workspace), workspace.path].map(path => canonicalFilePath(path)));
     const added = await Promise.all(paths.map(async (input) => {
       const path = await canonicalFilePath(input.trim()).catch(() => "");
+      assertExternalFolder(path);
       if (!isAbsolute(path) || !(await stat(path).then(info => info.isDirectory(), () => false)))
         throw new ApiError(400, "project_folder_unavailable", "Choose an existing folder on this computer.");
       if ((await Promise.all(reserved.map(async root => await pathWithin(root, path) || await pathWithin(path, root)))).some(Boolean))
@@ -3041,6 +3046,7 @@ function createRoutes(
     const address = sharedAddress(shared);
     const path = body.path ?? await findSharedFolder(shared);
     if (!path) throw new ApiError(409, "project_shared_folder_missing", "This folder is not on this computer yet. Connect the drive or sync it, or choose the folder.", { address });
+    await checkFolderConnection(path);
     if (!sameSharedFolder(shared, await folderLocation(path)))
       throw new ApiError(400, "project_shared_folder_mismatch", `This is another folder. Choose ${address} on this computer.`, { address });
     if (details.removedSharedFolders?.includes(shared.id)) await updateProjectRemovedSharedFolders(workspace.path, ids => ids.filter(id => id !== shared.id));

@@ -16,6 +16,7 @@ import powerpointIcon from "@/assets/office/powerpoint.png";
 import wordIcon from "@/assets/office/word.png";
 import type { OfficeAddinAppId } from "@legalwork/types/desktop-ipc";
 import { t } from "@/i18n";
+import { orgPolicyAllows } from "../connections/org-policy";
 
 import {
   CoverBackButton,
@@ -69,9 +70,11 @@ export function OfficeStep(props: {
       setCertTrusted(false);
       return;
     }
+    let cancelled = false;
     void (async () => {
       try {
         const status = await desktopBridge.officeAddinStatus();
+        if (cancelled) return;
         if (!status.supported) {
           props.onDone("unavailable");
           return;
@@ -88,9 +91,10 @@ export function OfficeStep(props: {
         setApps(detected);
         setCertTrusted(status.certTrusted);
       } catch {
-        props.onDone("unavailable");
+        if (!cancelled) props.onDone("unavailable");
       }
     })();
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -101,6 +105,7 @@ export function OfficeStep(props: {
       if (demo) {
         await new Promise((resolve) => setTimeout(resolve, 1100));
       } else {
+        if (!await orgPolicyAllows("officeAddins.allow")) return;
         const result = await desktopBridge.officeAddinInstall(app.id);
         if (!result.ok) {
           setError(result.error ?? t("office_addins.install_failed"));

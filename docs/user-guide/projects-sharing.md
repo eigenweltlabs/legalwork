@@ -24,7 +24,7 @@ To add a folder, choose **Add folder…**, and for each further one **Add anothe
 
 1. Select **LegalStorage**. Click a folder to select it and choose **Use “…”**. To go into a folder, double-click it or choose the arrow at its end; **Use this folder** then takes the folder you are in. A folder you can only view can be used too: it shows **View only**, and the assistant only reads it. To make a new folder, choose **New folder** (at the top of LegalStorage or in a folder you can add to), enter its name and choose **Create**. The new folder is selected: use it, or open it to make another folder inside it.
 2. Or select a sync folder or network drive on this computer, such as Nextcloud, OneDrive or iCloud Drive, or a connected storage, such as SharePoint or Google Drive, and choose a folder the same way. **New folder** works there too. For a drive you haven't added yet, LegalWork asks whether to add it as a global integration: choose **Add integration**, so it shows in **Files** and Memory Drive and agents in every chat can use it, or **Not now**. The project uses the folder you chose either way.
-3. Or select **Choose a folder on this computer…** and pick any folder, including folders on network drives and in cloud sync folders.
+3. For a local folder, network drive or another sync service, select **Choose a folder on this computer…**. If the folder is under **LegalStorage** in Finder or File Explorer, select **LegalStorage** in the picker. It appears once, even when it is also on this computer.
 
 Files in a folder show greyed below its folders, so you can tell which folder you are in. Only a folder can be chosen.
 
@@ -106,7 +106,7 @@ To add a folder, choose **Add folder** in **Folders** and pick one in **Choose a
 Open a folder's **…** menu (or right-click it) for more:
 
 - **Open in Files**, for a LegalStorage folder, opens it on the **Files** page, with its versions, trash and sharing.
-- **Open in Finder** (on Windows **Open in Explorer**), for a folder on this computer or in LegalStorage, opens it (or its synced copy) on this computer.
+- **Open in Finder** (on Windows **Open in Explorer**) opens a folder on this computer. For LegalStorage, browse the same folder structure under [LegalStorage in Finder and File Explorer](files-documents.md#legalstorage-in-finder-and-file-explorer).
 - **Make main folder** makes it the project's main folder. New files go there from now on.
 - **Copy into LegalStorage…**, for a folder only on this computer. See below.
 - **Remove from project** asks **Remove “…” from the project?** first. The folder and its files stay where they are; the assistant stops working with them in this project. A project keeps at least one folder.

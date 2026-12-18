@@ -10,6 +10,7 @@
 // listed here) and apps/desktop/scripts/check-packaged-server-imports.mjs (every listed module is inside app.asar).
 export const HOST_MODULES = [
   "embedded.js", // electron/runtime.mjs: the in-process server; embedded-server-path.mjs looks for it
+  "legal-storage/native/mount.js", // electron/main.mjs: keep the OS location out of folder connections
   "host-process.js", // electron/server-process.mjs: the server in its own utility process
   "file-storage/oauth/vault.js", // electron/runtime.mjs credentialVault()
   "browser-passwords.js", // electron/runtime.mjs browserPasswords(), server-process-host.mjs

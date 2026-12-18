@@ -11,6 +11,7 @@ import { calendarDay, formatCalendarDay, occursOnDay, shiftDay } from "./calenda
 import { CALENDAR_HOUR_HEIGHT, layoutCalendarDay } from "./calendar-layout";
 import { CALENDAR_ZOOM_KEY, CALENDAR_ZOOM_MAX, CALENDAR_ZOOM_MIN, clampCalendarZoom, readCalendarZoom } from "./calendar-scale";
 
+import { EventMovePreview, useCalendarEventMove, type CalendarMove } from "./calendar-event-move";
 import { CalendarRangeTarget, type CalendarRangeSelection } from "./calendar-range-selection";
 
 const MAX_VISIBLE_HOURS_AT_MIN_ZOOM = 22;
@@ -26,6 +27,7 @@ type GridProps = {
   maxVisibleHours?: number;
   onOpen: (item: CalendarDisplayOccurrence, trigger: HTMLButtonElement) => void;
   onSelectTimeRange?: CalendarRangeSelection;
+  onMove?: (move: CalendarMove) => void;
   onDay?: (day: Date) => void; onWeekChange?: (direction: number) => void; onCreate?: (day: string) => void;
 };
 
@@ -37,6 +39,7 @@ export function CalendarGrid(props: GridProps) {
 }
 
 function TimeGrid(props: GridProps) {
+  const move = useCalendarEventMove(props.items, props.onMove);
   const scroller = useRef<HTMLDivElement>(null);
   const hours = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(readCalendarZoom);
@@ -165,7 +168,8 @@ function TimeGrid(props: GridProps) {
       {columns.map((column, index) => {
         const entries = untimed[index];
         const visible = week ? entries.slice(0, 2) : entries;
-        return <div key={column.id} className={cn("min-h-9 space-y-0.5 border-l border-border/60 p-1", calendarDay(column.day) === today && "bg-primary/[0.025]", !week && !props.untimedLabel && "max-h-32 overflow-y-auto")}>
+        return <div key={column.id} data-move-day={calendarDay(column.day)} className={cn("relative min-h-9 space-y-0.5 border-l border-border/60 p-1", calendarDay(column.day) === today && "bg-primary/[0.025]", !week && !props.untimedLabel && "max-h-32 overflow-y-auto")}>
+          <EventMovePreview preview={move.preview} day={calendarDay(column.day)} />
           {visible.map(item => <CalendarEntry key={item.id} item={item} projectId={props.projectId} compact showProject={props.showProjects}
             appearance={props.entryAppearance?.(item)} onOpen={trigger => props.onOpen(item, trigger)} />)}
           {entries.length > visible.length && onDay && <MoreEntries count={entries.length - visible.length} day={column.day} onDay={onDay} />}
@@ -183,7 +187,7 @@ function TimeGrid(props: GridProps) {
       </div>
       <div className="flex flex-wrap items-center gap-1">{typeof props.headerActions === "function" ? props.headerActions(zoomControls) : <>{props.headerActions}{zoomControls}</>}</div>
     </header>}
-    <div ref={scroller} tabIndex={0} role="region" data-calendar-time-grid
+    <div ref={scroller} {...move.handlers} tabIndex={0} role="region" data-calendar-time-grid
     aria-label={props.label ?? t(props.view === "day" ? "calendar.day_view" : "calendar.week")}
     onScroll={event => {
       // Enlarging the viewport can clamp the previous pixel offset before the
@@ -236,7 +240,8 @@ function TimeGrid(props: GridProps) {
         </div>
         {columns.map((column, index) => {
           const key = calendarDay(column.day);
-          return <div key={column.id} data-calendar-column={column.id} className={cn("relative min-w-0 border-l border-border/60", key === today && "bg-primary/[0.015]", column.day.getDay() % 6 === 0 && "bg-muted/15")} style={{ height: 24 * hourHeight }}>
+          return <div key={column.id} data-calendar-column={column.id} data-move-day={key} className={cn("relative min-w-0 border-l border-border/60", key === today && "bg-primary/[0.015]", column.day.getDay() % 6 === 0 && "bg-muted/15")} style={{ height: 24 * hourHeight }}>
+            <EventMovePreview preview={move.preview} day={key} timed />
             {props.onSelectTimeRange && <CalendarRangeTarget key={key} date={key} lane={column.id} onSelect={props.onSelectTimeRange} />}
             {Array.from({ length: 1440 / lineStep }, (_, index) => index * lineStep).map(minute => <div aria-hidden="true" key={minute} className={cn("pointer-events-none absolute inset-x-0 border-t", minute % 60 === 0 ? "border-border/60" : "border-border/25")} style={{ top: minute * hourHeight / 60 }} />)}
             {layouts[index].map(segment => <CalendarTimeBlock key={segment.item.id} item={segment.item} projectId={props.projectId}
@@ -263,21 +268,23 @@ function CalendarNow({ minute, inset, label, hourHeight }: { minute: number; hou
 }
 
 function MonthGrid(props: GridProps) {
+  const move = useCalendarEventMove(props.items, props.onMove);
   const today = calendarDay(new Date());
   const first = new Date(props.anchor.getFullYear(), props.anchor.getMonth(), 1);
   const weeks = Math.ceil(((first.getDay() + 6) % 7 + new Date(props.anchor.getFullYear(), props.anchor.getMonth() + 1, 0).getDate()) / 7);
-  return <div tabIndex={0} role="region" aria-label={t("calendar.month")} className="min-h-0 flex-1 overflow-auto rounded-xl border border-border/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+  return <div {...move.handlers} tabIndex={0} role="region" aria-label={t("calendar.month")} className="min-h-0 flex-1 overflow-auto rounded-xl border border-border/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
     <div className="grid h-full min-w-[700px] grid-cols-7" style={{ gridTemplateRows: `32px repeat(${weeks}, minmax(100px, 1fr))` }}>
       {Array.from({ length: 7 }, (_, index) => <div key={index} className="sticky top-0 z-10 border-b border-r border-border/60 bg-background px-3 py-2 text-[11px] text-muted-foreground last:border-r-0">{shiftDay(props.start, index).toLocaleDateString(currentLocale(), { weekday: "short" })}</div>)}
       {Array.from({ length: weeks * 7 }, (_, index) => {
         const day = shiftDay(props.start, index), key = calendarDay(day);
         const entries = props.items.filter(item => occursOnDay(item, key)).sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.start.localeCompare(b.start));
-        return <div key={key} className={cn("group/day min-h-0 min-w-0 overflow-hidden border-b border-r border-border/60 p-1 nth-[7n]:border-r-0", day.getMonth() !== props.anchor.getMonth() && "bg-muted/25", key === today && "bg-primary/[0.025]")}>
+        return <div key={key} data-move-day={key} className={cn("group/day relative min-h-0 min-w-0 overflow-hidden border-b border-r border-border/60 p-1 nth-[7n]:border-r-0", day.getMonth() !== props.anchor.getMonth() && "bg-muted/25", key === today && "bg-primary/[0.025]")}>
+          <EventMovePreview preview={move.preview} day={key} />
           <div className="mb-1 flex items-center justify-between px-1">
             <button type="button" aria-label={t("calendar.view_day", { date: formatCalendarDay(key, { dateStyle: "full" }) })} onClick={() => props.onDay?.(day)} className={cn("flex size-6 items-center justify-center rounded-full text-xs tabular-nums outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring", key === today && "bg-foreground text-background hover:bg-foreground/80", day.getMonth() !== props.anchor.getMonth() && "text-muted-foreground")}>{day.getDate()}</button>
             {props.onCreate && <DayAdd day={key} onCreate={props.onCreate} />}
           </div>
-          <div className="space-y-0.5">{entries.slice(0, 2).map(item => <CalendarEntry key={item.id} item={item} projectId={props.projectId} compact showProject={props.showProjects} onOpen={trigger => props.onOpen(item, trigger)} />)}</div>
+          <div className="space-y-0.5">{entries.slice(0, 2).map(item => <CalendarEntry key={item.id} item={item} projectId={props.projectId} compact showProject={props.showProjects} appearance={props.entryAppearance?.(item)} onOpen={trigger => props.onOpen(item, trigger)} />)}</div>
           {entries.length > 2 && props.onDay && <MoreEntries count={entries.length - 2} day={day} onDay={props.onDay} />}
         </div>;
       })}
@@ -291,5 +298,5 @@ function MoreEntries({ count, day, onDay }: { count: number; day: Date; onDay: (
 }
 
 function DayAdd({ day, onCreate }: { day: string; onCreate: (day: string) => void }) {
-  return <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" className="text-muted-foreground opacity-0 group-hover/day:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" aria-label={t("calendar.add_on_day", { date: formatCalendarDay(day, { dateStyle: "full" }) })} onClick={() => onCreate(day)} />}><Plus className="size-3" /></TooltipTrigger><TooltipContent>{t("calendar.add")}</TooltipContent></Tooltip>;
+  return <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" className="text-muted-foreground opacity-0 group-hover/day:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" aria-label={t("calendar.add_on_day", { date: formatCalendarDay(day, { dateStyle: "full" }) })} onClick={() => onCreate(day)} />}><Plus className="size-3" /></TooltipTrigger><TooltipContent>{t("calendar.create")}</TooltipContent></Tooltip>;
 }

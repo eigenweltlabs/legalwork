@@ -1,4 +1,5 @@
-import { workspaceFileRoot } from "@legalwork/types/workspace";
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
+import { type FirstProjectSuggestion, workspaceFileRoot } from "@legalwork/types/workspace";
 import { timePage } from "../domains/back-office/time-routes";
 import { useRequestsAccess } from "../domains/requests/requests-access";
 import { FirmRequestsPage } from "../domains/requests/firm-requests";
@@ -30,14 +31,13 @@ import { AssistantUpgradeModal } from "./assistant-upgrade";
 import { currentAssistantQuery, resolveAssistantChat, savedAssistantQuery, seedSavedAssistant } from "./assistant-navigation";
 import { useSessionInbox } from "./use-session-inbox";
 import { ScheduledTasksPage } from "../domains/scheduled-tasks/scheduled-tasks-page";
-import { CalendarView } from "../domains/calendar/calendar-view";
+import { CalendarView, ProjectCalendarView } from "../domains/calendar/calendar-view";
 import { FilesPage } from "../domains/files/files-page";
 import { sessionMainPage, workdayProjectForRoute } from "./workspace-routes";
 import { AppsPage } from "../domains/apps/app-page";
 import { projectErrorMessage } from "../domains/workspace/project-errors";
 /** @jsxImportSource react */
 import { useOrgPolicyForbids, useOrgPolicyStore } from "@/react-app/domains/connections/org-policy";
-import { onboardingPermissionsEnforced } from "@/react-app/domains/onboarding/permissions-policy";
 import { OrgPolicyFeatureOff } from "@/react-app/domains/connections/org-policy-ui";
 import {
   useCallback,
@@ -97,7 +97,6 @@ import {
 import { buildLegalworkEnvRuntimeKey } from "@/app/lib/legalwork-env-runtime";
 import {
   revealDesktopItemInDir,
-  pickDirectory,
   resolveWorkspaceListSelectedId,
   workspaceBootstrap,
   workspaceForget,
@@ -192,15 +191,15 @@ import { useServedModelsReload } from "@/react-app/domains/connections/use-serve
 import { AiPlansOverlay } from "@/react-app/domains/onboarding/ai-plans-overlay";
 import { EngineProjectRecovery } from "@/react-app/domains/workspace/engine-project-approval";
 import { SyncProviderSetup } from "@/react-app/domains/connections/provider-auth/sync-provider-setup";
-import { AudioStep } from "@/react-app/domains/onboarding/audio-step";
+import { FirstProjectContext, type FirstProjectChat } from "@/components/chat/chat-workspace-context";
+import { useShellConfig } from "./shell-config";
+import { FirstProjectStep, suggestedProjectInput, useFirstProjects } from "@/react-app/domains/onboarding/first-projects";
+import { ConnectionsStep } from "@/react-app/domains/onboarding/connections-step";
 import { OfficeStep } from "@/react-app/domains/onboarding/office-step";
 import { ResearchDatabasesStep } from "@/react-app/domains/onboarding/research-databases";
-import { PermissionsStep } from "@/react-app/domains/onboarding/permissions-step";
-import { SidebarSetupDialog, SidebarStep } from "@/react-app/domains/onboarding/sidebar-step";
-import { ProjectStep, type ProjectCreatePhase } from "@/react-app/domains/onboarding/welcome-page";
-import { nextOnboardingStage, onboardingProgress, previousOnboardingStage, type OnboardingStage } from "@/react-app/domains/onboarding/onboarding-steps";
+import { ProjectStep, WelcomePage, type ProjectCreatePhase } from "@/react-app/domains/onboarding/welcome-page";
+import { resumeOnboardingStage, nextOnboardingStage, onboardingProgress, previousOnboardingStage, type OnboardingStage } from "@/react-app/domains/onboarding/onboarding-steps";
 import { chooseCloudDictation } from "@/react-app/domains/onboarding/cloud-dictation";
-import { useUnavailableBuiltinApps } from "@/react-app/domains/apps/builtin-apps";
 import { captureAppError } from "@/app/lib/app-error";
 import {
   ensureTemplateWorkflowWatcher,
@@ -257,7 +256,6 @@ import {
 import { ensureDesktopLocalLegalworkConnection } from "./desktop-local-legalwork";
 import { resolveLegalworkConnection } from "./legalwork-connection";
 import { useReloadCoordinator } from "./reload-coordinator";
-import { useShellConfig } from "./shell-config";
 import { useShellShortcuts } from "./use-shell-shortcuts";
 import { useEngineReload } from "./use-engine-reload";
 import { useSessionGroupSync } from "./use-session-group-sync";
@@ -486,7 +484,6 @@ export function SessionRoute() {
     return () => window.removeEventListener(TASKS_PANE_OPEN_EVENT, handleRequest);
   }, []);
   const platform = usePlatform();
-  const { config: shellConfig, update: updateShellConfig } = useShellConfig();
   const local = useLocal();
   const reloadCoordinator = useReloadCoordinator();
   const [timeChatWorkspace, setTimeChatWorkspace] = useState<import("./route-workspaces").RouteWorkspace | null>(null);
@@ -608,10 +605,10 @@ export function SessionRoute() {
   const [assistantUpgrade, setAssistantUpgrade] = useState<"closed" | "intro" | "plans">("closed");
   const pendingAssistantOpen = useRef(false);
   useEffect(() => {
-    // Setup runs in the Assistant's project: the offer waits until setup is done.
-    if (local.prefs.onboardingStage !== "done") return;
+    // Home can use the internal Assistant workspace without opening the Assistant.
+    if (mainPage || !selectedSessionId || local.prefs.onboardingStage !== "done") return;
     if (eigenweltEntitlementsQuery.data && !assistantIncluded && selectedWorkspace?.preset === "main-assistant") setAssistantUpgrade("intro");
-  }, [assistantIncluded, eigenweltEntitlementsQuery.data?.connected, selectedWorkspace?.id, local.prefs.onboardingStage]);
+  }, [assistantIncluded, eigenweltEntitlementsQuery.data?.connected, selectedWorkspace?.id, local.prefs.onboardingStage, mainPage, selectedSessionId]);
   const assistant = useQuery(currentAssistantQuery(client));
   const savedAssistant = useQuery({
     ...savedAssistantQuery(client), enabled: Boolean(client) && !isOfficeAddinRuntime(),
@@ -855,6 +852,7 @@ export function SessionRoute() {
   const projectPickerWorkspaces = useMemo(() => workspaces.filter(workspace => !isTimekeepingProject(workspace)), [workspaces]);
   // The Files page and the project dialog browse this server's drives through one of its local projects.
   const filesWorkspaceId = (projectPickerWorkspaces.find(workspace => workspace.id === selectedWorkspaceId && workspace.workspaceType === "local") ?? projectPickerWorkspaces.find(workspace => workspace.workspaceType === "local"))?.id ?? null;
+  const calendarSources = projectPickerWorkspaces.flatMap(workspace => { const endpoint = resolveWorkspaceEndpoint(workspace, { baseUrl, token, hostToken }); return endpoint ? [{ id: workspace.id, name: workspace.displayNameResolved || workspace.name || workspace.id, workspaceId: endpoint.workspaceId, client: endpoint.client }] : []; });
   const observedAgents = useMemo(() => projectPickerWorkspaces.flatMap(workspace => {
     const projectId = workspaceServerId(workspace);
     if (!projectId) return [];
@@ -1029,82 +1027,60 @@ export function SessionRoute() {
     opencodeClient && selectedWorkspaceId && !loading && !selectedWorkspaceError,
   );
 
-  // Persisted onboarding stage — survives reloads; "done" for existing
-  // installs. "setup" is a legacy interim value, shown as the office step.
-  // The order is in onboarding-steps.ts: signing in first lets us apply firm
-  // policies before offering permission choices and brings the firm's apps
-  // into the app choice; the apps chosen decide whether the Recorder's setup
-  // follows; the first project is made last. Someone whose sidebar is already
-  // theirs is not asked for apps.
-  const onboardingStage =
-    local.prefs.onboardingStage === "setup" ? "office" : local.prefs.onboardingStage;
-  const setOnboardingStage = useCallback(
-    (stage: OnboardingStage | "done") => {
-      local.setPrefs((previous) => ({
-        ...previous,
-        onboardingStage: stage,
-        ...(stage === "done" ? { hasCompletedOnboarding: true } : {}),
-      }));
-    },
-    [local],
-  );
-  // A development link reopens the actual Recorder onboarding without
-  // resetting workspaces, permissions, or the user's other preferences.
-  const recorderOnboardingOpened = useRef(false);
+  const officeOff = useOrgPolicyForbids("officeAddins.allow");
+  const onboardingFlow = { desktop: isDesktopRuntime() && !officeOff };
+  // Replay setup in development without updating the saved first-run state.
+  const [previewStage, setPreviewStage] = useState<OnboardingStage | "welcome" | null>(null);
+  const [previewAnalytics, setPreviewAnalytics] = useState(local.prefs.analyticsEnabled ?? true);
+  const [officeVisited, setOfficeVisited] = useState(false);
   useEffect(() => {
-    if (!import.meta.env.DEV || recorderOnboardingOpened.current) return;
-    const search = new URLSearchParams(location.search);
-    if (search.get("onboarding") !== "recorder") return;
-    // Preferences and navigation settle separately. Claim the request before
-    // changing either so a preference render cannot replay the same request.
-    recorderOnboardingOpened.current = true;
-    setOnboardingStage("audio");
-    search.delete("onboarding");
-    navigate({ pathname: location.pathname, search: search.toString(), hash: location.hash }, { replace: true });
-  }, [location.pathname, location.search, location.hash, navigate, setOnboardingStage]);
-  // Set when the user navigates backwards in the onboarding flow, so the
-  // office step shows its rows instead of auto-skipping forward again.
-  const onboardingWentBack = useRef(false);
-  const onboardingAiMethod = useRef<"connected" | "own_model" | "existing">("existing");
-  const finishOnboarding = useCallback(
-    (ai: "connected" | "own_model" | "existing", projectId?: string) => {
-      captureAnalyticsEvent("onboarding_completed", { ai });
-      setOnboardingStage("done");
-      navigate(homeRoute(projectId || homeProjectIdFromSearch(location.search) || selectedWorkspaceId), { replace: true });
-    },
-    [location.search, navigate, selectedWorkspaceId, setOnboardingStage],
-  );
-  // The Recorder's setup is part of this member's flow only when they want
-  // the Recorder and their firm allows it.
-  const unavailableApps = useUnavailableBuiltinApps(client, selectedWorkspaceId);
-  const onboardingFlow = useMemo(() => ({
-    desktop: isDesktopRuntime(),
-    recorder: shellConfig.navRecorder && !unavailableApps.navRecorder,
-  }), [shellConfig.navRecorder, unavailableApps.navRecorder]);
-  // Setup runs in the Assistant's project. An install that began setup in a
-  // project of its own, before project creation moved to the end, has made
-  // its first project already.
-  const firstProjectMade = Boolean(selectedWorkspace) && selectedWorkspace?.preset !== "main-assistant";
-  const continueOnboarding = useCallback((from: OnboardingStage, flow = onboardingFlow) => {
-    let next = nextOnboardingStage(from, flow);
-    if (next === "sidebar" && shellConfig.sidebarChosen) {
-      // Their apps are chosen already. Without the Recorder, chat dictation uses the cloud.
-      if (flow.desktop && !flow.recorder) void chooseCloudDictation();
-      next = nextOnboardingStage("sidebar", flow);
-    }
-    if (next === "project" && firstProjectMade) next = "done";
-    if (next === "done") finishOnboarding(onboardingAiMethod.current);
-    else setOnboardingStage(next);
-  }, [finishOnboarding, firstProjectMade, onboardingFlow, setOnboardingStage, shellConfig.sidebarChosen]);
-  const backInOnboarding = useCallback((from: OnboardingStage) => {
-    const previous = previousOnboardingStage(from, onboardingFlow);
-    if (!previous) return undefined;
-    return () => {
-      onboardingWentBack.current = true;
-      setOnboardingStage(previous);
+    if (!import.meta.env.DEV || local.prefs.onboardingStage !== "done") return;
+    const replay = (event: KeyboardEvent) => {
+      if (event.ctrlKey && event.shiftKey && event.code === "KeyO") {
+        event.preventDefault();
+        setOfficeVisited(false);
+        setPreviewStage("welcome");
+      }
     };
-  }, [onboardingFlow, setOnboardingStage]);
+    window.addEventListener("keydown", replay);
+    return () => window.removeEventListener("keydown", replay);
+  }, [local.prefs.onboardingStage]);
+  const onboardingStage = previewStage ?? resumeOnboardingStage(local.prefs.onboardingStage, onboardingFlow);
+  const [firstProjectPhase, setFirstProjectPhase] = useState<ProjectCreatePhase | null>(null);
+  const firstProjects = useFirstProjects(client, eigenweltEntitlementsQuery.data,
+    !sidebarWorkspaces.length || firstProjectPhase || previewStage ? onboardingStage : "done", local.prefs.promptSuggestions);
+  const setOnboardingStage = useCallback((stage: OnboardingStage | "done") => {
+    if (previewStage) {
+      setPreviewStage(stage === "done" ? null : stage);
+      return;
+    }
+    local.setPrefs(previous => ({
+      ...previous,
+      onboardingStage: stage,
+      ...(stage === "done" ? { hasCompletedOnboarding: true } : {}),
+    }));
+  }, [local.setPrefs, previewStage]);
+  const onboardingAiMethod = useRef<"connected" | "own_model" | "existing">("existing");
+  const finishOnboarding = () => {
+    setOnboardingStage("done");
+    if (!previewStage) captureAnalyticsEvent("onboarding_completed", { ai: onboardingAiMethod.current });
+  };
+  const continueOnboarding = (from: OnboardingStage) => {
+    const next = nextOnboardingStage(from, onboardingFlow);
+    if (next !== "done") return setOnboardingStage(next);
+    finishOnboarding();
+    navigate("/home", { replace: true });
+  };
+  const backInOnboarding = (from: OnboardingStage) => {
+    const previous = previousOnboardingStage(from, onboardingFlow);
+    return previous ? () => setOnboardingStage(previous) : undefined;
+  };
   const stepProgress = (stage: OnboardingStage) => onboardingProgress(stage, onboardingFlow);
+  useEffect(() => {
+    if (isDesktopRuntime() && eigenweltEntitlementsQuery.data?.connected && !recorderOff) {
+      void chooseCloudDictation().catch(() => undefined);
+    }
+  }, [eigenweltEntitlementsQuery.data?.connected, recorderOff]);
   const { store: sessionProviderAuthStore, snapshot: sessionProviderAuthSnapshot } =
     useSessionProviderAuth({
       opencodeClient,
@@ -1220,7 +1196,7 @@ export function SessionRoute() {
   // The plan screen. LegalWork has no free model tier: with neither an own
   // provider nor an Eigenwelt plan that includes the models, the screen lies
   // over the app until one of them works (see aiAccessState for its variants).
-  // The same screen connects a model before onboarding permissions.
+  // Model access precedes connection setup.
   const eigenweltView = eigenweltEntitlementsQuery.data;
   // The last signed-in account, remembered so a returning user is asked to
   // sign in instead of being shown the plans.
@@ -1260,9 +1236,6 @@ export function SessionRoute() {
     location.pathname !== "/scheduled" && location.pathname !== "/projects" && location.pathname !== "/files" && !location.pathname.endsWith("/project") && !location.pathname.endsWith("/tasks") && !location.pathname.endsWith("/calendar") && !createWorkspaceOpen;
   const assistantPlansOpen = assistantUpgrade === "plans" && !assistantIncluded;
   const aiPlansScreenVisible = onboardingStage === "ai" || aiPlansGateVisible || assistantPlansOpen;
-  // Announcements wait until it is clear whether the plan screen shows, and
-  // until it is gone: they never stack on top of it.
-  const announcementsReady = !effectiveLoading && aiAccess !== "unknown" && !aiPlansScreenVisible;
   const aiPlansAccount = eigenweltView?.connected
     ? {
         email: eigenweltView.account?.userEmail ?? null,
@@ -1306,39 +1279,21 @@ export function SessionRoute() {
     captureAnalyticsEvent("ai_plans_viewed", { mode, variant: aiPlansVariant, trigger });
   }, [aiAccess, aiPlansScreenVisible, aiPlansVariant, onboardingStage]);
   useEffect(() => {
-    if (onboardingStage !== "ai" && onboardingStage !== "permissions") return;
-    if (aiAccess === "unknown") return;
-    if (aiAccess !== "ready") {
-      // Resume installations that saved the old permissions-before-sign-in order.
-      if (onboardingStage === "permissions") setOnboardingStage("ai");
-      return;
-    }
+    if (onboardingStage !== "ai" || aiAccess !== "ready") return;
     const policyClient = selectedWorkspaceEndpoint?.client ?? client;
     if (!policyClient) return;
     let cancelled = false;
     const path = aiPlansPathRef.current;
-    if (onboardingStage === "ai") onboardingAiMethod.current = path === "eigenwelt" ? "connected" : (path ?? "existing");
+    onboardingAiMethod.current = path === "eigenwelt" ? "connected" : (path ?? "existing");
+    // Refresh the firm's restrictions before showing available services.
     void (async () => {
-      let enforced = false;
-      try {
-        const view = await policyClient.orgPolicy();
-        if (cancelled) return;
-        useOrgPolicyStore.setState({ view });
-        enforced = onboardingPermissionsEnforced(view);
-      } catch {
-        // Unknown policy must not skip choices. The settings enforce their
-        // server-side locks and report any connection problem.
-      }
+      const view = await policyClient.orgPolicy().catch(() => null);
       if (cancelled) return;
-      if (onboardingStage === "ai") captureAnalyticsEvent("onboarding_ai_completed", { method: path ?? "existing" });
-      if (enforced) {
-        captureAnalyticsEvent("onboarding_permissions_skipped", { reason: "enforced" });
-        continueOnboarding("permissions");
-      } else if (onboardingStage === "ai") setOnboardingStage("permissions");
+      if (view) useOrgPolicyStore.setState({ view });
+      captureAnalyticsEvent("onboarding_ai_completed", { method: path ?? "existing" });
+      setOnboardingStage("mail");
     })();
     return () => { cancelled = true; };
-    // Runs per stage and access change: continueOnboarding follows the flow, which does not restart it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [aiAccess, client, onboardingStage, selectedWorkspaceEndpoint?.client, setOnboardingStage]);
   // "Check for updates" on the plan screen: the Updates settings in a dialog
   // above it, so an app that cannot get past the screen can still update. It
@@ -1978,17 +1933,21 @@ export function SessionRoute() {
   );
 
 
-  const handleCreateChatInWorkspace = useCallback(async (workspaceId: string, options?: { initialPrompt?: string; shareRecordingId?: string; paneId?: string; support?: boolean }) => {
+  const [firstProjectChat, setFirstProjectChat] = useState<FirstProjectChat | null>(null);
+  const handleCreateChatInWorkspace = useCallback(async (workspaceId: string, options?: {
+    initialPrompt?: string; shareRecordingId?: string; paneId?: string; support?: boolean;
+    onboarding?: { workspace: WorkspaceInfo; project: FirstProjectSuggestion };
+  }) => {
     const embedded = Boolean(timeSection && timeChatWorkspace?.id === workspaceId);
-    const workspace = embedded ? timeChatWorkspace : workspaces.find((item) => item.id === workspaceId);
+    // The creation response is available before React has rendered the new workspace list.
+    const workspace = options?.onboarding?.workspace ?? (embedded ? timeChatWorkspace : workspaces.find((item) => item.id === workspaceId));
     if (workspace?.preset === "main-assistant" || workspaceId === assistant.data?.workspace.id) {
       setNewChatOpen(true);
       return;
     }
     if (
       !workspace ||
-      loading ||
-      retryingWorkspaceIds.includes(workspaceId)
+      (!options?.onboarding && (loading || retryingWorkspaceIds.includes(workspaceId)))
     ) {
       return;
     }
@@ -2051,7 +2010,10 @@ export function SessionRoute() {
           id: `chat:${session.id}`, type: "chat", sessionId: session.id, label: session.title || t("session.default_title"),
         }, options.paneId);
       }
-      if (!embedded) navigateToWorkspaceSession(workspaceId, session.id);
+      if (options?.onboarding) {
+        setFirstProjectChat({ workspaceId, sessionId: session.id, project: options.onboarding.project });
+        navigateToWorkspaceSession(workspaceId, session.id, { replace: true });
+      } else if (!embedded) navigateToWorkspaceSession(workspaceId, session.id);
       focusPromptSoon();
       void refreshRouteState();
       return session.id;
@@ -2297,6 +2259,8 @@ export function SessionRoute() {
     }
     useSearchNavigation.getState().setTarget(result.messageId ? { ...result, query } : result.kind === "files" ? result : null);
     if (result.kind === "sessions") navigateToWorkspaceSession(result.workspaceId, result.id);
+    // A project opens its workspace, as a click on it in the sidebar does.
+    else if (result.kind === "projects") navigate(workspaceSessionRoute(result.workspaceId) + "?view=workspace");
     else navigate(workspaceProjectRoute(result.workspaceId));
   }, [navigate, navigateToWorkspaceSession]);
 
@@ -2437,10 +2401,12 @@ export function SessionRoute() {
     }
   }, [baseUrl, client, hostToken, local, navigateToWorkspaceSession, showCreatedWorkspace, rememberPendingCreatedSession, token]);
 
-  // The last setup step: the member's first project, where LegalWork then opens.
-  const [firstProjectPhase, setFirstProjectPhase] = useState<ProjectCreatePhase | null>(null);
+  const [researchCountry, setResearchCountry] = useState(local.prefs.researchCountry);
+  const finishProjectSetup = () => local.setPrefs(previous => ({ ...previous, projectSetupSeen: true }));
   const [firstProjectError, setFirstProjectError] = useState<string | null>(null);
-  const handleCreateFirstProject = async (input: CreateProjectInput) => {
+  const { config: shellConfig } = useShellConfig();
+  const suggestManual = firstProjects.available && shellConfig.starterCards;
+  const handleCreateFirstProject = async (input: CreateProjectInput, project?: FirstProjectSuggestion, manual = false) => {
     if (firstProjectPhase) return;
     setFirstProjectPhase("project");
     setFirstProjectError(null);
@@ -2459,7 +2425,28 @@ export function SessionRoute() {
       }
       showCreatedWorkspace(created);
       captureAnalyticsEvent("workspace_created", { source: "onboarding", surface: analyticsSurface() });
-      finishOnboarding(onboardingAiMethod.current, id);
+      finishProjectSetup();
+      if (project) {
+        // Suggested projects already have their starters. Never wait for Luna to open a manual project.
+        const pending = manual && suggestManual
+          ? client.firstProjectChatSuggestions(currentLocale(), AbortSignal.timeout(18000), project).catch(() => null)
+          : null;
+        const sessionId = await handleCreateChatInWorkspace(id, { onboarding: { workspace: created, project } });
+        if (!sessionId) {
+          // Creation succeeded. Keep the workspace usable and let Retry create only the chat.
+          setFirstProjectChat({ workspaceId: id, sessionId: null, project });
+          navigate(workspaceSessionRoute(id) + "?view=workspace", { replace: true });
+        }
+        finishOnboarding();
+        void pending?.then(result => {
+          const starters = result?.projects[0]?.starters;
+          if (!starters?.length) return;
+          setFirstProjectChat(first => first?.workspaceId === id && first.project === project
+            ? { ...first, project: { ...project, starters } } : first);
+        });
+      } else {
+        navigate(homeRoute(id), { replace: true });
+      }
     } catch (error) {
       captureAppError("workspace_create", error);
       setFirstProjectError(projectErrorMessage(error, true));
@@ -2520,7 +2507,7 @@ export function SessionRoute() {
 
   const handleCreateChatInNewWorkspace = useCallback(async () => {
     if (createWorkspaceBusy) return;
-    const folder = (await pickDirectory({ title: t("onboarding.authorize_folder") })) as string | null;
+    const folder = await pickConnectionFolder(t("onboarding.authorize_folder"));
     if (!folder?.trim()) return;
     await handleCreateWorkspace("starter", folder);
   }, [createWorkspaceBusy, handleCreateWorkspace]);
@@ -2677,6 +2664,7 @@ export function SessionRoute() {
   };
 
   return (
+    <FirstProjectContext.Provider value={firstProjectChat}>
     <WorkspaceProvider
       client={opencodeClient}
       opencodeBaseUrl={opencodeBaseUrl}
@@ -2703,86 +2691,51 @@ export function SessionRoute() {
         onSessionUpdated={handleRuntimeSessionUpdated}
       />
     ) : null}
+    {import.meta.env.DEV && previewStage === "welcome" ? (
+      <WelcomePage connected={Boolean(client)} progress={onboardingProgress("welcome", onboardingFlow)}
+        analyticsEnabled={previewAnalytics} onAnalyticsChange={setPreviewAnalytics}
+        onStart={async () => setPreviewStage("ai")} />
+    ) : null}
+    {onboardingStage === "mail" || onboardingStage === "storage" ? (
+      <ConnectionsStep key={onboardingStage} stage={onboardingStage}
+        suggestProjects={firstProjects.available && (!sidebarWorkspaces.length || Boolean(previewStage))}
+        client={selectedWorkspaceEndpoint?.client ?? client}
+        workspaceId={selectedWorkspaceEndpoint?.workspaceId || selectedWorkspaceId}
+        progress={stepProgress(onboardingStage)} onBack={backInOnboarding(onboardingStage)}
+        onDone={() => continueOnboarding(onboardingStage)} />
+    ) : null}
     {onboardingStage === "office" ? (
-      // One action: install the Word/Office add-in. Self-skips when absent.
-      <OfficeStep
-        autoAdvance={!onboardingWentBack.current}
-        progress={stepProgress("office")}
-        onBack={backInOnboarding("office")}
-        onDone={(result) => {
-          captureAnalyticsEvent("onboarding_office_done", { result });
+      <OfficeStep progress={stepProgress("office")} onBack={backInOnboarding("office")} autoAdvance={!officeVisited}
+        onDone={result => {
+          setOfficeVisited(result !== "unavailable");
+          if (!previewStage) captureAnalyticsEvent("onboarding_office_done", { result });
           continueOnboarding("office");
-        }}
-      />
+        }} />
     ) : null}
-    {onboardingStage === "audio" || onboardingStage === "dictation" ? (
-      <AudioStep
-        feature={onboardingStage === "audio" ? "meetings" : "dictation"}
-        legalworkClient={client}
-        workspaceId={selectedWorkspaceId}
-        progress={stepProgress(onboardingStage)}
-        onBack={backInOnboarding(onboardingStage) ?? (() => undefined)}
-        onDone={(result) => {
-          captureAnalyticsEvent(onboardingStage === "audio" ? "onboarding_audio_done" : "onboarding_dictation_done", { result });
-          continueOnboarding(onboardingStage);
+    {onboardingStage === "projects" ? (
+      <FirstProjectStep progress={stepProgress("projects")} projects={firstProjects.projects} pending={firstProjects.pending}
+        error={firstProjectError} busy={firstProjectPhase !== null}
+        onBack={() => {
+          setFirstProjectError(null);
+          setOnboardingStage(onboardingFlow.desktop && officeVisited ? "office" : "storage");
         }}
-      />
+        onSkip={() => {
+          setFirstProjectError(null);
+          if (!previewStage) finishProjectSetup();
+          continueOnboarding("projects");
+        }}
+        suggestManual={suggestManual}
+        onCreate={(project, manual) => void handleCreateFirstProject(suggestedProjectInput(project), project, manual)} />
     ) : null}
-    {onboardingStage === "research" ? <ResearchDatabasesStep
-      client={selectedWorkspaceEndpoint?.client ?? client}
-      workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? null}
-      progress={stepProgress("research")}
-      initialCountry={local.prefs.researchCountry}
-      onCountryChange={researchCountry => local.setPrefs(previous => ({ ...previous, researchCountry }))}
-      onBack={backInOnboarding("research")}
-      onDone={() => continueOnboarding("research")}
-    /> : null}
-    {onboardingStage === "sidebar" ? <SidebarStep
-      client={client}
-      assistantIcon={assistant.data?.profile.icon}
-      progress={stepProgress("sidebar")}
-      onBack={backInOnboarding("sidebar")}
-      onDone={(choice) => {
-        captureAnalyticsEvent("onboarding_sidebar_done");
-        updateShellConfig(choice);
-        const flow = { ...onboardingFlow, recorder: (choice.navRecorder ?? shellConfig.navRecorder) && !unavailableApps.navRecorder };
-        // Without the Recorder there is no audio setup: chat dictation uses the cloud,
-        // and the microphone is asked for when its button is first pressed.
-        if (flow.desktop && !flow.recorder) void chooseCloudDictation();
-        continueOnboarding("sidebar", flow);
-      }}
-    /> : null}
-    {onboardingStage === "permissions" ? (
-      // The Settings -> Tool Permissions panel, with Continue as the action.
-      <PermissionsStep
-        progress={stepProgress("permissions")}
-        legalworkClient={selectedWorkspaceEndpoint?.client ?? client}
-        runtimeWorkspaceId={selectedWorkspaceEndpoint?.workspaceId || null}
-        onConfigUpdated={() => {
-          // Permissions only take effect when the engine rebuilds its config.
-          reloadCoordinator.markReloadRequired("config", {
-            type: "config",
-            name: "opencode.json",
-            action: "updated",
-          });
-        }}
-        onBack={backInOnboarding("permissions")}
-        onDone={() => {
-          captureAnalyticsEvent("onboarding_permissions_done");
-          continueOnboarding("permissions");
-        }}
-      />
+    {onboardingStage === "done" && showWikis && !effectiveLoading && !local.prefs.researchSetupSeen && !local.prefs.researchCountry ? (
+      <ResearchDatabasesStep client={selectedWorkspaceEndpoint?.client ?? client}
+        workspaceId={selectedWorkspaceEndpoint?.workspaceId || selectedWorkspaceId}
+        initialCountry={researchCountry} onCountryChange={setResearchCountry}
+        onDone={() => local.setPrefs(previous => ({ ...previous, researchCountry, researchSetupSeen: true }))} />
     ) : null}
-    {onboardingStage === "project" ? (
-      <ProjectStep
-        client={client}
-        progress={stepProgress("project")}
-        busy={firstProjectPhase !== null}
-        busyPhase={firstProjectPhase}
-        error={firstProjectError}
-        onBack={backInOnboarding("project")}
-        onCreateProject={handleCreateFirstProject}
-      />
+    {onboardingStage === "done" && mainPage === "projects" && !effectiveLoading && !sidebarWorkspaces.length && !local.prefs.projectSetupSeen ? (
+      <ProjectStep client={client} busy={firstProjectPhase !== null} busyPhase={firstProjectPhase}
+        error={firstProjectError} onSkip={finishProjectSetup} onCreateProject={handleCreateFirstProject} />
     ) : null}
     {aiPlansGateEnabled && <SyncProviderSetup
       client={client}
@@ -2793,7 +2746,7 @@ export function SessionRoute() {
       onChooseProvider={openProvidersFromPlans}
     />}
     {aiPlansScreenVisible ? (
-      // Connect a model, then load firm policy before the permissions step.
+      // Load firm policy after sign-in and before connecting services.
       <AiPlansOverlay
         assistantUpgrade={assistantPlansOpen}
         progress={onboardingStage === "ai" ? stepProgress("ai") : undefined}
@@ -2920,7 +2873,9 @@ export function SessionRoute() {
           );
         } finally { recordingSessionStarting.current = false; }
       }}
-      projectCalendarView={<CalendarView projectId={selectedWorkspaceId} projectName={selectedWorkspace?.displayNameResolved || selectedWorkspaceId} client={selectedWorkspaceEndpoint?.client ?? client} personalClient={client} workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId} />}
+      projectCalendarView={<ProjectCalendarView
+        scoped={{ projectId: selectedWorkspaceId, projectName: selectedWorkspace?.displayNameResolved || selectedWorkspaceId, client: selectedWorkspaceEndpoint?.client ?? client, personalClient: client, workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId }}
+        all={{ client, projects: calendarSources, remoteSources: [] }} />}
       projectTasksView={(embedded, inWorkspace) =>
         <TasksPane embedded={embedded} onViewAll={() => navigate(workspaceTasksRoute(selectedWorkspaceId))} client={selectedWorkspaceEndpoint?.client ?? client} workspaceId={selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId} projectId={selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId} detailMode={inWorkspace ? "panel" : "inline"} onOpenInProject={(projectId, task) => {
           const route = openTaskProject({ projectId, task, workspaces, sourceBaseUrl: (selectedWorkspaceEndpoint?.client ?? client)?.baseUrl, localServer: { baseUrl, token }, panels: usePanelTabStore.getState() });
@@ -2995,9 +2950,7 @@ export function SessionRoute() {
         ) : mainPage === "files" ? (
           <FilesPage client={client} workspaceId={filesWorkspaceId} />
         ) : calendarPage ? (
-          <CalendarView client={client}
-            projects={projectPickerWorkspaces.flatMap(workspace => { const endpoint = resolveWorkspaceEndpoint(workspace, { baseUrl, token, hostToken }); return endpoint ? [{ id: workspace.id, name: workspace.displayNameResolved || workspace.name || workspace.id, workspaceId: endpoint.workspaceId, client: endpoint.client }] : []; })}
-            remoteSources={[]} />
+          <CalendarView client={client} projects={calendarSources} remoteSources={[]} />
         ) : homePage ? (
           <AppHome
             workspaces={sidebarWorkspaces}
@@ -3035,6 +2988,9 @@ export function SessionRoute() {
             openBuiltin={{
             // What the button of each of LegalWork's apps in the navigation rail does.
             navAssistant: assistantDisabled ? undefined : () => { void openAssistant(); },
+            navProjects: () => navigate("/projects"),
+            navScheduled: () => navigate("/scheduled"),
+            navFiles: () => navigate("/files"),
             navCalendar: () => navigate("/calendar"),
             navTasks: showTasksPane,
             navRecorder: showRecorderPane,
@@ -3316,7 +3272,6 @@ export function SessionRoute() {
       onOpenResult={openSearchResult}
     />
     <AssistantUpgradeModal open={assistantUpgrade === "intro" && !assistantIncluded} onDismiss={() => { pendingAssistantOpen.current = false; setAssistantUpgrade("closed"); }} onUpgrade={() => setAssistantUpgrade("plans")} />
-    <SidebarSetupDialog ready={announcementsReady} client={client} assistantIcon={assistant.data?.profile.icon} />
     {/* Premium upsell challenge + keeps the recorder gate synced to the sub. */}
     <PremiumUpsellHost
       client={client}
@@ -3367,5 +3322,6 @@ export function SessionRoute() {
     />
     {client ? <ProjectShareHost client={client} /> : null}
     </WorkspaceProvider>
+    </FirstProjectContext.Provider>
   );
 }

@@ -20,6 +20,7 @@ import { legalResearchWikiFiles } from "./legal-research-template.js";
 import { wikiSuggestionContent } from "./suggestion-schema.js";
 import { WikiGraphIndex } from "./graph.js";
 import { patchWikiProperties, type WikiPropertiesPatch } from "./properties.js";
+import { assertExternalFolder } from "../legal-storage/native/mount.js";
 import { assertWikiFoldersIndependent, canonicalFolderPath } from "./workspace-safety.js";
 import { MAX_WIKI_FOLDERS, settleWikiFolders, wikiFolderSchema } from "./folders.js";
 import { canonicalFilePath } from "../file-write-lock.js";
@@ -323,6 +324,7 @@ export class WikiStore {
         throw new ApiError(409, "wiki_root_registered", "This folder, or a containing folder, is already a wiki.");
       }
       const pendingRoot = await canonicalFolderPath(root);
+      assertExternalFolder(pendingRoot);
       if ((await this.deleted()).some(item => item.wiki.root === pendingRoot || pendingRoot.startsWith(`${item.wiki.root}${sep}`) || item.wiki.root.startsWith(`${pendingRoot}${sep}`)))
         throw new ApiError(409, "wiki_root_deleted", "Restore this wiki from Recently deleted before using its folder again.");
       await assertWikiFoldersIndependent([...items, { id: newId, name, root: pendingRoot, workspaceId: workspaceIdForPath(pendingRoot), allowInProjects: true, sync: input.sync ?? null }], this.config.workspaces);
