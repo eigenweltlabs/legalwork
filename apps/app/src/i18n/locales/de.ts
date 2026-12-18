@@ -2701,6 +2701,7 @@ const de = {
   "folders.shared_main_title": "Gemeinsamen Projektordner verwenden",
   "folders.shared_main_found": "Gemeinsamer Projektordner · gefunden unter {found}",
   "folders.shared_main_found_notice": "„{name}“ liegt auf diesem Computer unter {found}. Verwenden Sie ihn als Projektordner, damit der Agent mit denselben Dateien arbeiten kann wie {owner}.",
+  "folders.native_legal_storage": "Dieser Ordner ist bereits in LegalStorage. Wählen Sie ihn dort aus.",
   "folders.overlaps": "Dieser Ordner gehört bereits zum Projektordner. Wählen Sie einen Ordner außerhalb davon.",
   "project_folders.title": "Ordner",
   "project_folders.create_description": "Geben Sie dem Projekt einen Namen und wählen Sie die Ordner, mit denen es arbeitet.",

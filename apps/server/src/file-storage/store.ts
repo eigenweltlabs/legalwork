@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { z } from "zod";
 import type { StorageConnection, StorageInput, StorageSecretKey } from "@legalwork/types/file-storage";
 import { storageInputSchema, storageSecretKeys } from "./schema.js";
+import { isLegalStorageDrive } from "../legal-storage/native/mount.js";
 import { ApiError } from "../errors.js";
 import type { ServerConfig } from "../types.js";
 
@@ -56,7 +57,9 @@ export class StorageStore {
     // Projects could each have a connection with the same name. Number later
     // ones so every project's sidebar and the agent can tell them apart.
     const names = new Set<string>();
-    return (await this.all()).map((item) => {
+    // Hide historical self-connections without changing the saved configuration.
+    const visible = (await this.all()).filter(({ config }) => config.kind !== "drive" || !isLegalStorageDrive(config.place));
+    return visible.map((item) => {
       let name = item.name;
       for (let count = 2; names.has(name.toLocaleLowerCase()); count++)
         name = `${item.name.slice(0, 100 - ` (${count})`.length)} (${count})`;

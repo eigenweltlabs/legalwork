@@ -4,7 +4,7 @@ import { Eye, FolderPlus, Laptop, Loader2, X } from "lucide-react";
 import type { StorageFolder, StorageRoot } from "@legalwork/types/file-storage";
 import { SHARED_FOLDER_CONNECTION, type ProjectFolder, type ProjectFolderInput, type ProjectFolderStatus } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
-import { pickDirectory } from "@/app/lib/desktop";
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -142,8 +142,8 @@ export function useFolderPicker(props: { client: LegalworkServerClient | null; w
   const [open, setOpen] = useState(false);
   const choose = async () => {
     if (places.loading || places.legalStorage || places.drives.length || places.sources.length) { setOpen(true); return; }
-    const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
-    if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
+    const picked = await pickConnectionFolder(t("folders.choose_on_computer"));
+    if (picked) props.onPick(computerFolder(picked));
   };
   const dialog = open && props.client ? <FolderPickerDialog client={props.client} places={places}
     onClose={() => setOpen(false)} onPick={(folder) => { setOpen(false); props.onPick(folder); }} /> : null;
@@ -168,8 +168,8 @@ function FolderPickerDialog(props: {
     moved.current = true;
   }, [place]);
   const fromComputer = async () => {
-    const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
-    if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
+    const picked = await pickConnectionFolder(t("folders.choose_on_computer"));
+    if (picked) props.onPick(computerFolder(picked));
   };
   return <Dialog open onOpenChange={(open) => { if (!open) props.onClose(); }}>
     <DialogContent className="gap-6 rounded-3xl p-7 sm:max-w-lg sm:p-8">

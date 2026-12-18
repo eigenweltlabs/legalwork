@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronDown, Copy, FileText, FolderOpen, History, Loader2, RotateCcw, Trash2, UserRound, Users } from "lucide-react";
 import type { WikiRevision, WikiCreateInput, WikiFolderInput, WikiPage, WikiSharingInput, WikiTeamOverview, WikiUpdateInput, WikiVault } from "@legalwork/types/wiki";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
-import { pickDirectory } from "@/app/lib/desktop";
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -61,7 +61,7 @@ function AudienceFields(props: { team: WikiTeamOverview; value: WikiSharingInput
 
 function LocalFolderField(props: { value: string; onChange: (value: string) => void; onError: (message: string) => void; disabled?: boolean }) {
   return <label className="grid gap-2 text-sm">{t("wiki.folder")}
-    <div className="flex gap-2"><Input value={props.value} disabled={props.disabled} onChange={(event) => props.onChange(event.target.value)} placeholder={t("wiki.default_folder")} /><Button type="button" variant="outline" size="icon" disabled={props.disabled} aria-label={t("wiki.choose_folder")} onClick={() => { void pickDirectory({ title: t("wiki.choose_folder") }).then((value) => { if (typeof value === "string") props.onChange(value); }).catch((error) => props.onError(wikiError(error))); }}><FolderOpen size={16} /></Button></div>
+    <div className="flex gap-2"><Input value={props.value} disabled={props.disabled} onChange={(event) => props.onChange(event.target.value)} placeholder={t("wiki.default_folder")} /><Button type="button" variant="outline" size="icon" disabled={props.disabled} aria-label={t("wiki.choose_folder")} onClick={() => { void pickConnectionFolder(t("wiki.choose_folder")).then((value) => { if (typeof value === "string") props.onChange(value); }).catch((error) => props.onError(wikiError(error))); }}><FolderOpen size={16} /></Button></div>
     <span className="text-xs leading-relaxed text-muted-foreground">{t("wiki.folder_hint")}</span>
   </label>;
 }

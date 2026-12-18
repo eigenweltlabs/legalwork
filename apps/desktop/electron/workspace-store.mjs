@@ -105,7 +105,7 @@ async function readJsonFile(targetPath, fallback) {
   }
 }
 
-export function createWorkspaceStore({ app, defaultDenBaseUrl, defaultRequireSignin, forceRequireSignin }) {
+export function createWorkspaceStore({ app, defaultDenBaseUrl, defaultRequireSignin, forceRequireSignin, checkFolderConnection }) {
   function desktopBootstrapPath() {
     if (process.env.LEGALWORK_DESKTOP_BOOTSTRAP_PATH?.trim()) {
       return process.env.LEGALWORK_DESKTOP_BOOTSTRAP_PATH.trim();
@@ -561,6 +561,7 @@ export function createWorkspaceStore({ app, defaultDenBaseUrl, defaultRequireSig
     const rawFolderPath = String(input.folderPath ?? "").trim();
     if (!rawFolderPath) throw new Error("folderPath is required");
     const folderPath = await normalizeLocalWorkspacePath(rawFolderPath);
+    await checkFolderConnection?.(folderPath);
     await mkdir(folderPath, { recursive: true });
     const preset = String(input.preset ?? "starter");
     const workspace = normalizeWorkspaceEntry({
@@ -642,6 +643,7 @@ export function createWorkspaceStore({ app, defaultDenBaseUrl, defaultRequireSig
     if (!archivePath) throw new Error("archivePath is required");
     if (!targetDirRaw) throw new Error("targetDir is required");
     const targetDir = await normalizeLocalWorkspacePath(targetDirRaw);
+    await checkFolderConnection?.(targetDir);
     const imported = await importWorkspaceConfig({
       archivePath,
       targetDir,

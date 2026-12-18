@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { z } from "zod";
 import type { ProjectFolderLocation, ProjectRemote, ProjectRemoteFolder, ProjectSharedFolder } from "@legalwork/types/workspace";
-import { cloudPlace, cloudRoots, type CloudRoot } from "./cloud-folder.js";
+import { cloudPlace, cloudRoots, isLegalStorageMount, type CloudRoot } from "./cloud-folder.js";
 import { folderLocation, networkMounts, type Share } from "./folder-location.js";
 import { windowsNative } from "./windows-native/index.js";
 import { projectSharedFolderSchema, SHARED_FOLDER_CONNECTION } from "./project-schema.js";
@@ -30,7 +30,17 @@ export type Places = { mounts: { share: Share; root: string }[]; clouds: CloudRo
 const segments = (path: string) => path.split(/[\\/]+/).filter(Boolean);
 const folded = (path: string) => segments(path).join("/").toLowerCase();
 const isAddress = (server: string) => /^[\d.]+$/.test(server) || server.includes(":");
-const isDirectory = (path: string) => stat(path).then((info) => info.isDirectory(), () => false);
+// Shared folders can also be found by a shortcut or a marker. Exclude our
+// own mount before offering a match, probing a marker or connecting it.
+async function isSharedDirectory(path: string) {
+  if (isLegalStorageMount(path)) return false;
+  const info = await stat(path).catch(() => null);
+  if (!info?.isDirectory()) return false;
+  if (process.platform !== "darwin" && process.platform !== "win32") return true;
+  // Resolve only actual matches. A parent anywhere in the path can be a link.
+  const target = await realpath(path).catch(() => null);
+  return target !== null && !isLegalStorageMount(target);
+}
 
 /** OneDrive and SharePoint are one service here: Windows names a synced SharePoint library OneDrive's. */
 const serviceFamily = (service: string) => /^(onedrive|sharepoint)$/i.test(service) ? "microsoft" : service.toLowerCase();
@@ -239,7 +249,7 @@ async function candidatesOf(folder: ProjectSharedFolder, places: Places): Promis
 /** The folder on this computer, when its drive is connected or its sync app has it here now. */
 export async function findSharedFolder(folder: ProjectSharedFolder, places?: Places): Promise<string | undefined> {
   for (const candidate of await candidatesOf(folder, places ?? await sharedPlaces())) {
-    if (await isDirectory(candidate)) return candidate;
+    if (await isSharedDirectory(candidate)) return candidate;
   }
   return undefined;
 }
@@ -309,7 +319,7 @@ function certainHere(folder: ProjectSharedFolder, candidate: string, places: Pla
 export async function locateSharedFolder(folder: ProjectSharedFolder, places?: Places): Promise<{ at?: string; maybe?: string }> {
   const known = places ?? await sharedPlaces();
   const found: string[] = [];
-  for (const candidate of await candidatesOf(folder, known)) if (await isDirectory(candidate)) found.push(candidate);
+  for (const candidate of await candidatesOf(folder, known)) if (await isSharedDirectory(candidate)) found.push(candidate);
   const likely = await likelySharedFolders(folder, known);
   for (const candidate of [...found, ...likely]) {
     if ((await folderMarker(candidate)).includes(folder.id)) return { at: candidate };
@@ -337,7 +347,7 @@ async function likelySharedFolders(folder: ProjectSharedFolder, places?: Places)
   for (let start = 1; start < wanted.length; start++) {
     for (const { root } of roots) {
       const candidate = join(root, ...wanted.slice(start));
-      if (await isDirectory(candidate)) found.push(candidate);
+      if (await isSharedDirectory(candidate)) found.push(candidate);
     }
   }
   return found;

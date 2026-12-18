@@ -61,7 +61,8 @@ transcript-analysis
 .gstack/
 
 # native build outputs (Swift/audiotap artifacts from desktop dev builds)
-apps/desktop/native/
+apps/desktop/native/*
+!apps/desktop/native/legal-storage/
 apps/app/docx-qa/
 apps/app/docx-interop-output/
 apps/app/dist-docx-performance/

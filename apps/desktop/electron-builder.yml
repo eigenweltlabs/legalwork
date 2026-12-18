@@ -198,6 +198,8 @@ linux:
 win:
   icon: resources/icons/icon.ico
   extraResources:
+    - from: resources/icons/legal-storage.ico
+      to: icons/legal-storage.ico
     # Keep the signed Microsoft CRT beside the ONNX native addon. These
     # app-local dependencies require neither a system install nor admin rights.
     - from: resources/node

@@ -4,7 +4,7 @@ import { Cloud, HardDrive, Laptop, Server } from "lucide-react";
 import { connectorDefinitions } from "@legalwork/types/connectors";
 import type { ProjectFolderLocation, ProjectFolders, UnconnectedProjectFolder } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
-import { pickDirectory } from "@/app/lib/desktop";
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { resolveBrandIconSrc } from "@/react-app/design-system/extension-icon-src";
@@ -82,7 +82,7 @@ export function useConnectSharedFolder(client: LegalworkServerClient | null | un
   const canChoose = isDesktopRuntime();
   const connect = async (folder: UnconnectedProjectFolder, choose = !folder.found) => {
     if (!client || !workspaceId) return;
-    const picked = choose ? await pickDirectory({ title: t("folders.choose_shared", { name: folder.name }) }) : undefined;
+    const picked = choose ? await pickConnectionFolder(t("folders.choose_shared", { name: folder.name })) : undefined;
     if (choose && typeof picked !== "string") return;
     setBusy(folder.id);
     try {

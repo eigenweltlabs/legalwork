@@ -1,6 +1,6 @@
 const { createHash } = require('node:crypto');
 const { closeSync, openSync, readSync, readFileSync, readdirSync, statSync, writeFileSync } = require('node:fs');
-const { spawnSync } = require('node:child_process');
+const { spawnSync, execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const builderRequire = createRequire(require.resolve('electron-builder'));
@@ -39,6 +39,7 @@ module.exports = async function sign(options) {
       if (signature.status !== 0 || !/^Authority=Developer ID Application:/m.test(signature.stderr)) throw new Error('Production engine signing must happen before its archive/host pins are generated. This local ad-hoc candidate cannot be published as a production Mac build.');
     }
   }
+  const { buildLegalStorage } = await import("./build-legal-storage.mjs");
   const directory = path.join(app, 'Contents', 'Resources', 'agent-sandbox');
   const manifestPath = path.join(directory, 'manifest.json');
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -47,6 +48,14 @@ module.exports = async function sign(options) {
   await signAsync({ ...options, app, ignore: (file) => file === immutableEngine || isDataFile(file) || ignore.some((rule) => typeof rule === 'function' ? rule(file) : file.match(rule)), binaries: [...(options.binaries ?? []), qemu], optionsForFile(file) {
     const original = options.optionsForFile?.(file) ?? {};
     if (file === app) {
+      // The app is signed last. Use the same team as the already signed helper.
+      if (options.identity && options.identity !== "-") {
+        const profile = spawnSync("codesign", ["--display", "--verbose=4", qemu], { encoding: "utf8" });
+        const team = /^TeamIdentifier=([A-Z0-9]+)$/m.exec(profile.stderr)?.[1];
+        if (!team) throw new Error("Missing macOS team for LegalStorage.");
+        const identifier = execFileSync("plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", path.join(app, "Contents/Info.plist")], { encoding: "utf8" }).trim();
+        buildLegalStorage(app, identifier, options.identity, team, true, options.keychain);
+      }
       for (const name of Object.keys(manifest.files)) {
         manifest.files[name] = createHash('sha256').update(readFileSync(path.join(directory, name))).digest('hex');
       }

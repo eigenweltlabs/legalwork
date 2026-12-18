@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import type { WikiFolder, WikiFolderInput, WikiRegistration } from "@legalwork/types/wiki";
 import { within } from "../agent-sandbox/files.js";
+import { assertExternalFolder } from "../legal-storage/native/mount.js";
 import { ApiError } from "../errors.js";
 import type { ServerConfig } from "../types.js";
 
@@ -48,6 +49,7 @@ export async function settleWikiFolders(wiki: Pick<WikiRegistration, "root" | "f
     const path = await realpath(input.path).catch(() => {
       throw new ApiError(400, "wiki_folder_missing", `${input.name} is not available on this computer. Choose it again or remove it.`);
     });
+    assertExternalFolder(path);
     if (!(await stat(path)).isDirectory()) throw new ApiError(400, "wiki_folder_invalid", "Choose a folder, not a file.");
     if (within(wikiRoot, path)) throw new ApiError(400, "wiki_folder_in_wiki", `${input.name} is in this wiki. The wiki's agent works with its own folder already.`);
     if (!settled.some((item) => item.kind === "local" && item.path === path)) settled.push({ id: folderId, kind: "local", name: input.name, path });
