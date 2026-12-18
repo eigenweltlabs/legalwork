@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
-import { randomBytes, X509Certificate } from "node:crypto";
+import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { userInfo } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:https";
 import { dirname, join } from "node:path";
@@ -87,9 +88,67 @@ export async function finderBridge(volume: Volume) {
   };
 }
 
-export function finderHost(resources: string) {
-  return join(dirname(resources), "MacOS", "LegalStorage");
+const runtime = z.object({ identifier: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9.-]+$/), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
+const binary = (app: string) => join(app, "Contents/MacOS/LegalStorage");
+
+/** Install the signed containing app separately. A nested app in Electron's
+ * Helpers can disappear from Finder when macOS re-registers the outer app.
+ * Only check our own small helper at startup, never any user documents. */
+export async function installFinderHost(resources: string, support: string) {
+  const { identifier, sha256 } = runtime.parse(JSON.parse(await readFile(join(resources, "LegalStorage.json"), "utf8")));
+  const directory = join(support, identifier, "Runtime");
+  const target = join(directory, "LegalStorage.app");
+  async function verified(app: string) {
+    if (!(await lstat(app)).isDirectory()) return false;
+    const digest = createHash("sha256").update(await readFile(binary(app))).digest("hex");
+    if (digest !== sha256) return false;
+    // The pinned Mach-O signature also seals the plist, icon and extension.
+    await execute("/usr/bin/codesign", ["--verify", "--strict", "--deep", app]);
+    return true;
+  }
+  const updated = !await verified(target).catch(() => false);
+  if (updated) {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const stage = await mkdtemp(join(directory, ".storage-"));
+    const next = join(stage, "LegalStorage.app");
+    const previous = join(stage, "previous.app");
+    try {
+      await execute("/usr/bin/ditto", ["-x", "-k", join(resources, "LegalStorage.zip"), stage]);
+      if (!await verified(next)) throw new Error("Invalid LegalStorage helper.");
+      const prior = await lstat(target).catch(error => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (prior) {
+        if (!prior.isDirectory()) throw new Error("Unexpected LegalStorage installation.");
+        await execute("/usr/bin/codesign", ["--verify", "--strict", "-R", '=identifier "' + identifier + '.storage"', target]);
+        await rename(target, previous);
+      }
+      try { await rename(next, target); }
+      catch (error) {
+        if (prior) await rename(previous, target);
+        throw error;
+      }
+    } finally { await rm(stage, { recursive: true, force: true }); }
+  }
+  return { host: binary(target), identifier, updated };
 }
+
+export async function finderHost(resources: string) {
+  const support = join(userInfo().homedir, "Library/Application Support");
+  const { host, identifier, updated } = await installFinderHost(resources, support);
+  const provider = join(dirname(dirname(host)), "PlugIns/Provider.appex");
+  // Forcing re-registration replaces the plug-in identity of a running
+  // extension. Only do that on install, update or lost registration.
+  if (!updated) {
+    const { stdout } = await execute("/usr/bin/pluginkit", ["-m", "-v", "-i", identifier + ".storage.provider"]);
+    if (stdout.split("\n").some(line => line.trimEnd().endsWith("\t" + provider))) return host;
+  }
+  await execute(host, ["register"], { timeout: 15_000 });
+  await execute("/usr/bin/pluginkit", ["-a", provider]);
+  return host;
+}
+
 export function runFinder(host: string, action: string, account: string, input = "") {
   return new Promise<void>((resolve, reject) => {
     const child = execFile(host, [action, account], { timeout: 45_000 }, error => error ? reject(error) : resolve());
@@ -100,24 +159,14 @@ export function runFinder(host: string, action: string, account: string, input =
 
 export async function startFinder(host: string, account: string, volume: Volume): Promise<NativeSession> {
   const bridge = await finderBridge(volume);
-  let disabled = false;
-  const check = async () => {
-    const { stdout } = await execute(host, ["status", account], { timeout: 15_000 });
-    disabled = stdout.trim() === "disabled";
-    if (stdout.trim() === "missing") throw new Error("Missing Finder location.");
-  };
   try {
     await runFinder(host, "connect", account, JSON.stringify(bridge.session));
-    await check();
   } catch (error) {
     bridge.close();
     throw error;
   }
   return {
-    async refresh() {
-      await check();
-      if (!disabled) await runFinder(host, "refresh", account);
-    },
+    refresh: () => runFinder(host, "refresh", account),
     async stop(remove) {
       bridge.close();
       await runFinder(host, remove ? "remove" : "pause", account);

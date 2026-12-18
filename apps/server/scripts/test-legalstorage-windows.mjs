@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { fakeLegalStorage } from "../dist/legal-storage/testing.js";
 import { nativeVolume } from "../dist/legal-storage/native/volume.js";
 import { startExplorer } from "../dist/legal-storage/native/explorer.js";
@@ -26,6 +27,24 @@ const readOutsideProvider = async path => {
   const { stdout } = await promisify(execFile)(process.execPath, ["-e", "process.stdout.write(require('node:fs').readFileSync(process.argv[1]))", path], { timeout: 35000, maxBuffer: 8 * 1024 * 1024 });
   return stdout;
 };
+const listOutsideProvider = async path => {
+  const { stdout } = await promisify(execFile)(process.execPath, ["-e", "process.stdout.write(JSON.stringify(require('node:fs').readdirSync(process.argv[1])))", path], { timeout: 35000 });
+  return JSON.parse(stdout);
+};
+const removeOutside = async (target, toBin) => {
+  const script = toBin ? `
+    const koffi = require("koffi");
+    const op = koffi.struct({
+      owner: "void *", action: "uint32", from: "void *", to: "void *", flags: "uint16",
+      cancelled: "int32", mapping: "void *", title: "void *",
+    });
+    const remove = koffi.load("shell32.dll").func("__stdcall", "SHFileOperationW", "int32", [koffi.inout(koffi.pointer(op))]);
+    const request = { action: 3, from: Buffer.from(process.argv[1] + "\\0\\0", "utf16le"), flags: 0x454 };
+    const result = remove(request);
+    if (result !== 0 || request.cancelled) throw new Error("Shell delete failed " + result);
+  ` : "require('node:fs').unlinkSync(process.argv[1])";
+  await promisify(execFile)(process.execPath, ["-e", script, target], { timeout: 35000 });
+};
 const native = windowsNative();
 assert(native);
 const driver = cloudFiles(root, account);
@@ -40,7 +59,12 @@ try {
   assert.equal(isLegalStorageMount(file), true);
   console.log("root and Explorer namespace registered, duplicate excluded");
   assert.deepEqual(await readdir(root), ["Synthetic client"]);
-  assert.deepEqual(await readdir(join(root, "Synthetic client")), ["Matter"]);
+  assert.deepEqual(dms.calls, ["list top"]);
+  assert.deepEqual(await listOutsideProvider(join(root, "Synthetic client")), ["Matter"]);
+  assert.deepEqual(dms.calls, ["list top", "list " + top]);
+  assert.deepEqual(await listOutsideProvider(join(root, "Synthetic client", "Matter")), ["note.txt"]);
+  assert.deepEqual(dms.calls, ["list top", "list " + top, "list " + subfolder]);
+  console.log("one listing per opened folder, no recursive startup scan");
   assert.equal((await driver.inspect(file))?.synced, true);
   assert(!dms.calls.some(call => call.startsWith("download")));
   console.log("nested on-demand placeholders OK");
@@ -98,10 +122,68 @@ try {
   await session.refresh();
   assert.equal(await readOutsideProvider(join(root, "Synthetic client", "Matter", "large.txt")), large);
   console.log("multi-chunk download OK");
+  const testFile = join(root, "Synthetic client", "Matter", "large.txt");
+  await removeOutside(testFile, true);
+  for (let i = 0; i < 50 && dms.content(subfolder, "large.txt") !== null; i++) await delay(100);
+  assert.equal(dms.content(subfolder, "large.txt"), null);
+  const trashed = (await dms.trash()).find(item => item.name === "large.txt");
+  assert(trashed?.kind === "file");
+  await dms.restoreFile(trashed.id);
+  await session.refresh();
+  assert.equal(await readOutsideProvider(testFile), large);
+  console.log("shell recycle, LegalStorage Trash and restore OK");
+  dms.put(subfolder, "delete.txt", "original");
+  await session.refresh();
+  const deleting = join(root, "Synthetic client", "Matter", "delete.txt");
+  dms.put(subfolder, "delete.txt", "remote changed");
+  await removeOutside(deleting, false);
+  await session.refresh(true);
+  assert.equal(dms.content(subfolder, "delete.txt"), "remote changed");
+  assert.equal(await readOutsideProvider(deleting), "remote changed");
+  console.log("stale delete preserves the newer remote file OK");
+  await removeOutside(deleting, false);
+  await session.refresh(true);
+  assert.equal(dms.content(subfolder, "delete.txt"), null);
+  console.log("direct delete -> LegalStorage Trash OK");
+  dms.put(subfolder, "replacement.txt", "before save");
+  const replaced = join(root, "Synthetic client", "Matter", "replacement.txt");
+  await session.refresh();
+  const deleteCount = dms.calls.filter(call => call.startsWith("delete ")).length;
+  await removeOutside(replaced, false);
+  await writeFile(replaced, "after save");
+  await session.refresh(true);
+  await session.refresh(true);
+  assert.equal(dms.content(subfolder, "replacement.txt"), "after save");
+  assert.equal(dms.calls.filter(call => call.startsWith("delete ")).length, deleteCount);
+  console.log("delete then replace stays a revision OK");
+  await assert.rejects(removeOutside(join(root, "New folder"), true));
+  assert((await dms.list(null)).folders.some(item => item.name === "New folder"));
+  console.log("Explorer folder delete prevented OK");
+  await session.refresh(true);
+  await delay(250);
+  const idleStart = dms.calls.length;
+  for (let tick = 0; tick < 10; tick++) await session.refresh(true);
+  assert.equal(dms.calls.length, idleStart);
+  console.log("ten idle checks, no storage requests OK");
+
+  const archive = dms.addFolder({ parentId: null, name: "Archive", permission: "viewer" });
+  dms.put(archive, "read-only.txt", "protected");
+  const unopened = Array.from({ length: 100 }, (_, i) =>
+    dms.addFolder({ parentId: archive, name: "Case " + i, permission: "viewer" }));
+  await session.refresh();
+  assert(!dms.calls.includes("list " + archive));
+  assert.equal((await listOutsideProvider(join(root, "Archive"))).length, 101);
+  await assert.rejects(removeOutside(join(root, "Archive", "read-only.txt"), false));
+  assert.equal(dms.content(archive, "read-only.txt"), "protected");
+  const before = dms.calls.length;
+  await session.refresh();
+  assert(dms.calls.length - before <= 3);
+  assert(!unopened.some(id => dms.calls.includes("list " + id)));
+  console.log("100 unopened folders untouched, read-only delete refused OK");
   await writeFile(file, "local edit");
   dms.put(subfolder, "note.txt", "another edit");
-  await session.refresh();
-  await assert.rejects(session.refresh());
+  await session.refresh(true);
+  await assert.rejects(session.refresh(true));
   assert.equal(dms.content(subfolder, "note.txt"), "another edit");
   assert.equal(await readOutsideProvider(file), "local edit");
   console.log("conflict preserved both versions");

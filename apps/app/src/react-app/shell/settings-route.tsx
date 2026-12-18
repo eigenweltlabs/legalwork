@@ -1,3 +1,4 @@
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import { SystemOneSettingsSection } from "../domains/settings/pages/systemone-view";
 import { TabularReviewSettingsView } from "../domains/settings/pages/tabular-review-view";
 import { OrgPolicyFeatureOff } from "@/react-app/domains/connections/org-policy-ui";
@@ -126,7 +127,6 @@ import {
   legalworkServerInfo,
   legalworkServerRestart,
   engineStart,
-  pickDirectory,
   resolveWorkspaceListSelectedId,
   workspaceBootstrap,
   workspaceForget,
@@ -2197,9 +2197,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               return undefined;
             }}
             onGenerateFromTemplates={async () => {
-              const selection = await pickDirectory({ title: t("settings.templates_folder_title") });
-              const folder =
-                typeof selection === "string" ? selection : Array.isArray(selection) ? selection[0] : null;
+              const folder = await pickConnectionFolder(t("settings.templates_folder_title"));
               // A cancelled picker is not an error — resolve ok with no message.
               if (!folder?.trim()) return { ok: true };
               if (!legalworkClient || !baseUrl || !token) {
@@ -2484,7 +2482,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           setCreateWorkspaceError(null);
         }}
         onConfirm={handleCreateWorkspace}
-        onPickFolder={() => pickDirectory({ title: t("onboarding.authorize_folder") }) as Promise<string | null>}
+        onPickFolder={() => pickConnectionFolder(t("onboarding.authorize_folder"))}
         submitting={createWorkspaceBusy}
         localError={createWorkspaceError}
       />

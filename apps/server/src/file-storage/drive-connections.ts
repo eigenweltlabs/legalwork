@@ -1,7 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import type { DrivePlace, StorageInput } from "@legalwork/types/file-storage";
 import { ApiError } from "../errors.js";
-import { isLegalStorageMount } from "../cloud-folder.js";
+import { assertExternalFolder, isLegalStorageDrive, isLegalStorageMount, nativeFolderError } from "../legal-storage/native/mount.js";
 import { folderLocation } from "../folder-location.js";
 import { findSharedFolder, networkAddress, sharedPlaces, type Places } from "../shared-folders.js";
 import type { ServerConfig } from "../types.js";
@@ -21,12 +21,13 @@ const isFolder = (path: string) => stat(path).then((info) => info.isDirectory(),
 
 /** Where a folder chosen on this computer is, as every computer names it; a folder on this computer only keeps its path. */
 export async function drivePlace(place: DrivePlace): Promise<DrivePlace> {
+  if (isLegalStorageDrive(place)) throw nativeFolderError();
   if (place.kind !== "local") return { ...place, path: segments(place.path).join("/") };
   const path = await realpath(place.path).catch(() => {
     throw new ApiError(400, "storage_drive_missing", "This folder is not available on this computer. Choose another folder.");
   });
   if (!(await isFolder(path))) throw new ApiError(400, "storage_drive_missing", "Choose a folder, not a file.");
-  if (isLegalStorageMount(path)) throw new ApiError(409, "storage_account_reused", "This folder is already in LegalStorage. Choose it there.");
+  assertExternalFolder(path);
   const location = await folderLocation(path);
   if (location.kind === "network") return { kind: "network", server: location.server, share: location.share, path: segments(location.path).join("/") };
   if (location.kind === "cloud" && location.service && location.path !== undefined) return { kind: "cloud", service: location.service, path: segments(location.path).join("/") };
@@ -59,6 +60,7 @@ const found = new Map<string, { at: number; value: Promise<string | undefined> }
 
 /** The folder on this computer, when its drive is connected or its sync app has it here now. */
 export function driveFolderHere(place: DrivePlace): Promise<string | undefined> {
+  if (isLegalStorageDrive(place)) return Promise.resolve(undefined);
   const key = JSON.stringify(place);
   const cached = found.get(key);
   if (cached && Date.now() - cached.at < 30_000) return cached.value;

@@ -1,5 +1,5 @@
 const { createHash } = require('node:crypto');
-const { closeSync, mkdtempSync, openSync, readSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { closeSync, openSync, readSync, readFileSync, readdirSync, statSync, writeFileSync } = require('node:fs');
 const { spawnSync, execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { createRequire } = require('node:module');
@@ -45,7 +45,6 @@ module.exports = async function sign(options) {
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const qemu = path.join(directory, `qemu-system-${manifest.architecture}`);
   const ignore = options.ignore ? (Array.isArray(options.ignore) ? options.ignore : [options.ignore]) : [];
-  let entitlementDirectory;
   await signAsync({ ...options, app, ignore: (file) => file === immutableEngine || isDataFile(file) || ignore.some((rule) => typeof rule === 'function' ? rule(file) : file.match(rule)), binaries: [...(options.binaries ?? []), qemu], optionsForFile(file) {
     const original = options.optionsForFile?.(file) ?? {};
     if (file === app) {
@@ -56,13 +55,6 @@ module.exports = async function sign(options) {
         if (!team) throw new Error("Missing macOS team for LegalStorage.");
         const identifier = execFileSync("plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", path.join(app, "Contents/Info.plist")], { encoding: "utf8" }).trim();
         buildLegalStorage(app, identifier, options.identity, team, true, options.keychain);
-        entitlementDirectory = mkdtempSync(path.join(require("node:os").tmpdir(), "lw-entitlements-"));
-        const entitlements = path.join(entitlementDirectory, "app.plist");
-        const values = JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", original.entitlements], { encoding: "utf8" }));
-        const groupKey = "com.apple.security.application-groups";
-        values[groupKey] = [...new Set([...(values[groupKey] ?? []), team + "." + identifier + ".storage"])];
-        execFileSync("plutil", ["-convert", "xml1", "-o", entitlements, "-"], { input: JSON.stringify(values) });
-        original.entitlements = entitlements;
       }
       for (const name of Object.keys(manifest.files)) {
         manifest.files[name] = createHash('sha256').update(readFileSync(path.join(directory, name))).digest('hex');
@@ -70,8 +62,6 @@ module.exports = async function sign(options) {
       writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
     }
     return file === qemu ? { ...original, ...(options.identity === "-" ? { hardenedRuntime: false } : {}), entitlements: path.resolve(__dirname, '../../../scripts/sandbox/qemu-entitlements.plist') } : original;
-  } }).finally(() => {
-    if (entitlementDirectory) rmSync(entitlementDirectory, { recursive: true, force: true });
-  });
+  } });
   if (immutableEngine) await verifySelectedOpencodeEngine(immutableEngine, { target: path.basename(path.dirname(immutableEngine)) });
 };

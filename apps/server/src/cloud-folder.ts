@@ -4,6 +4,8 @@ import { homedir } from "node:os";
 import { basename, posix, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 import { isWindowsCloudFolder, syncedTresors, windowsCloudRoots } from "./cloud-folder-windows.js";
+import { isLegalStorageMount } from "./legal-storage/native/mount.js";
+export { isLegalStorageMount };
 
 const exec = promisify(execFile);
 const knownConfigRoots = new Map<string, string[]>();
@@ -210,22 +212,17 @@ export function cloudService(name: string): string {
   return services.find(([pattern]) => pattern.test(name))?.[1] ?? (name.split(/[-!|]/)[0].trim() || "Cloud");
 }
 
-/** On a Mac, the tresors synced to this computer, from Tresorit Drive's links to them. */
-async function macSyncedTresors(userHome: string): Promise<CloudRoot[]> {
+// One directory read for both provider discovery and Tresorit's synced folders.
+async function macCloudRoots(userHome: string): Promise<CloudRoot[]> {
   const storage = posix.join(userHome, "Library", "CloudStorage");
-  const drives = (await readdir(storage, { withFileTypes: true }).catch(() => []))
-    .filter((entry) => entry.isDirectory() && cloudService(entry.name) === "Tresorit").map((entry) => posix.join(storage, entry.name));
-  return (await syncedTresors(drives)).map(({ name, ...root }) => ({ service: cloudService(name), ...root }));
+  const entries = await readdir(storage, { withFileTypes: true }).catch(() => []);
+  return entries.filter(entry => entry.isDirectory()).map(entry => ({ service: cloudService(entry.name), root: posix.join(storage, entry.name) }));
 }
 
-/** The OS mirror of the firm's global LegalStorage is already available via
- * its native DMS connection. Match only our mount paths, never a generic
- * "LegalStorage" folder inside Dropbox, iCloud or a network share. */
-export function isLegalStorageMount(path: string, platform = process.platform): boolean {
-  if (platform === "darwin") {
-    return /\/Library\/CloudStorage\/LegalWork(?: ?Dev)?-LegalStorage(?: \([^/]+\))?(?: \d+)?(?:\/|$)/i.test(posix.normalize(path));
-  }
-  return platform === "win32" && /\\legalstorage-explorer\\[a-f0-9]{64}\\LegalStorage(?:\\|$)/i.test(win32.normalize(path));
+/** On a Mac, the tresors synced to this computer, from Tresorit Drive's links to them. */
+async function macSyncedTresors(userHome: string, roots?: CloudRoot[]): Promise<CloudRoot[]> {
+  const drives = (roots ?? await macCloudRoots(userHome)).filter(item => item.service === "Tresorit").map(item => item.root);
+  return (await syncedTresors(drives)).map(({ name, ...root }) => ({ service: cloudService(name), ...root }));
 }
 
 /** Every sync app's folder on this computer. Names of the folders only, never their documents. */
@@ -234,11 +231,8 @@ export async function cloudRoots(): Promise<CloudRoot[]> {
   const roots: CloudRoot[] = [];
   if (process.platform === "darwin") {
     // A synced tresor's own folder before Tresorit Drive's online one: its files are here already.
-    roots.push(...await macSyncedTresors(userHome));
-    const storage = posix.join(userHome, "Library", "CloudStorage");
-    for (const entry of await readdir(storage, { withFileTypes: true }).catch(() => [])) {
-      if (entry.isDirectory()) roots.push({ service: cloudService(entry.name), root: posix.join(storage, entry.name) });
-    }
+    const providers = await macCloudRoots(userHome);
+    roots.push(...await macSyncedTresors(userHome, providers), ...providers);
     roots.push({ service: "iCloud Drive", root: posix.join(userHome, "Library", "Mobile Documents", "com~apple~CloudDocs") });
   }
   if (process.platform === "win32") roots.push(...(await windowsCloudRoots(userHome).catch(() => [])).map(({ name, ...root }) => ({ service: cloudService(name), ...root })));

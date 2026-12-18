@@ -194,6 +194,9 @@ final class Provider: NSObject, NSFileProviderReplicatedExtension {
                     completionHandler: @escaping (Error?) -> Void) -> Progress {
         providerTask({ [bridge] in
             let _: [String: String] = try await bridge.call("trash", id: identifier, sha: version.contentVersion)
+            // The server already committed the delete. A local metadata
+            // failure must not make Finder attempt to delete the file again.
+            try? await History.shared.deleted(identifier.key, in: bridge.directory)
             completionHandler(nil)
         }, fail: { completionHandler($0) })
     }

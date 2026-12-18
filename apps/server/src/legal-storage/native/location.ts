@@ -28,8 +28,9 @@ export function startNativeLocation(config: ServerConfig) {
   const resources: unknown = Reflect.get(process, "resourcesPath");
   if (!process.versions.electron || typeof resources !== "string" || config.readOnly) return;
   const desktopResources = resources;
-  const finder = process.platform === "darwin" ? finderHost(resources) : null;
-  if (finder ? !existsSync(finder) : process.platform !== "win32") return;
+  const mac = process.platform === "darwin";
+  if (mac ? !existsSync(join(resources, "LegalStorage.json")) : process.platform !== "win32") return;
+  let finder: string | undefined;
   const directory = dirname(runtimeDbPath(config));
   const registration = join(directory, "legalstorage-location");
   let session: NativeSession | null = null;
@@ -38,6 +39,7 @@ export function startNativeLocation(config: ServerConfig) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: Promise<void>;
   let failures = 0;
+  let lastRemoteCheck = 0;
 
   async function update() {
     const account = principal(await readEigenweltConnection(config), directory);
@@ -45,6 +47,7 @@ export function startNativeLocation(config: ServerConfig) {
       const previous = await readFile(registration, "utf8");
       if (/^[a-f0-9]{64}$/.test(previous)) active = previous;
     }
+    if (mac && !finder && (account || active)) finder = await finderHost(desktopResources);
     if (active && account?.id !== active) {
       if (session) await session.stop(true);
       else if (finder) await runFinder(finder, "remove", active);
@@ -54,7 +57,24 @@ export function startNativeLocation(config: ServerConfig) {
       await rm(registration, { force: true });
     }
     if (!account || stopped) return;
-    if (session) return session.refresh();
+    if (session) {
+      // Sign-out and local edits stay responsive without polling the
+      // provider on every account check. Interactive OS requests are live.
+      const localOnly = Date.now() - lastRemoteCheck < 90_000;
+      if (!localOnly) lastRemoteCheck = Date.now();
+      if (!finder) return session.refresh(localOnly);
+      if (localOnly) return;
+      try { await session.refresh(); }
+      catch (error) {
+        // A missing host or registration needs a fresh install check on the
+        // next retry. Preserve the domain and any unsynced local changes.
+        await session.stop(false).catch(() => {});
+        session = null;
+        finder = undefined;
+        throw error;
+      }
+      return;
+    }
 
     const connect = async () => {
       await ensureFreshPlatformToken(config);
@@ -65,15 +85,28 @@ export function startNativeLocation(config: ServerConfig) {
       return dmsClient(requireIntakeClient(current));
     };
     const volume = nativeVolume(connect, account.userId);
-    await volume.list("root");
+    // Reuse the access check for the immediately following root enumeration.
+    // If the OS waits to open the location, fetch fresh metadata instead.
+    const initial = await volume.list("root");
     if (stopped) return;
+    const expires = Date.now() + 5_000;
+    const list = volume.list;
+    volume.list = async id => {
+      if (id !== "root") return list(id);
+      volume.list = list;
+      if (Date.now() >= expires) return list(id);
+      await connect();
+      return initial;
+    };
     await writeFile(registration, account.id, { mode: 0o600 });
     active = account.id;
     session = finder ? await startFinder(finder, account.id, volume) : await startExplorer(directory, account.id, volume, desktopResources);
+    lastRemoteCheck = Date.now();
   }
 
   function tick() {
     pending = update().then(() => { failures = 0; }, () => {
+      if (!session) finder = undefined;
       if (failures++ === 0 && !stopped) console.warn("[legalstorage] Native location unavailable. Will retry.");
     }).finally(() => {
       if (!stopped) {

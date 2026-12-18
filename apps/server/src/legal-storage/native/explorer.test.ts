@@ -21,6 +21,9 @@ test("Cloud Files layouts match the 64-bit Windows SDK, including padded unions"
   expect(k.offsetof(t.fetch, "offset")).toBe(16);
   expect(k.sizeof(t.operation)).toBe(48);
   expect(k.sizeof(t.transfer)).toBe(40);
+  expect(k.sizeof(t.acknowledgement)).toBe(16);
+  expect(k.sizeof(t.placeholders)).toBe(40);
+  expect(k.offsetof(t.placeholders, "entries")).toBe(24);
   expect(k.sizeof(t.callbackRecord)).toBe(16);
 });
 
@@ -49,7 +52,7 @@ test("Explorer projects placeholders, publishes stable saves, and preserves loca
   dms.put(top, "Note.txt", "initial");
   const volume = nativeVolume(async () => dms, "user-me");
   const file = join(root, "Client", "Note.txt");
-  const sync = await explorerSync(directory, "test", volume, {
+  const { refresh: sync, populate, localChange } = await explorerSync(directory, "test", volume, {
     ownsRoot: async () => true,
     start: async () => {},
     stop: async () => {},
@@ -73,12 +76,23 @@ test("Explorer projects placeholders, publishes stable saves, and preserves loca
   try {
     await mkdir(root, { recursive: true });
     await sync();
+    expect(dms.calls).toEqual(["list top"]);
+    const client = placeholders.get(join(root, "Client"));
+    if (!client) throw new Error("Missing folder.");
+    await populate(client.identity, async entries => {
+      for (const { name, metadata } of entries) {
+        const path = join(root, "Client", name);
+        await writeFile(path, "");
+        placeholders.set(path, { identity: metadata.identity, synced: true, pinned: false });
+      }
+    });
     expect((await readFile(file)).length).toBe(0);
     expect(dms.calls.some(call => call.startsWith("download"))).toBe(false);
     // Word saves a replacement under the old path.
     placeholders.delete(file);
     await writeFile(file, "saved");
-    await sync();
+    localChange(join("Client", "Note.txt"));
+    await sync(true);
     expect(dms.content(top, "Note.txt")).toBe("initial");
     await sync();
     expect(dms.content(top, "Note.txt")).toBe("saved");
@@ -86,6 +100,7 @@ test("Explorer projects placeholders, publishes stable saves, and preserves loca
     if (!local) throw new Error("Missing placeholder.");
     local.synced = false;
     await writeFile(file, "keep my edits");
+    localChange(join("Client", "Note.txt"));
     dms.put(top, "Note.txt", "changed elsewhere");
     await sync();
     await expect(sync()).rejects.toThrow();
@@ -98,5 +113,61 @@ test("Explorer projects placeholders, publishes stable saves, and preserves loca
       await expect(sync()).rejects.toThrow();
       expect(dms.content(top, "link.txt")).toBeNull();
     }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("Explorer only lists opened folders and bounds idle work even with a large tree", async () => {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), "lw-demand-"));
+  const root = join(directory, "legalstorage-explorer", "test", "LegalStorage");
+  const placeholders = new Map<string, Placeholder>();
+  const dms = fakeLegalStorage();
+  const client = dms.addFolder({ parentId: null, name: "Client" });
+  for (let i = 0; i < 100; i++) {
+    const id = dms.addFolder({ parentId: client, name: "Folder" + i });
+    dms.put(id, "untouched.txt", "online");
+  }
+  const volume = nativeVolume(async () => dms, "user-me");
+  let filesInspected = 0;
+  const cloud = {
+    async ownsRoot() { return true; }, async start() {}, async stop() {}, async keepOffline() {},
+    async create(parent, name, entry) {
+      const path = join(parent, name);
+      if (entry.folder) await mkdir(path);
+      else await writeFile(path, "");
+      placeholders.set(path, { identity: entry.identity, synced: true, pinned: false });
+    },
+    async inspect(path) {
+      if (path.endsWith(".txt")) filesInspected++;
+      return placeholders.get(path) ?? null;
+    },
+    async refresh() {}, async removeClean() {}, async commit() {},
+  } satisfies Parameters<typeof explorerSync>[3];
+  try {
+    await mkdir(root, { recursive: true });
+    const sync = await explorerSync(directory, "test", volume, cloud);
+    await sync.refresh();
+    expect(dms.calls).toEqual(["list top"]);
+    async function open(path: string) {
+      const parent = placeholders.get(path);
+      if (!parent) throw new Error("Missing folder.");
+      await sync.populate(parent.identity, async entries => {
+        for (const { name, metadata } of entries) await cloud.create(path, name, metadata);
+      });
+    }
+    await open(join(root, "Client"));
+    expect(dms.calls.length).toBe(2);
+    for (let i = 0; i < 10; i++) await open(join(root, "Client", "Folder" + i));
+    expect(dms.calls.length).toBe(12);
+    const opened = new Set(dms.calls);
+    dms.calls.length = 0;
+    for (let i = 0; i < 10; i++) await sync.refresh(true);
+    expect(dms.calls.length).toBe(0);
+    for (let i = 0; i < 12; i++) {
+      const before = dms.calls.length;
+      await sync.refresh();
+      expect(dms.calls.length - before).toBeLessThanOrEqual(3);
+    }
+    expect(new Set(dms.calls)).toEqual(opened);
+    expect(filesInspected).toBe(0);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

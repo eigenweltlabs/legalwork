@@ -9,7 +9,7 @@ import { isTresoritDrive, syncedTresors } from "./cloud-folder-windows.js";
 
 test("the folder picker excludes our own native mounts, including descendants and macOS preserved copies", () => {
   const root = "/Users/test/Library/CloudStorage/";
-  for (const name of ["LegalWorkDev-LegalStorage", "LegalWork-LegalStorage", "LegalWork-LegalStorage 2", "LegalWorkDev-LegalStorage (18.12.26 12:05) 2"]) {
+  for (const name of ["LegalStorage", "LegalStorage-LegalStorage", "LegalStorage-LegalStorage 2", "LegalWorkDev-LegalStorage", "LegalWork-LegalStorage", "LegalWork-LegalStorage 2", "LegalWorkDev-LegalStorage (18.12.26 12:05) 2"]) {
     expect(isLegalStorageMount(root + name, "darwin")).toBe(true);
     expect(isLegalStorageMount(root + name + "/Matters", "darwin")).toBe(true);
   }

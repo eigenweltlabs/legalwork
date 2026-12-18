@@ -1,5 +1,6 @@
 import Foundation
 import FileProvider
+import CoreServices
 
 // Keep registration in the app that actually contains the extension. Never
 // put session data on the command line or hand the provider an account token.
@@ -14,6 +15,12 @@ struct Host {
     }
 
     @MainActor static func run() async throws {
+        if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "register" {
+            guard LSRegisterURL(Bundle.main.bundleURL as CFURL, true) == noErr else {
+                throw NSFileProviderError(.providerNotFound)
+            }
+            return
+        }
         guard CommandLine.arguments.count == 3 else { throw CocoaError(.fileReadUnknown) }
         let action = CommandLine.arguments[1]
         let account = CommandLine.arguments[2]
@@ -23,7 +30,15 @@ struct Host {
             if action == "pause" { return }
         }
         let identifier = NSFileProviderDomainIdentifier(account)
-        let existing = try await NSFileProviderManager.domains().first { $0.identifier == identifier }
+        // Launch Services publishes a newly installed extension asynchronously.
+        // Retry only that specific race, once, on the initial connection.
+        let domains: [NSFileProviderDomain]
+        do { domains = try await NSFileProviderManager.domains() }
+        catch let error as NSFileProviderError where action == "connect" && error.code == .providerNotFound {
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            domains = try await NSFileProviderManager.domains()
+        }
+        let existing = domains.first { $0.identifier == identifier }
         if action == "status" {
             print(existing.map { $0.userEnabled ? "enabled" : "disabled" } ?? "missing")
             return
@@ -32,15 +47,21 @@ struct Host {
             if let domain = existing { _ = try await NSFileProviderManager.remove(domain, mode: .preserveDirtyUserData) }
             return
         }
+        if action == "refresh" {
+            guard let existing else { throw NSFileProviderError(.providerNotFound) }
+            guard existing.userEnabled else { return }
+        }
         let domain = existing ?? NSFileProviderDomain(identifier: identifier, displayName: "LegalStorage")
         if action == "connect" {
             let input = FileHandle.standardInput.readDataToEndOfFile()
             let session = try JSONDecoder().decode(Session.self, from: input)
             try JSONEncoder().encode(session).write(to: endpoint, options: .atomic)
             if existing == nil { try await NSFileProviderManager.add(domain) }
+            else if !domain.userEnabled { return }
         }
         guard let manager = NSFileProviderManager(for: domain) else { throw NSFileProviderError(.providerNotFound) }
         try await manager.signalEnumerator(for: .workingSet)
-        try await manager.signalEnumerator(for: .rootContainer)
+        // The working set already includes the root on every refresh.
+        if action == "connect" { try await manager.signalEnumerator(for: .rootContainer) }
     }
 }

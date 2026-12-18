@@ -51,6 +51,9 @@ test("downloads verify bytes and edits require a matching identity, parent, name
     const current = await volume.item(file.id);
     dms.download = async () => ({ size: current.size, sha256: "wrong" });
     await expect(volume.download(file.id, current.sha, async () => "unsafe")).rejects.toMatchObject({ status: 409 });
+    await volume.trash(file.id, current.sha);
+    expect(dms.content(folder.id.slice(2), file.name)).toBeNull();
+    expect(dms.calls).toContain("delete " + file.id.slice(2));
   });
 });
 

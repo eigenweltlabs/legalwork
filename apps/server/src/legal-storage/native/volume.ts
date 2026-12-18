@@ -24,7 +24,7 @@ export const entrySchema = z.object({
 export type Entry = z.infer<typeof entrySchema>;
 export type Volume = ReturnType<typeof nativeVolume>;
 export type NativeSession = {
-  refresh(): Promise<void>;
+  refresh(localOnly?: boolean): Promise<void>;
   stop(remove: boolean): Promise<void>;
 };
 
@@ -76,7 +76,15 @@ export function nativeVolume(connect: () => Promise<LegalStorage>, userId: strin
       const { folder } = await client.folder(file.folderId);
       return entrySchema.parse(fileEntry(file, canWrite(folder)));
     }
-    const { folder } = await client.list(folderId(id));
+    // Finder asks for attributes separately. Reading the folder itself avoids
+    // listing unopened subfolders just to display their names. Name-only
+    // ancestors are available through the listing API alone.
+    const target = folderId(id);
+    if (!target) throw missing();
+    const { folder } = await client.folder(target).catch(error => {
+      if (!(error instanceof ApiError) || error.status !== 403) throw error;
+      return client.list(target);
+    });
     if (!folder) throw missing();
     if (folder.parentId) return entrySchema.parse(folderEntry(folder));
     const top = (await list("root")).find(f => f.id === id);
@@ -128,10 +136,10 @@ export function nativeVolume(connect: () => Promise<LegalStorage>, userId: strin
     return fileEntry(await client.patchFile(id.slice(2), { name, folderId: destination }), true);
   }
 
-  async function trash(id: string, sha: string) {
+  async function trash(id: string, sha: string, expected?: Pick<Entry, "parent" | "name">) {
     const file = await item(id);
     if (file.folder || !file.writable) throw denied();
-    if (file.sha !== sha) throw conflict();
+    if (file.sha !== sha || (expected && (expected.name !== file.name || expected.parent !== file.parent))) throw conflict();
     await (await connect()).deleteFile(id.slice(2), file.sha);
   }
   return { list, item, download, save, rename, trash };

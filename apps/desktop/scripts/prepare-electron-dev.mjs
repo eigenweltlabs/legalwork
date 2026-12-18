@@ -56,7 +56,6 @@ export function prepareElectronDev(desktopRoot) {
     copyFileSync(signing.path, resolve(appPath, "Contents/embedded.provisionprofile"));
     const entitlements = resolve(cache, "assistant.entitlements.plist");
     const values = JSON.parse(run("/usr/bin/plutil", ["-convert", "json", "-o", "-", resolve(desktopRoot, "build/entitlements.mac.assistant.plist")]));
-    values["com.apple.security.application-groups"] = [signing.team + "." + identifier + ".storage"];
     values["com.apple.application-identifier"] = `${signing.team}.${identifier}`;
     values["com.apple.developer.team-identifier"] = signing.team;
     writeFileSync(entitlements, JSON.stringify(values));
@@ -68,7 +67,6 @@ export function prepareElectronDev(desktopRoot) {
   }
   run("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath]);
   run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", ["-f", appPath]);
-  if (signing) run("/usr/bin/pluginkit", ["-a", resolve(appPath, "Contents/PlugIns/Provider.appex")]);
   writeFileSync(markerPath, signature);
   return devExecutable;
 }

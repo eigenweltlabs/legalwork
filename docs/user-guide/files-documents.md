@@ -47,10 +47,13 @@ LegalStorage is your firm's document storage. Its folders and files are kept by 
 
 Sign in to your firm in the LegalWork desktop app and leave it running. Open **Finder > Locations > LegalStorage** on Mac or **File Explorer > LegalStorage** on Windows. The folders match **Files > LegalStorage** across all projects, including shared folders and folders you see by name only. If two people share top-level folders with the same name, look for the same short identifier shown in Files.
 
-- On Mac, use a signed desktop build. If the location is missing, open **System Settings > General > Login Items & Extensions**. Under **Extensions**, select LegalWork, turn on **File Provider** and choose **Done**. In the development app the entry is **LegalWork Dev**.
+LegalWork lists this location once. When connecting a project or giving a wiki access to a folder, choose **LegalStorage** in the folder picker. You do not need to add the Finder or File Explorer location as a drive.
+
+- On Mac, use a signed desktop build. If the location is missing, open **System Settings > General > Login Items & Extensions**. Under **Extensions**, select **LegalStorage**, turn on **File Provider** and choose **Done**. If Finder cannot find the application, reopen LegalWork and wait for it to reconnect. Keep the existing location.
 - On Windows, use a local drive with Cloud Files support. To keep a file offline, right-click it in File Explorer and choose **Always keep on this device**. Names Windows cannot represent remain available in **Files**.
 - Open a file to download its contents. Save inside an editable folder to upload a new file or revision. Allow time for the sync to finish before quitting LegalWork. If someone saved a newer version, keep your changes under a different name and compare both copies in **Files**.
-- Use **Files > LegalStorage** to manage sharing, rename or move items, and delete folders. On Windows, also delete files there. Removing a local placeholder in Explorer alone can make it reappear at the next sync. On Mac, deleting a writable file sends it to the LegalStorage **Trash**.
+- Deleting a writable file in Finder or File Explorer while LegalWork is running moves it to **LegalStorage > Trash** after sync. Everyone sharing the file loses access until it is restored. Even when Finder warns about immediate deletion, you can recover the file from LegalStorage Trash. If someone saved a newer version, the newer file is kept.
+- To free local space and keep the shared file, choose **Remove Download** on Mac or **Free up space** on Windows. Use **Files > LegalStorage** to manage sharing, rename or move items, and delete folders.
 - Downloaded files can remain on the device. Signing out disconnects the location. Use a separate operating system account for each person on a shared computer.
 
 ### Share a folder
