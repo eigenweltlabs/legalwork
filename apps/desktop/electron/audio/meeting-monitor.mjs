@@ -1,6 +1,6 @@
-import { execFile } from "node:child_process";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { MacMeetingProbe } from "./mac-meeting-probe.mjs";
 import { resolveKeyMonitorPath } from "./system-key-monitor.mjs";
 import { WindowsMeetingProbe } from "./windows-meeting-probe.mjs";
 import { macOsAtLeast } from "./mac-version.mjs";
@@ -48,20 +48,15 @@ export class MeetingMonitor {
     this.onChange = onChange;
     this.onStart = onStart;
     this.now = now;
-    this.windowsProbe = platform === "win32" && !probe ? new WindowsMeetingProbe() : null;
-    this.probe = probe ?? (this.windowsProbe ? () => this.windowsProbe.poll() : () => new Promise(resolve => {
-      if (platform !== "darwin") { resolve({ supported: false, processes: [] }); return; }
-      execFile(resolveKeyMonitorPath(app), ["--meeting-activity"], { timeout: 2500, maxBuffer: 128 * 1024 }, (error, stdout) => {
-        if (error) { resolve({ supported: false, processes: [] }); return; }
-        try {
-          const value = JSON.parse(stdout);
-          resolve({ supported: value.supported === true, processes: Array.isArray(value.processes) ? value.processes : [] });
-        } catch { resolve({ supported: false, processes: [] }); }
-      });
-    }));
     // Capability must be known even when the saved opt-out prevents polling.
     // Checking the OS does not inspect meeting activity or launch a helper.
     const detectionSupported = platform === "win32" || (platform === "darwin" && macOsAtLeast(14, 2));
+    this.windowsProbe = platform === "win32" && !probe ? new WindowsMeetingProbe() : null;
+    // The helper starts on the first poll, not here.
+    this.macProbe = platform === "darwin" && detectionSupported && !probe ? new MacMeetingProbe({ executable: () => resolveKeyMonitorPath(app) }) : null;
+    this.probe = probe ?? (this.windowsProbe ? () => this.windowsProbe.poll()
+      : this.macProbe ? () => this.macProbe.poll()
+      : async () => ({ supported: false, processes: [] }));
     /** @type {import('@legalwork/types/audio').AudioMeetingStatus} */
     this.value = { detectionEnabled: true, detectionSupported, detected: null, state: "idle", recordingId: null, startedAt: null, error: null };
     this.timer = null;
@@ -90,7 +85,7 @@ export class MeetingMonitor {
   async setDetection(enabled) {
     this.generation += 1;
     this.value.detectionEnabled = enabled;
-    if (!enabled) this.windowsProbe?.dispose();
+    if (!enabled) this.stopProbes();
     this.clearSignal();
     this.publish();
     this.writeQueue = this.writeQueue.catch(() => {}).then(async () => {
@@ -154,6 +149,8 @@ export class MeetingMonitor {
     return this.status();
   }
 
-  reset() { this.generation += 1; this.windowsProbe?.dispose(); this.clearSignal(); this.publish(); }
-  dispose() { this.generation += 1; clearInterval(this.timer); this.windowsProbe?.dispose(); }
+  /** Disabled detection keeps no helper or worker running. */
+  stopProbes() { this.windowsProbe?.dispose(); this.macProbe?.dispose(); }
+  reset() { this.generation += 1; this.stopProbes(); this.clearSignal(); this.publish(); }
+  dispose() { this.generation += 1; clearInterval(this.timer); this.stopProbes(); }
 }

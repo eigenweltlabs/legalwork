@@ -34,7 +34,9 @@ export function ViewToolCard({ part }: { part: DynamicToolUIPart }) {
       if (entry) request(viewDraftTab(generationId, entry), { besideChat: true });
     }
   };
-  if (part.toolName === "view_update" && !failure) {
+  // The tool's error is written for the agent, which corrects it and retries. The user sees only that this attempt produced nothing.
+  if (failure) return <div className="my-2 flex items-center gap-2 text-xs text-muted-foreground" role="status"><DashboardIcon className="size-3.5" /><span>{t(part.toolName === "view_update" ? "views.update_not_applied" : "views.preview_not_created")}</span></div>;
+  if (part.toolName === "view_update") {
     const editing = part.state === "input-streaming" || part.state === "input-available";
     return <div className="my-2 flex items-center gap-2 text-xs text-muted-foreground">
       {editing ? <Loader2 className="size-3.5 animate-spin" /> : <DashboardIcon className="size-3.5" />}
@@ -42,5 +44,5 @@ export function ViewToolCard({ part }: { part: DynamicToolUIPart }) {
       {legalworkClient && (generation || preview || view) && <Button size="sm" variant="ghost" onClick={() => open()}>{t("session.open")}<ArrowUpRight /></Button>}
     </div>;
   }
-  return <div className="my-3 overflow-hidden rounded-xl border bg-card"><div className="flex flex-wrap items-center gap-3 p-4"><DashboardIcon className="size-4 text-muted-foreground" /><div className="min-w-0 flex-1 basis-36"><p className="truncate text-sm font-medium">{view?.title ?? generation?.title ?? input.title}</p><p className="text-xs text-muted-foreground">{failure ? t("views.preview_failed", { error: failure }) : pending ? t("views.creating_preview") : preview && !view ? t("views.preview_unsaved") : view?.mode === "dashboard" ? "queries" in view && Object.keys(view.queries).length ? t("views.live_dashboard") : t("views.dashboard") : view ? t("views.report_snapshot") : t("views.preview_missing")}</p></div>{legalworkClient && view && preview && <Button size="sm" variant="ghost" onClick={() => open(true)}>{t("views.original_preview")}</Button>}{legalworkClient && (view || preview || pending) ? <Button size="sm" variant="outline" onClick={() => open()}>{pending ? <Loader2 className="size-4 animate-spin" /> : null}{t("session.open")}<ArrowUpRight /></Button> : null}</div></div>;
+  return <div className="my-3 overflow-hidden rounded-xl border bg-card"><div className="flex flex-wrap items-center gap-3 p-4"><DashboardIcon className="size-4 text-muted-foreground" /><div className="min-w-0 flex-1 basis-36"><p className="truncate text-sm font-medium">{view?.title || generation?.title || input.title || t("views.dashboard")}</p><p className="text-xs text-muted-foreground">{pending ? t("views.creating_preview") : preview && !view ? t("views.preview_unsaved") : view?.mode === "dashboard" ? "queries" in view && Object.keys(view.queries).length ? t("views.live_dashboard") : t("views.dashboard") : view ? t("views.report_snapshot") : t("views.preview_missing")}</p></div>{legalworkClient && view && preview && <Button size="sm" variant="ghost" onClick={() => open(true)}>{t("views.original_preview")}</Button>}{legalworkClient && (view || preview || pending) ? <Button size="sm" variant="outline" onClick={() => open()}>{pending ? <Loader2 className="size-4 animate-spin" /> : null}{t("session.open")}<ArrowUpRight /></Button> : null}</div></div>;
 }

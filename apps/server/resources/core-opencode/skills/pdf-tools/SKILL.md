@@ -1,13 +1,6 @@
 ---
 name: pdf-tools
-description: >-
-  Firm-owned PDF editing actions. Use when the user wants to
-  annotate a PDF (sticky notes, highlight boxes), list or fill its form fields (AcroForm),
-  or stamp a signature (typed name + date, or a PNG signature image). Editing always
-  writes a NEW copy (.annotated.pdf / .filled.pdf / .signed.pdf) — the original PDF is
-  never modified. Self-contained; runs on the firm's own infrastructure; pairs with
-  the in-app PDF viewer. For reading, quoting, summarizing or comparing PDFs, use
-  read or storage_read_file directly; this skill is not required.
+description: Annotate PDFs, list or fill their form fields, or stamp signatures; always writes a new copy. Not needed for reading PDFs.
 ---
 
 # PDF actions (annotate / fill-form / sign)

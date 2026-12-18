@@ -46,6 +46,8 @@ In a project, **New Chat** starts a conversation in that project. From the Perso
 
 Ask “What is in this project?” or “Which files are here?” to get an answer directly in chat. The agent can look up the project’s files, notes, tasks, recordings and chats and summarize what it finds.
 
+In project chats, the agent is asked to explain its plan before using tools and update you every 8–10 tool calls. Each update should be one short sentence, two at most. Work continues without a reply.
+
 The composer accepts a task, file attachments, `@` references and available slash commands. The model selector applies to the conversation. The assistant may ask a question or request permission while working; answer in the supplied controls. You can stop an active response and send a follow-up. Queued messages wait for the running work to reach the next opportunity to handle them. Stopping also cancels document requests that are still waiting to run. An edit already applied may finish saving; Stop does not undo that edit.
 
 After a reply, the current chat model can suggest a short follow-up in the empty message box. Press **Tab** to put the suggestion into your draft, then edit or send it. A suggestion can appear when you clear the draft, even if it arrived while you were typing. Sending a message or pressing **Esc** on a visible suggestion dismisses it.
@@ -96,9 +98,11 @@ If a message is rejected, its draft stays available with the reason. An unconfir
 
 A clock at the end of a conversation title marks a scheduled chat. Hover over the conversation or focus it with the keyboard to pin or archive it. Open the three-dot menu to rename, pin, archive or delete the conversation. Archiving keeps the chat available to restore. Sidebar groups organize conversations, and moving a chat into a group does not move its underlying documents. Search can locate earlier chats by title or message text. Opening a previous chat is the way to resume its context; a new chat is not an assurance that the assistant remembers every prior conversation.
 
-Tool activity stays in one compact row while the assistant works through consecutive actions. The label updates in place, for example **Using browser**, then **Reviewing results…**, with an action count. Brief pauses keep the previous label to avoid flicker. Completed activity remains expandable; select the row to see individual actions. Failed actions and declined permissions remain marked. Scrolling up lets you read earlier messages without status updates pulling you back to the bottom.
+While the assistant works, you can follow its updates and expand each group of actions. Once it answers, the final reply stays visible. Select **Worked for…** above the reply to see the earlier updates and action groups. Each group starts closed. Select a group to see its actions and intermediate results. Closing and reopening **Worked for…** keeps the groups you opened expanded. If timing is unavailable, the row says **Work details**. Copying the reply copies only the final answer.
 
-When the assistant starts a subagent, its row shows progress and opens the child chat when selected. Results such as review cards, draft emails, calculations and dashboard previews appear directly in the conversation, including when you reopen it. Filed tasks and LegalMemory sources also appear with the assistant's answer.
+Stopped runs and chat errors stay visible. **Worked for…** shows how many actions failed and flags declined permissions. Expand it and select an action group to check which step failed. Scrolling up lets you read earlier messages without status updates pulling you back to the bottom.
+
+Email and calendar drafts, review cards, calculations, dashboard previews and files stay visible with the final reply, even after you reopen the chat. You can edit a draft without expanding **Worked for…**. When the assistant starts a subagent, select its progress row to open the child chat. Filed tasks and LegalMemory sources stay with the final answer.
 
 Chat tabs and the **Sessions** overview show the same indicators as the sidebar: a spinner while the assistant works, a pulsing amber dot when it needs your approval or answer, a red dot after an error, and a blue dot for an unread reply. Select a project's **Sessions** to see these indicators beside its conversations. Browsing the overview keeps unread replies marked; open the chat to read the reply and clear its blue dot. Leaving its tab open in the background does not mark it read.
 

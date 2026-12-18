@@ -9,6 +9,7 @@ import { ensureWikiAgentToken, grantWikiAgentSession } from "./agent-access.js";
 import { nativePluginTools } from "../opencode-plugins/native-plugin-test-support.js";
 import WikiTools from "../opencode-plugins/legalwork-wiki-tools.js";
 import { legalResearchCaptureGuidance } from "../legal-research-guidance.js";
+import { WIKI_SELECTION_GUIDANCE } from "./synthesis.js";
 import { CORE_OPENCODE_FILES } from "../core-skills.js";
 import { legalResearchWikiFiles } from "./legal-research-template.js";
 import { researchIndexGroups } from "@legalwork/types/legal-research-wiki";
@@ -180,7 +181,9 @@ test("default wiki is owner-provisioned and requested legal findings stage until
     try {
       const prompt: { system: Array<{ type: "text"; text: string }> } = { system: [] };
       await plugin.runtime.hook("session", "context", prompt);
-      expect(prompt.system.some(part => part.text.includes(legalResearchCaptureGuidance))).toBe(true);
+      // Filing rules load with the legal-research skill; the system prompt carries none of them.
+      expect(prompt.system.some(part => part.text.includes(legalResearchCaptureGuidance))).toBe(false);
+      expect(CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legalwork-wiki/SKILL.md")?.content).toContain(WIKI_SELECTION_GUIDANCE);
       expect(CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legal-research/SKILL.md")?.content).toContain(legalResearchCaptureGuidance);
       expect(legalResearchCaptureGuidance).toContain("user explicitly asks");
       expect(legalResearchCaptureGuidance).toContain("do not automatically download every source");

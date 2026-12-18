@@ -69,7 +69,7 @@ const docxTarget = {
 };
 export const docxReadSchema = z.object({
   path: path.optional(),
-  view: z.enum(["all", "text", "structure", "formatting", "layout"]).optional().describe("Default all. layout maps main text, positioned containers, headers/footers and notes; formatting reads paragraph/run properties."),
+  view: z.enum(["all", "text", "proposed", "structure", "formatting", "layout"]).optional().describe("Default all. proposed previews pending text edits without accepting them. layout maps main text, positioned containers, headers/footers and notes; formatting reads paragraph/run properties."),
   page: z.number().int().min(1).optional().describe("One-based page to inspect with view=layout. Defaults to 1."),
   paraId: paraId.optional(),
   fromIndex: z.number().int().min(0).optional(),

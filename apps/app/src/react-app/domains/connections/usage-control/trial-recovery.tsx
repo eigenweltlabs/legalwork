@@ -25,7 +25,7 @@ export function TrialRecovery({ view, transport, onRefresh, limit }: {
     setBusy(true); setError(false);
     try {
       const result = await transport.write(action);
-      if (action.action === "checkout" || action.action === "paymentSetup") await transport.open(responseUrl(result));
+      if (action.action === "paymentSetup") await transport.open(responseUrl(result));
       if (action.action === "request") setRequested(true);
       return result;
     } catch (err) { setError(true); throw err; }

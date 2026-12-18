@@ -143,7 +143,10 @@ export type UsageControlAction =
       monthlyLimitCents: number | null;
       defaultLimitCents: number;
     }
-  | { action: "checkout"; amountCents: number }
+  // operationId tracks the hosted purchase (HostedTopUp); older servers ignore it.
+  | { action: "checkout"; amountCents: number; operationId?: string; confirmAdditional?: boolean }
+  | { action: "checkoutStatus"; operationId?: string }
+  | { action: "cancelCheckout"; operationId: string }
   | {
       action: "purchaseSeats";
       plan: "sync" | "plus" | "pro" | "max";
@@ -164,6 +167,13 @@ export type BillingPaymentDetails = {
   card: SavedCard | null;
   pendingTopUps: { operationId: string; amountCents: number }[];
 };
+/** A top-up paid on Stripe's hosted Checkout page. Without operationId,
+ * checkoutStatus reports the organization's latest one from the last day. */
+export type HostedTopUp =
+  | { status: "none" }
+  | { status: "open"; operationId: string; amountCents: number; url: string }
+  | { status: "processing" | "failed" | "canceled"; operationId: string; amountCents: number }
+  | { status: "paid"; operationId: string; amountCents: number; credited: boolean };
 export type TopUpResult =
   | { status: "requires_confirmation"; operationId: string; amountCents: number; taxCents: number; totalCents: number }
   | { status: "requires_client_confirmation"; operationId: string; amountCents: number; taxCents: number; totalCents: number;

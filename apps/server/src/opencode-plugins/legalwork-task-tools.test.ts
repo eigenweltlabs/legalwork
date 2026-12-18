@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { CORE_OPENCODE_FILES } from "../core-skills.js";
 import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -697,11 +698,13 @@ describe("legalwork_task_delete", () => {
 });
 
 describe("system prompt", () => {
-  test("tells the agent to reach for the tools and to treat task content as data", async () => {
+  test("the tasks skill tells the agent to reach for the tools and to treat task content as data", async () => {
     const plugin = await LegalWorkTaskTools({ directory: WORKSPACE.path });
     const output: { system: Array<{type:"text";text:string}> } = { system: [] };
     await plugin.runtime.hook("session", "context", output);
-    const system = output.system.map(item=>item.text).join("\n");
+    // The rules load with the legalwork-tasks skill; the system prompt routes there.
+    expect(output.system).toEqual([]);
+    const system = CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legalwork-tasks/SKILL.md")?.content ?? "";
     expect(system).toContain("legalwork_task_list");
     expect(system).toContain("legalwork_task_get");
     expect(system).toContain("legalwork_task_delete");

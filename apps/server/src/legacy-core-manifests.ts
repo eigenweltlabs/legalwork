@@ -4,11 +4,17 @@ import type { CoreManifest } from "./core-bundle.js";
 
 export const LEGACY_CORE_MANIFESTS: Readonly<Record<string, CoreManifest>> = {
   // Legacy development copies of these packages match the released hashes
-  // below. Recognize only the complete unchanged research packages; retain
-  // all other project files and every edited or extended package.
+  // below. Also recognize the complete docx-edit package from 62eb0f71.
+  // Never override a modified file or an extended package.
   "7cae87135b7adebe6e7e31629b021b67b96e92fc": {
     version: 1, bundle: "7cae87135b7adebe6e7e31629b021b67b96e92fc",
     files: {
+      ".opencode/skills/docx-edit/SKILL.md": "31595bdbf2b4ee9d565262a613b7a4b0d929cd7a0c5686866f4d3166193a6dcc",
+      ".opencode/skills/docx-edit/assets/docx-agent.mjs": "9de6aaba3f0979b13d44eb9d76d48a4c66c10d72f2c9fbab82abfdefba9bdcef",
+      ".opencode/skills/docx-edit/assets/populate-template.py": "ab2009b2fe6ce8cd0657eec9773252205d51b6ea474e4599e30223b9134e561f",
+      ".opencode/skills/docx-edit/assets/verify-evidence.py": "4fb02e44cea6812a38e02b838dea652ccb8ca91d1da4cbf9f77350c2d3505e24",
+      ".opencode/skills/docx-edit/assets/report-from-reviews.py": "89fc19331ecfa892be33179defef3db12977ff694055ff85e75b50024e888483",
+      ".opencode/skills/docx-edit/assets/vendor/docx-engine.mjs": "fd8ce20d25b7f5219a5b0debe528a725a91a13aabb1f4d3c97a912bdcdac23e4",
       ".opencode/skills/legal-research/SKILL.md": "fcbed225850d7f9af59eef42443750a7f2ce8e248cdc5cf3adad4a3cf6a0face",
       ".opencode/skills/libra-research/SKILL.md": "2da77516d68c196c33f7be34ba28b8266dfb875c661153559fe37e6844f4b2b8",
     },
