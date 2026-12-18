@@ -5,6 +5,7 @@ import type { BrowserStatePayload } from "@/app/lib/desktop";
 
 import {
   type PanelTab,
+  placeNextBrowserTab,
   usePanelTabStore,
 } from "./panel-tab-store";
 import { getElectronBrowser } from "./utils";
@@ -55,10 +56,15 @@ export function useSidePanelTabs(sessionId: string, active = true) {
 
   return {
     createTab: async (url?: string, pane?: string, edge?: DocumentDropEdge) => {
-      const result = await createTab(url);
-      const state = await getElectronBrowser()?.getState?.();
-      if (state) applyBrowserState(state);
-      if (result && pane) usePanelTabStore.getState().moveTab(sessionId, result.tabId, pane, edge);
+      // The native state event can add the tab before createTab resolves: it opens at its place right away.
+      placeNextBrowserTab(sessionId, pane ? { pane, edge } : undefined);
+      try {
+        await createTab(url);
+        const state = await getElectronBrowser()?.getState?.();
+        if (state) applyBrowserState(state);
+      } finally {
+        placeNextBrowserTab(sessionId);
+      }
     },
     closeTab: (tab: PanelTab) => closeTab(sessionId, tab),
     selectTab: (tabId: string) => selectTab(sessionId, tabId),

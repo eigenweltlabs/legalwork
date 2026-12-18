@@ -22,7 +22,7 @@ Object.defineProperty(globalThis, "localStorage", {
     },
   },
 });
-const { createPanelTabStore, newBackOfficeTab, projectViewTab, chatPanelTab, openFromProjectHome, showProjectHome, newProjectHomeTab, backOfficeRecordTab, PROJECT_HOME_TAB_ID } = await import("../src/react-app/domains/session/panel/panel-tab-store");
+const { createPanelTabStore, newBackOfficeTab, projectViewTab, chatPanelTab, openFromProjectHome, showProjectHome, newProjectHomeTab, backOfficeRecordTab, placeNextBrowserTab, PROJECT_HOME_TAB_ID } = await import("../src/react-app/domains/session/panel/panel-tab-store");
 const { backOfficeRecordPage } = await import("../src/react-app/domains/back-office/back-office-navigation");
 const { openTaskProject } = await import("../src/react-app/domains/tasks/task-project-navigation");
 const usePanelTabStore = createPanelTabStore();
@@ -402,6 +402,17 @@ describe("free document splits", () => {
     store().syncTranscriptArtifacts("session", []);
     expect(shape()).toEqual(["horizontal", ["vertical", "file:B.docx", browser.id], "file:A.docx"]);
     expect(session().panes.find(pane => pane.tabIds.includes(browser.id))?.id).toBe(browserPane?.id);
+    invariants();
+  });
+  test("a new browser tab opens straight into its split, never first as a tab beside", () => {
+    add("A");
+    placeNextBrowserTab("session", { pane: paneOf("A").id, edge: "right" });
+    store().syncBrowserTabs("session", [browser], browser.id);
+    expect(shape()).toEqual(["horizontal", "file:A.docx", browser.id]);
+    const other = { ...browser, id: "browser-other" };
+    store().syncBrowserTabs("session", [browser, other], other.id);
+    // The placement is used once: a later tab does not split again.
+    expect(session().panes).toHaveLength(2);
     invariants();
   });
 });

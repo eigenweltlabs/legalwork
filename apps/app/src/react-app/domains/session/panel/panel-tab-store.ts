@@ -27,6 +27,14 @@ import { automaticTabDestination, DEFAULT_WORKSPACE_OPENING, MIN_AUTO_SPLIT_WIDT
 // Measurements are per window and must not trigger persisted layout writes during resize.
 const workspaceWidths = new Map<string, number>();
 const latestBrowserStates = new Map<string, { tabs: BrowserPanelTab[]; activeId: string | null }>();
+// Where the next new browser tab of a session goes, so it appears there at once instead of moving after it opened.
+const browserTabPlacements = new Map<string, { pane: string; edge?: DocumentDropEdge }>();
+
+/** Places the session's next new browser tab in this pane, split at the edge when given; undefined clears it. */
+export function placeNextBrowserTab(sessionId: string, destination?: { pane: string; edge?: DocumentDropEdge }) {
+  if (destination) browserTabPlacements.set(sessionId, destination);
+  else browserTabPlacements.delete(sessionId);
+}
 
 export const PERSISTED_PANEL_TAB_STORE_KEY = "legalwork:panel-tabs:v1";
 
@@ -781,7 +789,10 @@ export const createPanelTabStore = (storage?: () => StateStorage) => create<Pane
         const added = browserTabs.filter(tab => !assigned.has(tab.id));
         let nextSession = normalizeSession({ ...session, tabs: mergedTabs.filter(tab => !added.some(item => item.id === tab.id)) });
         for (const tab of added) {
-          nextSession = openInSession(sessionId, nextSession, tab, state.opening[sessionId] ?? DEFAULT_WORKSPACE_OPENING, workspaceWidths.get(sessionId) ?? 0, undefined, undefined, false, () => {
+          const placement = browserTabPlacements.get(sessionId);
+          browserTabPlacements.delete(sessionId);
+          const pane = placement && nextSession.panes.some(item => item.id === placement.pane) ? placement : undefined;
+          nextSession = openInSession(sessionId, nextSession, tab, state.opening[sessionId] ?? DEFAULT_WORKSPACE_OPENING, workspaceWidths.get(sessionId) ?? 0, pane?.pane, pane?.edge, false, () => {
             const latest = latestBrowserStates.get(sessionId);
             if (latest) get().syncBrowserTabs(sessionId, latest.tabs, latest.activeId);
           });
