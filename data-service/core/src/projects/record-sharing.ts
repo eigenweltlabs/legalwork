@@ -1,9 +1,10 @@
 // One sharing per project (docs/project-sync.md, "Sharing"). A project the firm
 // stores and its Back Office record (type `projects`, the same id) say the same:
 // the firm entry is `access: org` with `org_role`, each person entry a row of
-// `project_members`, `view`/`edit`/`manage` is viewer/editor/manager, and the
-// project's owner is the record's. A write on one side writes the other in the
-// same transaction; the record's change is a signed Back Office change.
+// `project_members`, `view`/`edit`/`manage` is viewer/editor/manager, the
+// record's `scope` (what is shared) is `projects.scope`, and the project's owner
+// is the record's. A write on one side writes the other in the same transaction;
+// the record's change is a signed Back Office change.
 
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -20,14 +21,18 @@ import {
   type BackOfficeRecord,
   type BackOfficeSharing,
 } from "../contract/index.ts";
-import type { Tx } from "../db/client.ts";
+import { db, type Tx } from "../db/client.ts";
+import type { DataCaller } from "../host/index.ts";
 import {
   backOfficeModels,
   backOfficeOperations,
   backOfficeRecordIndex,
   backOfficeRecordRelations,
   backOfficeRecords,
+  calendarReminders,
   intakeTasks,
+  projectCalendarHistory,
+  projectCalendars,
   projectMembers,
   projects,
   type ProjectRole,
@@ -38,18 +43,22 @@ import { accessRecords } from "../back-office/sync-page.ts";
 import { lockBackOfficeRevisions, withBackOfficeRevisions } from "../back-office/revision-history.ts";
 import { trackAccess } from "../back-office/access-changes.ts";
 import { firmFinance } from "../back-office/finance.ts";
+import { shareProjectItems, shareProjectTasks } from "../back-office/task-records.ts";
 import { replaceMembers } from "./sharing.ts";
-import { assertProjectSharing, checkedMemberIds } from "./wire.ts";
+import { dropProjectFiles, nextFileSeq } from "./storage.ts";
+import { assertProjectSharing, checkedMemberIds, dropUnreviewedDocuments, fileCategory, toScope, withdrawProjectTasks, type ProjectScope } from "./wire.ts";
 
 type Project = typeof projects.$inferSelect;
 type Principal = { orgId: string; userId: string };
 const ROLE: Record<BackOfficeAccessRole, ProjectRole> = { view: "viewer", edit: "editor", manage: "manager" };
 const ENTRY: Record<ProjectRole, BackOfficeAccessRole> = { viewer: "view", editor: "edit", manager: "manage" };
+/** A project whose switches changed: what it shared before, and now. */
+export type ProjectScopeChange = { projectId: string; before: ProjectScope; scope: ProjectScope };
 
-/** The same entries and follow flag, in any order. */
+/** The same entries, follow flag and switches, in any order. */
 function sameEntries(a: BackOfficeSharing, b: BackOfficeSharing) {
   const text = (sharing: BackOfficeSharing) => sharing.entries.map((entry) => canonicalBackOfficeAudit(entry)).sort().join("\n");
-  return a.follows === b.follows && text(a) === text(b);
+  return a.follows === b.follows && text(a) === text(b) && canonicalBackOfficeAudit(a.scope ?? null) === canonicalBackOfficeAudit(b.scope ?? null);
 }
 
 /** The project the firm stores under this id, or null: a record without one has its own sharing. */
@@ -59,7 +68,7 @@ async function storedProject(tx: Tx, orgId: string, id: string): Promise<Project
   return row ?? null;
 }
 
-/** What the project's tables say, as the record's sharing. Groups (the tables have none) and `follows` stay the record's. */
+/** What the project's tables say, as the record's sharing, its switches too. Groups (the tables have none) and `follows` stay the record's. */
 async function tableSharing(tx: Tx, project: Project, record: BackOfficeSharing): Promise<BackOfficeSharing> {
   const members = await tx.select().from(projectMembers).where(eq(projectMembers.projectId, project.id)).orderBy(projectMembers.userId);
   const firm: BackOfficeAccessEntry[] = project.access === "org" ? [{ kind: "firm", role: ENTRY[project.orgRole] }] : [];
@@ -70,37 +79,74 @@ async function tableSharing(tx: Tx, project: Project, record: BackOfficeSharing)
       ...record.entries.filter((entry) => entry.kind === "group"),
     ],
     follows: record.follows,
+    scope: toScope(project.scope),
   };
 }
 
-/** The record's sharing into the project's tables; its people must be the firm's. Machines with it fetch it and its tasks again. */
-async function writeTables(tx: Tx, orgId: string, project: Project, sharing: BackOfficeSharing): Promise<void> {
+/**
+ * The record's sharing into the project's tables; its people must be the firm's. Machines with it fetch it and its tasks again.
+ * Its switches, when they changed, as a change of what it shares (afterProjectScope; a calendar or details no longer shared go now).
+ */
+async function writeTables(tx: Tx, orgId: string, project: Project, sharing: BackOfficeSharing): Promise<ProjectScopeChange | null> {
   const firm = sharing.entries.find((entry) => entry.kind === "firm");
   const roles = new Map(sharing.entries.flatMap((entry): [string, ProjectRole][] => (entry.kind === "user" ? [[entry.id, ROLE[entry.role]]] : [])));
   const ids = await checkedMemberIds(orgId, project.ownerUserId, [...roles.keys()]);
   const current = new Set((await tx.select({ userId: projectMembers.userId }).from(projectMembers).where(eq(projectMembers.projectId, project.id))).map((row) => row.userId));
   await assertProjectSharing(orgId, ids.some((id) => !current.has(id)) || (firm !== undefined && project.access !== "org"));
-  const now = new Date();
-  await tx.update(projects).set({ access: firm ? "org" : "members", ...(firm ? { orgRole: ROLE[firm.role] } : {}), updatedAt: now })
+  const now = new Date(), before = toScope(project.scope), scope = sharing.scope ?? before;
+  const rescoped = canonicalBackOfficeAudit(before) !== canonicalBackOfficeAudit(scope);
+  // Details no longer shared leave the firm, as the project route leaves them (routes/projects/[id]).
+  const details = scope.metadata ? {} : { personalizationPrompt: null, fields: [],
+    fieldTimes: Object.fromEntries(Object.entries(project.fieldTimes).filter(([key]) => key === "name" || key === "remote")) };
+  await tx.update(projects).set({ access: firm ? "org" : "members", ...(firm ? { orgRole: ROLE[firm.role] } : {}), ...(rescoped ? { scope, ...details } : {}), updatedAt: now })
     .where(eq(projects.id, project.id));
   await replaceMembers(tx, project.id, ids.map((userId) => ({ userId, role: roles.get(userId) ?? "editor" })));
   await tx.update(intakeTasks).set({ updatedAt: now }).where(eq(intakeTasks.projectId, project.id));
+  if (rescoped && !scope.calendar) {
+    await tx.delete(projectCalendars).where(eq(projectCalendars.projectId, project.id));
+    await tx.delete(projectCalendarHistory).where(eq(projectCalendarHistory.projectId, project.id));
+    await tx.delete(calendarReminders).where(eq(calendarReminders.projectId, project.id));
+  }
+  return rescoped ? { projectId: project.id, before, scope } : null;
+}
+
+/**
+ * What follows a change of what a project shares, once written: files that left it leave
+ * the firm (member machines keep their copies), and its tasks, calendar entries, notes,
+ * Tabular Reviews and folder connections get their sharing derived again (task-records.ts).
+ * Whether its tasks are records (else the old rows apply, and leave when tasks do).
+ */
+export async function afterProjectScope(caller: DataCaller, { projectId, before, scope }: ProjectScopeChange): Promise<boolean> {
+  // Documents the reviews still shared review stay, with them.
+  const dropped = (["notes", "recordings", "reviews"] as const).filter((kind) => before[kind] && !scope[kind]);
+  if (dropped.length > 0) await dropProjectFiles(projectId, (path) => dropped.some((kind) => kind === fileCategory(path)));
+  if (!scope.documents && (before.documents || (before.reviews && !scope.reviews))) await dropUnreviewedDocuments(projectId, scope);
+  // Files may have come into view unchanged: machines list everything again.
+  if (canonicalBackOfficeAudit(before) !== canonicalBackOfficeAudit(scope)) await nextFileSeq(db, projectId, 1, true);
+  const records = await shareProjectTasks(caller, projectId);
+  await shareProjectTasks(caller, projectId, "calendarEntries");
+  await shareProjectItems(caller, projectId);
+  if (!records && before.tasks && !scope.tasks) await withdrawProjectTasks(projectId);
+  return records;
 }
 
 /**
  * A `projects` record as a Back Office write leaves it, for a project the firm
- * stores. A change of its sharing goes into the project's tables. Otherwise the
+ * stores. A change of its sharing goes into the project's tables, a change of its
+ * switches into `rescoped` (afterProjectScope, once committed). Otherwise the
  * tables win: a new record for a project already here (its owner's only), or one
  * from before both were kept as one, takes their sharing; `follows` stays as sent.
  */
-export async function withProjectSharing(tx: Tx, orgId: string, existing: BackOfficeRecord | undefined, record: BackOfficeRecord): Promise<BackOfficeRecord> {
+export async function withProjectSharing(tx: Tx, orgId: string, existing: BackOfficeRecord | undefined, record: BackOfficeRecord,
+  rescoped: ProjectScopeChange[] = []): Promise<BackOfficeRecord> {
   if (record.objectId !== "projects") return record;
   const project = await storedProject(tx, orgId, record.id);
   if (!project) return record;
   if (!existing && project.ownerUserId !== record.ownerId) throw new IntakeError(409, "duplicate", "This project belongs to someone else.");
   const sharing = backOfficeSharing(record);
   if (existing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing))) {
-    await writeTables(tx, orgId, project, sharing);
+    const change = await writeTables(tx, orgId, project, sharing);
+    if (change) rescoped.push(change);
     return record;
   }
   const tables = await tableSharing(tx, project, sharing);
@@ -174,7 +220,7 @@ export async function changeProjectSharing<T>(tx: Tx, caller: Principal, id: str
     if (!project) return result;
     if (project.ownerUserId !== record.ownerId) throw new IntakeError(409, "duplicate", "that project id is taken");
     const current = backOfficeSharing(record);
-    const sharing = stopped ? { entries: [], follows: current.follows } : await tableSharing(tx, project, current);
+    const sharing = stopped ? { ...current, entries: [] } : await tableSharing(tx, project, current);
     if (sameEntries(sharing, current)) {
       const changed = model ? await track.changes(model) : [];
       if (changed.length) await settle(changed);

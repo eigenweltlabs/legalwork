@@ -4,6 +4,12 @@ Every version is released from `dev` with the tag `data-service-core-v<version>`
 
 ## Unreleased
 
+### What a project shares, in its record
+
+- **`BackOfficeSharingSchema.scope`** (optional, `BackOfficeProjectScopeSchema`: `documents`, `notes`, `reviews`, `tasks`, `calendar`, `recordings`, `metadata`, each a boolean): a `projects` record's switches, what the project shares with its people besides itself, chosen with its people as one change. The firm keeps it the same as `projects.scope` in the same transaction, whichever side is written. A record change of it writes `projects.scope`; a calendar or details no longer shared leave at once, as with the project route. The project routes write it into the record (`POST`, `PATCH` with `scope`), and a project made after its record (record first) takes the record's switches over the ones sent. Once committed, as `PATCH` did, files no longer shared leave the firm, the sharing of the project's tasks, calendar entries, notes, Tabular Reviews, runs and folder connections is derived again, and the project is touched (`afterProjectScope`).
+- **Who changes it:** whoever may change the record's sharing: its owner, a manager, or a firm admin who reads it. `PATCH /api/projects/:id` with `scope` takes the same callers (before: its owner only); anyone else gets `403 forbidden`.
+- **Older versions** strip the field: a sharing sent without `scope` keeps the record's (`backOfficeSentSharing`, also in `withBackOfficeSharing` and "apply to existing"). No migration: a project's record gets its switches at its next write.
+
 ### Legal storage folders of a client or matter
 
 - `GET /api/dms/folders?recordKind=client|matter&recordId=<id>` (members, as the listing): `{ record, folders: [{ folder, path }] }` (`DmsRecordFolders`), the live folders whose `record` is that client or matter, of those the caller may open (a folder they see by name only, a deleted one, or one they cannot open is never in it), each with its path from the top as a folder's listing gives it, sorted by that path, at most 100. An invalid kind or id is `400 invalid_request`. Without the two parameters the route answers as before. No migration, no new route file. LegalWork adds these folders to a new project when its matter is linked; an older version answers the top listing instead, which LegalWork reads as no folders.

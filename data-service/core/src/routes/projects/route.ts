@@ -174,12 +174,15 @@ async function POSTWithDatabase(req: Request) {
       } else {
         // Its record first (a matter's automatic project): opened by a colleague, it is the record's owner's.
         const first = await recordFirst(tx, caller, body.id);
+        // What its record shares, set there before it came here, wins over this computer's defaults.
+        const scope = first?.record.sharing?.scope;
         const [inserted] = await tx.insert(projects).values({
           id: body.id,
           orgId: caller.orgId,
           ownerUserId: first?.forOwner ? first.record.ownerId : caller.userId,
           createdAt: now,
           ...values,
+          ...(scope ? { scope } : {}),
         }).onConflictDoNothing({ target: projects.id }).returning();
         // Opened twice at once: the one made first. A colliding ID can be hidden by RLS; do not read it with service privileges.
         if (!inserted && first) return;

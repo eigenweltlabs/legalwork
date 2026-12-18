@@ -5,16 +5,14 @@ import { z } from "zod";
 
 import { db } from "../../../db/client.ts";
 import { calendarReminders, projectCalendarHistory, projectCalendars, projectMembers, projects } from "../../../db/schema.ts";
-import { dropProjectFiles, nextFileSeq } from "../../../projects/storage.ts";
+import { dropProjectFiles } from "../../../projects/storage.ts";
 import { requireRole } from "../../../projects/access.ts";
-import { changeProjectSharing } from "../../../projects/record-sharing.ts";
+import { afterProjectScope, changeProjectSharing } from "../../../projects/record-sharing.ts";
 import { shareProjectItems, shareProjectTasks } from "../../../back-office/task-records.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, replaceMembers, requestedMembers } from "../../../projects/sharing.ts";
 import {
   assertProjectSharing,
   assertProjectSync,
-  dropUnreviewedDocuments,
-  fileCategory,
   loadVisibleProject,
   MemberIdsSchema,
   PROJECT_FIELDS_MAX,
@@ -56,12 +54,11 @@ const PatchSchema = z
      * changed it meanwhile was later, and wins.
      */
     changedAt: z.iso.datetime().optional(),
-    // A manager's: who has access, with which role.
+    // A manager's: who has access, with which role, and what is shared.
     access: ProjectAccessSchema.optional(),
     orgRole: ProjectRoleSchema.optional(),
     memberIds: MemberIdsSchema.optional(),
     members: ProjectMembersSchema.optional(),
-    // The owner's alone.
     scope: ProjectScopeSchema.optional(),
   })
   .refine(
@@ -71,8 +68,8 @@ const PatchSchema = z
 
 /**
  * Change a project. Its editors may rename it and edit its details; who has
- * access is its managers' to change, or a firm admin's who can see it (as for
- * every Back Office record); what it syncs is its owner's. The answer
+ * access and what is shared are its managers' to change, or a firm admin's who
+ * can see it (as for every Back Office record), and its record says the same. The answer
  * names what was `applied`, so a machine whose offline edit lost reads the
  * project it gets back rather than assuming its value stuck.
  */
@@ -89,11 +86,8 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
     if (project === null) throw new IntakeError(404, "not_found", "no such project");
     const sharing = body.access !== undefined || body.orgRole !== undefined || body.memberIds !== undefined || body.members !== undefined;
     const settings = sharing || body.scope !== undefined;
-    if (body.scope !== undefined && project.ownerUserId !== caller.userId) {
-      throw new IntakeError(403, "forbidden", "only the project's owner changes what it syncs");
-    }
     const edits = !settings || [body.name, body.personalizationPrompt, body.remote, body.fieldChanges, body.fieldOrder].some((value) => value !== undefined);
-    if (sharing && caller.orgRole !== "org:admin") await requireRole(caller, project.id, "manager", "this project");
+    if (settings && caller.orgRole !== "org:admin") await requireRole(caller, project.id, "manager", "this project");
     if (edits) await requireRole(caller, project.id, "editor", "this project");
     const current = new Map((await db.select().from(projectMembers).where(eq(projectMembers.projectId, project.id))).map((row) => [row.userId, row.role]));
     const members = await requestedMembers(caller.orgId, project.ownerUserId, body, current);
@@ -174,30 +168,12 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
         }
         if (members !== undefined) await replaceMembers(tx, project.id, members);
       };
-      // Who has it changes: its record says the same (projects/record-sharing.ts).
-      await (sharing ? changeProjectSharing(tx, caller, project.id, write) : write());
+      // Who has it or what is shared changes: its record says the same (projects/record-sharing.ts).
+      await (settings ? changeProjectSharing(tx, caller, project.id, write) : write());
     });
 
-    // What left the scope leaves the platform: the member machines keep their
-    // copies as they are, and nothing of it is held here any more. Documents
-    // the reviews still shared review stay, with them.
-    const dropped = (["notes", "recordings", "reviews"] as const).filter((kind) => before[kind] && !scope[kind]);
-    if (dropped.length > 0) {
-      await dropProjectFiles(project.id, (path) => dropped.some((kind) => kind === fileCategory(path)));
-    }
-    if (!scope.documents && (before.documents || (before.reviews && !scope.reviews))) {
-      await dropUnreviewedDocuments(project.id, scope);
-    }
-    // Files may have come into view unchanged: machines list everything again.
-    if (JSON.stringify(before) !== JSON.stringify(scope)) await nextFileSeq(db, project.id, 1, true);
-    // Its tasks follow the switch: task records get their sharing derived again (task-records.ts), old rows are withdrawn.
-    const records = body.scope !== undefined && await shareProjectTasks(caller, project.id);
-    // Its calendar entries follow "share calendar" the same way, once they are records; its notes and reviews their switches.
-    if (body.scope !== undefined) {
-      await shareProjectTasks(caller, project.id, "calendarEntries");
-      await shareProjectItems(caller, project.id);
-    }
-    if (!records && before.tasks && !scope.tasks) await withdrawProjectTasks(project.id);
+    // What left the scope leaves the platform, and its content follows the switches (projects/record-sharing.ts).
+    const records = body.scope !== undefined && await afterProjectScope(caller, { projectId: project.id, before, scope });
     // Whoever gained or lost the project gets its tasks in their next pull.
     if (settings) await touchProject(project.id, { withTasks: !records });
 

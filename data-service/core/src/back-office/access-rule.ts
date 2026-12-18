@@ -5,6 +5,7 @@ import {
   BackOfficeModelSchema,
   backOfficeAccessRule,
   backOfficeNewSharing,
+  backOfficeSentSharing,
   backOfficeSharing,
   canonicalBackOfficeAudit,
   sameBackOfficeSharing,
@@ -42,7 +43,8 @@ export async function applyAccessRule(caller: DataCaller, raw: unknown) {
     const sharing = backOfficeNewSharing(object);
     const rows = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords)
       .where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.objectId, object.id)));
-    const changed = rows.map(row => parseDirectoryRecord(row.data)).filter(record => !sameBackOfficeSharing(backOfficeSharing(record), sharing));
+    // A project's switches stay (backOfficeSentSharing): the rule says who has it.
+    const changed = rows.map(row => parseDirectoryRecord(row.data)).filter(record => !sameBackOfficeSharing(backOfficeSharing(record), backOfficeSentSharing(sharing, record.sharing)));
     const privateToOthers = changed.filter(record => record.ownerId !== caller.userId &&
       !backOfficeSharing(record).entries.some(entry => entry.kind === "firm")).length;
     if (!input.apply || !changed.length) return { changed: changed.length, privateToOthers, applied: input.apply };
@@ -52,10 +54,10 @@ export async function applyAccessRule(caller: DataCaller, raw: unknown) {
     const updatedAt = new Date().toISOString();
     for (const record of changed) {
       cursor++;
-      const { access, members } = withBackOfficeSharing(record, sharing), revision = record.revision + 1;
+      const { sharing: next, access, members } = withBackOfficeSharing(record, sharing), revision = record.revision + 1;
       // Only the sharing changes: the firm's own keys in the record (timesheet state) stay.
       await tx.update(backOfficeRecords).set({
-        data: sql`${backOfficeRecords.data} || ${JSON.stringify({ sharing, access, members, revision, updatedAt })}::jsonb`, revision, seq: cursor,
+        data: sql`${backOfficeRecords.data} || ${JSON.stringify({ sharing: next, access, members, revision, updatedAt })}::jsonb`, revision, seq: cursor,
       }).where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, record.id)));
       // A project the firm stores goes with its record.
       if (object.id === "projects") await applyProjectSharing(tx, caller.orgId, record.id, sharing);

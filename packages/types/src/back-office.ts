@@ -50,9 +50,23 @@ export const BackOfficeAccessEntrySchema = z.union([
   z.object({ kind: z.literal("firm"), role: BackOfficeAccessRoleSchema }),
   z.object({ kind: z.enum(["user", "group"]), id: z.string().min(1).max(200), role: BackOfficeAccessRoleSchema }),
 ]);
+/**
+ * What a project shares with its people besides itself, its switches (docs/project-sync.md,
+ * "What is shared"): a `projects` record's, changed with its people. Records from before have none.
+ */
+export const BackOfficeProjectScopeSchema = z.object({
+  documents: z.boolean(),
+  notes: z.boolean(),
+  reviews: z.boolean(),
+  tasks: z.boolean(),
+  calendar: z.boolean(),
+  recordings: z.boolean(),
+  metadata: z.boolean(),
+});
 export const BackOfficeSharingSchema = z.object({
   entries: z.array(BackOfficeAccessEntrySchema).max(500),
   follows: z.boolean(),
+  scope: BackOfficeProjectScopeSchema.optional(),
 }).refine(sharing => new Set(sharing.entries.map(entry => entry.kind === "firm" ? "firm" : `${entry.kind}:${entry.id}`)).size === sharing.entries.length,
   "Name each person, group or the firm once.");
 /** `everyone`: a new record is the firm's to edit; `creator`: only its owner's; `linked`: it follows `follow`. */
@@ -1070,6 +1084,7 @@ export function validateBackOfficeValues(
 export type BackOfficeAccessRole = z.infer<typeof BackOfficeAccessRoleSchema>;
 export type BackOfficeAccessEntry = z.infer<typeof BackOfficeAccessEntrySchema>;
 export type BackOfficeSharing = z.infer<typeof BackOfficeSharingSchema>;
+export type BackOfficeProjectScope = z.infer<typeof BackOfficeProjectScopeSchema>;
 export type BackOfficeAccessRule = z.infer<typeof BackOfficeAccessRuleSchema>;
 type SharedRecord = Pick<BackOfficeRecord, "objectId" | "ownerId" | "access" | "members" | "sharing">;
 /** Where access follows linked records, how many links deep (a project's matters' clients…). */
@@ -1115,9 +1130,13 @@ export function backOfficeSharing(record: Pick<BackOfficeRecord, "access" | "mem
   const firm: BackOfficeAccessEntry[] = record.access === "org" ? [{ kind: "firm", role: "edit" }] : [];
   return { entries: [...firm, ...[...new Set(record.members)].map((id): BackOfficeAccessEntry => ({ kind: "user", id, role: "edit" }))], follows: false };
 }
+/** A sharing sent for a record that has `existing`: a project's switches stay as they are when it names none (versions from before send none). */
+export function backOfficeSentSharing(sent: BackOfficeSharing, existing: BackOfficeSharing | undefined): BackOfficeSharing {
+  return sent.scope || !existing?.scope ? sent : { ...sent, scope: existing.scope };
+}
 /** The record with this sharing, and `access` and `members` as older versions read it from it. */
 export function withBackOfficeSharing<T extends Pick<BackOfficeRecord, "access" | "members" | "sharing">>(record: T, sharing: BackOfficeSharing): T {
-  return { ...record, sharing, access: sharing.entries.some(entry => entry.kind === "firm") ? "org" : "members",
+  return { ...record, sharing: backOfficeSentSharing(sharing, record.sharing), access: sharing.entries.some(entry => entry.kind === "firm") ? "org" : "members",
     members: sharing.entries.flatMap(entry => (entry.kind === "user" ? [entry.id] : [])) };
 }
 export function sameBackOfficeSharing(a: BackOfficeSharing, b: BackOfficeSharing) {

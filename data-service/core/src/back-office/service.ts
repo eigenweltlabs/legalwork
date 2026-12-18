@@ -28,6 +28,7 @@ import {
   backOfficeMatterProjectUpdate,
   backOfficeAccessRule,
   backOfficeNewSharing,
+  backOfficeSentSharing,
   backOfficeMayLink,
   backOfficeRelationIds,
   backOfficeMayShare,
@@ -65,7 +66,7 @@ import {
 } from "../db/schema.ts";
 import { getOrgPolicy } from "../org-policy/service.ts";
 import { projectVisible } from "../projects/access.ts";
-import { touchFollowingProjects, withProjectSharing } from "../projects/record-sharing.ts";
+import { afterProjectScope, touchFollowingProjects, withProjectSharing, type ProjectScopeChange } from "../projects/record-sharing.ts";
 import { billingMember, recordSync } from "./policy.ts";
 import { matterProjectId } from "./matter-projects.ts";
 import { changesFollowing, mayChangeAccess, trackAccess } from "./access-changes.ts";
@@ -141,13 +142,16 @@ export async function syncDirectory(caller: DataCaller, raw: unknown) {
 
 /** Applies the changes as `action` in the signed history (an old folder route's write: `folderConnections.legacy`). */
 export async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>, action = "sync.apply") {
-  const applied = await applyDirectoryOnce(caller, input, action);
+  const rescoped: ProjectScopeChange[] = [];
+  const applied = await applyDirectoryOnce(caller, input, action, rescoped);
   // The batches done are kept; the changes stay with the computer, which sends them again.
   if (!applied) throw new IntakeError(409, "conflict", "The firm is still moving its tasks, calendar, notes, Tabular Reviews and folder connections into Back Office. LegalWork tries again shortly.");
+  // A project's record changed what it shares: its content follows, and its machines fetch it again.
+  for (const change of rescoped) await touchProject(change.projectId, { withTasks: !await afterProjectScope(caller, change) });
   return applied;
 }
 
-async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>, action: string) {
+async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>, action: string, rescoped: ProjectScopeChange[]) {
   return withBackOfficeRevisions(caller, action, async (tx) => {
     const actor = await directoryActor(caller);
     await tx
@@ -427,8 +431,10 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           const legacyChange = existing && (existing.access !== candidate.access ||
             JSON.stringify(existing.members) !== JSON.stringify(candidate.members));
           const filing = model.templateVersion >= 14 && folderEntity(object.id);
-          const sent = filing ? { entries: [], follows: true } : derived ? undefined : candidate.sharing ?? (existing ? (legacyChange ? backOfficeSharing(candidate) : existing.sharing)
+          const asked = filing ? { entries: [], follows: true } : derived ? undefined : candidate.sharing ?? (existing ? (legacyChange ? backOfficeSharing(candidate) : existing.sharing)
             : candidate.access === "org" && !candidate.members.length ? backOfficeNewSharing(object) : backOfficeSharing(candidate));
+          // A project's switches stay as they are when a version from before sends its people.
+          const sent = asked && backOfficeSentSharing(asked, existing?.sharing);
           // A new record naming another member as its owner (put back after a restore): the sender owns it,
           // the named member manages it. Time entries keep their own owner rule (the timekeeper's).
           const named = !filing && !existing && candidate.ownerId !== actor.userId && object.id !== "timeEntries" && sent &&
@@ -625,7 +631,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             : sharing ? withBackOfficeSharing(parsed, sharing) : parsed;
           if (mayChangeAccess(model, existing, next)) await access.note(model, [next]);
           // A project's record and the project say the same (projects/record-sharing.ts).
-          const record = await withProjectSharing(tx, caller.orgId, existing, next);
+          const record = await withProjectSharing(tx, caller.orgId, existing, next, rescoped);
           if (record !== next) await access.note(model, [record]);
           reauthorize = Boolean(existing && (existing.access !== record.access || existing.ownerId !== record.ownerId ||
             JSON.stringify(existing.members) !== JSON.stringify(record.members) ||
