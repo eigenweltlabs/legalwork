@@ -5,6 +5,22 @@ import { DialogPage } from "@/components/ui/dialog";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 
+/** A titled part of the details sidebar. */
+export function DetailsSection({ title, action, className, children }: { title: string; action?: ReactNode; className?: string; children: ReactNode }) {
+  return <section aria-label={title} className={cn("border-t border-border/70 px-3 py-3", className)}>
+    <div className="flex h-7 items-center gap-1 pb-1 ps-2 pe-1">
+      <h3 className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">{title}</h3>
+      {action}
+    </div>
+    {children}
+  </section>;
+}
+
+/** A section of a details page, inside the page's padding, drawn like the sidebar's own sections. */
+export function PageSection(props: { title: string; action?: ReactNode; className?: string; children: ReactNode }) {
+  return <DetailsSection {...props} className={cn("-mx-5 pb-0", props.className)} />;
+}
+
 /** Opens a page in the project details sidebar in place of its sections; null goes back. */
 const DetailsPagesContext = createContext<((page: ReactNode) => void) | null>(null);
 export const DetailsPages = DetailsPagesContext.Provider;

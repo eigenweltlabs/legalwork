@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
+import { useDialogPage } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
@@ -12,6 +13,7 @@ import {
   LayoutSectionTitle,
 } from "../settings-layout";
 import { SettingsNotice } from "../settings-section";
+import { PageSection } from "../../workspace/details-row";
 
 type Props = {
   client: LegalworkServerClient | null;
@@ -85,16 +87,9 @@ export function ProjectPersonalisationSection({ client, workspaceId, projectName
   };
 
   const disabled = !client || loading || busy || error !== null;
-  return (
-    <LayoutSection>
-      <LayoutSectionHeader>
-        <div className="flex items-start justify-between gap-4">
-          <div className="space-y-1">
-            <LayoutSectionTitle>{t("project_settings.writing")}</LayoutSectionTitle>
-            <LayoutSectionDescription>{t("personalisation.project_prompt_desc")}</LayoutSectionDescription>
-          </div>
-        </div>
-      </LayoutSectionHeader>
+  // As a page of the project details sidebar it is drawn like the sidebar.
+  const page = useDialogPage();
+  const notices = <>
       {!client ? <SettingsNotice tone="warning">{t("personalisation.server_required")}</SettingsNotice> : null}
       {error ? <SettingsNotice tone="error">{error}</SettingsNotice> : null}
       {conflict ? <SettingsNotice tone="warning">
@@ -112,6 +107,8 @@ export function ProjectPersonalisationSection({ client, workspaceId, projectName
           finally { setBusy(false); }
         }}>{t("personalisation.project_prompt_reload")}</Button>
       </SettingsNotice> : null}
+  </>;
+  const editor = <>
       <div className="space-y-1.5">
         <Textarea
           value={draft}
@@ -120,16 +117,38 @@ export function ProjectPersonalisationSection({ client, workspaceId, projectName
           onChange={(event) => setDraft(event.currentTarget.value)}
           placeholder={t("personalisation.project_prompt_placeholder")}
           aria-label={t("personalisation.project_prompt_title", { name: projectName })}
-          className="min-h-40 resize-y rounded-2xl bg-surface px-4 py-3.5"
+          className={page ? "min-h-32 resize-y rounded-lg px-3 py-2 text-[13px] md:text-[13px]" : "min-h-40 resize-y rounded-2xl bg-surface px-4 py-3.5"}
         />
         <div className="text-right text-xs text-muted-foreground">
           {t("personalisation.characters_remaining", { count: (12_000 - draft.length).toLocaleString() })}
         </div>
       </div>
       <div className="flex flex-wrap justify-end gap-2">
-        <Button variant="outline" disabled={disabled || conflict || !draft} onClick={() => setDraft("")}>{t("project_settings.global_defaults")}</Button>
-        <Button disabled={disabled || conflict || draft.trim() === saved || draft.length > 12_000} onClick={() => void persist()}>{t("common.save")}</Button>
+        <Button variant={page ? "ghost" : "outline"} size={page ? "sm" : "default"} disabled={disabled || conflict || !draft} onClick={() => setDraft("")}>{t("project_settings.global_defaults")}</Button>
+        <Button size={page ? "sm" : "default"} disabled={disabled || conflict || draft.trim() === saved || draft.length > 12_000} onClick={() => void persist()}>{t("common.save")}</Button>
       </div>
+  </>;
+  if (page) return (
+    <PageSection title={t("project_settings.writing")}>
+      <div className="flex flex-col gap-2 px-2">
+        <p className="text-[13px] leading-relaxed text-muted-foreground">{t("personalisation.project_prompt_desc")}</p>
+        {notices}
+        {editor}
+      </div>
+    </PageSection>
+  );
+  return (
+    <LayoutSection>
+      <LayoutSectionHeader>
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-1">
+            <LayoutSectionTitle>{t("project_settings.writing")}</LayoutSectionTitle>
+            <LayoutSectionDescription>{t("personalisation.project_prompt_desc")}</LayoutSectionDescription>
+          </div>
+        </div>
+      </LayoutSectionHeader>
+      {notices}
+      {editor}
     </LayoutSection>
   );
 }

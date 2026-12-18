@@ -13,6 +13,11 @@ import { t } from "@/i18n";
  */
 const DialogPageContext = React.createContext<{ stage: "page" | "root" | "content"; close: () => void } | null>(null)
 
+/** True inside a dialog shown as a page (DialogPage): it is drawn like the side panel then. */
+function useDialogPage() {
+  return React.use(DialogPageContext) !== null
+}
+
 /** Shows the dialog inside it as a page of a side panel; closing it goes back. */
 function DialogPage({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
   return <DialogPageContext.Provider value={{ stage: "page", close: onClose }}>{children}</DialogPageContext.Provider>
@@ -82,7 +87,7 @@ function DialogContent({
   if (page?.stage === "root") {
     return (
       <DialogPageContext.Provider value={{ stage: "content", close: page.close }}>
-        <div data-slot="dialog-content" className={cn("flex min-w-0 flex-col gap-4 px-5 py-4 text-sm [&>*]:min-w-0", pageClassName)}>{children}</div>
+        <div data-slot="dialog-content" className={cn("flex min-w-0 flex-col gap-3 px-5 py-4 text-[13px] [&>*]:min-w-0", pageClassName)}>{children}</div>
       </DialogPageContext.Provider>
     )
   }
@@ -142,7 +147,7 @@ function DialogFooter({
   if (page?.stage === "content") {
     return (
       <div data-slot="dialog-footer" {...props}
-        className={cn("flex flex-wrap items-center justify-end gap-2 border-t border-border/70 pt-4", className)}>
+        className={cn("flex flex-wrap items-center justify-end gap-2 border-t border-border/70 pt-3 [&_[data-slot=button]]:h-8 [&_[data-slot=button]]:px-3 [&_[data-slot=button]]:text-[13px]", className)}>
         {children}
         {showCloseButton && <Button variant="outline" onClick={page.close}>{t("common.close")}</Button>}
       </div>
@@ -207,6 +212,7 @@ function DialogDescription({
 export {
   Dialog,
   DialogPage,
+  useDialogPage,
   DialogClose,
   DialogContent,
   DialogDescription,

@@ -14,7 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { cn } from "@/lib/utils";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMatterClients } from "./project-matter-clients";
-import { DetailsPage, DetailsPages, DetailsRow } from "./details-row";
+import { DetailsPage, DetailsPages, DetailsRow, DetailsSection } from "./details-row";
 import { ObjectIcon } from "../back-office/object-icon";
 import { ProjectRecordValues } from "./project-record-values";
 import { ProjectName } from "./project-name";
@@ -65,17 +65,6 @@ async function saveProjectField(client: LegalworkServerClient, workspaceId: stri
       current = await client.getProjectDetails(workspaceId);
     }
   }
-}
-
-/** A titled part of the details sidebar. */
-function DetailsSection({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
-  return <section aria-label={title} className="border-t border-border/70 px-3 py-3">
-    <div className="flex h-7 items-center gap-1 pb-1 ps-2 pe-1">
-      <h3 className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">{title}</h3>
-      {action}
-    </div>
-    {children}
-  </section>;
 }
 
 /**

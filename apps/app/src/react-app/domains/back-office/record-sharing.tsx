@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, Check, ChevronDown, UserPlus, Users } from "lucide-react";
+import { Building2, Check, ChevronDown, UserPlus, UserRound, Users } from "lucide-react";
 import {
   z,
   BackOfficeAccessEntrySchema,
@@ -17,7 +17,7 @@ import {
 import type { LegalworkServerClient, LegalworkTaskMember } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogPage } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { currentLocale, t } from "@/i18n";
@@ -25,6 +25,7 @@ import { initialsOf, OptionText } from "../tasks/task-glyphs";
 import { useOrgPolicyStore } from "../connections/org-policy";
 import { displayBackOfficeField, displayBackOfficeObject } from "./labels";
 import { useRecordFolderSharing } from "./record-folder-sharing";
+import { PageSection } from "../workspace/details-row";
 
 /**
  * Who sees a record (docs/back-office.md, "Access"): one Share dialog for every
@@ -125,7 +126,15 @@ function Mark(props: { children: ReactNode; className?: string }) {
   );
 }
 
-function Row(props: { mark: ReactNode; name: string; detail?: string | null; trailing?: ReactNode }) {
+/** `compact`: a row of a side panel page, with the person's icon and their email on hover. */
+function Row(props: { mark: ReactNode; icon?: ReactNode; name: string; detail?: string | null; trailing?: ReactNode; compact?: boolean }) {
+  if (props.compact) return (
+    <li className="flex h-8 min-w-0 items-center gap-2.5 rounded-md px-2 text-[13px]" title={props.detail ?? undefined}>
+      <span aria-hidden className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-4">{props.icon ?? <UserRound />}</span>
+      <span className="min-w-0 flex-1 truncate">{props.name}</span>
+      {props.trailing}
+    </li>
+  );
   return (
     <li className="flex min-h-14 items-center gap-3 px-4 py-2.5">
       <Mark>{props.mark}</Mark>
@@ -139,13 +148,13 @@ function Row(props: { mark: ReactNode; name: string; detail?: string | null; tra
 }
 
 /** A person's or the firm's role: a menu with the three roles and Remove, or the role as text when it can't be changed. */
-function RoleControl(props: { name: string; role: BackOfficeAccessRole; disabled?: boolean; onRole?: (role: BackOfficeAccessRole) => void; onRemove?: () => void }) {
+function RoleControl(props: { name: string; role: BackOfficeAccessRole; disabled?: boolean; compact?: boolean; onRole?: (role: BackOfficeAccessRole) => void; onRemove?: () => void }) {
   if (!props.onRole) return <span className="shrink-0 text-xs text-muted-foreground">{roleLabel(props.role)}</span>;
   const { onRole } = props;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger disabled={props.disabled} aria-label={t("sharing.role_of", { name: props.name })}
-        render={<Button variant="ghost" size="sm" className="shrink-0 gap-1 text-xs font-normal text-muted-foreground" />}>
+        render={<Button variant="ghost" size={props.compact ? "xs" : "sm"} className="shrink-0 gap-1 text-xs font-normal text-muted-foreground" />}>
         {roleLabel(props.role)}<ChevronDown className="size-3.5" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-48">
@@ -193,75 +202,90 @@ export function SharingPeople(props: {
   const remove = (key: string) => change(sharing.entries.filter(entry => (entry.kind === "firm" ? "firm" : entry.id) !== key));
   const editable = onChange !== undefined;
   const list = new Intl.ListFormat(currentLocale(), { type: "conjunction" });
+  // As a page of the project details sidebar: rows like the sidebar's, Add people last.
+  const compact = useDialogPage();
+  const addPeople = editable ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger disabled={props.disabled || (firm !== undefined && addable.length === 0)}
+        render={compact
+          ? <button type="button" className="flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-[13px] hover:bg-muted disabled:opacity-60 [&>svg]:shrink-0 [&>svg]:text-muted-foreground" />
+          : <Button variant="outline" className="h-11 w-full justify-start gap-2.5 rounded-xl px-4 font-normal text-muted-foreground shadow-none" />}>
+        <UserPlus className={compact ? "size-4" : undefined} />
+        <span className="flex-1 text-start">{t("project_sync.add_people")}</span>
+        <ChevronDown className={compact ? "size-3.5" : undefined} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-72 w-(--anchor-width) overflow-y-auto">
+        {!firm ? (
+          <>
+            <DropdownMenuItem onClick={() => change([{ kind: "firm", role: "edit" }, ...sharing.entries])}>
+              <Mark className="size-6 [&>svg]:size-3.5"><Building2 /></Mark>
+              <OptionText primary={t("project_sync.access_org")} detail={t("project_sync.access_org_hint")} />
+            </DropdownMenuItem>
+            {addable.length > 0 ? <DropdownMenuSeparator /> : null}
+          </>
+        ) : null}
+        {addable.map(member => (
+          <DropdownMenuItem key={member.userId} onClick={() => change([...sharing.entries, { kind: "user", id: member.userId, role: "edit" }])}>
+            <Mark className="size-6 text-[10px]">{initialsOf(memberName(member))}</Mark>
+            <OptionText primary={memberName(member)} detail={member.email ?? undefined} />
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : null;
+  const rows = (
+    <ul className={compact ? "flex flex-col gap-0.5" : "divide-y divide-border rounded-xl border border-border"}>
+      <Row compact={compact} mark={initialsOf(nameOf(props.ownerId))} name={nameOf(props.ownerId)} detail={props.ownerId ? emailOf(props.ownerId) : null}
+        trailing={<span className="shrink-0 text-xs text-muted-foreground">{t("project_sync.owner")}</span>} />
+      {firm ? (
+        <Row compact={compact} mark={<Building2 />} icon={<Building2 />} name={t("project_sync.access_org")}
+          trailing={<RoleControl compact={compact} name={t("project_sync.access_org")} role={firm.role} disabled={props.disabled}
+            onRole={editable ? role => setRole("firm", role) : undefined} onRemove={() => remove("firm")} />} />
+      ) : null}
+      {people.map(entry => (
+        <Row compact={compact} key={entry.id} mark={initialsOf(nameOf(entry.id))} name={nameOf(entry.id)} detail={emailOf(entry.id)}
+          trailing={<RoleControl compact={compact} name={nameOf(entry.id)} role={entry.role} disabled={props.disabled}
+            onRole={editable ? role => setRole(entry.id, role) : undefined} onRemove={() => remove(entry.id)} />} />
+      ))}
+      {compact && addPeople ? <li>{addPeople}</li> : null}
+    </ul>
+  );
+  const follow = props.follow ? (
+    <section className={compact ? "flex flex-col gap-0.5" : "space-y-2"}>
+      <label className={compact ? "flex min-h-8 items-start gap-2.5 px-2 py-1.5 text-[13px]" : "flex items-start gap-3 text-sm"}>
+        <Checkbox className="mt-0.5" checked={sharing.follows} disabled={!editable || props.disabled}
+          onCheckedChange={checked => onChange?.({ ...sharing, follows: checked })} />
+        <span>{t("sharing.follow", { relation: props.follow.label })}</span>
+      </label>
+      {sharing.follows && props.follow.followers.length ? (
+        <ul className={compact ? "flex flex-col gap-0.5" : "divide-y divide-border rounded-xl border border-border"}>
+          {props.follow.followers.map(follower => {
+            const name = follower.kind === "firm" ? t("project_sync.access_org") : follower.kind === "group" ? t("sharing.group") : nameOf(follower.id);
+            const icon = follower.kind === "firm" ? <Building2 /> : follower.kind === "group" ? <Users /> : undefined;
+            return (
+              <Row compact={compact} key={follower.kind === "firm" ? "firm" : follower.id} mark={icon ?? initialsOf(name)} icon={icon} name={name}
+                detail={t("sharing.through", { records: list.format(follower.through.map(id => props.follow?.recordName(id) ?? id)) })}
+                trailing={<span className="shrink-0 text-xs text-muted-foreground">{roleLabel(follower.role)}</span>} />
+            );
+          })}
+        </ul>
+      ) : null}
+    </section>
+  ) : null;
+  if (compact) return (
+    <PageSection title={t("project_sync.people")}>
+      {rows}
+      {follow}
+    </PageSection>
+  );
   return (
     <>
-      {editable ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger disabled={props.disabled || (firm !== undefined && addable.length === 0)}
-            render={<Button variant="outline" className="h-11 w-full justify-start gap-2.5 rounded-xl px-4 font-normal text-muted-foreground shadow-none" />}>
-            <UserPlus />
-            <span className="flex-1 text-start">{t("project_sync.add_people")}</span>
-            <ChevronDown />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="max-h-72 w-(--anchor-width) overflow-y-auto">
-            {!firm ? (
-              <>
-                <DropdownMenuItem onClick={() => change([{ kind: "firm", role: "edit" }, ...sharing.entries])}>
-                  <Mark className="size-6 [&>svg]:size-3.5"><Building2 /></Mark>
-                  <OptionText primary={t("project_sync.access_org")} detail={t("project_sync.access_org_hint")} />
-                </DropdownMenuItem>
-                {addable.length > 0 ? <DropdownMenuSeparator /> : null}
-              </>
-            ) : null}
-            {addable.map(member => (
-              <DropdownMenuItem key={member.userId} onClick={() => change([...sharing.entries, { kind: "user", id: member.userId, role: "edit" }])}>
-                <Mark className="size-6 text-[10px]">{initialsOf(memberName(member))}</Mark>
-                <OptionText primary={memberName(member)} detail={member.email ?? undefined} />
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
-
+      {addPeople}
       <section>
         <h3 className="mb-2 text-sm font-medium">{t("project_sync.people")}</h3>
-        <ul className="divide-y divide-border rounded-xl border border-border">
-          <Row mark={initialsOf(nameOf(props.ownerId))} name={nameOf(props.ownerId)} detail={props.ownerId ? emailOf(props.ownerId) : null}
-            trailing={<span className="shrink-0 text-xs text-muted-foreground">{t("project_sync.owner")}</span>} />
-          {firm ? (
-            <Row mark={<Building2 />} name={t("project_sync.access_org")}
-              trailing={<RoleControl name={t("project_sync.access_org")} role={firm.role} disabled={props.disabled}
-                onRole={editable ? role => setRole("firm", role) : undefined} onRemove={() => remove("firm")} />} />
-          ) : null}
-          {people.map(entry => (
-            <Row key={entry.id} mark={initialsOf(nameOf(entry.id))} name={nameOf(entry.id)} detail={emailOf(entry.id)}
-              trailing={<RoleControl name={nameOf(entry.id)} role={entry.role} disabled={props.disabled}
-                onRole={editable ? role => setRole(entry.id, role) : undefined} onRemove={() => remove(entry.id)} />} />
-          ))}
-        </ul>
+        {rows}
       </section>
-
-      {props.follow ? (
-        <section className="space-y-2">
-          <label className="flex items-start gap-3 text-sm">
-            <Checkbox className="mt-0.5" checked={sharing.follows} disabled={!editable || props.disabled}
-              onCheckedChange={checked => onChange?.({ ...sharing, follows: checked })} />
-            <span>{t("sharing.follow", { relation: props.follow.label })}</span>
-          </label>
-          {sharing.follows && props.follow.followers.length ? (
-            <ul className="divide-y divide-border rounded-xl border border-border">
-              {props.follow.followers.map(follower => {
-                const name = follower.kind === "firm" ? t("project_sync.access_org") : follower.kind === "group" ? t("sharing.group") : nameOf(follower.id);
-                return (
-                  <Row key={follower.kind === "firm" ? "firm" : follower.id} mark={follower.kind === "firm" ? <Building2 /> : follower.kind === "group" ? <Users /> : initialsOf(name)} name={name}
-                    detail={t("sharing.through", { records: list.format(follower.through.map(id => props.follow?.recordName(id) ?? id)) })}
-                    trailing={<span className="shrink-0 text-xs text-muted-foreground">{roleLabel(follower.role)}</span>} />
-                );
-              })}
-            </ul>
-          ) : null}
-        </section>
-      ) : null}
+      {follow}
     </>
   );
 }

@@ -39,7 +39,7 @@ import type { StorageRoot } from "@legalwork/types/file-storage";
 import { LegalworkServerError, type LegalworkServerClient, type LegalworkTaskMember, type LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, useDialogPage } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { projectFileDisplayName } from "./project-note-title";
@@ -60,7 +60,7 @@ import { FolderKindIcon, LEGAL_STORAGE, folderDrive, folderProvider, onlyHere, u
 import type { BackOfficeAccessEntry, BackOfficeAccessRole, BackOfficeSharing } from "@legalwork/types/back-office";
 import { followLabel, plainEntry, removesViewer, roleLabel, sameSharing, saveRecordSharing, SharingPeople, sharingNames, useRecordSharing } from "../back-office/record-sharing";
 import { useProjectBackOffice } from "./project-record-field";
-import { DetailsRow, useDetailsPage } from "./details-row";
+import { DetailsRow, PageSection, useDetailsPage } from "./details-row";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -707,6 +707,9 @@ function ProjectShareDialog(props: {
   const listed = new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format(
     folders && contentOn.length === scopeRows.length ? [t("project_sync.scope_all_content")] : contentOn.map(scopeLabel));
   const scopeSummary = !settings ? "" : listed ? listed.charAt(0).toLocaleUpperCase(currentLocale()) + listed.slice(1) : t("project_sync.scope_none");
+  // As a page of the project details sidebar it is drawn like the sidebar: its sections and rows.
+  const compact = useDialogPage();
+  const note = compact ? "rounded-lg bg-muted px-3 py-2.5 text-[13px]" : "rounded-xl bg-muted px-4 py-3 text-sm";
 
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && props.onClose()}>
@@ -740,11 +743,11 @@ function ProjectShareDialog(props: {
           </>
         ) : (
           <>
-            {!data.connected ? <p className="rounded-xl bg-muted px-4 py-3 text-sm">{t("project_sync.sign_in")}</p> : null}
-            {canShare && sharingOff ? <p className="rounded-xl bg-muted px-4 py-3 text-sm">
+            {!data.connected ? <p className={note}>{t("project_sync.sign_in")}</p> : null}
+            {canShare && sharingOff ? <p className={note}>
               {projectSync === "off" ? t("project_sync.sync_off") : projectSync === "unsubscribed" ? t("project_sync.needs_subscription") : t("org_policy.sharing_off", { org: firmName })}
             </p> : null}
-            {shared && !canShare ? <p className="rounded-xl bg-muted px-4 py-3 text-sm">{t("sharing.read_only", { owner: ownerName })}</p> : null}
+            {shared && !canShare ? <p className={note}>{t("sharing.read_only", { owner: ownerName })}</p> : null}
 
             {sharingNow ? <SharingPeople members={everyone} ownerId={ownerId} viewerId={data.viewerUserId} sharing={sharingNow} names={sharingNames(record)}
               onChange={canShare ? (next) => { setPeople(next); setConfirming(false); } : undefined} disabled={!data.connected || sharingOff || busy}
@@ -759,34 +762,34 @@ function ProjectShareDialog(props: {
                 </p>
               </section>
             ) : null}
-            {folders || !(connections.isLoading || (connections.error && !withoutConnections(connections.error))) ? <section>
-              <SectionTitle>{t("project_sync.scope_title")}</SectionTitle>
+            {folders || !(connections.isLoading || (connections.error && !withoutConnections(connections.error))) ? <ScopeSection title={t("project_sync.scope_title")}>
               {documentsDisabled ? (
-                <p className="mb-3 flex items-start gap-2 rounded-xl bg-muted px-4 py-3 text-sm text-muted-foreground">
+                <p className={cn(note, "mb-3 flex items-start gap-2 text-muted-foreground")}>
                   {fileBlock === "network_folder" ? <Server className="mt-0.5 size-4 shrink-0" aria-hidden /> : <Cloud className="mt-0.5 size-4 shrink-0" aria-hidden />}
                   {t(fileBlock === "network_folder" ? "project_sync.network_folder_files_disabled" : "project_sync.cloud_folder_files_disabled")}
                 </p>
               ) : null}
-              <div className="rounded-xl border border-border">
+              <div className={compact ? "flex flex-col" : "rounded-xl border border-border"}>
                 {/* Each folder connection with its switch, always in view: one not shared yet is not hidden in a summary. */}
                 {folders && <>
                   <FolderConnectionRows client={props.client} workspaceId={props.workspaceId} folders={folders} drives={drives} draft={folderDraft} isOwner={isOwner}
                     disabled={busy || !data.connected || sharingOff} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} />
                   {(!folders.length || newFolder) && <EmptyFolderConnections client={props.client} workspaceId={props.workspaceId}
                     draft={newFolder} onChange={setNewFolder} disabled={busy || !data.connected || sharingOff} canShare={isOwner} readOnly={!isOwner} />}
-                  <GroupLabel className="border-t border-border">{t("project_sync.scope_content")}</GroupLabel>
+                  <GroupLabel className={compact ? undefined : "border-t border-border"}>{t("project_sync.scope_content")}</GroupLabel>
                 </>}
                 <Collapsible>
-                  <CollapsibleTrigger className={cn("group flex min-h-12 w-full items-center gap-3 px-4 py-2.5 text-start text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring",
-                    folders ? "rounded-b-xl data-[panel-open]:rounded-b-none" : "rounded-xl")}>
+                  <CollapsibleTrigger className={cn("group flex w-full items-center text-start outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    compact ? "h-8 gap-2.5 rounded-md px-2 text-[13px] hover:bg-muted"
+                      : cn("min-h-12 gap-3 px-4 py-2.5 text-sm hover:bg-muted/50", folders ? "rounded-b-xl data-[panel-open]:rounded-b-none" : "rounded-xl"))}>
                     <span className="min-w-0 flex-1 truncate text-muted-foreground" title={scopeSummary}>{scopeSummary}</span>
                     <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
                   </CollapsibleTrigger>
-                  <CollapsibleContent className="border-t border-border">
-                    <ul className="divide-y divide-border">
+                  <CollapsibleContent className={compact ? undefined : "border-t border-border"}>
+                    <ul className={compact ? "flex flex-col gap-0.5" : "divide-y divide-border"}>
                       {scopeRows.map((row) => (
                         <li key={row.key}>
-                          <label className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm">
+                          <label className={compact ? "flex min-h-8 items-center gap-2.5 px-2 py-1 text-[13px]" : "flex min-h-12 items-center gap-3 px-4 py-2 text-sm"}>
                             <RowIcon>{row.icon}</RowIcon>
                             <span className="min-w-0 flex-1">{scopeLabel(row)}</span>
                             {isOwner ? (
@@ -807,14 +810,14 @@ function ProjectShareDialog(props: {
                   </CollapsibleContent>
                 </Collapsible>
               </div>
-            </section> : null}
+            </ScopeSection> : null}
 
             {folders ? <FolderSharingNotices client={props.client} workspaceId={props.workspaceId} folders={folders} drives={drives} canCopy={isOwner && legalStorage.available}
               disabled={busy || !data.connected} members={everyone} gaps={gaps} /> : null}
 
-            {confirming ? <p role="alert" className="rounded-xl bg-muted px-4 py-3 text-sm">{t("sharing.leave_confirm")}</p> : null}
+            {confirming ? <p role="alert" className={note}>{t("sharing.leave_confirm")}</p> : null}
             {shared && isOwner && alone && peopleChanged ? (
-              <p className="rounded-xl bg-muted px-4 py-3 text-sm leading-relaxed">{t("project_sync.unshare_notice")}</p>
+              <p className={cn(note, "leading-relaxed")}>{t("project_sync.unshare_notice")}</p>
             ) : shared && (lastSync || data.pendingChanges > 0 || data.skipped.length > 0) ? (
               <section className="space-y-1 text-xs text-muted-foreground">
                 {lastSync ? <p>{t("project_sync.last_sync", { time: lastSync })}</p> : null}
@@ -856,12 +859,20 @@ function ProjectShareDialog(props: {
 
 /** A group's name in the What is shared list. */
 function GroupLabel(props: { className?: string; children: ReactNode }) {
-  return <p className={cn("flex items-center gap-1.5 px-4 pb-1 pt-3 text-xs font-medium text-muted-foreground", props.className)}>{props.children}</p>;
+  const compact = useDialogPage();
+  return <p className={cn("flex items-center gap-1.5 pb-1 text-xs font-medium text-muted-foreground", compact ? "px-2 pt-2" : "px-4 pt-3", props.className)}>{props.children}</p>;
+}
+
+/** What is shared: a section of its own, or in a details page one drawn like the sidebar's. */
+function ScopeSection(props: { title: string; children: ReactNode }) {
+  if (useDialogPage()) return <PageSection title={props.title}>{props.children}</PageSection>;
+  return <section><SectionTitle>{props.title}</SectionTitle>{props.children}</section>;
 }
 
 /** A row's mark in the What is shared list, all the same size: a folder's logo, or an item's icon. */
 function RowIcon(props: { children: ReactNode }) {
-  return <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">{props.children}</span>;
+  const compact = useDialogPage();
+  return <span className={cn("flex shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4", compact ? "size-4" : "size-6")}>{props.children}</span>;
 }
 
 /**
@@ -881,17 +892,18 @@ function FolderConnectionRows(props: {
   disabled: boolean;
   onChange: (id: string, shared: boolean) => void;
 }) {
+  const compact = useDialogPage();
   return (
     <>
       <GroupLabel>{t("project_folders.connections_title")}<InfoNote label={t("project_folders.connections_about")}>{t("project_folders.share_hint")}</InfoNote></GroupLabel>
-      <ul className="divide-y divide-border">
+      <ul className={compact ? "flex flex-col gap-0.5" : "divide-y divide-border"}>
         {props.folders.map((folder) => {
           const on = props.draft[folder.id] ?? folder.shared;
           const drive = folderDrive(props.drives ?? [], folder);
           const device = onlyHere(props.drives, folder);
           const personal = !folder.shared && folder.kind === "cloud" && (!folder.remote || !portableFolderConnection(folder.remote.connectionId));
           return (
-            <li key={folder.id} className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm">
+            <li key={folder.id} className={compact ? "flex min-h-8 items-center gap-2.5 px-2 py-1 text-[13px]" : "flex min-h-12 items-center gap-3 px-4 py-2 text-sm"}>
               <RowIcon><FolderKindIcon kind={folder.kind} drive={drive} provider={folderProvider(folder)} className="size-5" /></RowIcon>
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{folder.name}</span><FolderStateChip folder={folder} />
@@ -937,11 +949,13 @@ function FolderSharingNotices(props: {
   }));
   const local = props.folders.filter((folder) => onlyHere(props.drives, folder));
   const sharingFolder = sharing ? props.folders.find((folder) => folder.id === sharing.folderConnectionId) : undefined;
+  const compact = useDialogPage();
+  const note = compact ? "flex flex-wrap items-center gap-2.5 rounded-lg bg-muted px-3 py-2.5 text-[13px]" : "flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm";
   if (!local.length && !props.gaps.length) return null;
   return (
     <section className="space-y-3">
       {local.map((folder) => (
-        <div key={folder.id} role="status" className="flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
+        <div key={folder.id} role="status" className={note}>
           <RowIcon><FolderKindIcon kind={folder.kind} className="size-5" /></RowIcon>
           <p className="min-w-40 flex-1">{t("project_folders.only_here_notice", { name: folder.name })}</p>
           {folder.state === "copying" ? <FolderStateChip folder={folder} />
@@ -949,7 +963,7 @@ function FolderSharingNotices(props: {
         </div>
       ))}
       {props.gaps.map((gap) => (
-        <div key={gap.folderConnectionId} role="status" className="flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
+        <div key={gap.folderConnectionId} role="status" className={note}>
           <RowIcon><AlertTriangle aria-hidden className="text-warning" /></RowIcon>
           <p className="min-w-40 flex-1">{t("project_folders.access_gap", { count: gap.userIds.length, names: names(gap.userIds), name: gap.name })}</p>
           {props.folders.some((folder) => folder.id === gap.folderConnectionId && folder.storagePath !== undefined)
