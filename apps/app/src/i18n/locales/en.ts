@@ -3640,7 +3640,6 @@ export default {
   "projects.next_deadline": "Next deadline",
   "projects.project_options": "Project options",
   "projects.edit_project": "Edit project",
-  "projects.own_fields": "This project's own fields",
   "projects.record_waits_for_owner": "This project's Back Office record is made on its owner's computer once it runs the current LegalWork. Until then, its details are here.",
   "project_sync.one_conflict": "1 sync conflict",
   "project_sync.conflict_count": "{count} sync conflicts",

@@ -3642,7 +3642,6 @@ const de = {
   "projects.next_deadline": "Nächste Frist",
   "projects.project_options": "Projektoptionen",
   "projects.edit_project": "Projekt bearbeiten",
-  "projects.own_fields": "Eigene Felder dieses Projekts",
   "projects.record_waits_for_owner": "Der Back-Office-Eintrag dieses Projekts entsteht auf dem Computer der Person, der es gehört, sobald dort die aktuelle LegalWork-Version läuft. Bis dahin stehen seine Details hier.",
   "project_sync.one_conflict": "1 Synchronisierungskonflikt",
   "project_sync.conflict_count": "{count} Synchronisierungskonflikte",
