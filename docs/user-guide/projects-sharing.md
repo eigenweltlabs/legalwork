@@ -164,7 +164,13 @@ The folder shows **Copying into LegalStorage…** right away and until all its f
 
 Projects created with an earlier version of LegalWork, which you haven't shared with your firm, move to folders by themselves when LegalWork starts. No file moves: the project folder becomes the main folder, and further connected folders, **Linked folders** and folders colleagues shared become folders of the project. Its notes become the project's notes; from a folder you chose, they are copied, so the folder keeps them too. Like a new project, it is then kept at your firm too, visible only to you until you share it. If its folder can't be reached when LegalWork starts, it moves at a later start.
 
-Projects you share with your firm, and projects with an `AGENTS.md` in their project folder, keep their project folder and work as before for now. Their **Project folders** list shows the project folder as **Main project folder**, followed by further folders you connected. If LegalWork can't tell what kind of project it is, the list says so with **Try again** instead.
+Projects you share with your firm, and projects with an `AGENTS.md` in their project folder, keep their project folder and work as before until your firm's older projects are moved. Their **Project folders** list shows the project folder as **Main project folder**, followed by further folders you connected. If LegalWork can't tell what kind of project it is, the list says so with **Try again** instead.
+
+When your firm's older projects are moved, LegalWork switches each of them over at its next sync. Everyone who has such a project should use the latest LegalWork first: an older version can't sync the notes and Tabular Reviews of a moved project.
+
+- The project's documents are copied to **Projects** in its owner's LegalStorage, in a folder named after the project and shared as the project is. If the owner already has a folder of that name there, the new one gets a number, such as **Akte Meier (2)**. A project whose main folder is on a firm drive keeps that folder as its main folder.
+- Its notes and Tabular Reviews stay the project's notes and reviews, now kept in Back Office. Instructions in an `AGENTS.md` file in the project folder are added to the project's instructions if they fit.
+- The project's old folder stays connected on each computer as a folder that is **Only on this computer**, and nothing in it is deleted.
 
 ## Projects on a network drive or in a cloud folder
 

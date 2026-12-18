@@ -459,23 +459,64 @@ The user decided (2026-12-09) that only layout 2 remains. Four steps:
      reads it as instructions, layout 2 never reads a folder as instructions.
    After the switch the project is recorded at the firm as a private record
    on the next sync round (`recordProject`), like every new layout 2 project.
-3. **Guided migration for projects at the firm** (later, to discuss): the
-   owner copies the documents into LegalStorage or picks a drive folder, then
-   the project switches for everyone; colleagues keep their local copy as
-   their own folder. Needs the firm to change a project's layout.
+3. **The firm moves its projects** (built 2026-12-18; the user decided: no
+   owner involved; folders land in `Projects/<project name>` at the top of
+   the owner's LegalStorage. 2026-12-21: we start it for each firm from the
+   platform once the firm's computers run a LegalWork that follows; the app
+   has no button for it). Firm `POST /api/back-office/project-layout {apply}`
+   (firm admins; `apply: false` only counts; members get 403). The caller
+   repeats the call until nothing is left or nothing moved; each call works
+   for 20 s at most.
+   At the firm (`data-service/core/src/projects/layout-move.ts`), per project
+   with `layout` null, oldest first, as one Back Office revision
+   (`project.layout-move`):
+   - documents (`project_files` that are not notes, reviews or `.legalwork/*`)
+     → a folder named after the project (`(2)`, … when taken) in the owner's
+     top folder `Projects` (made once, an existing own top folder of that
+     name is used), with their subfolders; chunks are copied inside the
+     object store, nothing is uploaded again. The folder is shared as the
+     project is (access, org role, members still in the firm). Ids are
+     derived, so a cut-short run continues in the same folders;
+   - `Notes/*.md` and `.legalwork/reviews/<uuid>.json` with `history/` runs
+     → `project_items` → records (`backfillProjectItems`); a key that
+     differs only in case from another stays a document;
+   - connections → `project_folders` → records (`backfillFolderConnections`):
+     a firm drive main folder first (it stays the main folder; then a
+     LegalStorage folder is made only for documents), then the new
+     LegalStorage folder, then `remoteConfig` cloud folders;
+   - a root `AGENTS.md` is appended to `personalizationPrompt` when the
+     project's details switch is on and the result fits 12,000 characters;
+   - then `project_files` are cleared, the project is `layout: 2` with
+     `scope.documents: false`, the record's `sharing.scope` too.
+   Recording exports become documents. A project with a file that cannot be
+   copied (a missing chunk) stays legacy and is listed in `failed` with
+   the reason; files that keep changing are retried three times. The model
+   must have notes and folder connections (else 409 "Open Back Office in
+   LegalWork once…"). Afterwards the old file routes refuse notes and
+   reviews of a layout 2 project, so an older LegalWork cannot write them
+   back.
+   On each computer (`project-sync.ts` `followLayoutMove`,
+   `project-legacy-migration.ts` `followFirmLayoutMove`): a round that sees
+   the project arrive as layout 2 notes it (`project_layout_moves`); the
+   next round, before any file sync, converts the local copy: the firm's
+   connections first (`GET /api/projects/:id/folders`), then the old content
+   folder and own folders as private `local` connections (one that is the
+   same place as a firm drive folder is left out), backup to
+   `.legalwork/project.legacy.json`, notes to `<home>/Notes`. The sync
+   store re-keys the notes' bases (`Notes/x.md` → `x.md`) so the first
+   item pass merges instead of making copies, and drops the file index,
+   the list of copied recordings and queued storage-link changes. A content folder outside the home
+   that is not reachable waits for the next round. The legacy document sync
+   never runs again for the project.
+   Tested: `data-service.test.ts` ("moving the firm's older projects …",
+   six projects) and `layout-move.fixture.ts` (three computers, real sync).
+   The platform (model-api) must mount the new route and take the new
+   `data-service-core` before this reaches hosted firms.
 4. **Remove the legacy code paths** (later): `localFolders`,
    `sharedFolders`, `remote.folders` as links, `project_files` document sync,
    the legacy branches of the project and Files routes.
 
-Open for steps 3 and 4:
-- The firm needs a way to switch a project's `layout` (owner only), and
-  colleagues' computers must convert their legacy copy when it arrives as
-  layout 2 (`applyRemote` today ignores a changed layout).
-- What becomes of a project's `project_files` at the firm (documents, notes,
-  reviews, recordings) after the switch: notes and reviews to
-  `project_items`, documents into the chosen LegalStorage or drive folder.
-- `AGENTS.md` in a legacy project's folder: carry it into the project's
-  instructions, or keep reading it from the main folder.
+Open for step 4:
 - Utility workspaces made through `POST /workspaces/local` (Templates →
   workflows) are ordinary projects to the server: as layout 2 they are
   recorded at the firm and appear on the owner's other computers. A marker
