@@ -48,13 +48,13 @@ Upgrading moves the existing `.opencode` and `.legalwork` folders, including sav
 
 During migration, the startup screen shows the current stage and project, with actual file, byte or chat counts. The progress bar measures the current stage; it is not an estimate of time remaining. While LegalWork is still finding the total, the bar shows activity and the amount already processed. Keep LegalWork open until migration finishes. If migration reports an error, restart LegalWork to resume; do not delete its data or recovery copies. An unavailable document folder remains pending until it is reconnected.
 
-On **Project Home**, choose **⋯ > Edit project**. Click **Not set** beside a record field or click a linked record’s name to open its dropdown. Search for a record or choose **Create** to add one. A single selection saves immediately. For a field that allows several records, each click saves the link and leaves the picker open. A project can link several matters, and a matter can belong to several projects.
+In **Project details** (the icon at the top of the project's right edge), choose **⋯ > Edit project**. Click **Not set** beside a record field or click a linked record’s name to open its dropdown. Search for a record or choose **Create** to add one. A single selection saves immediately. For a field that allows several records, each click saves the link and leaves the picker open. A project can link several matters, and a matter can belong to several projects.
 
 Below the fields, **From the linked matters** shows each linked matter with its file number and clients. These belong to the matter: click the matter's or a client's name to open and change it in Back Office.
 
 Every project is also a record in **Back Office > More > Projects**. Fields your firm adds to the Projects type under **Data model** appear in **Edit project** of every project, where you fill them in as usual. A matter or client linked to the project in Back Office appears there too. See [Back Office](back-office.md#projects-in-back-office).
 
-On **Project Home**, choose **⋯ > Customize fields**. Choose **Add field**, enter its **Field name** and choose its **Field type**. For a selection field, enter its comma-separated options. For a record field, choose the Back Office object it links to. Save the fields, then enter values in **Edit project**. A new field becomes a field of the **Projects** type in Back Office, so other projects can use it too; a field of the same name and type that exists already is used instead. In a firm, only people who may change the data model add fields: for anyone else the new field stays with this project until someone who may has opened it.
+In **Project details**, choose **⋯ > Customize fields**. Choose **Add field**, enter its **Field name** and choose its **Field type**. For a selection field, enter its comma-separated options. For a record field, choose the Back Office object it links to. Save the fields, then enter values in **Edit project**. A new field becomes a field of the **Projects** type in Back Office, so other projects can use it too; a field of the same name and type that exists already is used instead. In a firm, only people who may change the data model add fields: for anyone else the new field stays with this project until someone who may has opened it.
 
 In **Customize fields**, a record field's optional **Selection settings** hold single/multiple cardinality and selection rules. Its name applies only in this project: a People field called Witnesses still selects People records. Choose the witnesses in **Edit project**. A matter you create there starts with the project's name unless you searched for another. Click a linked name to change the selection or its arrow to open the record in Back Office. Each × removes only that link, leaving the record and other links intact. Unavailable records are marked without showing copied names. Links from another directory cannot silently be reassigned to the current one.
 
@@ -67,7 +67,7 @@ On **Projects**, use **Filter** to choose a metadata field. Record fields offer 
 
 ### Filter a record field's choices
 
-Open **Project Home > ⋯ > Customize fields** and choose a Back Office object as a field's type. Under **Selection rules**, choose **Add rule**. Each row reads from **Field** to **Condition** to **Value**, for example, Organisation type | is | Court or Public authority. The value button opens the searchable picker. With several rules, choose **All rules** or **Any rule** after **A record must match**. The count below previews how many current records will be available in the project picker; it does not select or assign any records. The value picker uses the current model options, including user-created types and custom objects. Search and edit choices without losing your position in the field editor. Remove all conditions to allow all accessible records. Save the rules, then choose the records in **Edit project**.
+Open **Project details** (the icon at the top of the project's right edge) **> ⋯ > Customize fields** and choose a Back Office object as a field's type. Under **Selection rules**, choose **Add rule**. Each row reads from **Field** to **Condition** to **Value**, for example, Organisation type | is | Court or Public authority. The value button opens the searchable picker. With several rules, choose **All rules** or **Any rule** after **A record must match**. The count below previews how many current records will be available in the project picker; it does not select or assign any records. The value picker uses the current model options, including user-created types and custom objects. Search and edit choices without losing your position in the field editor. Remove all conditions to allow all accessible records. Save the rules, then choose the records in **Edit project**.
 
 Responsible and project-owner fields that earlier versions added require Active people with one of the initial team-member types. A new person of an allowed type becomes selectable automatically. After adding another team type, add it to the field's Type filter or remove that restriction as appropriate. Court / authority accepts organisations typed Court or Public authority. A responsible-partner field can target People with Type Partner and Active Yes. Choose multiple records for a matter-team field.
 
@@ -77,41 +77,39 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 
 | Page or section | How to use it |
 | --- | --- |
-| Home | Start or resume a chat, check the next deadline and open linked matters and clients. Open the other project pages and apps with the four apps under the message box, or with **More**. |
+| Project details | The icon at the top of the project's right edge. See the project's linked matters and clients, its next deadline and its instructions, share it and open its **⋯** menu. |
 | Folders & files | Opens **Project Files** in the right sidebar: browse every folder connected to the project, connect more folders and open supported editors. Linked storage keeps its own connection and save rules. |
 | Chats | Find and reopen this project's conversations, including archived chats. |
 | Tasks | Track and assign work belonging to the project; open a task to change its status or attach a result. |
 | Calendar | Review dates and supporting deadline records. |
 | Tabular Review | Create or reopen a saved document-comparison table. |
 | Dashboards | Open saved live dashboards or snapshot reports. |
-| Back Office tab | On **Home**, choose **Back Office** under the message box, or **More > Back Office**, to use the directory in a workspace tab. |
+| Back Office tab | Choose **+ > Back Office** in the workspace tab bar to use the directory in a workspace tab. |
 
-A project with no open tab shows **Project Home** in a **Home** tab, and **Home** comes back when you close the last tab. Choose **+** in the workspace tab bar to go to **Home**: it selects the **Home** tab of that pane, or opens one there, ready for you to type. You can also hover over the project in the sidebar and click the pen icon (**New Chat**), or right-click the project and choose **Project overview**. Select a matter or client under the project name to open it in Back Office, full screen in a tab named after the record. Choose the list name at the top left of the record, such as **‹ Matters**, to see the list in that tab.
+Choose **+** in the workspace tab bar to open something in the project. **New Chat** starts a chat in a tab of its own. Below it come your pinned entries, at first **Browser**, **Back Office** and **Tabular Review**. **More** holds everything else: **Folders & files**, **Calendar**, **Tasks**, **Notes**, **Recordings**, **Dashboards** and, if you use wikis, **Wiki page…**. **Your apps** holds your own apps and your firm's, with the **App Store** at the end to add more. Choose an entry to open it. A tab that is open already is selected instead. A project with no open tab starts with a new chat.
 
-Sending a message on **Home**, or choosing a chat under **Recent chats**, turns that **Home** tab into the chat. Anything else you open from **Home**, such as a project page, a file or a linked record, opens in another tab and **Home** stays: with one pane, a second pane opens to the right of **Home**; with two or more, the tab opens in **Home**'s pane. A tab that is open already is selected instead. If sending fails, your draft stays on **Home** for you to retry.
+Every entry has a pin. Choose it to put the entry at the top of **+**, below **New Chat**, in every project. Choose the filled pin to move the entry back to **More** or **Your apps**.
 
-Type a message and press **Enter** or click **Run task** to start a chat in this project. The message box is the same as in a new chat: use the paperclip to attach files, the plug to add a workflow, skill or connector, **@** to refer to a file and **/** for commands, and choose the model below. **Recent chats** shows the four most recently updated chats that haven’t been archived. Click one to resume it, or choose **All chats** to search and filter the full list.
+- Choose **+ > More > Calendar** to see the project calendar or **+ > More > Tasks** to review work.
+- Choose **+ > More > Folders & files** to browse the connected folders in the **Project Files** sidebar on the right. A file you choose there opens in a tab.
+- Choose **+ > Tabular Review** to reopen a review. To start one directly, choose **Project details > ⋯ > New Tabular Review**, enter a name and choose **Create review**. See [Tabular Review](reviews.md#create-and-run-a-review).
+- Choose **+ > More > Notes** or **+ > More > Recordings** to browse saved work. Select a note or recording to open it.
 
-Under the message box, **Home** shows four apps. A new project shows **Browser**, **Folders & files**, **Back Office** and **Tabular Reviews**. After that, the four follow what you used last in this project, wherever you opened it: an app you open from **More**, a tab or a chat takes the place of the one you used longest ago, and the others keep their places. Chats don't count; you start them in the message box.
+Choose **Project details** (the icon at the top of the project's right edge, above **Project Files**) to see the project in the right sidebar. You can also right-click the project in the sidebar and choose **Project overview**. Below the project's name, the sidebar shows:
 
-Choose **More** to see every app: **Browser**, **Folders & files**, **Back Office**, **Tabular Reviews**, **Deadlines**, **Tasks**, **Notes**, **Recordings**, **Dashboards** and, under **Your apps**, your own apps and your firm's, with the **App Store** to add more. Choose an app to open it. Choose the pin beside an app to keep it on **Home**: pinned apps come first, in every project, and the other places follow what you used. You can pin up to four apps; to pin another, unpin one first by choosing its pin again.
+- **Matter & clients**: select a matter or client to open it in Back Office, full screen in a tab named after the record. Choose the list name at the top left of the record, such as **‹ Matters**, to see the list in that tab.
+- **Next deadline**: the next deadline in the coming 90 days. Select it to open it.
+- **Personalization**: choose **Instructions for this project** to review the project's instructions. When you ask the assistant to change them, it saves the update directly. Clearing the project instructions restores the global defaults.
 
-- Select **Next deadline** to open the next active deadline in the coming 90 days. Choose **Deadlines** to see the project calendar or **Tasks** to review work.
-- Choose **Folders & files** to browse the connected folders in the **Project Files** sidebar on the right. A file you choose there opens in a tab.
-- Choose **Tabular Reviews** to reopen a review. To start one directly, choose **⋯ > New Tabular Review**, enter a name and choose **Create review**. See [Tabular Review](reviews.md#create-and-run-a-review).
-- Choose **Notes** or **Recordings** to browse saved work. Select a note or recording to open it.
+Use the pin beside the project's name to keep the project in the sidebar. Choose **Share** or **Shared** to manage access. If a sync warning appears at the top, select it to inspect the affected items and the available actions.
 
-Use the pin to keep the project in the sidebar. Choose **Share** or **Shared** to manage access. If a sync warning appears at the top, select it to inspect the affected items and the available actions.
+Choose **⋯ > Edit project** to rename the project or change its linked records and field values. Choose **⋯ > Scheduled tasks** and select a task to open its schedule and run history in **Scheduled**. The **⋯** menu also has **Customize fields**, **Billing settings**, **New Tabular Review**, **Add note**, **New task** and **Record**.
 
-Choose **⋯ > Edit project** to rename the project or change its linked records and field values. Choose **⋯ > Scheduled tasks** and select a task to open its schedule and run history in **Scheduled**.
-
-On **Project Home**, open **⋯ > Personalization** to review the project's instructions. When you ask the assistant to change them, it saves the update directly. Clearing the project instructions restores the global defaults.
-
-Open **Project Home > Notes** to see saved project notes, including ones created by the assistant. The list refreshes after a note is added. Notes provide reusable project context. A new chat does not automatically treat details from earlier chats as established facts.
+Open **+ > More > Notes** to see saved project notes, including ones created by the assistant. The list refreshes after a note is added. Notes provide reusable project context. A new chat does not automatically treat details from earlier chats as established facts.
 
 ## Project folders
 
-Choose **Project Files** (the folder icon at the right edge of the project), or **Folders & files** on Project Home, to see **Folders** in the right sidebar: every folder connected to the project, main folder first. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage with its logo (such as Google Drive's), the sync folder or network drive with its logo and the folders above it (for example **Nextcloud › Mandate**), or **Only on this computer** and the folders above it for any other folder on this computer. The main folder is marked **Main** when the project has more than one folder. It opens on this list, also with only one folder; choose a folder to open it, and **Folders** at the top to go back.
+Choose **Project Files** (the folder icon at the right edge of the project), or **+ > More > Folders & files** in the workspace tab bar, to see **Folders** in the right sidebar: every folder connected to the project, main folder first. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage with its logo (such as Google Drive's), the sync folder or network drive with its logo and the folders above it (for example **Nextcloud › Mandate**), or **Only on this computer** and the folders above it for any other folder on this computer. The main folder is marked **Main** when the project has more than one folder. It opens on this list, also with only one folder; choose a folder to open it, and **Folders** at the top to go back.
 
 Select a folder to browse its files. If the list can't be loaded, choose **Try again**. A folder in connected storage, such as SharePoint or Google Drive, stays there: it is not copied to this computer, and the assistant reads and saves its files through the connection. A row can also show what is happening with the folder:
 
@@ -221,7 +219,7 @@ To stop sharing, the owner removes every person and the whole-firm audience, the
 
 When your firm has a project made with every new matter (see [A project with every new matter](back-office.md#a-project-with-every-new-matter)), a matter you can see may have a project that is not on your computer. Open the matter in Back Office and select the name in **Projects**. In the project's record, choose **Open project**. LegalWork sets it up in your projects folder with the matter's name and link, then opens it. Whoever opens it first creates it at the firm, owned by whoever created the matter; colleagues who open it later get the same project with the same content. Older LegalWork versions can't open it until someone has; then they are offered it like any shared project. Ask the assistant to create a project for such a matter and it points you to **Open project** instead of making a second one.
 
-When a project follows its matters (**Also the people of its matters** in **Share**) and you link another matter in Back Office or on Project Home, LegalWork asks **Add another matter?** first, because that matter's people get the project too.
+When a project follows its matters (**Also the people of its matters** in **Share**) and you link another matter in Back Office or in **Project details > ⋯ > Edit project**, LegalWork asks **Add another matter?** first, because that matter's people get the project too.
 
 ### When your firm has turned off sync
 

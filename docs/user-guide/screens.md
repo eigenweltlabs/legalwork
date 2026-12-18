@@ -12,7 +12,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Model dial in the message box | Choose a difficulty level or pick a model and its thinking level for this chat | [Model picker](models-fusion.md#choose-a-model-in-the-message-box) |
 | Setup / Create your first project | Choose a matter, enter a project name or skip | [Getting started](getting-started.md#create-your-first-project) |
 | Customize chat sidebar | Show or hide the project and chat buttons, sort projects and reorder chat sections | [Apps](apps.md) |
-| Home / New Chat | Start an assistant conversation, attach inputs and choose a model | [Chats](workspaces-chats.md) |
+| Home (house icon at the top of the navigation rail) / New Chat | Start an assistant conversation, attach inputs and choose a model and project | [Chats](workspaces-chats.md) |
 | Chat and document tabs, View > Select Tab | Continue work, switch tabs with Cmd/Ctrl+1–9, respond to approvals, inspect files and use the terminal | [Chats](workspaces-chats.md), [Files](files-documents.md) |
 | Find in chat and the lines along the left edge of the chat | Find a passage with Cmd/Ctrl+F, move between matches or preview a prompt and jump to it | [Find in chat](workspaces-chats.md#find-in-chat) |
 | Shield icon in the top-right of a chat | Choose the chat's sandbox and network settings, restore inheritance or retry a status check | [Sandboxing](settings-privacy.md#sandboxing) |
@@ -22,7 +22,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Manage saved login | Edit an existing account and use Add URL to manage its starting pages and sign-in websites | [Saved login URLs](integrations.md#add-urls-to-an-existing-login) |
 | Fill saved login | Choose a saved account from a browser login field and fill its username and password | [Browser passwords](settings-privacy.md#browser-passwords) |
 | Projects | Select the matter or working context from the project catalog | [Projects](projects-sharing.md) |
-| Project Home > Back Office (or More > Back Office) | Open the directory and its saved views in a workspace tab | [Back Office](back-office.md) |
+| Workspace tab bar > + > Back Office | Open the directory and its saved views in a workspace tab | [Back Office](back-office.md) |
 | Back Office > Create | Create a record with the same short form used in project and relation pickers | [Back Office](back-office.md) |
 | Back Office > Data model > object > Settings | Choose which fields appear immediately in short creation forms | [Short forms](back-office.md#choose-the-fields-in-short-forms) |
 | Back Office > Data model > object > New field > Folder | Add a folder field, or select an existing one in Fields to set its name, storage, path and naming pattern | [Folder fields](back-office.md#add-or-edit-a-folder-field) |
@@ -36,19 +36,18 @@ Use this map when you know what you want to do but not where to start. The assis
 | Back Office > record > Share | See and change who sees a record, with roles and following | [Who sees what](back-office.md#who-sees-what) |
 | Back Office > Data model > object > Settings > Who sees new … | Set who sees new records of a type; Apply to existing | [Who sees what](back-office.md#who-sees-what) |
 | Back Office > record > History | Inspect changes, compare previous values, check attribution and download signed history | [Back Office history](back-office.md#history-and-verification) |
-| Project Home | Start a chat, open linked matters and clients, see the next deadline and review sync warnings | [Projects](projects-sharing.md) |
-| Workspace tab bar > + in a project | Go to the pane's Home tab, or open one, ready to type | [Project pages](projects-sharing.md#use-the-project-pages) |
-| Project Home > a matter or client | The record full screen in a Back Office tab named after it | [Project pages](projects-sharing.md#use-the-project-pages) |
-| Project Home > All chats or Folders & files | Resume recent chats, open the full Chats tab or browse connected folders in the Project Files sidebar | [Project pages](projects-sharing.md#use-the-project-pages) |
-| Project Home > Tabular Reviews | Create a review or reopen a saved table in its own tab | [Tabular Review](reviews.md#create-and-run-a-review) |
-| Project Home > the four apps and More | Open an app beside Home; see every app and pin up to four to Home | [Project pages](projects-sharing.md#use-the-project-pages) |
+| Project details (icon at the top of a project's right edge, or right-click a project > Project overview) | Open linked matters and clients, see the next deadline, open the project's instructions, pin, share and review sync warnings | [Project pages](projects-sharing.md#use-the-project-pages) |
+| Workspace tab bar > + in a project | Start a new chat, open pinned entries, More (Folders & files, Calendar, Tasks, Notes and other pages) or Your apps; pin any entry to the top of + | [Project pages](projects-sharing.md#use-the-project-pages) |
+| Project details > a matter or client | The record full screen in a Back Office tab named after it | [Project pages](projects-sharing.md#use-the-project-pages) |
+| + > More > Folders & files | Browse connected folders in the Project Files sidebar | [Project pages](projects-sharing.md#use-the-project-pages) |
+| + > Tabular Review, Project details > ⋯ > New Tabular Review | Create a review or reopen a saved table in its own tab | [Tabular Review](reviews.md#create-and-run-a-review) |
 | Back Office > More > Projects | See and edit every project's fields as a table; open a project from its record | [Back Office](back-office.md#projects-in-back-office) |
 | Back Office > a matter or client > Projects | See and open the projects linked to that matter or client | [Back Office](back-office.md#projects-in-back-office) |
 | Create a project > Project name | Create by name alone or connect suggested matters, clients and folders | [Projects](projects-sharing.md#create-and-set-up-a-project) |
 | Create a project > Matter and Client rows | Connect or create multiple matters and clients, or remove a selection with × | [Projects](projects-sharing.md#create-a-matter-or-client-along-the-way) |
 | Create a project > Folders | Add a suggested matter folder with New, search or browse inline, edit or remove a folder, and choose the main folder | [Projects](projects-sharing.md#choose-project-folders) |
-| Project Home > ⋯ > Edit project | Rename the project, edit its records and see linked matters and clients | [Projects](projects-sharing.md) |
-| Project Home > ⋯ > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
+| Project details > ⋯ > Edit project | Rename the project, edit its records and see linked matters and clients | [Projects](projects-sharing.md) |
+| Project details > ⋯ > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
 | Project Files | Local files and linked storage, with import and document panels | [Files](files-documents.md), [Storage](connected-storage.md) |
 | Files | Browse connected storage, share LegalStorage folders, see a file's versions and restore from Trash | [Files page](files-documents.md#the-files-page), [LegalStorage](files-documents.md#legalstorage) |
 | Files > Add | Open Integrations, with a prompt to connect new drives or sync folders if detected | [Add file storage](files-documents.md#add-file-storage), [Connected storage](connected-storage.md) |
@@ -61,7 +60,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Project Tabular Review | Ask the same questions across documents and inspect cited answers | [Tabular Review](reviews.md) |
 | Project Dashboards and dashboard files | Save previews, copy to projects or wikis, rename, export and reopen dashboards | [Dashboards](dashboards.md) |
 | More apps, Your apps, App Store (App library), Firm App Store, Installed, LegalWork | Browse the apps your firm publishes, the apps installed on this computer and LegalWork's own apps; open them, add them to the sidebar, publish, republish or remove them | [Apps](apps.md) |
-| An app as a page or as a project tab (Project Home > More > Your apps); a preview with Save to App library | Work in an app the assistant built for you, with your Back Office records | [Apps](apps.md) |
+| An app as a page or as a project tab (+ > Your apps); a preview with Save to App library | Work in an app the assistant built for you, with your Back Office records | [Apps](apps.md) |
 | Wiki, Settings > Agent access, source file tabs | Maintain reusable knowledge; control agent approval; open source documents in separate viewer tabs | [Wiki](wiki.md) |
 | Wiki: Legal Research / Rechtliche Recherche, starter picker, area and jurisdiction indexes | Create a research wiki automatically or through Add wiki; automatically prepare legal findings and sources; review drafts or allow background filing | [Legal research knowledge base](wiki.md#your-legal-research-knowledge-base) |
 | Recorder / Recordings | Capture audio, import recordings and inspect transcripts | [Audio](audio.md) |

@@ -50,13 +50,13 @@ Open **More apps > Recorder** to set up recording. With an Eigenwelt account tha
 
 ## Use an app in a project
 
-Every app of yours and of your firm can open as a tab beside the chat: on **Project Home**, choose **More** and select the app under **Your apps**. Pin it there to keep it under the message box. It then knows which project it is in, and the matter and client that project is assigned to. Most apps also open as a page of their own, from the sidebar or the **App library**; an app made only for projects says **Project tab** on its page there.
+Every app of yours and of your firm can open as a tab beside the chat: choose **+** in the workspace tab bar and select the app under **Your apps**. Choose its pin to keep it at the top of **+**. It then knows which project it is in, and the matter and client that project is assigned to. Most apps also open as a page of their own, from the sidebar or the **App library**; an app made only for projects says **Project tab** on its page there.
 
 ## Let the assistant work in an app
 
 The assistant can use an app that is open beside the chat, the way you would: it reads what the app shows, fills in its fields and presses its buttons.
 
-1. Open the app in the project (**Project Home > More > Your apps**).
+1. Open the app in the project (**+ > Your apps** in the workspace tab bar).
 2. Tell the assistant what to do, for example: "Fill in the KYC check from this register extract", with the document added to the chat. Or: "Enter these three deadlines in the deadline app."
 3. The app comes to the front and you see the fields being filled. The assistant tells you which fields it filled, which it left empty because the source said nothing, and anything the app refused.
 

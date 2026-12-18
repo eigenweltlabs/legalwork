@@ -50,7 +50,7 @@ Imports copy files into the selected folder. PDFs, Office documents and media op
 
 ## Use knowledge from a project
 
-In a project, choose **More > Wiki page…** on **Project Home** to open an accessible page beside chat. That project view is read-only and links back to the wiki for editing. Project agents can search/read the wikis available to the project; a page's text does not grant access to other wikis or storage.
+In a project, choose **+ > More > Wiki page…** in the workspace tab bar to open an accessible page beside chat. That project view is read-only and links back to the wiki for editing. Project agents can search/read the wikis available to the project; a page's text does not grant access to other wikis or storage.
 
 To contribute outside legal research, ask the assistant to suggest a specific useful update from the project. A scheduled wiki review can also prepare contributions through [Scheduled tasks](scheduled-tasks.md). Each destination wiki controls whether these contributions need review.
 
