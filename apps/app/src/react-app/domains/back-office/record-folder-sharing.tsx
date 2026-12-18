@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Folder } from "lucide-react";
 import { folderFields, type BackOfficeObject } from "@legalwork/types/back-office";
@@ -22,6 +22,8 @@ export function useRecordFolderSharing(props: {
   localCopy?: boolean;
   object: BackOfficeObject;
   busy: boolean;
+  /** A project's other content, after its folders. */
+  content?: ReactNode;
 }) {
   const { client, directoryId, userId, recordId, object } = props;
   const cache = useQueryClient();
@@ -90,15 +92,15 @@ export function useRecordFolderSharing(props: {
 
   const pending = places.loading || queries.some(query => query.isLoading);
   const failed = queries.some(query => query.isError) || (!pending && !places.workspaceId);
-  const section = fields.length ? (
+  const section = fields.length || props.content ? (
     <section>
       <h3 className="mb-2 text-sm font-medium">{t("project_sync.scope_title")}</h3>
       <div className="rounded-xl border border-border">
-        <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">
+        {fields.length > 0 && <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">
           {t("project_folders.connections_title")}
           <InfoNote label={t("project_folders.connections_about")}>{t(props.localCopy ? "filing.local_share_hint" : "filing.share_hint")}</InfoNote>
-        </div>
-        {failed && <p role="alert" className="px-4 py-2 text-sm text-destructive">{t("filing.load_failed")}</p>}
+        </div>}
+        {fields.length > 0 && failed && <p role="alert" className="px-4 py-2 text-sm text-destructive">{t("filing.load_failed")}</p>}
         {pending && !rows.length && <p className="px-4 py-2 text-sm text-muted-foreground">{t("projects.loading")}</p>}
         <ul className="divide-y divide-border">
           {rows.map(({ entry, field, canShare }) => {
@@ -150,6 +152,7 @@ export function useRecordFolderSharing(props: {
             disabled={props.busy} canShare={data.canShare === true}
             onChange={draft => setDrafts(current => ({ ...current, [field.id]: draft }))} />;
         })}
+        {props.content}
       </div>
     </section>
   ) : null;

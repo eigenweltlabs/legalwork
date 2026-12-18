@@ -5,12 +5,14 @@ import {
   z,
   BackOfficeAccessEntrySchema,
   BackOfficeAccessRoleSchema,
+  BackOfficeProjectScopeSchema,
   backOfficeSharing,
   type BackOfficeAccessEntry,
   type BackOfficeAccessRole,
   type BackOfficeAccessRule,
   type BackOfficeModel,
   type BackOfficeObject,
+  type BackOfficeProjectScope,
   type BackOfficeRecord,
   type BackOfficeSharing,
 } from "@legalwork/types/back-office";
@@ -25,7 +27,10 @@ import { initialsOf, OptionText } from "../tasks/task-glyphs";
 import { useOrgPolicyStore } from "../connections/org-policy";
 import { displayBackOfficeField, displayBackOfficeObject } from "./labels";
 import { useRecordFolderSharing } from "./record-folder-sharing";
+import { useProjectWorkspace } from "./record-projects";
 import { PageSection } from "../workspace/details-row";
+import { ProjectContentSwitches } from "../workspace/project-sync";
+import { useProjectSyncStore } from "../workspace/project-sync-store";
 
 /**
  * Who sees a record (docs/back-office.md, "Access"): one Share dialog for every
@@ -47,6 +52,8 @@ export const RecordSharingSchema = z.object({
   follow: followSchema.nullable(),
   followers: z.array(z.intersection(BackOfficeAccessEntrySchema, named.extend({ through: z.array(z.string()) }))),
   followed: z.array(z.object({ id: z.string(), objectId: z.string(), name: z.string() })).default([]),
+  /** A project's: what is shared with its people besides itself; null until set. */
+  scope: BackOfficeProjectScopeSchema.nullable().default(null),
 });
 export type RecordSharing = z.infer<typeof RecordSharingSchema>;
 type Follower = RecordSharing["followers"][number];
@@ -316,11 +323,15 @@ export function useRecordSharing(client: LegalworkServerClient, id: string | nul
   });
 }
 
+/** A project's people and, when it changes, what is shared (`scope`), as one change. */
 export async function saveRecordSharing(client: LegalworkServerClient, sharing: RecordSharing, next: BackOfficeSharing) {
   return RecordSharingSchema.parse(await client.backOffice(`/records/${encodeURIComponent(sharing.recordId)}/sharing`, {
-    method: "PUT", team: true, body: { revision: sharing.revision, sharing: { entries: next.entries.map(plainEntry), follows: next.follows } },
+    method: "PUT", team: true, body: { revision: sharing.revision, sharing: { entries: next.entries.map(plainEntry), follows: next.follows, ...(next.scope ? { scope: next.scope } : {}) } },
   }));
 }
+
+/** What a project shares until someone chooses: everything but recordings, its folders each by their own switch. */
+const NEW_PROJECT_SCOPE: BackOfficeProjectScope = { documents: false, notes: true, reviews: true, tasks: true, calendar: true, recordings: false, metadata: true };
 
 /** Names for the people of a sharing answer, from People where this computer holds them. */
 export function sharingNames(sharing: RecordSharing | undefined) {
@@ -335,13 +346,16 @@ type RecordShareProps = {
   directoryId?: string; foldersOnly?: boolean; localCopy?: boolean;
 };
 
-/** The Share action in a record's panel, with who sees the record beside it. */
+/** The Share action in a record's panel, with who sees the record beside it. A project on this computer opens its own Share dialog: one for both. */
 export function RecordShareButton(props: RecordShareProps) {
   const [open, setOpen] = useState(false);
+  const project = props.object.id === "projects" && props.team && !props.foldersOnly;
+  const workspaceId = useProjectWorkspace(props.client, project ? props.record.id : null).data;
   return (
     <span className="bo-record-share">
       {props.team && !props.foldersOnly ? <span className="bo-muted">{sharingHint(props.record, props.userId)}</span> : null}
-      <Button variant="ghost" size="sm" className="gap-1.5 text-xs" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <Button variant="ghost" size="sm" className="gap-1.5 text-xs" aria-haspopup="dialog"
+        onClick={() => workspaceId ? useProjectSyncStore.getState().share({ workspaceId, name: String(props.record.values.name ?? "") }) : setOpen(true)}>
         <UserPlus />{t("project_sync.share")}
       </Button>
       {open ? <RecordShareDialog {...props} onClose={() => setOpen(false)} /> : null}
@@ -356,18 +370,24 @@ function RecordShareDialog(props: RecordShareProps & { onClose: () => void }) {
   const sharing = useRecordSharing(props.client, unavailable || props.foldersOnly ? null : props.record.id, props.record.revision);
   const members = useFirmMembers(props.client, !unavailable && !props.foldersOnly);
   const [draft, setDraft] = useState<BackOfficeSharing | null>(null);
+  const [scopeDraft, setScopeDraft] = useState<BackOfficeProjectScope | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const data = sharing.data;
   const base: BackOfficeSharing | null = data ? { entries: data.entries.map(plainEntry), follows: data.follows } : null;
   const current = draft ?? base;
+  // A project not on this computer: what is shared, as its own Share dialog has it (ProjectContentSwitches).
+  const scope = data && props.object.id === "projects" ? scopeDraft ?? data.scope ?? NEW_PROJECT_SCOPE : null;
   const folders = useRecordFolderSharing({
     client: props.client, userId: props.userId, object: props.object, recordId: props.record.id, busy, localCopy: props.localCopy,
     directoryId: !unavailable && props.model.templateVersion >= 14 && !props.record.archivedAt ? props.directoryId : undefined,
+    content: data && scope && !props.foldersOnly ? <ProjectContentSwitches scope={scope} folders canChange={data.canShare} disabled={busy}
+      onChange={next => setScopeDraft({ ...next, calendar: next.calendar !== false })} /> : undefined,
   });
   const peopleChanged = Boolean(draft && base && !sameSharing(draft, base));
-  const dirty = peopleChanged || folders.dirty;
+  const scopeChanged = scopeDraft !== null && JSON.stringify(scopeDraft) !== JSON.stringify(data?.scope ?? NEW_PROJECT_SCOPE);
+  const dirty = peopleChanged || scopeChanged || folders.dirty;
   const name = String(props.record.values.name ?? "");
   const records = new Map(data?.followed.map(record => [record.id, record.name]) ?? []);
   const save = async () => {
@@ -377,10 +397,11 @@ function RecordShareDialog(props: RecordShareProps & { onClose: () => void }) {
     setError(null);
     try {
       await folders.save(async () => {
-        if (!peopleChanged || !data || !draft) return;
-        const saved = await saveRecordSharing(props.client, data, draft);
+        if ((!peopleChanged && !scopeChanged) || !data || !current) return;
+        const saved = await saveRecordSharing(props.client, data, { ...current, ...(scopeChanged && scope ? { scope } : {}) });
         cache.setQueryData(["back-office-sharing", props.client.baseUrl, data.recordId, props.record.revision], saved);
         setDraft(null);
+        setScopeDraft(null);
         await cache.invalidateQueries({ queryKey: ["back-office", props.client.baseUrl] });
       });
       props.onClose();
