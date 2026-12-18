@@ -28,7 +28,11 @@ export async function initializeProjectFields(root: string, fields: ReturnType<t
   const current = await readProjectDetails(root);
   // Reattaching a folder must preserve its existing schema and values, even if empty.
   if (current.revision > 0) return current;
-  return updateProjectDetails(root, { revision: 0, fields });
+  // A new project has no details from before records to move (back-office/project-details.ts).
+  return writeProjectDetails(root, (latest) => {
+    if (latest.revision !== 0) throw new ApiError(409, "project_changed", "This project changed in another window. Reload before saving.");
+    return { ...latest, fields, detailsMoved: true };
+  });
 }
 
 const detailsSchema = z.object({
@@ -44,6 +48,7 @@ const detailsSchema = z.object({
   removedSharedFolders: z.array(z.string().uuid()).max(30).optional(),
   layout: z.literal(2).optional(),
   folders: z.array(projectFolderSchema).max(30).optional(),
+  detailsMoved: z.literal(true).optional(),
 });
 const patchSchema = z.object({
   revision: z.number().int().nonnegative(),
@@ -193,6 +198,14 @@ export async function updateProjectDetails(
     }
     await validate?.(current.fields, parsed.data.fields);
     return { ...current, fields: parsed.data.fields };
+  });
+}
+
+/** The details left once the earlier ones moved (back-office/project-details.ts). Changed meanwhile: `409 project_changed`, and the next pass tries again. */
+export function finishProjectDetailsMove(root: string, revision: number, fields: ProjectField[]): Promise<ProjectDetails> {
+  return writeProjectDetails(root, (current) => {
+    if (current.revision !== revision) throw new ApiError(409, "project_changed", "This project changed in another window. Reload before saving.");
+    return { ...current, fields, detailsMoved: true };
   });
 }
 

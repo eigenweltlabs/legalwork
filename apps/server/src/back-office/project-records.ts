@@ -1,8 +1,8 @@
 // Every project is a record of the protected `projects` type (docs/back-office.md,
-// "Project records"). The record holds the project's details, each in a field of the type
-// (a detail without one gets one: project-record-fields.ts); `.legalwork/project.json`
-// keeps the field definitions, what cannot go into the record yet, and a copy of the
-// record's values, which older code paths and project sync read.
+// "Project records"). The record holds the project's Matters and Clients (and any detail
+// with a field of the type); `.legalwork/project.json` keeps the field definitions, the
+// other details, and a copy of the record's values, which older code paths and project
+// sync read. Details from before records move once (project-details.ts).
 import { syncWork, syncWorkSignal } from "../sync-work.js";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
@@ -19,7 +19,8 @@ import { backOfficeStore, existingBackOfficeStore, type BackOfficeStore } from "
 import { matterProjectId } from "./matter-projects.js";
 import { readableRecordsOf } from "./record-query.js";
 import { scheduleBackOfficeSync } from "./sync.js";
-import { holdsProjectField, placeProjectFields, projectLinkField } from "./project-record-fields.js";
+import { holdsProjectField, projectLinkField } from "./project-record-fields.js";
+import { moveEarlierDetails } from "./project-details.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import { backOfficeMatterProject, backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, builtInBackOfficeObject, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeAccessRole, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 
@@ -57,55 +58,6 @@ function recordField(object: BackOfficeObject, field: ProjectField, fields: Proj
   if (["name", "matters", "clients", "projectType"].includes(field.id)) return undefined;
   const target = object.fields.find(target => target.id === field.id);
   return target && holdsProjectField(target, field) ? target : undefined;
-}
-
-/** Field changes the type refused in this run: not tried again until the next start. */
-const refusedFields = new Set<string>();
-
-/**
- * Details without a field of the type get one (placeProjectFields), in one model change for
- * all these projects' details. Only for who may change the data model (at a firm, its model
- * administrators): for anyone else the details stay in project.json. Best effort; returns
- * the directory with the type as it is now.
- */
-async function addProjectFields(config: ServerConfig, directory: Directory, projects: ProjectField[][]): Promise<Directory> {
-  const { scope, actor, store } = directory;
-  if (!actor.model || actor.agentId || !projects.some(fields => fields.length)) return directory;
-  const model = store.model(scope), object = builtInBackOfficeObject(model, PROJECTS);
-  if (!object) return directory;
-  const objectIds = new Set(model.objects.filter(item => !item.archived).map(item => item.id));
-  let fields = object.fields;
-  for (const details of projects) fields = placeProjectFields(fields, details, objectIds).fields;
-  const change = canonicalBackOfficeAudit(fields);
-  if (change === canonicalBackOfficeAudit(object.fields) || refusedFields.has(`${scope}\0${change}`)) return { ...directory, object };
-  try {
-    store.saveModel(scope, actor, { ...model, objects: model.objects.map(item => item === object ? { ...item, fields } : item) }, model.revision);
-    changed(config, directory);
-  } catch (error) {
-    refusedFields.add(`${scope}\0${change}`);
-    console.warn("[back-office] The projects type could not take a project's details yet.", error instanceof Error ? error.message : error);
-  }
-  return { ...directory, object: builtInBackOfficeObject(store.model(scope), PROJECTS) ?? object };
-}
-
-/**
- * A project's details each go into a field of the type: one without gets it (addProjectFields),
- * and a detail held by a field of another id takes that id in project.json (so on every computer,
- * and at the firm through project sync). A detail the type cannot hold yet keeps its id.
- */
-async function placeProjectDetails(config: ServerConfig, directory: Directory, workspace: WorkspaceInfo, details: ProjectDetails) {
-  const placed = await addProjectFields(config, directory, [details.fields]);
-  const model = placed.store.model(placed.scope);
-  const { ids } = placeProjectFields(placed.object.fields, details.fields, new Set(model.objects.filter(item => !item.archived).map(item => item.id)));
-  const renames = new Map(details.fields.flatMap(field => {
-    const to = ids[field.id], target = to && to !== field.id ? placed.object.fields.find(target => target.id === to) : undefined;
-    return target && holdsProjectField(target, field) ? [[field.id, to] as const] : [];
-  }));
-  if (!renames.size) return { directory: placed, details };
-  const fields = details.fields.map(field => ({ ...field, id: renames.get(field.id) ?? field.id }));
-  const updated = await updateProjectDetails(workspace.path, { revision: details.revision, fields });
-  await noteProjectDetailsSaved(config, workspace.id, details.fields, updated.fields);
-  return { directory: placed, details: updated };
 }
 
 /** A record's value as the project field shows it. */
@@ -232,9 +184,8 @@ async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, identif
   if (record && (record.objectId !== PROJECTS || !store.canRead(scope, record, actor))) return null;
   // Not at the firm yet, but in this computer's own directory: publishing local records takes it there.
   if (!record && scope !== "local" && (!owner || store.raw("local", id))) return null;
-  const placed = await placeProjectDetails(config, found, workspace, identified);
-  const { directory } = placed, { object } = directory;
-  let { details } = placed;
+  const directory = found, { object } = directory;
+  let details = identified;
   const previous = record ? loadState(directory, id) : null;
   const state: State = { fields: {}, base: previous?.base ?? {} };
   // Each field keeps its place; one that can move in now does (all its references are records of this directory).
@@ -303,6 +254,14 @@ async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, identif
   state.base = Object.fromEntries([...values].map(([fieldId, value]) => [fieldId, key(value)]));
   state.base[NAME] = key(typeof saved.values.name === "string" ? saved.values.name : "");
   saveState(directory, id, state);
+  // Its details from before records move once, where the record is kept (not on a colleague's computer).
+  if (!details.detailsMoved && owner) {
+    const moved = await moveEarlierDetails(config, directory, workspace.path, nameOf(workspace), details, saved, () => changed(config, directory));
+    if (moved !== details) {
+      await noteProjectDetailsSaved(config, workspace.id, details.fields, moved.fields);
+      details = moved;
+    }
+  }
   return details;
 }
 
@@ -337,18 +296,12 @@ export function syncProjectRecords(config: ServerConfig, ids?: ReadonlySet<strin
   const run = syncWorkSignal(config, signal);
   if (run.aborted) return Promise.resolve();
   return syncWork(config, "project records", (async () => {
-    const workspaces: WorkspaceInfo[] = [], projects: ProjectField[][] = [];
+    const workspaces: WorkspaceInfo[] = [];
     for (const workspace of config.workspaces.filter(isProject)) {
       if (workspaceId !== undefined && workspace.id !== workspaceId) continue;
       const details = await readProjectDetails(workspace.path).catch(() => null);
       if (ids && !ids.has(details?.projectId ?? "")) continue;
       workspaces.push(workspace);
-      if (details) projects.push(details.fields);
-    }
-    // The fields all their details need, in one change of the type rather than one per project.
-    if (projects.length > 1 && !run.aborted) {
-      const directory = await projectDirectory(config).catch(() => null);
-      if (directory) await addProjectFields(config, directory, projects).catch(() => undefined);
     }
     for (const workspace of workspaces) {
       // The server's run ended: the other projects at its next start.

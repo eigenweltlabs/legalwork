@@ -620,31 +620,6 @@ export const BACK_OFFICE_PLUMBING_FIELDS: Readonly<Record<string, readonly strin
   notes: ["bodyFile", "itemKey"],
   reviews: ["reviewFile", "itemKey"],
 };
-/** The project details LegalWork knows (packages/types/src/project-fields.ts), by their ids there. */
-const PROJECT_DETAIL_FIELDS: [string, string, BackOfficeField["type"], string?][] = [
-  ["matter_number", "Matter reference", "text"],
-  ["opposing_party", "Opposing party", "relation", "companies"],
-  ["subject", "Matter subject", "text"],
-  ["practice_area", "Practice area", "text"],
-  ["responsible", "Responsible", "relation", "people"],
-  ["opened_on", "Opened on", "date"],
-  ["court", "Court / authority", "relation", "companies"],
-  ["external_reference", "External reference", "text"],
-  ["objective", "Objective", "text"],
-  ["project_owner", "Project owner", "relation", "people"],
-  ["department", "Department", "text"],
-  ["target_date", "Target date", "date"],
-  ["counterparty", "Counterparty", "relation", "companies"],
-  ["contract_type", "Contract type", "text"],
-  ["reference", "Reference", "text"],
-  ["effective_date", "Effective date", "date"],
-  ["renewal_date", "Renewal date", "date"],
-  ["contract_value", "Contract value", "number"],
-  ["currency", "Currency", "text"],
-  ["research_question", "Research question", "text"],
-  ["jurisdiction", "Jurisdiction", "text"],
-  ["deliverable", "Deliverable", "text"],
-];
 /** The shipped model of a template version (the current one unless named). */
 export function defaultBackOfficeModel(templateVersion = BACK_OFFICE_TEMPLATE): BackOfficeModel {
   const billing = () => [
@@ -735,13 +710,11 @@ export function defaultBackOfficeModel(templateVersion = BACK_OFFICE_TEMPLATE): 
         field("reference", "Party reference"),
         field("subrole", "Subrole"),
       ]),
-      // Template 9: every project is a record (docs/back-office.md, "Project records"). The
-      // unprotected fields give the project details LegalWork knows a home; firms may change them.
+      // Template 9: every project is a record (docs/back-office.md, "Project records").
       ...(templateVersion < 9 ? [] : [object("projects", "Project", "Projects", "folder", [
         relation("matters", "Matters", "matters", true),
         relation("clients", "Clients", "clients", true),
         selection("projectType", "Project type", ["Legal Matter", "Internal Project", "Contract & Deal", "Research & Analysis"]),
-        ...PROJECT_DETAIL_FIELDS.map(([id, label, type, target]) => field(id, label, type, { protected: false, ...(target ? { target, multiple: true } : {}) })),
       ])]),
       ...contentObjects(templateVersion),
       ...(templateVersion < 14 ? [] : [
@@ -1219,6 +1192,54 @@ export function withKnownAccessRules(previous: BackOfficeModel, candidate: BackO
     return { ...object, ...(accessRule ? { accessRule } : {}), ...(createProjects === undefined ? {} : { createProjects }) };
   }) };
 }
+/** The `sourceId` of a matter made from a project's earlier details, before the project's id. */
+export const PROJECT_MATTER_SOURCE = "legalwork-project:";
+/** Tables for a project's earlier details, and the projects type's links to them, have ids with this prefix. */
+export const PROJECT_DETAILS_PREFIX = "projectDetails_";
+/** A table of earlier project details: its records follow the project that links them. */
+export const projectDetailsAccessRule = (id: string): BackOfficeAccessRule => ({ newRecords: "linked", follow: { fieldId: id, objectId: "projects" } });
+/**
+ * Whether a model change only adds what a project's earlier details need (docs/back-office.md,
+ * "Earlier project details"): new tables under PROJECT_DETAILS_PREFIX whose records follow the
+ * project that links them, fields added at the end of such a table and choices at the end of its
+ * choice fields, and single links to them at the end of the projects type. Anyone who edits
+ * records may make it; nothing else changes.
+ */
+export function projectDetailsModelAddition(previous: BackOfficeModel, candidate: BackOfficeModel) {
+  const details = (id: string) => id.startsWith(PROJECT_DETAILS_PREFIX);
+  const plain = (field: BackOfficeField) => !field.protected && !field.required && field.visibility === "normal";
+  if (previous.objects.length > candidate.objects.length) return false;
+  let added = false;
+  for (const [index, object] of candidate.objects.entries()) {
+    const before = previous.objects[index];
+    if (!before) {
+      const [name, ...fields] = object.fields;
+      if (!details(object.id) || object.protected || object.archived || object.createProjects !== undefined || object.folderFields !== undefined ||
+          canonicalBackOfficeAudit(object.accessRule ?? null) !== canonicalBackOfficeAudit(projectDetailsAccessRule(object.id)) ||
+          name?.id !== "name" || name.type !== "text" || name.protected || name.visibility !== "normal" || !fields.every(plain)) return false;
+      added = true;
+      continue;
+    }
+    if (before.id !== object.id) return false;
+    const { fields: was, ...rest } = before, { fields: now, ...next } = object;
+    // A details table's choice field may get further choices.
+    const kept = (field: BackOfficeField, index: number) => {
+      const after = now[index];
+      if (!after || canonicalBackOfficeAudit({ ...field, options: [] }) !== canonicalBackOfficeAudit({ ...after, options: [] })) return false;
+      if (canonicalBackOfficeAudit(field.options) === canonicalBackOfficeAudit(after.options)) return true;
+      if (!details(object.id) || field.type !== "select" || canonicalBackOfficeAudit(after.options.slice(0, field.options.length)) !== canonicalBackOfficeAudit(field.options)) return false;
+      added = true;
+      return true;
+    };
+    if (canonicalBackOfficeAudit(rest) !== canonicalBackOfficeAudit(next) || !was.every(kept)) return false;
+    const extra = now.slice(was.length);
+    if (!extra.length) continue;
+    if (!(object.id === "projects" ? extra.every(field => details(field.id) && plain(field) && field.type === "relation" && field.target === field.id && !field.multiple)
+      : details(object.id) && extra.every(plain))) return false;
+    added = true;
+  }
+  return added;
+}
 /** Whether a model change turns "Create a project with every new matter" on or off (firm admins only). */
 export function createProjectsChanged(previous: BackOfficeModel, candidate: BackOfficeModel) {
   const on = (model: BackOfficeModel) => Boolean(model.objects.find(object => object.id === "matters")?.createProjects);
@@ -1230,9 +1251,11 @@ export function createProjectsChanged(previous: BackOfficeModel, candidate: Back
  * Matter, no entries and following its matter, so its people see it. Null: off, no
  * `projects` type, or the type needs values this cannot give.
  */
-export function backOfficeMatterProject(model: Pick<BackOfficeModel, "templateVersion" | "objects">, matter: Pick<BackOfficeRecord, "id" | "objectId" | "values">, id: string) {
+export function backOfficeMatterProject(model: Pick<BackOfficeModel, "templateVersion" | "objects">, matter: Pick<BackOfficeRecord, "id" | "objectId" | "values"> & { sourceId?: string | null }, id: string) {
   const projects = builtInBackOfficeObject(model, "projects");
   if (matter.objectId !== "matters" || !model.objects.find(object => object.id === "matters")?.createProjects || !projects) return null;
+  // A matter made from a project's earlier details (docs/back-office.md, "Earlier project details") has its project.
+  if (matter.sourceId?.startsWith(PROJECT_MATTER_SOURCE)) return null;
   const type = projects.fields.find(field => field.id === "projectType");
   const values: Record<string, BackOfficeValue> = { ...defaultBackOfficeValues(projects), name: typeof matter.values.name === "string" ? matter.values.name : "",
     matters: [matter.id], ...(type?.options.includes("Legal Matter") ? { projectType: "Legal Matter" } : {}) };

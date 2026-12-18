@@ -15,7 +15,7 @@ import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
 import { archiveProjectRecord, linkedProjects, saveProjectRecordEdit, syncProjectRecord, syncProjectRecords } from "./project-records.js";
-import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeSnapshot } from "./schema.js";
+import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeSnapshot } from "./schema.js";
 import { BackOfficeStore, backOfficeStore, closeBackOfficeStoreForTests } from "./store.js";
 import { cancelScheduledBackOfficeSync } from "./sync.js";
 
@@ -36,6 +36,7 @@ async function computer(name: string) {
   return { config, root, store: await backOfficeStore(config) };
 }
 
+/** A project of an older version: its details only in project.json, to move once (project-details.ts). */
 async function project(config: ServerConfig, name: string, fields: ProjectField[] = []): Promise<WorkspaceInfo> {
   const folderPath = join(config.projectsDirectory ?? "", name);
   await mkdir(folderPath, { recursive: true });
@@ -44,29 +45,41 @@ async function project(config: ServerConfig, name: string, fields: ProjectField[
   return workspace;
 }
 
+/** A project made now: nothing from before records to move. */
+async function newProject(config: ServerConfig, name: string, fields: ProjectField[] = []): Promise<WorkspaceInfo> {
+  const folderPath = join(config.projectsDirectory ?? "", name);
+  await mkdir(folderPath, { recursive: true });
+  return (await registerLocalProject(config, { folderPath, name, preset: "starter", projectFields: fields })).workspace;
+}
+
+/** The model with a field the firm added to the projects type (model editor). */
+const withTypeField = (model: BackOfficeModel, id = "subject", label = "Subject"): BackOfficeModel => ({ ...model, objects: model.objects.map(object => object.id !== "projects" ? object
+  : { ...object, fields: [...object.fields, { id, label, type: "text", protected: false, required: false, multiple: false, options: [], visibility: "normal" }] }) });
+const addTypeField = (store: BackOfficeStore, scope = "local") => store.saveModel(scope, LOCAL, withTypeField(store.model(scope)), store.model(scope).revision);
+
 const projects = (store: BackOfficeStore, scope = "local") => store.records(scope, LOCAL, "projects");
 const matterField = (directoryId: string, recordIds: string[]): ProjectField => ({ id: "matter", label: "Matter", type: "backoffice", objectId: "matters", multiple: true, value: { directoryId, recordIds } });
 const subject = (value: string): ProjectField => ({ id: "subject", label: "Subject", type: "text", value });
 const status: ProjectField = { id: "status", label: "Status", type: "select", options: ["Offen", "Erledigt"], value: "Offen" };
 const notes: ProjectField = { id: "court_notes", label: "Court notes", type: "text", value: "Room 4" };
 
-test("a new project is one record holding its details, each in a field of the type; what cannot go there stays in project.json", async () => {
+test("a new project is one record holding its Matters and the details the type has a field for; the rest stays in project.json", async () => {
   const { config, store } = await computer("new");
+  addTypeField(store);
   const directoryId = await backOfficeDirectoryIdentity(config, "local", store);
   const matter = store.saveRecord("local", LOCAL, { objectId: "matters", revision: 0, values: { name: "Müller ./. Schmidt" } });
   const elsewhere: ProjectField = { id: "court", label: "Court / authority", type: "backoffice", objectId: "companies", multiple: true, value: { directoryId: "local:another-computer", recordIds: [crypto.randomUUID()] } };
-  const akte = await project(config, "Akte", [matterField(directoryId, [matter.id]), subject("Kündigung"), status, notes, elsewhere]);
+  const akte = await newProject(config, "Akte", [matterField(directoryId, [matter.id]), subject("Kündigung"), status, notes, elsewhere]);
+  const model = store.model("local");
 
   const details = await syncProjectRecord(config, akte);
   expect(details.projectId).toBeString();
   const [record] = projects(store);
   expect(record?.id).toBe(details.projectId ?? "");
-  // Status and Court notes had no field: the type got one for each. A reference into another directory stays in project.json.
-  expect(record?.values).toEqual({ name: "Akte", matters: [matter.id], subject: "Kündigung", status: "Offen", court_notes: "Room 4" });
+  // Subject has a field of the type; Status and Court notes have none, and the type gets none.
+  expect(record?.values).toEqual({ name: "Akte", matters: [matter.id], subject: "Kündigung" });
   expect(record?.access).toBe("members");
-  const type = store.model("local").objects.find(object => object.id === "projects");
-  expect(type?.fields.filter(field => ["status", "court_notes"].includes(field.id)).map(({ id, label, type, options }) => ({ id, label, type, options })))
-    .toEqual([{ id: "status", label: "Status", type: "select", options: ["Offen", "Erledigt"] }, { id: "court_notes", label: "Court notes", type: "text", options: [] }]);
+  expect(store.model("local")).toEqual(model);
   // The details read as they did: the same fields, with the same values.
   expect(details.fields).toEqual([matterField(directoryId, [matter.id]), subject("Kündigung"), status, notes, elsewhere]);
 
@@ -93,6 +106,8 @@ test("an existing project gets its id and record once; its legacy projectLinks r
   const [record] = projects(store);
   expect(record?.id).toBe(details.projectId ?? "");
   expect(record?.values.matters).toEqual([first.id, second.id]);
+  // A Legal Matter project of the older version: its template is its type.
+  expect(record?.values.projectType).toBe("Legal Matter");
   // The project shows both, and the legacy row stays as it was.
   expect(details.fields[0]?.value).toEqual({ directoryId, recordIds: [first.id, second.id] });
   expect(store.raw("local", link.id)?.values).toEqual({ name: "Old", projectId: old.id, matter: second.id });
@@ -104,7 +119,8 @@ test("an existing project gets its id and record once; its legacy projectLinks r
 
 test("edits on either side reach the other; edited on both, the record wins", async () => {
   const { config, store } = await computer("edits");
-  const akte = await project(config, "Akte", [subject("Kündigung"), notes]);
+  addTypeField(store);
+  const akte = await newProject(config, "Akte", [subject("Kündigung"), notes]);
   const { projectId } = await syncProjectRecord(config, akte);
   const id = projectId ?? "";
   const record = () => store.raw("local", id);
@@ -158,13 +174,13 @@ test("a project taken off the list archives its own record; added again, it is r
 });
 
 /** A computer signed in to a firm whose policy has team records on. */
-async function firmComputer(name: string, userId: string, admin = true) {
+async function firmComputer(name: string, userId: string, admin = true, directoryEditors: string[] = []) {
   const machine = await computer(name);
   const platformURL = "http://127.0.0.1:55498";
   const network = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0]) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.endsWith("/api/desktop/policy")) return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Firm", revision: 1, role: admin ? "admin" : "member", updatedAt: null,
-      entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors: [], billingMembers: [] } } } });
+      entries: { "backOffice.sync": { mode: "enforced", value: { enabled: true, modelEditors: [], directoryEditors, billingMembers: [] } } } });
     if (url.endsWith("/api/desktop/policy/secrets")) return Response.json({ schemaVersion: 1, revision: 1, secrets: {} });
     return new Response(null, { status: 404 });
   }, { preconnect: globalThis.fetch.preconnect }));
@@ -230,7 +246,7 @@ test("a colleague's copy does not make the record: it waits for the owner's", as
 test("two computers that both made a project's record: the firm keeps the first, the second takes it without a conflict", async () => {
   const owner: BackOfficeActor = { userId: "anna", model: false, edit: false, finance: false };
   const snapshot = (records: BackOfficeRecord[], cursor: number, conflicts: BackOfficeSnapshot["conflicts"] = []): BackOfficeSnapshot =>
-    ({ protocol: 1, model: defaultBackOfficeModel(), records, views: [], cursor, accepted: [], conflicts });
+    ({ protocol: 1, model: withTypeField(defaultBackOfficeModel()), records, views: [], cursor, accepted: [], conflicts });
   const store = new BackOfficeStore(await openSqlite(":memory:"), memoryBackOfficeAuditStorage());
   cleanups.push(async () => store.close());
   store.receive("firm", snapshot([], 1), owner);
@@ -277,7 +293,8 @@ test("project records stay on this computer while the firm's record sync is off 
   await writeEigenweltConnection(config, { platformURL, platformToken: "token-anna", accessTokenExpiresAt: Date.now() + 3_600_000,
     account: { userId: "anna", orgId: "firm", orgName: "Firm", orgRole: "org:admin", userName: "anna", userEmail: null } });
 
-  const akte = await project(config, "Akte", [subject("Kündigung")]);
+  addTypeField(store);
+  const akte = await newProject(config, "Akte", [subject("Kündigung")]);
   let id = "";
   for (const next of ["off", "unsubscribed"] as const) {
     state = next;
@@ -301,7 +318,7 @@ test("project records stay on this computer while the firm's record sync is off 
 
 test("a project.json written by an older version without the id field is still read", async () => {
   const { config } = await computer("legacy-json");
-  const akte = await project(config, "Akte", [subject("x")]);
+  const akte = await newProject(config, "Akte", [subject("x")]);
   const file = join(akte.path, ".legalwork", "project.json");
   const raw = JSON.parse(await readFile(file, "utf8"));
   await writeFile(file, JSON.stringify({ ...raw, projectId: undefined }));
@@ -334,100 +351,171 @@ test("a project's record asked for by the user while its storage moves is answer
   expect((await asked)?.projectId).toBe(projects(store)[0]?.id);
 });
 
-test("existing projects' own details move into fields of the type: one change of the type for all, one field per detail and name", async () => {
-  const { config, store } = await computer("own-details");
+// Details from before records (project-details.ts, docs/back-office.md "Earlier project details").
+const known = (id: string, label: string, type: "text" | "date" | "number", value: string | number | null): ProjectField => ({ id, label, labelSource: "suggested", type, value });
+const refs = (id: string, label: string, objectId: string, directoryId: string, recordIds: string[]): ProjectField =>
+  ({ id, label, labelSource: "suggested", type: "backoffice", objectId, multiple: true, value: recordIds.length ? { directoryId, recordIds } : null });
+const record = (store: BackOfficeStore, objectId: string, values: Record<string, string>) => store.saveRecord("local", LOCAL, { objectId, revision: 0, values });
+const recordsOf = (store: BackOfficeStore, objectId: string) => store.records("local", LOCAL, objectId);
+
+test("an older Legal Matter project's details become a matter, its parties and a table for the rest; project.json keeps Matters and Clients", async () => {
+  const { config, store } = await computer("legal-matter");
   const directoryId = await backOfficeDirectoryIdentity(config, "local", store);
-  const counsel = store.saveRecord("local", LOCAL, { objectId: "people", revision: 0, values: { name: "Dr. Weber" } });
-  const assessment = crypto.randomUUID(), hearing = crypto.randomUUID(), otherAssessment = crypto.randomUUID();
-  // Projects of an older version: no id yet, their details only in project.json.
-  const first = await project(config, "Weber ./. Stadt", [
-    { id: assessment, label: "Internal assessment", labelSource: "custom", type: "text", value: "Strong case" },
-    { id: "status", label: "Sachstand", labelSource: "suggested", type: "select", options: ["Offen", "In Bearbeitung", "Wartend", "Abgeschlossen"], value: "Wartend" },
-    { id: "court", label: "Court / authority", labelSource: "suggested", type: "text", value: "LG Berlin" },
-    { id: hearing, label: "Hearing", labelSource: "custom", type: "date", value: "2027-01-15" },
-    { id: "budget", label: "Budget", labelSource: "suggested", type: "number", value: 5000 },
-    { id: "opposing_counsel", label: "Opposing counsel", labelSource: "custom", type: "backoffice", objectId: "people", multiple: false, value: { directoryId, recordIds: [counsel.id] } },
-  ]);
-  const second = await project(config, "Lease review", [
-    { id: otherAssessment, label: "internal  Assessment", labelSource: "custom", type: "text", value: "Weak" },
-    { id: "status", label: "Status", labelSource: "suggested", type: "select", options: ["Open", "In progress", "Waiting", "Closed"], value: "Closed" },
-  ]);
-  const before = store.model("local").revision;
-
-  // The startup pass (projects in the list's order: the newer first).
-  await syncProjectRecords(config);
-  await settleSyncWork(config);
-
-  // One change of the type, with a field for each detail it lacked.
+  // With a project for every new matter: the matter made from a project's details gets none.
   const model = store.model("local");
-  expect(model.revision).toBe(before + 1);
-  const custom = `custom_${otherAssessment.replaceAll("-", "")}`, date = `custom_${hearing.replaceAll("-", "")}`;
-  const added = model.objects.find(object => object.id === "projects")?.fields.slice(-6).map(({ id, label, type, target, multiple, options }) => ({ id, label, type, target, multiple, options }));
-  expect(added).toEqual([
-    { id: custom, label: "internal Assessment", type: "text", target: undefined, multiple: false, options: [] },
-    { id: "status", label: "Status", type: "select", target: undefined, multiple: false, options: ["Open", "In progress", "Waiting", "Closed", "Offen", "In Bearbeitung", "Wartend", "Abgeschlossen"] },
-    // Court is a reference to companies in the type: the text detail of that name gets a field of its own.
-    { id: "court_2", label: "Court / authority", type: "text", target: undefined, multiple: false, options: [] },
-    { id: date, label: "Hearing", type: "date", target: undefined, multiple: false, options: [] },
-    { id: "budget", label: "Budget", type: "number", target: undefined, multiple: false, options: [] },
-    { id: "opposing_counsel", label: "Opposing counsel", type: "relation", target: "people", multiple: false, options: [] },
+  store.saveModel("local", LOCAL, { ...model, objects: model.objects.map(object => object.id === "matters" ? { ...object, createProjects: true } : object) }, model.revision);
+  const client = record(store, "clients", { name: "Müller GmbH" }), lawyer = record(store, "people", { name: "Dr. Weber" }), colleague = record(store, "people", { name: "Kim" });
+  const opponent = record(store, "companies", { name: "Schmidt AG" }), court = record(store, "companies", { name: "LG Berlin" });
+  const hearing = crypto.randomUUID();
+  const akte = await project(config, "Müller ./. Schmidt", [
+    refs("matter", "Akten", "matters", directoryId, []),
+    known("matter_number", "Aktenzeichen", "text", "2024/017"),
+    refs("client", "Mandant", "clients", directoryId, [client.id]),
+    refs("opposing_party", "Gegenpartei", "companies", directoryId, [opponent.id]),
+    known("subject", "Gegenstand", "text", "Kündigung"),
+    known("practice_area", "Rechtsgebiet", "text", "Arbeitsrecht"),
+    refs("responsible", "Verantwortlich", "people", directoryId, [lawyer.id, colleague.id]),
+    { id: "status", label: "Sachstand", labelSource: "suggested", type: "select", options: ["Offen", "In Bearbeitung", "Wartend", "Abgeschlossen"], value: "Wartend" },
+    known("opened_on", "Mandatsbeginn", "date", "2024-03-01"),
+    refs("court", "Gericht / Behörde", "companies", directoryId, [court.id]),
+    known("external_reference", "Fremdaktenzeichen", "text", null),
+    { id: hearing, label: "Nächster Termin", labelSource: "custom", type: "date", value: "2027-01-15" },
   ]);
 
-  // Each record holds its project's details.
-  const firstDetails = await readProjectDetails(first.path), secondDetails = await readProjectDetails(second.path);
-  const record = (id: string | undefined) => store.raw("local", id ?? "");
-  expect(record(firstDetails.projectId)?.values).toEqual({ name: "Weber ./. Stadt", [custom]: "Strong case", status: "Wartend", court_2: "LG Berlin", [date]: "2027-01-15", budget: 5000, opposing_counsel: counsel.id });
-  // The same detail in another project, by its name, is the same field.
-  expect(record(secondDetails.projectId)?.values).toEqual({ name: "Lease review", [custom]: "Weak", status: "Closed" });
-
-  // project.json names each detail by its field's id, and keeps its name, type, choices and value.
-  expect(firstDetails.fields.map(field => [field.id, field.label, field.type, field.value])).toEqual([
-    [custom, "Internal assessment", "text", "Strong case"], ["status", "Sachstand", "select", "Wartend"], ["court_2", "Court / authority", "text", "LG Berlin"],
-    [date, "Hearing", "date", "2027-01-15"], ["budget", "Budget", "number", 5000], ["opposing_counsel", "Opposing counsel", "backoffice", { directoryId, recordIds: [counsel.id] }],
+  const details = await syncProjectRecord(config, akte);
+  const id = details.projectId ?? "";
+  // The matter: its values from the details (the first responsible person leads it), marked as made from the project.
+  const [matter] = recordsOf(store, "matters");
+  expect(matter?.values).toEqual({ name: "Müller ./. Schmidt", clients: [client.id], fileNumber: "2024/017", subject: "Kündigung", leadLawyer: lawyer.id, status: "On hold", openedOn: "2024-03-01" });
+  expect(matter?.sourceId).toBe(`legalwork-project:${id}`);
+  expect(recordsOf(store, "parties").map(party => party.values)).toEqual([
+    { name: "Schmidt AG", matter: matter?.id, role: "Counterparty", company: opponent.id },
+    { name: "LG Berlin", matter: matter?.id, role: "Court", company: court.id },
   ]);
-  expect(secondDetails.fields.map(field => [field.id, field.label, field.value])).toEqual([[custom, "internal  Assessment", "Weak"], ["status", "Status", "Closed"]]);
+  // No second project for the matter.
+  expect(projects(store).map(row => row.id)).toEqual([id]);
+  // What the matter has no field for: a table for the template, in the project's language, its records following their project.
+  const table = store.model("local").objects.find(object => object.id === "projectDetails_legal_matter");
+  expect(table).toMatchObject({ label: "Aktendetails", plural: "Aktendetails", protected: false, accessRule: { newRecords: "linked", follow: { fieldId: "projectDetails_legal_matter", objectId: "projects" } } });
+  const custom = `custom_${hearing.replaceAll("-", "")}`;
+  expect(table?.fields.map(({ id, label, type }) => [id, label, type])).toEqual([["name", "Projekt", "text"], ["practice_area", "Rechtsgebiet", "text"], [custom, "Nächster Termin", "date"]]);
+  const [row] = recordsOf(store, "projectDetails_legal_matter");
+  expect(row?.values).toEqual({ name: "Müller ./. Schmidt", practice_area: "Arbeitsrecht", [custom]: "2027-01-15" });
+  expect(row?.sharing).toEqual({ entries: [], follows: true });
+  expect(store.raw("local", id)?.values).toEqual({ name: "Müller ./. Schmidt", matters: [matter?.id], clients: [client.id], projectType: "Legal Matter", projectDetails_legal_matter: row?.id });
+  // project.json: Matters (now the matter) and Clients, once.
+  expect(details.fields).toEqual([refs("matter", "Akten", "matters", directoryId, [matter?.id ?? ""]), refs("client", "Mandant", "clients", directoryId, [client.id])]);
+  expect(details.detailsMoved).toBe(true);
 
   // The next start changes nothing.
-  const revisions = projects(store).map(row => [row.id, row.revision]);
+  const revisions = () => [...projects(store), ...recordsOf(store, "matters"), ...recordsOf(store, "parties"), row].map(item => [item?.id, store.raw("local", item?.id ?? "")?.revision]);
+  const before = revisions(), modelRevision = store.model("local").revision;
   await syncProjectRecords(config);
   await settleSyncWork(config);
-  expect(store.model("local").revision).toBe(before + 1);
-  expect(projects(store).map(row => [row.id, row.revision])).toEqual(revisions);
-
-  // From then on the detail is the record's, both ways.
-  const id = firstDetails.projectId ?? "";
-  store.saveRecord("local", LOCAL, { id, objectId: "projects", revision: record(id)?.revision ?? 0, values: { [custom]: "Settled" } });
-  expect((await syncProjectRecord(config, first)).fields[0]?.value).toBe("Settled");
+  expect(revisions()).toEqual(before);
+  expect(store.model("local").revision).toBe(modelRevision);
 });
 
-test("a detail added to one project later gets its field too, and the project takes its id", async () => {
-  const { config, store } = await computer("added-detail");
-  const akte = await project(config, "Akte", [subject("Kündigung")]);
-  await syncProjectRecord(config, akte);
-  const details = await readProjectDetails(akte.path), fieldId = crypto.randomUUID();
-  await updateProjectDetails(akte.path, { revision: details.revision, fields: [...details.fields, { id: fieldId, label: "Deadline note", labelSource: "custom", type: "text", value: "Call court" }] });
-  const synced = await syncProjectRecord(config, akte);
-  const custom = `custom_${fieldId.replaceAll("-", "")}`;
-  expect(synced.fields.map(field => field.id)).toEqual(["subject", custom]);
-  expect(store.raw("local", synced.projectId ?? "")?.values[custom]).toBe("Call court");
+test("a matter with the file number is linked instead; its own values win, and the project's other value goes to the table", async () => {
+  const { config, store } = await computer("file-number");
+  const existing = record(store, "matters", { name: "Akte 17", fileNumber: "2024/017", subject: "Abmahnung" });
+  const akte = await project(config, "Akte", [known("matter_number", "Matter reference", "text", "2024/017"), known("subject", "Matter subject", "text", "Kündigung"),
+    known("opened_on", "Opened on", "date", "2024-03-01")]);
+  const details = await syncProjectRecord(config, akte);
+  expect(recordsOf(store, "matters").map(matter => [matter.id, matter.values])).toEqual([[existing.id, { name: "Akte 17", fileNumber: "2024/017", subject: "Abmahnung", openedOn: "2024-03-01" }]]);
+  const table = store.model("local").objects.find(object => object.id === "projectDetails_legal_matter");
+  expect(table?.label).toBe("Legal matter details");
+  expect(recordsOf(store, "projectDetails_legal_matter").map(row => row.values)).toEqual([{ name: "Akte", subject: "Kündigung" }]);
+  expect(store.raw("local", details.projectId ?? "")?.values.matters).toEqual([existing.id]);
+  // Without a Matters detail, project.json keeps nothing: the record links the matter.
+  expect(details.fields).toEqual([]);
 });
 
-test("at a firm only who may change the data model adds fields; for anyone else the details stay in project.json", async () => {
-  const member = await firmComputer("member-details", "ben", false);
-  const own: ProjectField = { id: "custom_reference", label: "Our reference", labelSource: "custom", type: "text", value: "B-17" };
-  const akte = await project(member.config, "Akte", [subject("Kündigung"), own]);
+test("a Contracts project gets no matter: its filled details go to one Contract details table, which grows with the next project's", async () => {
+  const { config, store } = await computer("contracts");
+  const directoryId = await backOfficeDirectoryIdentity(config, "local", store);
+  const acme = record(store, "companies", { name: "Acme GmbH" }), owner = record(store, "people", { name: "Lena" });
+  const status = (value: string, options = ["Open", "In progress", "Waiting", "Closed"]): ProjectField => ({ id: "status", label: "Status", labelSource: "suggested", type: "select", options, value });
+  const supply = await project(config, "Acme supply", [
+    refs("counterparty", "Counterparty", "companies", directoryId, [acme.id]), known("contract_type", "Contract type", "text", "Supply"),
+    known("reference", "Reference", "text", null), refs("project_owner", "Project owner", "people", directoryId, [owner.id]), status("In progress"),
+    known("effective_date", "Effective date", "date", null), known("renewal_date", "Renewal date", "date", "2027-03-01"),
+    known("contract_value", "Contract value", "number", 50000), known("currency", "Currency", "text", "EUR"),
+  ]);
+  const first = await syncProjectRecord(config, supply);
+  expect(recordsOf(store, "matters")).toEqual([]);
+  const fields = () => store.model("local").objects.find(object => object.id === "projectDetails_contracts")?.fields.map(({ id, type, target, multiple, options }) => ({ id, type, target, multiple, options }));
+  expect(fields()).toEqual([
+    { id: "name", type: "text", target: undefined, multiple: false, options: [] },
+    { id: "counterparty", type: "relation", target: "companies", multiple: true, options: [] },
+    { id: "contract_type", type: "text", target: undefined, multiple: false, options: [] },
+    { id: "project_owner", type: "relation", target: "people", multiple: true, options: [] },
+    { id: "status", type: "select", target: undefined, multiple: false, options: ["Open", "In progress", "Waiting", "Closed"] },
+    { id: "renewal_date", type: "date", target: undefined, multiple: false, options: [] },
+    { id: "contract_value", type: "number", target: undefined, multiple: false, options: [] },
+    { id: "currency", type: "text", target: undefined, multiple: false, options: [] },
+  ]);
+  const [row] = recordsOf(store, "projectDetails_contracts");
+  expect(row?.values).toEqual({ name: "Acme supply", counterparty: [acme.id], contract_type: "Supply", project_owner: [owner.id], status: "In progress",
+    renewal_date: "2027-03-01", contract_value: 50000, currency: "EUR" });
+  expect(store.raw("local", first.projectId ?? "")?.values).toEqual({ name: "Acme supply", projectType: "Contract & Deal", projectDetails_contracts: row?.id });
+  expect(store.model("local").objects.find(object => object.id === "projects")?.fields.at(-1))
+    .toMatchObject({ id: "projectDetails_contracts", label: "Contract details", type: "relation", target: "projectDetails_contracts", multiple: false });
+
+  // Another contract with a reference and a status of its own: the table gets the field and the choice, nothing else changes.
+  const lease = await project(config, "Office lease", [
+    refs("counterparty", "Counterparty", "companies", directoryId, []), known("contract_type", "Contract type", "text", null),
+    known("reference", "Reference", "text", "L-9"), refs("project_owner", "Project owner", "people", directoryId, []), status("Renegotiating", ["Open", "Renegotiating"]),
+    known("effective_date", "Effective date", "date", null), known("renewal_date", "Renewal date", "date", null),
+    known("contract_value", "Contract value", "number", null), known("currency", "Currency", "text", null),
+  ]);
+  await syncProjectRecord(config, lease);
+  expect(fields()?.map(field => field.id)).toEqual(["name", "counterparty", "contract_type", "project_owner", "status", "renewal_date", "contract_value", "currency", "reference"]);
+  expect(fields()?.find(field => field.id === "status")?.options).toEqual(["Open", "In progress", "Waiting", "Closed", "Renegotiating"]);
+  expect(recordsOf(store, "projectDetails_contracts").map(item => item.values.name)).toEqual(["Acme supply", "Office lease"]);
+});
+
+test("a template the user made gets a table of its name; a project made now never moves", async () => {
+  const { config, store } = await computer("own-template");
+  await writeFile(join(config.configPath ? join(config.configPath, "..") : "", "project-templates.json"), JSON.stringify({ revision: 3, defaultTemplateId: "t-employment", templates: [
+    { id: "t-employment", name: "Arbeitsrecht", nameSource: "custom", fields: [{ id: "dismissal", label: "Kündigung zugegangen", type: "date", value: null }, { id: "works_council", label: "Betriebsrat", type: "text", value: null }] },
+  ] }));
+  const old = await project(config, "Kündigung Meyer", [
+    { id: "dismissal", label: "Kündigung zugegangen", labelSource: "custom", type: "date", value: "2026-11-30" },
+    { id: "works_council", label: "Betriebsrat", labelSource: "custom", type: "text", value: "angehört" },
+  ]);
+  await syncProjectRecord(config, old);
+  const table = store.model("local").objects.find(object => object.id === "projectDetails_template_t-employment");
+  expect(table?.label).toBe("Arbeitsrecht details");
+  expect(recordsOf(store, "projectDetails_template_t-employment").map(row => row.values)).toEqual([{ name: "Kündigung Meyer", dismissal: "2026-11-30", works_council: "angehört" }]);
+
+  const fresh = await newProject(config, "Neu", [known("matter_number", "Matter reference", "text", "2026/001")]);
+  const details = await syncProjectRecord(config, fresh);
+  expect(details.fields).toEqual([known("matter_number", "Matter reference", "text", "2026/001")]);
+  expect(recordsOf(store, "matters")).toEqual([]);
+});
+
+test("at a firm a member without model rights adds the details table, sent before the records that use it; without edit rights nothing moves", async () => {
+  const member = await firmComputer("member-move", "ben", false, ["ben"]);
+  expect(member.actor).toMatchObject({ model: false, edit: true });
+  const akte = await project(member.config, "Research", [known("research_question", "Research question", "text", "Is §5 void?"), known("jurisdiction", "Jurisdiction", "text", "DE")]);
   const before = member.store.model("firm").revision;
   const details = await syncProjectRecord(member.config, akte);
-  expect(member.store.model("firm").revision).toBe(before);
-  expect(member.store.raw("firm", details.projectId ?? "")?.values).toEqual({ name: "Akte", subject: "Kündigung" });
-  expect(details.fields).toEqual([subject("Kündigung"), own]);
-  expect(member.store.pending("firm", 100, member.actor).map(entry => entry.change.kind)).toEqual(["record"]);
+  expect(member.store.model("firm").revision).toBe(before + 1);
+  expect(details.fields).toEqual([]);
+  const pending = member.store.pending("firm", 100, member.actor).map(entry => entry.change.kind === "record" ? BackOfficeRecordSchema.parse(entry.change.data).objectId : entry.change.kind);
+  expect(pending).toEqual(["projects", "model", "projectDetails_research", "projects"]);
+  // Any other model change stays an administrator's.
+  const model = member.store.model("firm");
+  expect(() => member.store.saveModel("firm", member.actor, withTypeField(model, "projectDetails_note"), model.revision)).toThrow(/model administrators/);
 });
 
-test("at a firm a model administrator's computer sends the new fields before the record that uses them", async () => {
-  const admin = await firmComputer("admin-details", "anna");
-  const akte = await project(admin.config, "Akte", [{ id: "custom_reference", label: "Our reference", labelSource: "custom", type: "text", value: "A-1" }]);
-  const details = await syncProjectRecord(admin.config, akte);
-  expect(admin.store.raw("firm", details.projectId ?? "")?.values).toEqual({ name: "Akte", custom_reference: "A-1" });
-  expect(admin.store.pending("firm", 100, admin.actor).map(entry => entry.change.kind)).toEqual(["model", "record"]);
+test("at a firm a member without edit rights keeps the details until someone may move them", async () => {
+  const member = await firmComputer("member-view", "ben", false);
+  expect(member.actor).toMatchObject({ model: false, edit: false });
+  const fields = [known("objective", "Objective", "text", "Onboarding")];
+  const akte = await project(member.config, "Internal", fields);
+  const details = await syncProjectRecord(member.config, akte);
+  expect(details.fields).toEqual(fields);
+  expect(details.detailsMoved).toBeUndefined();
 });

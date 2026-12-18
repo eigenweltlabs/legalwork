@@ -31,11 +31,11 @@ import * as legalStorageClient from "./legal-storage/client.js";
 import * as legalStorageMirrors from "./legal-storage/mirrors.js";
 import * as cloudConnections from "./file-storage/cloud-connections.js";
 import { buildLegalworkRuntimeSettings } from "./legalwork-runtime-config.js";
-import type { BackOfficeValue } from "./back-office/schema.js";
+import type { BackOfficeActor, BackOfficeValue } from "./back-office/schema.js";
 import { connectionValues, mergeConnections } from "./project-connection-records.js";
 import { addConnection, chooseConnectionFolder, connectionsChanged, copyToLegalStorage, createProjectConnections, makeMain, projectAccessGaps, projectFolderStatuses, removeConnection, resumeCopies, reviewDocumentPaths, setConnectionShared, settleProjects } from "./project-connections.js";
 import { syncExcluded } from "./project-file-sync.js";
-import { ensureProjectId, readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectFolders, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
+import { ensureProjectId, finishProjectDetailsMove, readProjectDetails, setProjectSyncId, updateProjectDetails, updateProjectFolders, updateProjectLocalFolders, updateProjectPersonalization, updateProjectRemote } from "./project-store.js";
 import * as eigenweltProjects from "./eigenwelt-projects.js";
 import * as orgPolicy from "./org-policy.js";
 import * as itemRecords from "./project-item-records.js";
@@ -880,15 +880,22 @@ describe("project sync between computers", () => {
     const akte = await localProject(owner.config, "Akte");
     const subject = (value: string): ProjectField => ({ id: "subject", label: "Subject", type: "text", value });
     const custom: ProjectField = { id: "court_notes", label: "Court notes", type: "text", value: "Room 4" };
-    await updateProjectDetails(akte.path, { revision: 0, fields: [subject("Kündigung"), custom] });
+    // A project of this version (nothing to move) whose firm added a Subject field to the projects type on both computers.
+    await finishProjectDetailsMove(akte.path, 0, [subject("Kündigung"), custom]);
+    const local: BackOfficeActor = { userId: "local", model: true, edit: true, finance: true };
+    for (const computer of [owner, member]) {
+      const model = (await backOfficeStore(computer.config)).model("local");
+      (await backOfficeStore(computer.config)).saveModel("local", local, { ...model, objects: model.objects.map(object => object.id !== "projects" ? object : { ...object,
+        fields: [...object.fields, { id: "subject", label: "Subject", type: "text", protected: false, required: false, multiple: false, options: [], visibility: "normal" }] }) }, model.revision);
+    }
     await saveProjectSyncSettings(owner.config, akte, settings({ access: "org" }));
     await runProjectSync(owner.config, { platform });
     const id = (await readProjectDetails(akte.path)).projectId ?? "";
     const store = await backOfficeStore(owner.config);
     const record = () => store.raw("local", id);
     expect(projects.get(id)?.record.id).toBe(id);
-    // Its own detail without a field of the type gets one (docs/back-office.md, "Project records").
-    expect(record()?.values).toEqual({ name: "Akte", subject: "Kündigung", court_notes: "Room 4" });
+    // Subject has a field of the type; Court notes has none and stays in project.json (docs/back-office.md, "Project records").
+    expect(record()?.values).toEqual({ name: "Akte", subject: "Kündigung" });
 
     // An older LegalWork version (it knows no record) edits the firm's projects.fields.
     const stored = projects.get(id);
@@ -898,7 +905,7 @@ describe("project sync between computers", () => {
     expect(record()?.values.subject).toBe("Vergleich");
 
     // The record is edited here: project.json and the firm's projects.fields follow, for older versions.
-    store.saveRecord("local", { userId: "local", model: true, edit: true, finance: true }, { id, objectId: "projects", revision: record()?.revision ?? 0, values: { subject: "Urteil" } });
+    store.saveRecord("local", local, { id, objectId: "projects", revision: record()?.revision ?? 0, values: { subject: "Urteil" } });
     await syncProjectRecord(owner.config, akte);
     await runProjectSync(owner.config, { platform });
     expect(projects.get(id)?.record.fields).toEqual([subject("Urteil"), custom]);
@@ -916,6 +923,39 @@ describe("project sync between computers", () => {
     expect((await readProjectDetails(copy.path)).projectId).toBe(id);
     const theirs = (await backOfficeStore(member.config)).records("local", { userId: "local", model: true, edit: true, finance: true }, "projects");
     expect(theirs.map(entry => [entry.id, entry.values.subject])).toEqual([[id, "Urteil"]]);
+  });
+
+  test("an older shared project's details move once, on its owner's computer; the colleague's copy follows and moves nothing", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna"), member = await machine("user_ben", "Ben");
+    const akte = await localProject(owner.config, "Akte");
+    const objective: ProjectField = { id: "objective", label: "Objective", labelSource: "suggested", type: "text", value: "New intake form" };
+    const priority: ProjectField = { id: "priority", label: "Priority", labelSource: "suggested", type: "select", options: ["Low", "Normal", "High"], value: "High" };
+    // Shared by an older version: the firm and the colleague's copy have its details.
+    await finishProjectDetailsMove(akte.path, 0, [objective, priority]);
+    await saveProjectSyncSettings(owner.config, akte, settings({ access: "org" }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    expect((await readProjectDetails(copy.path)).fields).toEqual([objective, priority]);
+    // The owner's computer updates: its details move, and the copy follows.
+    const file = join(akte.path, ".legalwork", "project.json");
+    const { detailsMoved: _moved, ...older } = JSON.parse(await readFile(file, "utf8"));
+    await writeFile(file, JSON.stringify(older));
+    // The round that moves them sends the change with the next.
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    expect((await readProjectDetails(copy.path)).fields).toEqual([]);
+    expect((await readProjectDetails(copy.path)).detailsMoved).toBeUndefined();
+    const local: BackOfficeActor = { userId: "local", model: true, edit: true, finance: true };
+    // The owner's record links its row of the Internal project details; the colleague's computer made none.
+    const id = (await readProjectDetails(akte.path)).projectId ?? "";
+    const store = await backOfficeStore(owner.config);
+    const [row] = store.records("local", local, "projectDetails_internal");
+    expect(row?.values).toEqual({ name: "Akte", objective: "New intake form", priority: "High" });
+    expect(store.raw("local", id)?.values).toMatchObject({ projectType: "Internal Project", projectDetails_internal: row?.id });
+    expect((await backOfficeStore(member.config)).model("local").objects.some(object => object.id === "projectDetails_internal")).toBe(false);
   });
 
   test("keeps both versions when two members edit the same document", async () => {

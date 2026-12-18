@@ -57,6 +57,7 @@ import {
   backOfficeMatterProject,
   backOfficeMatterProjectUpdate,
   createProjectsChanged,
+  projectDetailsModelAddition,
   backOfficeNewSharing,
   backOfficeRecordRole,
   backOfficeMayLink,
@@ -1162,12 +1163,9 @@ export class BackOfficeStore {
     input: unknown,
     baseRevision: number,
   ): BackOfficeModel {
-    if (!actor.model)
-      throw new ApiError(
-        403,
-        "back_office_model",
-        "Only model administrators can change the data model.",
-      );
+    // Who edits records may also add the tables a project's earlier details need (projectDetailsModelAddition).
+    const refuse = () => new ApiError(403, "back_office_model", "Only model administrators can change the data model.");
+    if (!actor.model && (!actor.edit || actor.agentId)) throw refuse();
     const parsed = BackOfficeModelSchema.parse(input);
     return this.transaction(
       () => {
@@ -1179,6 +1177,7 @@ export class BackOfficeStore {
           );
         // A type sent without its rule keeps it; changing one is for firm admins (in `local`, the user).
         const candidate = withKnownAccessRules(current, { ...parsed, templateVersion: current.templateVersion });
+        if (!actor.model && !projectDetailsModelAddition(current, candidate)) throw refuse();
         if (accessRulesChanged(current, candidate)) refuseAgentAccessChange(actor);
         if (scope !== "local" && !actor.admin && accessRulesChanged(current, candidate))
           throw new ApiError(403, "back_office_access_rule", "Only firm administrators can change who sees new records.");

@@ -235,6 +235,8 @@ export type ProjectDetails = {
    * or the first time this version opens it.
    */
   projectId?: string;
+  /** The details from before records (templates, own fields) moved to the matter and Back Office once (docs/back-office.md, "Earlier project details"). */
+  detailsMoved?: true;
 };
 
 /**

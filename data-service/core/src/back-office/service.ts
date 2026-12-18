@@ -23,6 +23,7 @@ import {
   assertModelChange,
   accessRulesChanged,
   createProjectsChanged,
+  projectDetailsModelAddition,
   backOfficeMatterProject,
   backOfficeMatterProjectUpdate,
   backOfficeAccessRule,
@@ -281,7 +282,7 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           );
         if (change.kind === "model") {
           requirePermission(
-            actor.model,
+            actor.model || actor.edit,
             "Model administrator permission is required.",
           );
           if (change.baseRevision !== model.revision)
@@ -293,6 +294,9 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           // Older versions do not know access rules: a type they send without one keeps its own.
           // A change keeps the model's template: only an upgrade brings a built-in type.
           const candidate = withKnownAccessRules(model, { ...BackOfficeModelSchema.parse(change.data), templateVersion: model.templateVersion });
+          // Who edits records may add the tables a project's earlier details need, nothing else.
+          requirePermission(actor.model || projectDetailsModelAddition(model, candidate),
+            "Model administrator permission is required.");
           requirePermission(!accessRulesChanged(model, candidate) || caller.orgRole === "org:admin",
             "Only firm administrators may change who sees new records.");
           requirePermission(!createProjectsChanged(model, candidate) || caller.orgRole === "org:admin",
