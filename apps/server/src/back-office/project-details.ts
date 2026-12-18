@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField } from "@legalwork/types/workspace";
-import { projectLinkField } from "@legalwork/types/workspace";
+import { projectLinkField } from "../project-schema.js";
 import { projectFieldLabel } from "../project-schema.js";
 import { finishProjectDetailsMove } from "../project-store.js";
 import type { ServerConfig } from "../types.js";

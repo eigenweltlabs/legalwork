@@ -7,7 +7,7 @@ import { syncWork, syncWorkSignal } from "../sync-work.js";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField, ProjectRecordReference, ProjectSyncRole, ProjectSyncSettings } from "@legalwork/types/workspace";
-import { holdsProjectField, projectLinkField } from "@legalwork/types/workspace";
+import { holdsProjectField, projectLinkField } from "../project-schema.js";
 import { ensureProjectId, projectStorageMoving, readProjectDetails, renameProjectFieldObjects, updateProjectDetails } from "../project-store.js";
 import { projectSyncStore } from "../project-sync-store.js";
 import { noteProjectDetailsSaved, noteProjectRenamed } from "../project-sync.js";
