@@ -33,8 +33,8 @@ import { connectionsKey, connectService, CopyToLegalStorageDialog, folderPlace, 
 import { FolderKindIcon, LEGAL_STORAGE, folderDrive, folderProvider, isDriveFolder, onlyHere, useFolderPicker } from "./project-folder-picker";
 
 type Opened = "list" | { kind: "main" } | { kind: "local"; id: string } | { kind: "remote"; id: string };
-/** Where the panel sits: the chat's side panel puts its header in the side panel's top bar and can close it. */
-type Chrome = { headerTarget?: HTMLElement | null; onClose?: () => void };
+/** Where the panel sits: the chat's side panel puts its header in the side panel's top bar and can close it. `actions` show in every header, such as Add folder. */
+type Chrome = { headerTarget?: HTMLElement | null; onClose?: () => void; actions?: ReactNode };
 
 type PanelProps = {
   /** Project Home has a short list with the same folder navigation as Files. */
@@ -79,21 +79,28 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
   const [removing, setRemoving] = useState<ProjectFolderStatus | null>(null);
   const [copying, setCopying] = useState<ProjectFolderStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const picker = useFolderPicker({ client, workspaceId, enabled: !previewLimit, onPick: (folder) => void change(() => client.addProjectFolderConnection(workspaceId, folder.input), t("project_folders.added")) });
+  // An added folder shows in the list, even when it was added from inside another folder.
+  const picker = useFolderPicker({ client, workspaceId, enabled: !previewLimit, onPick: (folder) => void change(() => client.addProjectFolderConnection(workspaceId, folder.input), t("project_folders.added")).then((added) => { if (added) setOpened(""); }) });
   // Until this computer's drives are known, no folder is called only on this computer, nor placed on one.
   const drives = picker.places.loading ? undefined : picker.places.drives;
-  const chrome: Chrome = { headerTarget: local.headerTarget, onClose: local.onClose };
+  const addFolder = previewLimit ? null : local.headerTarget
+    ? <Tooltip>
+      <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("project_folders.add")} aria-busy={busy} disabled={busy || !picker.available} onClick={() => void picker.choose()} />}>{busy ? <Loader2 className="animate-spin" /> : <FolderPlus />}</TooltipTrigger>
+      <TooltipContent>{t("project_folders.add")}</TooltipContent>
+    </Tooltip>
+    : <Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs" aria-busy={busy} disabled={busy || !picker.available} onClick={() => void picker.choose()}>{busy ? <Loader2 className="size-3.5 animate-spin" /> : <FolderPlus className="size-3.5" />}{t("project_folders.add")}</Button>;
+  const chrome: Chrome = { headerTarget: local.headerTarget, onClose: local.onClose, actions: addFolder };
   const main = folders.at(0);
   // The folders first, whatever their number: a folder opens when chosen, and stays open while the panel is.
   const view = opened;
   const back = { label: t("project_folders.title"), onSelect: () => setOpened("") };
   // The main folder is the project's own folder: new files go there.
-  if (main && view === main.id) return <WorkspaceFilesPanel {...local} parentCrumb={back} />;
+  if (main && view === main.id) return <>{picker.dialog}<WorkspaceFilesPanel {...local} parentCrumb={back} headerActions={addFolder} /></>;
   const shown = folders.find((folder) => folder.id === view);
-  if (shown?.localPath) return <LocalFolderView client={client} workspaceId={workspaceId} root={shown.localPath} name={shown.name} back={back} chrome={chrome} onOpenFile={local.onOpenFile} />;
+  if (shown?.localPath) return <>{picker.dialog}<LocalFolderView client={client} workspaceId={workspaceId} root={shown.localPath} name={shown.name} back={back} chrome={chrome} onOpenFile={local.onOpenFile} /></>;
   // A cloud folder without a copy here is browsed online, only that folder; a colleague's on a drive only where this computer has it.
-  if (shown?.remote && !isDriveFolder(shown)) return <RemoteFolderView client={client} workspaceId={workspaceId} back={back} chrome={chrome} onOpenFile={onOpenStorageFile} base={shown.remote.folder.path}
-    root={{ id: shown.remote.connectionId, name: shown.name, kind: "linked", writable: false, provider: folderProvider(shown) }} />;
+  if (shown?.remote && !isDriveFolder(shown)) return <>{picker.dialog}<RemoteFolderView client={client} workspaceId={workspaceId} back={back} chrome={chrome} onOpenFile={onOpenStorageFile} base={shown.remote.folder.path}
+    root={{ id: shown.remote.connectionId, name: shown.name, kind: "linked", writable: false, provider: folderProvider(shown) }} /></>;
   if (previewLimit) return <HomeFolderList local={local} limit={previewLimit} folders={folders.slice(0, previewLimit).map((folder, index) => ({
     id: folder.id, name: folder.name, detail: syncError(folder) ?? folderPlace(folder),
     icon: <FolderKindIcon kind={folder.kind} provider={folderProvider(folder)} className="size-5" />,
@@ -121,9 +128,7 @@ function FolderConnectionsPanel({ local, client, workspaceId, folders, onOpenSto
   return <div className="flex h-full min-h-0 flex-col bg-background/90">
     {picker.dialog}
     <PanelHeader wrapActions headerTarget={chrome.headerTarget} title={t("project_folders.title")}>
-      {local.headerTarget
-        ? <Button variant="ghost" size="icon-sm" aria-label={t("project_folders.add")} title={t("project_folders.add")} aria-busy={busy} disabled={busy || !picker.available} onClick={() => void picker.choose()}>{busy ? <Loader2 className="animate-spin" /> : <FolderPlus />}</Button>
-        : <Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs" aria-busy={busy} disabled={busy || !picker.available} onClick={() => void picker.choose()}>{busy ? <Loader2 className="size-3.5 animate-spin" /> : <FolderPlus className="size-3.5" />}{t("project_folders.add")}</Button>}
+      {addFolder}
       <Button variant="ghost" size="icon-sm" aria-label={t("workspace_files.refresh_folder")} disabled={refreshing} onClick={() => void refresh()}><RotateCw className={cn(refreshing && "animate-spin")} /></Button>
       <ClosePanelButton onClose={chrome.onClose} />
     </PanelHeader>
@@ -189,8 +194,8 @@ function LegacyFoldersPanel({ local, onOpenStorageFile, previewLimit }: PanelPro
   ]);
   const change = async (operation: () => Promise<unknown>, done?: string) => {
     setBusy(true);
-    try { await operation(); await refresh(); if (done) toast.success(done); }
-    catch (error) { toast.error(projectErrorMessage(error)); }
+    try { await operation(); await refresh(); if (done) toast.success(done); return true; }
+    catch (error) { toast.error(projectErrorMessage(error)); return false; }
     finally { setBusy(false); }
   };
   /** A folder the shared project carries leaves it for everyone when its owner removes it (after asking), only here when a colleague does. */
@@ -200,9 +205,8 @@ function LegacyFoldersPanel({ local, onOpenStorageFile, previewLimit }: PanelPro
   };
   const connectComputerFolder = async () => {
     const picked = await pickDirectory({ title: t("folders.connect") });
-    if (typeof picked === "string" && client && workspaceId) await change(() => client.connectProjectFolders(workspaceId, [picked]), t("folders.connected"));
+    if (typeof picked === "string" && client && workspaceId && await change(() => client.connectProjectFolders(workspaceId, [picked]), t("folders.connected"))) setOpened("list");
   };
-  const chrome: Chrome = { headerTarget: local.headerTarget, onClose: local.onClose };
   const others = (folders.data?.folders.length ?? 0) + (folders.data?.unconnected?.length ?? 0) + (remote.data?.folders.length ?? 0);
   // A project with only its own folder opens straight into it, as before.
   const view = opened ?? (!previewLimit && folders.data && remote.data && !others ? { kind: "main" } : "list");
@@ -213,20 +217,21 @@ function LegacyFoldersPanel({ local, onOpenStorageFile, previewLimit }: PanelPro
       : <Button variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs"><FolderPlus className="size-3.5" />{t("folders.connect")}</Button>}
     onComputer={isDesktopRuntime() ? () => void connectComputerFolder() : undefined}
     onStorage={sources.data?.sources.length ? () => setPicking(true) : undefined} /> : null;
+  const chrome: Chrome = { headerTarget: local.headerTarget, onClose: local.onClose, actions: previewLimit ? null : connect };
   const picker = picking && client && workspaceId ? <RemoteFolderPicker client={client} sources={sources.data?.sources ?? []} onClose={() => setPicking(false)} onSelect={(folder) => {
     setPicking(false);
-    void change(async () => client.linkProjectFolders(workspaceId, (await client.getProjectDetails(workspaceId)).revision, [{ sourceWorkspaceId: folder.sourceWorkspaceId, connectionId: folder.connectionId, path: folder.path }]), t("folders.connected"));
+    void change(async () => client.linkProjectFolders(workspaceId, (await client.getProjectDetails(workspaceId)).revision, [{ sourceWorkspaceId: folder.sourceWorkspaceId, connectionId: folder.connectionId, path: folder.path }]), t("folders.connected")).then((added) => { if (added) setOpened("list"); });
   }} /> : null;
 
-  if (view !== "list" && view.kind === "main") return <>{picker}<WorkspaceFilesPanel {...local} parentCrumb={back} /></>;
+  if (view !== "list" && view.kind === "main") return <>{picker}<WorkspaceFilesPanel {...local} parentCrumb={back} headerActions={chrome.actions} /></>;
   if (view !== "list" && view.kind === "local") {
     const folder = folders.data?.folders.find((item) => item.id === view.id);
-    if (folder && client && workspaceId) return <LocalFolderView client={client} workspaceId={workspaceId} root={folder.path} name={folder.name} back={back} chrome={chrome} onOpenFile={local.onOpenFile} />;
+    if (folder && client && workspaceId) return <>{picker}<LocalFolderView client={client} workspaceId={workspaceId} root={folder.path} name={folder.name} back={back} chrome={chrome} onOpenFile={local.onOpenFile} /></>;
   }
   if (view !== "list" && view.kind === "remote") {
     const folder = remote.data?.folders.find((item) => item.location.id === view.id);
-    if (folder && client && workspaceId) return <RemoteFolderView client={client} workspaceId={workspaceId} back={back} chrome={chrome} onOpenFile={onOpenStorageFile}
-      root={{ id: folder.connectionId, name: folder.location.folder.name, kind: "linked", writable: false, provider: folder.location.folder.namespace?.split(":")[0] }} />;
+    if (folder && client && workspaceId) return <>{picker}<RemoteFolderView client={client} workspaceId={workspaceId} back={back} chrome={chrome} onOpenFile={onOpenStorageFile}
+      root={{ id: folder.connectionId, name: folder.location.folder.name, kind: "linked", writable: false, provider: folder.location.folder.namespace?.split(":")[0] }} /></>;
   }
 
   const main = folders.data?.main;
@@ -381,6 +386,7 @@ function FolderListing(props: { crumbs: { label: string; onSelect: () => void }[
   return <div className="flex h-full min-h-0 flex-col bg-background/90">
     <PanelHeader wrapActions headerTarget={props.chrome.headerTarget} title={t("workspace_files.files")}
       icon={<FolderBackButton onBack={props.crumbs.at(-2)?.onSelect} />}>
+      {props.chrome.actions}
       <Button variant="ghost" size="icon-sm" aria-label={t("workspace_files.refresh_folder")} disabled={props.fetching} onClick={props.onRefresh}><RotateCw className={cn(props.fetching && "animate-spin")} /></Button>
       <ClosePanelButton onClose={props.chrome.onClose} />
     </PanelHeader>

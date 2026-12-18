@@ -55,6 +55,8 @@ type WorkspaceFilesPanelProps = {
   onClose?: () => void;
   /** A level above the project folder, such as the list of all project folders. */
   parentCrumb?: { label: string; onSelect: () => void };
+  /** Controls of the panel this folder is shown in, such as the project's Add folder. */
+  headerActions?: React.ReactNode;
 };
 
 const SKELETON_ROW_WIDTHS = ["56%", "72%", "44%", "64%", "38%", "52%"];
@@ -147,6 +149,7 @@ function WorkspaceFilesPanelContent({
   onOpenFile,
   onClose,
   parentCrumb,
+  headerActions,
 }: WorkspaceFilesPanelProps) {
   const scope = `${client?.baseUrl}:${workspaceId}`;
   const projectFiles = useProjectFiles();
@@ -286,6 +289,7 @@ function WorkspaceFilesPanelContent({
       <div className="flex h-full min-h-0 flex-col bg-background/90">
         <PanelHeader wrapActions headerTarget={headerTarget} title={t("workspace_files.files")}
           icon={<FolderBackButton onBack={path ? () => navigateTo(parentFolder(path)) : parentCrumb?.onSelect} />}>
+          {headerActions}
           {uploadPlacement === "header" && client && workspaceId && <WorkspaceUploadButton workspaceId={workspaceId} isRemoteWorkspace={isRemoteWorkspace} folderPath={path} compact />}
           <WorkspaceEntryMenu client={client} workspaceId={workspaceId} workspaceRoot={workspaceRoot} isRemoteWorkspace={isRemoteWorkspace}
             folderPath={path} onRefresh={() => void refetch()} toolbar />

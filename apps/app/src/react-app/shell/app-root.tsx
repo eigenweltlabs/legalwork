@@ -29,6 +29,7 @@ import { ShellConfigProvider } from "./shell-config";
 import { StealthMode } from "./stealth-mode";
 import { DesktopTimeActivityListener } from "./desktop-time-activity";
 import { BackgroundWorkListener } from "./background-work";
+import { ProjectFilesSidebarListener } from "../domains/session/panel/project-files-sidebar";
 import { RequestNotificationsListener } from "./request-notifications-listener";
 import { TaskNotificationsListener } from "./task-notifications-listener";
 import { AssistantNotificationsListener } from "./assistant-notifications-listener";
@@ -78,6 +79,7 @@ export function AppRoot() {
           <LegalMemoryPermissions />
           <DesktopTimeActivityListener />
           <BackgroundWorkListener />
+          <ProjectFilesSidebarListener />
           <Routes>
               <Route
                 path="/welcome"

@@ -110,7 +110,8 @@ export function workspaceViewRoute(workspaceId: string, view: ProjectView) {
 export function projectViewFromPath(pathname: string): ProjectView | undefined {
   const match = /^\/workspace\/[^/]+\/([^/]+)\/?$/.exec(pathname);
   const view = match?.[1] === "project" ? "home" : match?.[1];
-  return isProjectView(view) && view !== "back-office" ? view : undefined;
+  // Folders & files opens in the workspace's right-hand sidebar (`ProjectFilesSidebarListener`), never as a page.
+  return isProjectView(view) && view !== "back-office" && view !== "files" ? view : undefined;
 }
 
 /** Routed main panes are derived synchronously so content and sidebar cannot disagree. */

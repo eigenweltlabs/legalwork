@@ -1,7 +1,5 @@
-import { workspaceViewRoute } from "../../shell/workspace-routes";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
 import { ArrowUpRight, FolderOpen } from "lucide-react";
 import type { ProjectFileSource } from "@legalwork/types/project-files";
 import { Button } from "@/components/ui/button";
@@ -11,10 +9,11 @@ import { ArtifactOriginContext } from "../session/artifacts/artifact-frame";
 import { ArtifactPanel } from "../session/artifacts/artifact-panel";
 import { PreviewError, PreviewLoading } from "../session/artifacts/preview";
 import type { ArtifactPanelTab } from "../session/panel/panel-tab-store";
+import { useOpenProjectFiles } from "../session/panel/project-files-sidebar";
 
 export function ProjectFilePanel({ source, tab, sessionId, onClose }: { source: ProjectFileSource; tab: ArtifactPanelTab; sessionId: string; onClose: () => void }) {
   const files = useProjectFiles();
-  const navigate = useNavigate();
+  const openProjectFiles = useOpenProjectFiles();
   const foreign = sessionId !== `workspace:${source.projectId}`;
   const [editing, setEditing] = useState(!foreign);
   const project = files?.projects.find(project => project.projectId === source.projectId);
@@ -41,7 +40,7 @@ export function ProjectFilePanel({ source, tab, sessionId, onClose }: { source: 
       <FolderOpen className="size-4 shrink-0 text-primary" />
       <span className="min-w-0 flex-1" title={source.path}>{t("project_files.origin", { project: projectName })} · {t(editing ? "project_files.editing_original" : "project_files.viewing_original")}</span>
       {!editing && <Button variant="outline" size="sm" disabled={!owner} onClick={() => setEditing(true)}>{t("project_files.edit_original")}</Button>}
-      {project && <Button variant="ghost" size="icon-sm" aria-label={t("project_files.open_source", { project: projectName })} title={t("project_files.open_source", { project: projectName })} onClick={() => navigate(workspaceViewRoute(source.projectId, "files"))}><ArrowUpRight className="size-4" /></Button>}
+      {project && <Button variant="ghost" size="icon-sm" aria-label={t("project_files.open_source", { project: projectName })} title={t("project_files.open_source", { project: projectName })} onClick={() => openProjectFiles(source.projectId)}><ArrowUpRight className="size-4" /></Button>}
     </div> : null;
   return <ArtifactOriginContext value={banner}><div className="flex h-full min-h-0 flex-col">
     {(!owner || resolved.isError) && banner}

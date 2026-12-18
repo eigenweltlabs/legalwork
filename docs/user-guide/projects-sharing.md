@@ -76,7 +76,7 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 | Page or section | How to use it |
 | --- | --- |
 | Home | Start or resume a chat, check the next deadline and open linked matters and clients. Use the shortcuts to reach the other project pages. |
-| Files | Browse every folder connected to the project, connect more folders and open supported editors. Linked storage keeps its own connection and save rules. |
+| Folders & files | Opens **Project Files** in the right sidebar: browse every folder connected to the project, connect more folders and open supported editors. Linked storage keeps its own connection and save rules. |
 | Chats | Find and reopen this project's conversations, including archived chats. |
 | Tasks | Track and assign work belonging to the project; open a task to change its status or attach a result. |
 | Calendar | Review dates and supporting deadline records. |
@@ -84,14 +84,14 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 | Dashboards | Open saved live dashboards or snapshot reports. |
 | Back Office tab | Choose **+ > Back Office** in the workspace tab bar to use the directory in your workspace. |
 
-A project with no open tab shows **Project Home**. To open it as a tab, hover over the project in the sidebar and click the house icon (**Project overview**). Select a matter or client under the project name to open its record in Back Office.
+A project with no open tab shows **Project Home**. To open it as a tab, hover over the project in the sidebar and click the pen icon (**New Chat**), or right-click the project and choose **Project overview**. Select a matter or client under the project name to open its record in Back Office.
 
 If you opened **Home** as a workspace tab, selecting a project section, linked record or recent chat replaces **Home** in that same tab. Sending a message opens the new chat there too. Without a **Home** tab, your choice opens as the project's first tab, and **Home** comes back when you close the last tab. If sending fails, your draft stays on **Home** for you to retry.
 
 Type a message and press **Enter** or click **Send message** to start a chat in this project. Use **+** to attach files. **Recent chats** shows the four most recently updated chats that haven’t been archived. Click one to resume it, or choose **All chats** to search and filter the full list.
 
 - Select **Next deadline** to open the next active deadline in the coming 90 days. Choose **Deadlines** to see the project calendar or **Tasks** to review work.
-- Choose **Folders & files** to browse the connected folders and open files in the **Files** tab.
+- Choose **Folders & files** to browse the connected folders in the **Project Files** sidebar on the right. A file you choose there opens in a tab.
 - Choose **Tabular Reviews** to reopen a review. To start one directly, choose **⋯ > New Tabular Review**, enter a name and choose **Create review**. See [Tabular Review](reviews.md#create-and-run-a-review).
 - Choose **Notes** or **Recordings** to browse saved work. Select a note or recording to open it.
 
@@ -105,7 +105,7 @@ Open **Project Home > Notes** to see saved project notes, including ones created
 
 ## Project folders
 
-Open the project's **Files** page to see **Folders**: every folder connected to the project, main folder first. The **Project Files** panel beside a chat shows the same list. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage with its logo (such as Google Drive's), the sync folder or network drive with its logo and the folders above it (for example **Nextcloud › Mandate**), or **Only on this computer** and the folders above it for any other folder on this computer. The main folder is marked **Main** when the project has more than one folder. It opens on this list, also with only one folder; choose a folder to open it, and **Folders** at the top to go back.
+Choose **Project Files** (the folder icon at the right edge of the project), or **Folders & files** on Project Home, to see **Folders** in the right sidebar: every folder connected to the project, main folder first. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage with its logo (such as Google Drive's), the sync folder or network drive with its logo and the folders above it (for example **Nextcloud › Mandate**), or **Only on this computer** and the folders above it for any other folder on this computer. The main folder is marked **Main** when the project has more than one folder. It opens on this list, also with only one folder; choose a folder to open it, and **Folders** at the top to go back.
 
 Select a folder to browse its files. If the list can't be loaded, choose **Try again**. A folder in connected storage, such as SharePoint or Google Drive, stays there: it is not copied to this computer, and the assistant reads and saves its files through the connection. A row can also show what is happening with the folder:
 
@@ -122,7 +122,7 @@ Select a folder to browse its files. If the list can't be loaded, choose **Try a
 
 The assistant works with the files of every connected folder. A folder in LegalStorage is kept in sync on this computer while a project connects it, so the assistant can read it and your changes go back to LegalStorage. A folder in connected storage, such as SharePoint or Google Drive, stays online: the assistant reads it through the connection, works on a copy in the project, and saves the result back into that folder. To have its files on this computer, install the service's own sync app and connect the synced folder instead.
 
-To add a folder, choose **Add folder** in **Folders** and pick one in **Choose a folder**, as when creating a project.
+To add a folder, choose **Add folder** (the folder with a plus at the top of the sidebar, also while a folder is open) and pick one in **Choose a folder**, as when creating a project. The sidebar then shows **Folders** with the new folder.
 
 Open a folder's **…** menu (or right-click it) for more:
 
