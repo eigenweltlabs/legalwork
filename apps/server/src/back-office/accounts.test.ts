@@ -408,14 +408,14 @@ test("first sync keeps account ownership across sign-ins and queues independent 
   await signIn("bob");
   await scheduleOrgPolicySync(config, { force: true });
   const bob = (await backOfficeAccess(config, true)).actor;
-  const status = firstSyncStatus(store, "firm", bob);
+  const status = firstSyncStatus(store, bob);
   expect(status.unassigned).toBe(1);
   expect(status.waiting).toBe(0);
   expect(pendingLocalRows(store, "firm", bob, "people").map(record => record.id)).toEqual([unassigned.id]);
   save("Bob's own contact");
   expect(() => assignLocalRecords(store, "firm", bob, "stale")).toThrow("changed");
   assignLocalRecords(store, "firm", bob, status.selection!);
-  expect(firstSyncStatus(store, "firm", bob).unassigned).toBe(0);
+  expect(firstSyncStatus(store, bob).unassigned).toBe(0);
   const billing = store.saveRecord("local", local, { objectId: "invoices", revision: 0, values: { name: "Local invoice" } });
   stageFirstSync(store, "firm", bob, new Set());
   expect(store.raw("firm", original.id)).toBeNull();
@@ -428,7 +428,7 @@ test("first sync keeps account ownership across sign-ins and queues independent 
   const later = save("Unaffected contact");
   stageFirstSync(store, "firm", bob, new Set());
   expect(firstSyncBatch(store, "firm", bob).map(change => BackOfficeRecordSchema.parse(change.data).id)).toContain(later.id);
-  expect(firstSyncStatus(store, "firm", bob).waiting).toBe(1);
+  expect(firstSyncStatus(store, bob).waiting).toBe(1);
   expect(alice.principalKey).not.toBe(bob.principalKey);
 });
 
@@ -453,11 +453,11 @@ test("a local matter keeps its links, ownership, order and device bindings acros
   expect((await service.execute(input)).entries).toHaveLength(3);
   await expect(service.execute({ ...input, expectedUserId: "local" })).rejects.toThrow("changed");
   await expect(service.execute({ ...input, localCopy: false })).rejects.toThrow("changed");
-  expect(firstSyncStatus(store, "firm", bob)).toMatchObject({ unassigned: 1, waiting: 0 });
+  expect(firstSyncStatus(store, bob)).toMatchObject({ unassigned: 1, waiting: 0 });
   stageFirstSync(store, "firm", bob, new Set());
   expect(store.raw("firm", shared.id)).toBeNull();
   expect(store.raw("firm", String(shared.values.folder))).toBeNull();
-  assignLocalRecords(store, "firm", bob, firstSyncStatus(store, "firm", bob).selection!);
+  assignLocalRecords(store, "firm", bob, firstSyncStatus(store, bob).selection!);
   expect(stageFirstSync(store, "firm", bob, new Set())).toBe(true);
   await expect(service.execute(input)).rejects.toThrow("unavailable");
   const rows = team.list(matter.id);
@@ -512,7 +512,7 @@ test("a folder linked before consent cannot travel to another account that assig
   const bob = await open("bob");
   await expect(service.execute({ ...target, action: "list" })).rejects.toThrow("account changed");
   expect(pendingFolderDirectory(bob).list(matter.id)).toHaveLength(0);
-  assignLocalRecords(store, "firm", bob.actor, firstSyncStatus(store, "firm", bob.actor).selection!);
+  assignLocalRecords(store, "firm", bob.actor, firstSyncStatus(store, bob.actor).selection!);
   stageFirstSync(store, "firm", bob.actor, new Set());
   expect(bob.list(matter.id)).toHaveLength(0);
   expect(store.raw("firm", entries[0].linkId)).toBeNull();
@@ -551,7 +551,7 @@ test("unassigned rows can be edited and linked on their source device without pu
   expect(stageFirstSync(store, "firm", bob, new Set())).toBe(false);
   expect(store.raw("firm", matter.id)).toBeNull();
   expect(store.raw("firm", client.id)).toBeNull();
-  expect(firstSyncStatus(store, "firm", bob).unassigned).toBe(2);
+  expect(firstSyncStatus(store, bob).unassigned).toBe(2);
   expect(() => editLocalCopy(store, "firm", bob, { id: matter.id, objectId: "matters", revision: change.record.revision, values: { clients: [crypto.randomUUID()] } })).toThrow("available record");
 });
 
@@ -624,7 +624,7 @@ test("firm project selections on a local matter are cancellable and only merged 
   expect(store.raw("firm", matter.id)).toBeNull();
   expect(store.pending("firm", 100, alice)).toHaveLength(0);
   store.saveRecord("firm", alice, { id: project.id, objectId: "projects", revision: project.revision, values: { matters: [other.id] } });
-  assignLocalRecords(store, "firm", alice, firstSyncStatus(store, "firm", alice).selection!);
+  assignLocalRecords(store, "firm", alice, firstSyncStatus(store, alice).selection!);
   stageFirstSync(store, "firm", alice, new Set());
   expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(false);
   expect(store.raw("firm", project.id)?.values.matters).toEqual([other.id]);
@@ -650,7 +650,7 @@ test("another signed-in user cannot see, change or release someone's pending fir
   expect(() => changeLocalProjectLink(store, "firm", alice, owned, input)).toThrow();
   expect(localProjectLinks(store, "firm", bob, matter.id, owned).projects).toEqual([]);
   expect(() => changeLocalProjectLink(store, "firm", bob, owned, input)).toThrow();
-  assignLocalRecords(store, "firm", bob, firstSyncStatus(store, "firm", bob).selection!);
+  assignLocalRecords(store, "firm", bob, firstSyncStatus(store, bob).selection!);
   stageFirstSync(store, "firm", bob, new Set());
   reachFirm(store, bob, matter.id);
   expect(applyConfirmedProjectLinks(store, "firm", bob)).toBe(false);
@@ -669,7 +669,7 @@ test("a new sharing rule or a discarded upload cancels the link instead of grant
   }
   const changed = store.saveRecord("firm", alice, { id: project.id, objectId: "projects", revision: project.revision,
     values: {}, sharing: { entries: [], follows: true } });
-  assignLocalRecords(store, "firm", alice, firstSyncStatus(store, "firm", alice).selection!);
+  assignLocalRecords(store, "firm", alice, firstSyncStatus(store, alice).selection!);
   stageFirstSync(store, "firm", alice, new Set());
   const draft = store.pending("firm", 100, alice).find(entry => entry.change.kind === "record" &&
     BackOfficeRecordSchema.parse(entry.change.data).id === client.id);

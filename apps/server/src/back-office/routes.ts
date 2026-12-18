@@ -3,7 +3,6 @@ import { ownTimeMember, timeMembers, timeMemberContact } from "./time-members.js
 import { acceptPrivateProposal, bookPrivateManualDraft, captureProfile, type BookingAuthority } from "../time-capture/routes.js";
 import { privateBookingRevisionSchema } from "./timesheet-schema.js";
 import { registerTimesheetRoutes } from "./timesheet-routes.js";
-import { registerExternalRoutes } from "./external.js";
 import { linkChangesSchema, taskBacklinks, taskLinkIds } from "./task-links.js";
 import { taskStore } from "../task-store.js";
 import { calendarStore } from "../calendar/store.js";
@@ -46,7 +45,7 @@ import {
   type RequestContext,
 } from "../routes/registry.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
-import { backOfficeStore, refuseAgentAccessChange, refuseExternalChange, type BackOfficeStore } from "./store.js";
+import { backOfficeStore, refuseAgentAccessChange, type BackOfficeStore } from "./store.js";
 import { backOfficeAccess, refreshBackOfficeActor, backOfficeDirectoryIdentity as directoryIdentity } from "./access.js";
 import { previewImport, applyImport, importPlanOf } from "./import.js";
 import { announceSyncChange } from "../app-sync-events.js";
@@ -264,8 +263,6 @@ export function registerBackOfficeRoutes(options: {
     );
   };
   registerTimesheetRoutes(options.config, route, input);
-  // Records from another system: a type's source, this computer's access key, Update now, a record's details.
-  registerExternalRoutes(options.config, route, input);
   // Verifying an existing export remains available when the local database
   // cannot be opened. It does not read or mutate the Back Office store.
   addRoute(
@@ -331,7 +328,7 @@ export function registerBackOfficeRoutes(options: {
       model: store.model(scope),
       orderedListFields: store.supportsOrderedListFields(scope),
       permissions: actor,
-      ...(scope !== "local" && actor.principalKey ? { firstSync: { ...firstSyncStatus(store, scope, actor), firm: (await readEigenweltConnection(options.config)).account?.orgName ?? scope } } : {}),
+      ...(scope !== "local" && actor.principalKey ? { firstSync: { ...firstSyncStatus(store, actor), firm: (await readEigenweltConnection(options.config)).account?.orgName ?? scope } } : {}),
       views: store.views(scope),
       sync: store.syncState(scope, actor),
       // This computer's own types LegalWork gave a new ID, whichever directory is open (docs/back-office.md).
@@ -709,7 +706,6 @@ export function registerBackOfficeRoutes(options: {
     store.requireAccount(scope, actor);
     const model = BackOfficeModelSchema.parse(body.model);
     if (accessRulesChanged(store.model(scope), withKnownAccessRules(store.model(scope), model))) refuseAgentAccessChange(actor);
-    refuseExternalChange(store.model(scope), withKnownAccessRules(store.model(scope), model));
     store.requireModelSupport(scope, model);
     const snapshot = await backOfficePlatform(options.config, [
       {

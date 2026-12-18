@@ -398,7 +398,7 @@ test("managed grid rows and issued projections cannot bypass revision or reenter
       values: { status: "Approved" },
     }),
   ).toThrow(/Timesheets/);
-  expect(unknownRecords(store, "firm").some((r) => r.id === row.id)).toBe(false);
+  expect(unknownRecords(store).some((r) => r.id === row.id)).toBe(false);
   expect(() =>
     store.db.run("UPDATE bo_timesheets SET data='{}' WHERE scope='local' AND id=?", [row.id]),
   ).toThrow();

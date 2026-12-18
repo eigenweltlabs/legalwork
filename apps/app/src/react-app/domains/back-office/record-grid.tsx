@@ -189,7 +189,7 @@ export function RecordGrid({
   /** Without it, records of this object are neither created nor archived here: a project's record comes and goes with its project. */
   onCreate?: (values?: Record<string, BackOfficeValue>) => void;
   /** Where records of a type made elsewhere are added (Deadlines: the Calendar), for its empty table. */
-  emptyHint?: { text: string; action?: string; onAction?: () => void };
+  emptyHint?: { text: string; action: string; onAction: () => void };
   onSaveView: SaveBackOfficeView;
   archived: boolean;
   onArchivedChange?: (archived: boolean) => void;
@@ -954,7 +954,7 @@ export function RecordGrid({
                   : emptyHint?.text ?? (object.id === "projects" ? t("back_office.projects_empty") : object.id === "notes" ? t("back_office.notes_empty")
                     : object.id === "reviews" ? t("back_office.reviews_empty") : t("back_office.first_record", { name: object.plural }))}
               </span>
-              {emptyHint?.action && !query && !filters.conditions.length && (
+              {emptyHint && !query && !filters.conditions.length && (
                 <Button size="sm" variant="solid" color="accent" startIcon={<CalendarDays size={14} />} onClick={emptyHint.onAction}>
                   {emptyHint.action}
                 </Button>

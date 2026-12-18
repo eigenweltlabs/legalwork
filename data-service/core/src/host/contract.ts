@@ -105,11 +105,4 @@ export interface DataHost {
 
   /** Records a new calendar subscription link and answers the origin it is published at. */
   placeCalendarFeed(req: Request, feed: { hash: string; orgId: string }): Promise<CalendarFeedPlacement>;
-
-  /**
-   * Whether the firm's server may call another system at `url` (records from other systems), asked
-   * before each call; fetchPublicJson's rules still apply after it. Absent: the firm's server calls
-   * no other system here (only the computers in the office do).
-   */
-  allowsExternalCall?(url: URL): Promise<boolean>;
 }

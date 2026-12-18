@@ -3,7 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { endSyncRun, onSyncWorkStop, openSyncRun, settleSyncWork, stopSyncWork, syncWork, syncWorkRunning, syncWorkSignal } from "./sync-work.js";
-import { runExternalPasses } from "./back-office/external.js";
 import { syncProjectRecords } from "./back-office/project-records.js";
 import { scheduleBackOfficeSync, syncBackOffice } from "./back-office/sync.js";
 import { syncCalendarRecords } from "./calendar/records.js";
@@ -144,7 +143,7 @@ test("after the run ended, none of the sync work starts and none of its timers i
   cleanups.push(async () => { timers.mockRestore(); });
   const asked = [
     syncBackOffice(config), runProjectSync(config), syncProjectItemRecords(config), syncTaskRecords(config), refreshTaskParts(config, "task-1"),
-    syncCalendarRecords(config), runExternalPasses(config), scheduleFirmHubSync(config, { force: true }), syncProjectRecords(config), resumeCopies(config),
+    syncCalendarRecords(config), scheduleFirmHubSync(config, { force: true }), syncProjectRecords(config), resumeCopies(config),
   ];
   scheduleBackOfficeSync(config, 60_000);
   scheduleProjectSync(config, 60_000);

@@ -39,9 +39,6 @@ import {
   sameBackOfficeSharing,
   withBackOfficeSharing,
   withKnownAccessRules,
-  backOfficeExternalRefusal,
-  externalChanged,
-  BACK_OFFICE_EXTERNAL_CHANGE,
   defaultBackOfficeModel,
   defaultBackOfficeValues,
   readableBackOfficeView,
@@ -300,8 +297,6 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             "Only firm administrators may change who sees new records.");
           requirePermission(!createProjectsChanged(model, candidate) || caller.orgRole === "org:admin",
             "Only firm administrators may change whether new matters get a project.");
-          // A type's other system is connected or disconnected only in its Settings (back-office/external.ts).
-          if (externalChanged(model, candidate)) throw new IntakeError(409, "conflict", BACK_OFFICE_EXTERNAL_CHANGE);
           if (
             !input.orderedListFields &&
             (hasOrderedListFields(model) || hasOrderedListFields(candidate))
@@ -411,13 +406,6 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
               "not_found",
               "The record is unavailable.",
             );
-          // Records from another system: what it fills is its own writer's (back-office/external.ts), before any stale check.
-          const external = backOfficeExternalRefusal(model, object, existing ?? null, {
-            create: !existing, archive: Boolean(existing?.archivedAt) !== Boolean(candidate.archivedAt), sourceId: candidate.sourceId,
-            fields: (change.changedFields ?? Object.keys(candidate.values)).filter(id => !existing ||
-              canonicalBackOfficeAudit(existing.values[id] ?? null) !== canonicalBackOfficeAudit(candidate.values[id] ?? null)),
-          });
-          if (external) throw new IntakeError(409, "conflict", external);
           if ((existing?.revision ?? 0) !== change.baseRevision)
             throw new IntakeError(409, "conflict", STALE);
           // Written by whoever may edit its project's record, any member (as a task is).

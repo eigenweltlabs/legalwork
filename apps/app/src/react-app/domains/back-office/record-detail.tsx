@@ -18,7 +18,6 @@ import { Button } from "twenty-ui/primitives/input";
 import { RecordAvatar as Avatar } from "./record-colors";
 import { Dropdown } from "twenty-ui/components/navigation";
 import { Tabs } from "twenty-ui/primitives/navigation";
-import { Tag } from "twenty-ui/primitives/data-display";
 import type {
   BackOfficeHistoryMode,
   BackOfficeObject,
@@ -36,7 +35,7 @@ import { useLocale } from "@/i18n/use-locale";
 export function RecordDetail({
   client,
   team,
-  historyAccessKey, historyMode = "signed", children, nativeHistory, readOnlyFields, share, source,
+  historyAccessKey, historyMode = "signed", children, nativeHistory, readOnlyFields, share,
   record,
   object,
   records,
@@ -59,8 +58,6 @@ export function RecordDetail({
   /** Share, with who sees the record, at the panel's foot. */
   share?: React.ReactNode;
   readOnlyFields?: readonly string[];
-  /** A record from another system: the fields it fills are changed there, and it is never archived here. */
-  source?: { system: string; fields: readonly string[] };
   nativeHistory?: React.ReactNode;
   record: BackOfficeRecord;
   object: BackOfficeObject;
@@ -178,8 +175,7 @@ export function RecordDetail({
           aria-label={t("back_office.record_name", { name: object.label })}
           placeholder={object.fields.find(field => field.id === "name")?.label}
           autoFocus={focusName}
-          disabled={!editable || source?.fields.includes("name")}
-          title={source?.fields.includes("name") ? t("back_office.external.change_there", { system: source.system }) : undefined}
+          disabled={!editable}
           value={name}
           onFocus={(event) => {
             setNameDraft(current => current ?? { base: record, text: String(record.values.name) });
@@ -209,7 +205,6 @@ export function RecordDetail({
             }
           }}
         />
-        {source && <Tag color="gray">{t("back_office.external.chip", { system: source.system })}</Tag>}
         {onReviewLocal && <Button size="sm" variant="ghost" onClick={onReviewLocal}>{t("back_office.team_sync")}</Button>}
         <Button
           size="sm"
@@ -287,10 +282,9 @@ export function RecordDetail({
                   (field.visibility !== "finance" || finance),
               )
               .map((field) => {
-                const fromSource = source?.fields.includes(field.id);
-                const canEdit = editable && !fromSource && !readOnlyFields?.includes(field.id) && !(onReviewLocal && field.type === "file") && (field.visibility !== "private" || record.ownerId === userId);
+                const canEdit = editable && !readOnlyFields?.includes(field.id) && !(onReviewLocal && field.type === "file") && (field.visibility !== "private" || record.ownerId === userId);
                 return <RecordProperty key={field.id} field={field} record={record} value={record.values[field.id]}
-                  records={records} canEdit={canEdit} onOpen={onOpen} sourceSystem={fromSource ? source?.system : undefined}
+                  records={records} canEdit={canEdit} onOpen={onOpen}
                   onSave={(base, next, previous) => onSave(
                     previous ? { ...record, values: { ...record.values, [field.id]: previous } } : base,
                     { [field.id]: next },
@@ -329,7 +323,7 @@ export function RecordDetail({
               }
             >
               {archivable && <Dropdown.ActionItem
-                disabled={!editable || record.revision === 0 || Boolean(source)}
+                disabled={!editable || record.revision === 0}
                 startIcon={
                   record.archivedAt ? (
                     <RotateCcw size={14} />

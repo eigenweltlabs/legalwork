@@ -9,7 +9,7 @@ import { FieldIcon, ValueDisplay } from "./record-values";
 import { DirectoryEditorPopup } from "./twenty-controls";
 
 /** The same record panel field for stored values and relations read from the other end. */
-export function RecordProperty({ record, field, value, records, canEdit, onOpen, onSave, sourceSystem, localProjectChoices }: {
+export function RecordProperty({ record, field, value, records, canEdit, onOpen, onSave, localProjectChoices }: {
   record: BackOfficeRecord;
   field: BackOfficeField;
   value: BackOfficeValue | undefined;
@@ -17,7 +17,6 @@ export function RecordProperty({ record, field, value, records, canEdit, onOpen,
   canEdit: boolean;
   onOpen?: (record: BackOfficeRecord) => void;
   onSave: (base: BackOfficeRecord, next: BackOfficeValue, previous?: string[]) => Promise<void>;
-  sourceSystem?: string;
   localProjectChoices?: BackOfficeRecord[];
 }) {
   const [base, setBase] = useState<BackOfficeRecord | null>(null);
@@ -61,7 +60,6 @@ export function RecordProperty({ record, field, value, records, canEdit, onOpen,
             </Popover.Portal>
           </Popover.Root>
         )}
-        {sourceSystem && <small className="bo-muted">{t("back_office.external.change_there", { system: sourceSystem })}</small>}
       </div>
     </div>
   );

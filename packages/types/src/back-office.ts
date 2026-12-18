@@ -70,114 +70,6 @@ export const BackOfficeAccessRuleApplySchema = z.object({ objectId: identifier, 
 export const BackOfficeAccessRuleApplyResultSchema = z.object({
   changed: z.number().int().nonnegative(), privateToOthers: z.number().int().nonnegative(), applied: z.boolean(),
 });
-/**
- * Records from another system (docs/back-office.md, "Records from other systems"). A type marked
- * `external` takes its records from a practice-management system: its connector (EXTERNAL_KINDS)
- * fills the index fields, and only the source's own writer creates, changes or archives them.
- * No access key has a place in any of these shapes: keys stay with whoever calls the source.
- */
-export const BackOfficeExternalSchema = z.object({
-  /** The source's identity, never changed: with the type and their id it makes each record's id. */
-  key: z.uuid(),
-  /** What users read: "Matters from RA-MICRO". */
-  system: z.string().trim().min(1).max(60),
-  /** The connector (EXTERNAL_KINDS): its calls and which of their fields fill ours. */
-  kind: z.enum(["http-json"]),
-  /** Who calls it: each connected computer (office network) or the firm's server (web address). */
-  runner: z.enum(["computer", "firm"]),
-  /** https://…; http:// only to an office-network or loopback address (checked where it is called). Nothing secret: no user, password or query. */
-  address: z.url({ protocol: /^https?$/ }).max(2048).refine(address => {
-    const url = new URL(address);
-    return !url.username && !url.password && !url.search && !url.hash;
-  }, "Enter the address without a user name, password, or anything after ? or #."),
-});
-export type BackOfficeExternal = z.infer<typeof BackOfficeExternalSchema>;
-export type BackOfficeExternalType = "matters" | "clients";
-export const ExternalItemSchema = z.object({
-  id: z.string().min(1).max(200),
-  name: z.string().trim().min(1).max(500),
-  fileNumber: z.string().max(200).nullable().optional(),
-  clientNumber: z.string().max(200).nullable().optional(),
-  clientIds: z.array(z.string().min(1).max(200)).max(50).optional(),
-});
-export const ExternalPageSchema = z.object({
-  items: z.array(ExternalItemSchema).max(500),
-  nextCursor: z.string().min(1).max(2000).nullable(),
-});
-export const ExternalDetailsSchema = z.object({
-  item: ExternalItemSchema,
-  details: z.array(z.object({ label: z.string().min(1).max(120), value: z.string().max(4000) })).max(100),
-  url: z.url({ protocol: /^https?$/ }).max(2048).nullable().optional(),
-});
-export type ExternalItem = z.infer<typeof ExternalItemSchema>;
-export type ExternalPage = z.infer<typeof ExternalPageSchema>;
-export type ExternalDetails = z.infer<typeof ExternalDetailsSchema>;
-/** Their fields, by kind and type: which of ours each fills (the index). */
-export const EXTERNAL_KINDS = {
-  "http-json": {
-    matters: { name: "name", fileNumber: "fileNumber", clients: "clientIds" },
-    clients: { name: "name", clientNumber: "clientNumber" },
-  },
-} as const satisfies Record<BackOfficeExternal["kind"], Record<BackOfficeExternalType, Readonly<Record<string, keyof ExternalItem>>>>;
-/** A connector answers two calls: a page of one type's records (searched, or changed since), and one record with its details. */
-export interface ExternalConnector {
-  search(input: { type: BackOfficeExternalType; query?: string; changedSince?: string; cursor?: string; limit: number }): Promise<ExternalPage>;
-  /** null: they do not have it (404). */
-  get(input: { type: BackOfficeExternalType; id: string }): Promise<ExternalDetails | null>;
-}
-/** Why a call to the source failed: the only thing status and errors say about it. */
-export type ExternalProblem = "unreachable" | "refused" | "invalid_answer" | "too_large" | "address" | "timeout" | "removals_held";
-const externalMapping = (object: Pick<BackOfficeObject, "id" | "external">): Readonly<Record<string, keyof ExternalItem>> | undefined =>
-  object.external && own<Readonly<Record<string, keyof ExternalItem>>>(EXTERNAL_KINDS[object.external.kind], object.id);
-/** Our fields the source fills: those its kind maps, a relation only to a type from the same source. */
-export function backOfficeExternalFields(model: Pick<BackOfficeModel, "objects">, object: Pick<BackOfficeObject, "id" | "fields" | "external">): string[] {
-  const mapping = externalMapping(object);
-  return object.fields.filter(field => mapping && Object.hasOwn(mapping, field.id) &&
-    (field.type !== "relation" || model.objects.find(other => other.id === field.target)?.external?.key === object.external?.key)).map(field => field.id);
-}
-/** The index values of one of their records; `idOf` gives our ids of their ids of a type. */
-export function externalIndexValues(model: Pick<BackOfficeModel, "objects">, object: Pick<BackOfficeObject, "id" | "fields" | "external">, item: ExternalItem,
-  idOf: (objectId: string, ids: readonly string[]) => string[]): Record<string, BackOfficeValue> {
-  const mapping = externalMapping(object), sourced = backOfficeExternalFields(model, object);
-  return Object.fromEntries(object.fields.filter(field => sourced.includes(field.id)).map(field => {
-    const theirs = mapping && own(mapping, field.id), value = theirs && item[theirs];
-    return [field.id, field.type === "relation" ? idOf(field.target ?? "", Array.isArray(value) ? value : []) : typeof value === "string" ? value : null];
-  }));
-}
-/** A record's `sourceId` while it comes from another system. */
-export const externalSource = (key: string, externalId: string) => `external:${key}:${externalId}`;
-const isExternalSource = (sourceId: string | null | undefined) => Boolean(sourceId?.startsWith("external:"));
-/** Where a record of this type comes from: only while its marker names the type's current source. */
-export function externalOf(object: Pick<BackOfficeObject, "id" | "external">, record: Pick<BackOfficeRecord, "objectId" | "sourceId">) {
-  if (!object.external || record.objectId !== object.id) return null;
-  const prefix = externalSource(object.external.key, "");
-  return record.sourceId?.startsWith(prefix) && record.sourceId.length > prefix.length
-    ? { key: object.external.key, externalId: record.sourceId.slice(prefix.length) } : null;
-}
-/**
- * Why a write by anyone but the source's own writer is refused (null: it is not): creating a
- * record of an external type, changing a field the source fills or archiving or restoring
- * one of its records, and setting, changing or clearing a source marker. Fields the firm
- * added, and records the type had before, stay the firm's.
- */
-export function backOfficeExternalRefusal(model: Pick<BackOfficeModel, "objects">, object: Pick<BackOfficeObject, "id" | "label" | "plural" | "fields" | "external">,
-  existing: Pick<BackOfficeRecord, "objectId" | "sourceId"> | null, change: { create: boolean; fields: readonly string[]; archive: boolean; sourceId?: string | null }): string | null {
-  const system = object.external?.system, removed = `${object.plural} from ${system} are removed in ${system}.`;
-  if (system && change.create) return `${object.plural} come from ${system}. Add the ${object.label.toLowerCase()} there; it appears here at the next update.`;
-  if (change.sourceId !== undefined && (change.sourceId ?? null) !== (existing?.sourceId ?? null) && (isExternalSource(change.sourceId) || isExternalSource(existing?.sourceId)))
-    return system ? removed : "Only records from another system carry this source ID.";
-  if (!system || !existing || !externalOf(object, existing)) return null;
-  const sourced = backOfficeExternalFields(model, object);
-  const field = object.fields.find(item => sourced.includes(item.id) && change.fields.includes(item.id));
-  if (field) return `${field.label} comes from ${system}. Change it there.`;
-  return change.archive ? removed : null;
-}
-/** Whether a model change sets, changes or removes a type's `external`: only its own route does. */
-export function externalChanged(previous: Pick<BackOfficeModel, "objects">, candidate: Pick<BackOfficeModel, "objects">) {
-  const of = (model: Pick<BackOfficeModel, "objects">, id: string) => canonicalBackOfficeAudit(model.objects.find(object => object.id === id)?.external ?? null);
-  return [...previous.objects, ...candidate.objects].some(object => of(previous, object.id) !== of(candidate, object.id));
-}
-export const BACK_OFFICE_EXTERNAL_CHANGE = "Connect or disconnect another system in the type's Settings.";
 // Virtual fields. Their values are independent folderLinks, never a second list on the parent.
 export const FolderFieldSchema = z.object({
   type: z.literal("folder").default("folder"),
@@ -205,8 +97,6 @@ export const BackOfficeObjectSchema = z.object({
   accessRule: BackOfficeAccessRuleSchema.optional(),
   /** Matters only: a new matter gets its project record (backOfficeMatterProject). Absent: off. */
   createProjects: z.boolean().optional(),
-  /** Matters or clients only: the records come from another system (BackOfficeExternalSchema). Absent: kept in LegalWork. */
-  external: BackOfficeExternalSchema.optional(),
 });
 export const BackOfficeModelSchema = z.object({
   templateVersion: z.number().int().positive(),
@@ -1073,9 +963,6 @@ export function assertModelChange(
         throw new Error("Folder access is derived from its links.");
     }
     if (object.createProjects && object.id !== "matters") throw new Error("Only matters create a project with every new record.");
-    if (object.external && !externalMapping(object)) throw new Error("Only matters and clients can come from another system.");
-    if (object.external && backOfficeAccessRule(object).newRecords === "creator")
-      throw new Error(`Records from another system have no creator in LegalWork. Choose who sees new ${object.plural.toLowerCase()} first.`);
     const follow = object.accessRule?.follow;
     if (object.accessRule?.newRecords === "linked" && !follow) throw new Error(`${object.plural} follow linked records: name the relation.`);
     if (follow && !(follow.objectId ? candidate.objects.find(other => other.id === follow.objectId) : object)?.fields.some(field =>
@@ -1328,14 +1215,13 @@ export function backOfficeRecordRole(
   }
   return role;
 }
-/** Older versions drop the rules (and `createProjects`, `external`) when they save the model: a type they leave without one keeps its own. */
+/** Older versions drop the rules (and `createProjects`) when they save the model: a type they leave without one keeps its own. */
 export function withKnownAccessRules(previous: BackOfficeModel, candidate: BackOfficeModel): BackOfficeModel {
   return { ...candidate, objects: candidate.objects.map(object => {
     const before = previous.objects.find(item => item.id === object.id);
     const accessRule = object.accessRule ?? before?.accessRule, createProjects = object.createProjects ?? before?.createProjects;
-    const external = object.external ?? before?.external;
     if (!object.folderFields && before?.folderFields) object = { ...object, folderFields: before.folderFields };
-    return { ...object, ...(accessRule ? { accessRule } : {}), ...(createProjects === undefined ? {} : { createProjects }), ...(external ? { external } : {}) };
+    return { ...object, ...(accessRule ? { accessRule } : {}), ...(createProjects === undefined ? {} : { createProjects }) };
   }) };
 }
 /** Whether a model change turns "Create a project with every new matter" on or off (firm admins only). */

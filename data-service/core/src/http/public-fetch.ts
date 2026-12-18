@@ -13,8 +13,6 @@ export class PublicFetchError extends Error {
   constructor(
     /** `url` and `address`: not fetched at all; the others: how the host answered, or did not. */
     public readonly reason: "url" | "address" | "redirect" | "status" | "too_large" | "timeout" | "network" | "json",
-    /** For `status`: the host's. */
-    public readonly status?: number,
   ) {
     super(reason);
     this.name = "PublicFetchError";
@@ -95,7 +93,7 @@ export function fetchPublicJson(url: URL, bearer?: string): Promise<unknown> {
       (res) => {
         const status = res.statusCode ?? 0;
         if (status >= 300 && status < 400) return req.destroy(new PublicFetchError("redirect"));
-        if (status < 200 || status >= 300) return req.destroy(new PublicFetchError("status", status));
+        if (status < 200 || status >= 300) return req.destroy(new PublicFetchError("status"));
         if (Number(res.headers["content-length"]) > MAX_BYTES) return req.destroy(new PublicFetchError("too_large"));
         const chunks: Buffer[] = [];
         let size = 0;

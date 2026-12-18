@@ -151,5 +151,5 @@ test("a computer at template 14 leaves a firm's template 11 model as it is, and 
   const key = "Brief-1a2b3c4d.md";
   store.saveRecord("local", editor, { id: projectItemRecordId(project.id, "note", key), create: true, objectId: "notes", revision: 0,
     values: { name: "Brief", body: "", project: project.id, itemKey: key } });
-  expect(unknownRecords(store, "firm").map(row => row.id)).toEqual([project.id]);
+  expect(unknownRecords(store).map(row => row.id)).toEqual([project.id]);
 });

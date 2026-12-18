@@ -34,7 +34,6 @@ import {
 import { Dropdown } from "twenty-ui/components/navigation";
 import { Button } from "twenty-ui/primitives/input";
 import type {
-  BackOfficeModel,
   BackOfficeObject,
   BackOfficeRecord,
   BackOfficeValue,
@@ -51,8 +50,6 @@ import {
   isInternalBackOfficeObject,
   BACK_OFFICE_CALENDAR_SCREEN_FIELDS,
   BACK_OFFICE_ITEM_SCREEN_FIELDS,
-  backOfficeExternalFields,
-  externalOf,
   BACK_OFFICE_PLUMBING_FIELDS,
   BACK_OFFICE_TASK_SCREEN_FIELDS,
 } from "@legalwork/types/back-office";
@@ -67,7 +64,6 @@ import { ObjectIcon, primaryObjectIcons } from "./object-icon";
 import { RecordGrid } from "./record-grid";
 import { RecordChip, ValueDisplay } from "./record-values";
 import { RecordDetail } from "./record-detail";
-import { ExternalRecordDetails } from "./external-details";
 import { creatableRecordObject } from "./record-creation-values";
 import { ModelEditor } from "./model-editor";
 import { MovedObjectsNotice } from "./moved-objects-notice";
@@ -123,9 +119,6 @@ const memberWritten = (objectId: string) => objectId === "tasks" || objectId ===
 const screenFields = (objectId: string) =>
   objectId === "tasks" ? [...BACK_OFFICE_TASK_SCREEN_FIELDS] : objectId === "calendarEntries" ? [...BACK_OFFICE_CALENDAR_SCREEN_FIELDS]
     : projectItem(objectId) ? [...BACK_OFFICE_ITEM_SCREEN_FIELDS[objectId]] : undefined;
-/** In the table, what another system fills is changed there (its panel tells which records come from it). */
-const tableReadOnly = (model: BackOfficeModel, object: BackOfficeObject) =>
-  object.external ? [...screenFields(object.id) ?? [], ...backOfficeExternalFields(model, object)] : screenFields(object.id);
 
 /** The time entries of an invoice, a page at a time (Show more). */
 function InvoicedEntries({ source, invoice, onOpen }: { source: RecordSource; invoice: BackOfficeRecord; onOpen: (record: BackOfficeRecord) => void }) {
@@ -692,8 +685,7 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 </h1>
                 <div className="bo-object-actions">
                   {/* A project's record comes with its project, a calendar entry is made in the project's Calendar, a note or review in its project. */}
-                  {/* Records from another system are added there: no Create (the empty table says so). */}
-                  {object.id !== "projects" && object.id !== "calendarEntries" && !projectItem(object.id) && !object.external && <Button
+                  {object.id !== "projects" && object.id !== "calendarEntries" && !projectItem(object.id) && <Button
                     size="sm"
                     variant="solid"
                     color="accent"
@@ -756,17 +748,15 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                 localRows={team ? localDirectory?.localRows : undefined}
                 views={data.views}
                 editable={data.permissions.edit || memberWritten(object.id)}
-                readOnlyFields={tableReadOnly(data.model, object)}
+                readOnlyFields={screenFields(object.id)}
                 canEditRecord={record => canEditDirectoryRecord(record, team, data.permissions.userId)}
                 finance={data.permissions.finance}
                 userId={data.permissions.userId}
                 onSave={save}
                 onOpen={openRecord}
                 // A project's record comes and goes with its project: New project and the project list.
-                // Records from another system are added there.
-                onCreate={object.id === "projects" || object.id === "calendarEntries" || projectItem(object.id) || object.external ? undefined : (values) => void beginCreate(values)}
-                emptyHint={object.id === "calendarEntries" ? { text: t("back_office.deadlines_empty"), action: t("back_office.open_calendar"), onAction: () => navigate("/calendar") }
-                  : object.external ? { text: t("back_office.external.empty", { plural: object.plural, system: object.external.system }) } : undefined}
+                onCreate={object.id === "projects" || object.id === "calendarEntries" || projectItem(object.id) ? undefined : (values) => void beginCreate(values)}
+                emptyHint={object.id === "calendarEntries" ? { text: t("back_office.deadlines_empty"), action: t("back_office.open_calendar"), onAction: () => navigate("/calendar") } : undefined}
                 onSaveView={saveView}
                 archived={archived}
                 onArchivedChange={setArchived}
@@ -818,7 +808,6 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
               records={detailRecords}
               editable={(data.permissions.edit || memberWritten(detail.objectId)) && canEditDirectoryRecord(detail, team, data.permissions.userId)}
               readOnlyFields={screenFields(detail.objectId)}
-              source={detailObject.external && externalOf(detailObject, detail) ? { system: detailObject.external.system, fields: backOfficeExternalFields(data.model, detailObject) } : undefined}
               onReviewLocal={pendingDetail ? () => { setError(""); setSyncDetailsOpen(true); } : undefined}
               finance={data.permissions.finance}
               userId={data.permissions.userId}
@@ -836,14 +825,12 @@ export function BackOfficePage({ client, embeddedObject, billingSettings, invoic
                   records={detailRecords}
                   reviewField={filingReview?.recordId === detail.id ? filingReview.fieldId : undefined}
                   onReviewed={() => setFilingReview(undefined)}
-                  linkClient={detail.objectId === "matters" && data.permissions.edit &&
-                    !(detailObject.external && externalOf(detailObject, detail) && backOfficeExternalFields(data.model, detailObject).includes("clients"))
+                  linkClient={detail.objectId === "matters" && data.permissions.edit
                     ? clients => save(detail, { clients }, undefined, "manual") : undefined} />}
                 {["matters", "clients"].includes(detail.objectId) && <RecordProjects client={client} state={data} record={detail} localCopy={localCopy} saveProject={save} confirmMatter={matterAddition.confirm} />}
                 {detail.objectId !== "matters" && !memberWritten(detail.objectId) &&
                   <NativeBacklinks client={client} state={data} record={detail} localCopy={localCopy} onOpen={openRecord} />}
               </>}
-              {detailObject.external && externalOf(detailObject, detail) && !pendingDetail && <ExternalRecordDetails client={client} team={team} record={detail} source={detailObject.external} />}
               {detail.objectId === "invoices" && !pendingDetail && source && <InvoicedEntries source={source} invoice={detail} onOpen={openRecord} />}
               {!pendingDetail && detail.revision > 0 && !detail.archivedAt && <>
                 {timeTracking.data?.enabled !== false && billingTarget && data.directoryId && (

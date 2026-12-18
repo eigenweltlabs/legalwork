@@ -216,11 +216,6 @@ async function placeCalendarFeed(): Promise<{ origin: string }> {
   return { origin: config.publicUrl() };
 }
 
-/** A firm's own data service calls the systems its admins enter (fetchPublicJson's rules still apply). */
-async function allowsExternalCall(): Promise<boolean> {
-  return true;
-}
-
 export const dataServiceHost: DataHost = {
   withTenantRequest,
   withServiceRequest,
@@ -240,7 +235,6 @@ export const dataServiceHost: DataHost = {
   relocatedFirmDataUrl,
   firmDatasetId,
   placeCalendarFeed,
-  allowsExternalCall,
 };
 
 installDataHost(dataServiceHost);

@@ -1,5 +1,5 @@
 // Secrets in firm data (hub credentials, policy provider keys, team storage
-// sign-ins, access keys of other systems) are encrypted with the key ring of whoever holds the data: ours
+// sign-ins) are encrypted with the key ring of whoever holds the data: ours
 // while a firm is hosted, the firm's own at its data service. Neither side has
 // the other's key, so moving a firm's data opens each secret at the platform
 // and seals it again at the data service.
@@ -12,7 +12,7 @@
 // pair lives in memory for one run of the copy and is never stored.
 //
 // The additional data each secret is bound to must match what the services
-// use (services/hub-items, org-policy, storage-connections, back-office/external); the move tests
+// use (services/hub-items, org-policy, storage-connections); the move tests
 // read the moved secrets back through those services.
 
 import {
@@ -71,9 +71,6 @@ const CONTEXTS: Record<string, (row: Row) => SecretContext> = {
   }),
   org_storage_connections: (row) => ({
     orgId: text(row, "org_id"), hubItemId: `storage:${text(row, "id")}`, createdByUserId: text(row, "created_by_user_id"),
-  }),
-  back_office_external_sources: (row) => ({
-    orgId: text(row, "org_id"), hubItemId: `external:${text(row, "source_key")}\n${text(row, "address")}`, createdByUserId: text(row, "updated_by"),
   }),
 };
 
