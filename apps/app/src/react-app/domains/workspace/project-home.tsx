@@ -24,6 +24,9 @@ import { useRefreshProjectNotes } from "./project-notes-page";
 import { useRequestPanelTab } from "../session/panel/panel-tab-destination";
 import { backOfficeRecordTab, projectViewTab } from "../session/panel/panel-tab-store";
 import { projectViewLabel } from "../session/panel/project-view";
+import { useOpenProjectFiles } from "../session/panel/project-files-sidebar";
+import type { WorkspaceOpenItem } from "../session/panel/workspace-open-items";
+import { ProjectHomeApps } from "./project-home-apps";
 import { ReviewNameDialog } from "../reviews/review-documents";
 import { refreshReview, reviewTab } from "../reviews/review-list";
 import "./project-home.css";
@@ -86,7 +89,17 @@ export function ProjectHome(props: {
   const navigate = useNavigate();
   const requestTab = useRequestPanelTab({ kind: "workspace", workspaceId: props.projectId });
   const [section, setSection] = useState<"edit" | "scheduled" | null>(null);
-  const openView = (view: "tasks" | "calendar" | "files" | "reviews" | "sessions" | "notes" | "recordings") => requestTab(projectViewTab(view, projectViewLabel(view)));
+  const openView = (view: "tasks" | "calendar" | "reviews" | "sessions" | "notes" | "recordings") => requestTab(projectViewTab(view, projectViewLabel(view)));
+  const openProjectFiles = useOpenProjectFiles();
+  // Home's own apps; More adds the workspace's pages and apps.
+  const ownApps: WorkspaceOpenItem[] = [
+    { id: "folders", label: t("projects.folders_files"), icon: <Folder />, group: "page", open: () => openProjectFiles(props.projectId) },
+    { id: "calendar", label: t("native.deadlines"), icon: <CalendarClock />, group: "page", open: () => openView("calendar") },
+    { id: "tasks", label: t("projects.tasks"), icon: <SquareCheck />, group: "page", open: () => openView("tasks") },
+    { id: "reviews", label: t("projects.tabular_reviews"), icon: <TableProperties />, group: "page", open: () => openView("reviews") },
+    { id: "notes", label: t("projects.notes"), icon: <StickyNote />, group: "page", open: () => openView("notes") },
+    { id: "recordings", label: t("recorder.recordings_title"), icon: <AudioLines />, group: "page", open: () => openView("recordings") },
+  ];
   const openPersonalisation = useProjectPersonalisation();
   const recordingActive = useRecorderStore((state) => Boolean(state.recording && state.recording.id !== state.dictationRecordingId));
   const recordingStarting = useRecorderStore((state) => state.starting || Boolean(state.importing) || Boolean(state.recording && state.recording.id === state.dictationRecordingId));
@@ -166,14 +179,7 @@ export function ProjectHome(props: {
         </Button>}
         <NextProjectDeadline client={client} workspaceId={workspaceId} projectId={props.projectId} projectName={props.name} />
 
-        <nav className="lw-project-home-shortcuts" aria-label={props.name}>
-          <button type="button" onClick={() => openView("tasks")}><SquareCheck />{t("projects.tasks")}</button>
-          <button type="button" onClick={() => openView("calendar")}><CalendarClock />{t("native.deadlines")}</button>
-          <button type="button" onClick={() => openView("files")}><Folder />{t("projects.folders_files")}</button>
-          <button type="button" onClick={() => openView("reviews")}><TableProperties />{t("projects.tabular_reviews")}</button>
-          <button type="button" onClick={() => openView("notes")}><StickyNote />{t("projects.notes")}</button>
-          <button type="button" onClick={() => openView("recordings")}><AudioLines />{t("recorder.recordings_title")}</button>
-        </nav>
+        <ProjectHomeApps projectId={props.projectId} label={props.name} own={ownApps} />
 
         <section aria-label={t("projects.recent_sessions")}>
           <div className="mb-2 flex items-center justify-between gap-2">

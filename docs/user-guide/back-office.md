@@ -6,7 +6,7 @@ Open **Back Office** from the global sidebar. Choose **Matters**, **Clients** (G
 
 Record identity colors, including matters and tasks, use a stable chromatic palette. Grey, white and black are not assigned as identity or status-tag colors. Neutral surfaces, text, borders and unavailable controls keep their normal appearance.
 
-In a project workspace, choose **+ > Back Office** to open the full directory in a new tab. Repeat to keep several tables or saved views open. Each tab shows the current table name and remembers its own view. Drag tabs into separate panes to see them side by side. You can also ask the assistant to open a Back Office table or saved view there. The tabs use your existing directory and permissions.
+In a project, choose **Back Office** under the message box on **Project Home**, or **More > Back Office** there, to open the full directory in a new tab. Repeat to keep several tables or saved views open. Each tab shows the current table name and remembers its own view. Drag tabs into separate panes to see them side by side. You can also ask the assistant to open a Back Office table or saved view there. The tabs use your existing directory and permissions.
 
 Open **More > Tasks** or **More > Deadlines** for the same records used by Tasks and Calendar, and **More > Notes** or **More > Tabular Reviews** for your projects' notes and reviews. Open **Tasks** in the sidebar for the task list, chats, files and workflow actions. In **Calendar**, choose **Deadlines** to open that table. Project tables show that project's records.
 

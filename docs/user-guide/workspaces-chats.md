@@ -42,7 +42,7 @@ Long conversations load older messages automatically as you scroll up. LegalWork
 
 In a project, **Chat** at the top of the chat sidebar opens the project's **Home** tab, as **+** in the tab bar does, with the cursor in the message box. Type your message and press **Enter** to start the chat there. Outside a project, **Chat** opens **Home**, where you choose the project below the message box. The Assistant conversation stays available. **Cmd/Ctrl+N** does the same.
 
-**Home** selects the project you most recently worked in for new messages. Visiting the Personal Assistant or Wiki keeps that project remembered. Use the project picker below the composer to choose another project or explicitly send a message to your Assistant. If the remembered project is no longer available, Home selects an available project; with no projects, it uses the Assistant.
+**Home** selects the project you most recently worked in for new messages. Visiting the Personal Assistant or Wiki keeps that project remembered. Use the project picker below the composer to choose another project or explicitly send a message to your Assistant. The message box on **Home** and on **Project Home** is the same as in a new chat, with files, `@` references, slash commands, the plug menu and the model selector; sending starts the chat. If the remembered project is no longer available, Home selects an available project; with no projects, it uses the Assistant.
 
 Ask “What is in this project?” or “Which files are here?” to get an answer directly in chat. The agent can look up the project’s files, notes, tasks, recordings and chats and summarize what it finds.
 

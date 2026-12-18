@@ -77,20 +77,24 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 
 | Page or section | How to use it |
 | --- | --- |
-| Home | Start or resume a chat, check the next deadline and open linked matters and clients. Use the shortcuts to reach the other project pages. |
+| Home | Start or resume a chat, check the next deadline and open linked matters and clients. Open the other project pages and apps with the four apps under the message box, or with **More**. |
 | Folders & files | Opens **Project Files** in the right sidebar: browse every folder connected to the project, connect more folders and open supported editors. Linked storage keeps its own connection and save rules. |
 | Chats | Find and reopen this project's conversations, including archived chats. |
 | Tasks | Track and assign work belonging to the project; open a task to change its status or attach a result. |
 | Calendar | Review dates and supporting deadline records. |
 | Tabular Review | Create or reopen a saved document-comparison table. |
 | Dashboards | Open saved live dashboards or snapshot reports. |
-| Back Office tab | Choose **+ > Back Office** in the workspace tab bar to use the directory in your workspace. |
+| Back Office tab | On **Home**, choose **Back Office** under the message box, or **More > Back Office**, to use the directory in a workspace tab. |
 
 A project with no open tab shows **Project Home** in a **Home** tab, and **Home** comes back when you close the last tab. Choose **+** in the workspace tab bar to go to **Home**: it selects the **Home** tab of that pane, or opens one there, ready for you to type. You can also hover over the project in the sidebar and click the pen icon (**New Chat**), or right-click the project and choose **Project overview**. Select a matter or client under the project name to open its record page in a tab of its own, named after the record.
 
 Sending a message on **Home**, or choosing a chat under **Recent chats**, turns that **Home** tab into the chat. Anything else you open from **Home**, such as a project page, a file or a linked record, opens in another tab and **Home** stays: with one pane, a second pane opens to the right of **Home**; with two or more, the tab opens in **Home**'s pane. A tab that is open already is selected instead. If sending fails, your draft stays on **Home** for you to retry.
 
-Type a message and press **Enter** or click **Send message** to start a chat in this project. Use **+** to attach files. **Recent chats** shows the four most recently updated chats that haven’t been archived. Click one to resume it, or choose **All chats** to search and filter the full list.
+Type a message and press **Enter** or click **Run task** to start a chat in this project. The message box is the same as in a new chat: use the paperclip to attach files, the plug to add a workflow, skill or connector, **@** to refer to a file and **/** for commands, and choose the model below. **Recent chats** shows the four most recently updated chats that haven’t been archived. Click one to resume it, or choose **All chats** to search and filter the full list.
+
+Under the message box, **Home** shows four apps. A new project shows **Browser**, **Folders & files**, **Back Office** and **Tabular Reviews**. After that, the four follow what you used last in this project, wherever you opened it: an app you open from **More**, a tab or a chat takes the place of the one you used longest ago, and the others keep their places. Chats don't count; you start them in the message box.
+
+Choose **More** to see every app: **Browser**, **Folders & files**, **Back Office**, **Tabular Reviews**, **Deadlines**, **Tasks**, **Notes**, **Recordings**, **Dashboards**, **Files…** (open one of the project's files) and, under **Your apps**, your own apps and your firm's. Choose an app to open it. Choose the pin beside an app to keep it on **Home**: pinned apps come first, in every project, and the other places follow what you used. You can pin up to four apps; to pin another, unpin one first by choosing its pin again.
 
 - Select **Next deadline** to open the next active deadline in the coming 90 days. Choose **Deadlines** to see the project calendar or **Tasks** to review work.
 - Choose **Folders & files** to browse the connected folders in the **Project Files** sidebar on the right. A file you choose there opens in a tab.

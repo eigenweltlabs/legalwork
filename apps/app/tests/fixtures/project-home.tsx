@@ -37,6 +37,8 @@ const { ProjectFoldersPanel } = await import("../../src/react-app/domains/worksp
 const { ProjectPersonalisationProvider } = await import("../../src/react-app/domains/workspace/project-personalisation-modal");
 const { PanelTabDestinationProvider } = await import("../../src/react-app/domains/session/panel/panel-tab-destination");
 const { t } = await import("../../src/i18n");
+const { useUiStateStore } = await import("../../src/react-app/shell/ui-state-store");
+const { useHomeAppsStore } = await import("../../src/react-app/domains/workspace/home-apps-store");
 
 const projectId = "desktop-project", workspaceId = "server-workspace";
 const group: WorkspaceSessionGroup = {
@@ -144,15 +146,19 @@ try {
   assert.equal(container.querySelector(".lw-home-project-picker"), null);
   assert.ok(container.querySelector(".lw-project-deadline")?.textContent?.includes("Next filing"));
   assert.doesNotMatch(container.textContent ?? "", /Later filing|Cancelled deadline|Meeting/);
+  // Home's box is the New Chat composer.
+  assert.ok(container.textContent?.includes(t("composer.placeholder")));
+  for (const label of [t("composer.attach_files"), t("composer.tools_label"), t("composer.run_task")])
+    assert.ok(container.querySelector(`button[aria-label="${label}"]`), label);
   const { $getRoot, getNearestEditorFromDOMNode } = await import("lexical");
   const editor = getNearestEditorFromDOMNode(container.querySelector('[contenteditable="true"]')!);
   assert.ok(editor);
   await act(async () => editor.update(() => $getRoot().selectEnd().insertText("Review the draft")));
-  await click(t("home.send"));
+  await click(t("composer.run_task"));
   await settle();
   assert.ok(container.textContent?.includes("Offline"));
   assert.equal(editor.getEditorState().read(() => $getRoot().getTextContent()), "Review the draft");
-  await click(t("home.send"));
+  await click(t("composer.run_task"));
   await settle();
   assert.deepEqual(submitted, ["example-chat", "Review the draft"]);
   assert.equal(editor.getEditorState().read(() => $getRoot().getTextContent()), "");
@@ -161,13 +167,47 @@ try {
   await click("Chat 5", sessions);
   assert.deepEqual(chats, ["5"]);
   await click(t("project_browser.recent"), sessions);
-  await click(t("projects.tasks"));
-  await click(t("native.deadlines"));
-  await click(t("projects.folders_files"));
-  await click(t("projects.tabular_reviews"));
-  await click(t("projects.notes"));
-  await click(t("recorder.recordings_title"));
-  assert.deepEqual(tabs.map(tab => tab.type === "project-view" && tab.view), ["sessions", "tasks", "calendar", "files", "reviews", "notes", "recordings"]);
+  {
+    // Four apps sit under the chat box: without history the defaults it has (no Browser or Back Office here), then the next in line.
+    const apps = container.querySelector(`nav[aria-label="Example"]`);
+    assert.ok(apps);
+    const shown = () => [...apps.querySelectorAll(":scope > button")].map(button => button.textContent?.trim());
+    const [folders, reviews, deadlines, tasks, notes, recordings, more] = ["projects.folders_files", "projects.tabular_reviews", "native.deadlines",
+      "projects.tasks", "projects.notes", "recorder.recordings_title", "projects.more_apps"].map(key => t(key));
+    assert.deepEqual(shown(), [folders, reviews, deadlines, tasks, more]);
+    await click(tasks, apps);
+    await click(deadlines, apps);
+    await click(reviews, apps);
+    await click(folders, apps);
+    assert.deepEqual(tabs.map(tab => tab.type === "project-view" && tab.view), ["sessions", "tasks", "calendar", "reviews"]);
+    // Folders & files opens in the sidebar.
+    assert.equal(useUiStateStore.getState().fileSidebarState[`workspace:${projectId}`], "files");
+    // More lists every app. One used from there joins the four in place of the one used longest ago; the others keep their places.
+    await click(more, apps);
+    await settle();
+    const all = document.querySelector(`[aria-label="${t("projects.all_apps")}"]`);
+    assert.ok(all);
+    assert.deepEqual([...all.querySelectorAll("button[aria-pressed]")].map(button => button.getAttribute("aria-label")),
+      [folders, reviews, deadlines, tasks, notes, recordings].map(name => t("projects.pin_home_app", { name })));
+    await click(notes, all);
+    await settle();
+    assert.equal(tabs.at(-1)?.type === "project-view" && tabs.at(-1)?.view, "notes");
+    assert.deepEqual(shown(), [folders, reviews, deadlines, notes, more]);
+    // A pinned app always shows, first. Four pins fill the row, and More says so.
+    await click(more, apps);
+    await settle();
+    const menu = document.querySelector(`[aria-label="${t("projects.all_apps")}"]`);
+    assert.ok(menu);
+    await click(t("projects.pin_home_app", { name: recordings }), menu);
+    assert.deepEqual(shown(), [recordings, folders, reviews, notes, more]);
+    for (const name of [tasks, notes, deadlines]) await click(t("projects.pin_home_app", { name }), menu);
+    assert.deepEqual(shown(), [recordings, tasks, notes, deadlines, more]);
+    assert.ok(menu.textContent?.includes(t("projects.home_apps_full")));
+    assert.ok(menu.querySelector<HTMLButtonElement>(`button[aria-label="${t("projects.pin_home_app", { name: folders })}"]`)?.disabled);
+    await click(t("projects.unpin_home_app", { name: tasks }), menu);
+    assert.deepEqual(useHomeAppsStore.getState().pinned, ["recordings", "notes", "calendar"]);
+    assert.deepEqual(shown(), [recordings, notes, deadlines, folders, more]);
+  }
   const menu = container.querySelector(`button[aria-label="${t("projects.project_options")}"]`);
   assert.ok(menu);
   await act(async () => { menu.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });

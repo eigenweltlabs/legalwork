@@ -21,9 +21,10 @@
 .lw-project-deadline:hover { background: var(--accent); }
 .lw-project-deadline time { white-space: nowrap; }
 
+/* Four apps and More. */
 .lw-project-home-shortcuts {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
   margin-block: 23px 24px;
 }
@@ -39,20 +40,49 @@
   border-radius: 12px;
   font-size: 13.5px;
   font-weight: 500;
-  overflow-wrap: anywhere;
 }
 
-.lw-project-home-shortcuts button:hover { background: var(--accent); }
-.lw-project-home-shortcuts button > .lucide {
+/* Labels stay on one line. */
+.lw-project-home-shortcuts button > :last-child {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lw-project-home-shortcuts button:hover,
+.lw-project-home-shortcuts button[data-popup-open] { background: var(--accent); }
+.lw-home-app-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--lw-text-secondary);
+}
+.lw-home-app-icon > * {
   width: 22px;
   height: 22px;
-  color: var(--lw-text-secondary);
   stroke-width: 1.6;
 }
 
 @container project-page (max-width: 740px) {
   .lw-project-home-content { width: calc(100% - 32px); }
-  .lw-project-home-shortcuts { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-block: 16px; }
+  .lw-project-home-shortcuts { margin-block: 16px; }
+  .lw-project-home-shortcuts button { font-size: 12.5px; }
+}
+
+@container project-page (max-width: 560px) {
+  /* Too narrow for five tiles: one list, icon beside label. */
+  .lw-project-home-shortcuts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .lw-project-home-shortcuts button {
+    grid-template-columns: 28px minmax(0, 1fr);
+    grid-template-rows: none;
+    justify-items: start;
+    gap: 10px;
+    padding: 4px 8px;
+    border-radius: 10px;
+    font-size: 13.5px;
+  }
 }
 
 @container project-page (max-width: 540px) {
@@ -70,6 +100,5 @@
 }
 
 @container project-page (max-width: 380px) {
-  .lw-project-home-shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lw-project-deadline time { white-space: normal; text-align: right; }
 }
