@@ -257,7 +257,6 @@ import { ensureDesktopLocalLegalworkConnection } from "./desktop-local-legalwork
 import { resolveLegalworkConnection } from "./legalwork-connection";
 import { useReloadCoordinator } from "./reload-coordinator";
 import { useShellShortcuts } from "./use-shell-shortcuts";
-import { useStartChat } from "../domains/session/sidebar/start-chat";
 import { useEngineReload } from "./use-engine-reload";
 import { useSessionGroupSync } from "./use-session-group-sync";
 import { useWorkspaceRouteState } from "./use-workspace-route-state";
@@ -434,7 +433,6 @@ export function SessionRoute() {
   const showTasks = mainPage === "tasks";
   const recorderOff = useOrgPolicyForbids("recorder.allow");
   const [recorderProject, setRecorderProject] = useState<{ id: string; name: string } | null>(null);
-  const recordingSessionStarting = useRef(false);
   // A task a notification asked to show: a null id opens the task list.
   // Chat chips open their task in the side panel instead.
   const [openTask, setOpenTask] = useState<{ id: string | null; at: number } | null>(null);
@@ -2095,15 +2093,17 @@ export function SessionRoute() {
   const goToNextSessionTab = useCallback(() => goToSessionTabByOffset(1), [goToSessionTabByOffset]);
   const goToPrevSessionTab = useCallback(() => goToSessionTabByOffset(-1), [goToSessionTabByOffset]);
 
-  const startChat = useStartChat();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
     terminalOpen,
     setTerminalOpen,
   } = useShellShortcuts({
-    // As the sidebar's Chat button: the open project's Home tab, otherwise Home.
-    onCreateChat: () => startChat(routeWorkspaceId || (selectedSessionId ? selectedWorkspaceId : null)),
+    onCreateChat: () => {
+      const openProjectId = routeWorkspaceId || (selectedSessionId ? selectedWorkspaceId : null);
+      if (openProjectId) void handleCreateChatInWorkspace(openProjectId);
+      else setNewChatOpen(true);
+    },
     onNextSessionTab: goToNextSessionTab,
     onPrevSessionTab: goToPrevSessionTab,
   });
@@ -2513,16 +2513,11 @@ export function SessionRoute() {
     useWorkdayRoute.setState({ mounted: true, workspace: workspaceServerId(observedWorkspace) || null, agents: observedAgents });
   }, [observedWorkspace, observedAgents]);
   useEffect(() => () => useWorkdayRoute.setState({ mounted: false, workspace: null }), []);
-  // The project page and a Home tab both own their workspace. The global
-  // Home picker can still point at an entirely different project or assistant.
+  // The global Home picker can point at an entirely different project or assistant.
   const projectPage = projectViewFromPath(location.pathname);
-  const hasHomeTab = usePanelTabStore(state => state.sessions[workspacePanelKey(selectedWorkspaceId)]?.tabs.some(
-    tab => tab.type === "project-view" && tab.view === "home"));
-  // With no tab open, a project shows Home as its start screen.
-  const noProjectTabs = usePanelTabStore(state => !state.sessions[workspacePanelKey(selectedWorkspaceId)]?.tabs.length);
   const composerProjectId = homePage ? homeProjectId : selectedWorkspaceId;
   const homeAssistant = !composerProjectId || workspaces.find(item => item.id === composerProjectId)?.preset === "main-assistant";
-  const homeComposerActive = homePage || projectPage === "home" || hasHomeTab || noProjectTabs && !homeAssistant;
+  const homeComposerActive = homePage;
   const homeModel = useChatModelPreferences(homeAssistant, homeComposerActive ? providerListQuery.data : undefined);
   const { picker: homePicker, startup: homeModelStartup } = useClassPicker({
     client, account: eigenweltEntitlementsQuery, providers: providerListQuery,
@@ -2891,22 +2886,7 @@ export function SessionRoute() {
       } : null}
       projectsPage={mainPage === "projects"}
       projectPage={projectPage}
-      renderProjectComposer={onCreated => !homePage && selectedWorkspaceId ? <AppHome {...homeComposer} inProject projectId={selectedWorkspaceId}
-        onSend={(text, attachments, parts) => handleHomeSend(text, attachments, parts, onCreated)} /> : null}
       onRenameProject={(name) => handleRenameWorkspace(selectedWorkspaceId, name)}
-      onCreateProjectSession={async (shareRecording, onCreated) => {
-        if (recordingSessionStarting.current) return;
-        recordingSessionStarting.current = true;
-        const recorder = useRecorderStore.getState();
-        const recording = recorder.recording;
-        try {
-          await handleCreateChatInWorkspace(selectedWorkspaceId, {
-            onCreated,
-            shareRecordingId: shareRecording && recording && recording.id !== recorder.dictationRecordingId && !recorder.finalizing
-              ? recording.id : undefined,
-          });
-        } finally { recordingSessionStarting.current = false; }
-      }}
       projectCalendarView={<ProjectCalendarView
         scoped={{ projectId: selectedWorkspaceId, projectName: selectedWorkspace?.displayNameResolved || selectedWorkspaceId, client: selectedWorkspaceEndpoint?.client ?? client, personalClient: client, workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId }}
         all={{ client, projects: calendarSources, remoteSources: [] }} />}

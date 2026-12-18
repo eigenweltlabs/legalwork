@@ -14,7 +14,6 @@ import { ReactSessionComposer } from "../surface/composer/composer";
 import { buildComposerDraft } from "../surface/composer/composer-draft";
 import { encodeComposerMentionValue, type ComposerMentionKind } from "../surface/composer/mention-encoding";
 import type { ComposerPastePart } from "../surface/composer-state-store";
-import { useHomeComposerFocus } from "./home-focus";
 import { activeHomeAttachments, hasHomeFileDrop, homeAttachmentToken, homeClipboardAttachment, readHomeFileReference, replaceHomeAttachmentTokens, stageHomeAttachment, type HomeDraftAttachment, type HomeFileReference } from "./home-attachments";
 import { useProjectFiles } from "../../workspace/project-file-context";
 import { t } from "@/i18n";
@@ -23,15 +22,11 @@ import "./app-home.css";
 import { useEngineStarting } from "@/react-app/shell/engine-readiness";
 
 type HomeTarget = {
-  inProject?: false;
   workspaces: WorkspaceInfo[];
   projectId: string | null;
   assistantProfile?: AssistantProfile;
   onProjectChange: (id: string | null) => void;
   onCreateProject: () => void;
-} | {
-  inProject: true;
-  projectId: string;
 };
 
 /** What the draft's mentions (skills, connectors, files) and pasted text chips stand for. */
@@ -74,18 +69,16 @@ export function AppHome(props: AppHomeProps) {
   const root = useRef<HTMLDivElement>(null);
   const sendingRef = useRef(false);
   const copiedFiles = useRef(new Map<string, File>());
-  const project = !props.inProject && props.workspaces.find((workspace) => workspace.id === props.projectId);
-  const assistantName = (!props.inProject && props.assistantProfile?.name) || t("assistant.title");
+  const project = props.workspaces.find((workspace) => workspace.id === props.projectId);
+  const assistantName = props.assistantProfile?.name || t("assistant.title");
   const busy = props.disabled || sending;
   // While the AI engine starts, typing works and the send button waits.
   const engineStarting = useEngineStarting();
   const sendBlocked = props.disabled || engineStarting || Boolean(props.modelStartup);
   const focusPrompt = () => root.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus();
   useEffect(() => {
-    if (!props.inProject && !props.disabled && !sending) focusPrompt();
-  }, [props.inProject, props.disabled, sending]);
-  // New chat (sidebar, Cmd/Ctrl+N) opens a Home and asks its composer for the cursor.
-  useHomeComposerFocus(props.inProject ? props.projectId : "", root);
+    if (!props.disabled && !sending) focusPrompt();
+  }, [props.disabled, sending]);
 
   const addAttachments = (incoming: (File | HomeFileReference)[]) => {
     if (busy || sendingRef.current) return;
@@ -113,16 +106,6 @@ export function AppHome(props: AppHomeProps) {
         return { ...attachment, source: file };
       }));
       await props.onSend(message, active, { mentions, pasteParts });
-      // A project Home tab can stay mounted after the new chat opens.
-      if (props.inProject) {
-        setText("");
-        setAttachments([]);
-        setMentions({});
-        setPasteParts([]);
-        copiedFiles.current.clear();
-        sendingRef.current = false;
-        setSending(false);
-      }
     } catch (error) {
       setError(error instanceof Error ? error.message : t("home.send_failed"));
       sendingRef.current = false;
@@ -142,7 +125,7 @@ export function AppHome(props: AppHomeProps) {
 
   const composer = (embedded: boolean) => <div data-chat-dropzone="" onDragOver={dropFiles} onDrop={dropFiles}><ReactSessionComposer
     embedded={embedded}
-    draft={sending && !props.inProject ? "" : text}
+    draft={sending ? "" : text}
     mentions={{ ...mentions, ...Object.fromEntries(attachments.map(({ value, kind }) => [value, kind])) }}
     onDraftChange={setText}
     onSend={() => sendText(text)}
@@ -217,7 +200,7 @@ export function AppHome(props: AppHomeProps) {
     ) : undefined}
   /></div>;
 
-  if (sending && !props.inProject) {
+  if (sending) {
     const displayText = buildComposerDraft(replaceHomeAttachmentTokens(text, attachments, ({ source }) => source instanceof File ? source.name : source.file.name), [], mentions, pasteParts).resolvedText;
     return (
       <div ref={root} className="lw-home-sending lw-session-typography" data-testid="home-sending" aria-busy="true">
@@ -236,7 +219,8 @@ export function AppHome(props: AppHomeProps) {
 
   const form = <form aria-label={t("home.start_chat")} aria-busy={sending} onSubmit={(event) => { event.preventDefault(); void sendText(text); }}>
     {composer(true)}
-    {!props.inProject && <div className="lw-home-project-bar">
+    {/* Only the project picker: where the chat starts. */}
+    <div className="lw-home-project-bar">
       <DropdownMenu>
         <DropdownMenuTrigger render={<Button type="button" variant="ghost" disabled={busy} className="lw-home-project-picker" />}>
           {project ? <Folder size={18} /> : <AssistantAvatar icon={props.assistantProfile?.icon} />}<span>{project ? project.displayName || project.name : assistantName}</span><ChevronDown size={14} />
@@ -248,12 +232,10 @@ export function AppHome(props: AppHomeProps) {
           {props.workspaces.map((workspace) => <DropdownMenuItem key={workspace.id} onClick={() => props.onProjectChange(workspace.id)}><Folder size={16} /><span className="truncate">{workspace.displayName || workspace.name}</span></DropdownMenuItem>)}
         </DropdownMenuContent>
       </DropdownMenu>
-      <span className="lw-home-project-hint">{project ? t("home.existing_project_hint") : t("home.assistant_hint", { name: assistantName })}</span>
-    </div>}
+    </div>
     {error ? <p role="alert" className="lw-home-error">{error}</p> : null}
     {sending && <p role="status" className="mt-2 text-center text-xs text-muted-foreground">{t("home.sending_message")}</p>}
   </form>;
-  if (props.inProject) return <div ref={root} className="lw-project-composer">{form}</div>;
   return (
     <div ref={root} className="lw-app-home" data-testid="app-home">
       <div className="lw-app-home-content">

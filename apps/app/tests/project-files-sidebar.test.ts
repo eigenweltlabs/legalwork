@@ -18,12 +18,12 @@ test("a Folders & files tab closes and its project's sidebar shows the files", (
   const scope = workspacePanelKey("project-a");
   const other = workspacePanelKey("project-b");
   useUiStateStore.setState({ fileSidebarState: {} });
-  store.getState().openTab(scope, projectViewTab("home", "Home"));
+  store.getState().openTab(scope, projectViewTab("calendar", "Calendar"));
   store.getState().openTab(scope, projectViewTab("files", "Folders & files"));
   store.getState().openTab(other, projectViewTab("workflows", "Workflows"));
   moveFilesTabsToSidebar(store.getState());
   const tabs = store.getState().sessions[scope]?.tabs ?? [];
-  expect(tabs.map(tab => tab.type === "project-view" ? tab.view : tab.type)).toEqual(["home"]);
+  expect(tabs.map(tab => tab.type === "project-view" ? tab.view : tab.type)).toEqual(["calendar"]);
   expect(useUiStateStore.getState().fileSidebarState[scope]).toBe("files");
   expect(useUiStateStore.getState().fileSidebarState[other]).toBeUndefined();
   expect(store.getState().sessions[other]?.tabs).toHaveLength(1);

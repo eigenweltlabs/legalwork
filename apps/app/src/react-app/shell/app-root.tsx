@@ -30,7 +30,6 @@ import { StealthMode } from "./stealth-mode";
 import { DesktopTimeActivityListener } from "./desktop-time-activity";
 import { BackgroundWorkListener } from "./background-work";
 import { ProjectFilesSidebarListener } from "../domains/session/panel/project-files-sidebar";
-import { HomeAppUsageListener } from "../domains/workspace/home-apps-store";
 import { RequestNotificationsListener } from "./request-notifications-listener";
 import { TaskNotificationsListener } from "./task-notifications-listener";
 import { AssistantNotificationsListener } from "./assistant-notifications-listener";
@@ -81,7 +80,6 @@ export function AppRoot() {
           <DesktopTimeActivityListener />
           <BackgroundWorkListener />
           <ProjectFilesSidebarListener />
-          <HomeAppUsageListener />
           <Routes>
               <Route
                 path="/welcome"

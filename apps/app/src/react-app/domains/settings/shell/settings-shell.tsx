@@ -85,6 +85,7 @@ export function SettingsShell(props: SettingsShellProps) {
     "--sidebar-width-icon": "var(--lw-window-left-rail-width)",
   };
   const actions: MainRailActions = {
+    navHome: { onClick: () => navigate("/home") },
     navAssistant: {
       profile: savedAssistant?.profile,
       disabled: !props.accountClient,

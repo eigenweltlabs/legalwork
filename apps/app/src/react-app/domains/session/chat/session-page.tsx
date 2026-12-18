@@ -18,20 +18,19 @@ import { ProjectFileProvider } from "../../workspace/project-file-context";
 import { isSessionListed, useSessionListRevision } from "../sidebar/session-list-visibility";
 import { ProjectFilesPage } from "../../workspace/project-files-page";
 import { ProjectFoldersPanel } from "../../workspace/project-folders-panel";
-import { ProjectSessionPreview, ProjectSessionsPage } from "../../workspace/project-sessions-page";
+import { ProjectSessionsPage } from "../../workspace/project-sessions-page";
 import { workspaceViewRoute } from "../../../shell/workspace-routes";
 import { PanelTabDestinationProvider } from "../panel/panel-tab-destination";
 import { WorkspaceViewMenu } from "../panel/workspace-view-menu";
 import { openWorkspaceWindow, restoreWorkspaceWindow } from "../panel/workspace-window";
-import { chatPanelTab, openFromProjectHome, projectViewTab, requestPanelTab, type ProjectView } from "../panel/panel-tab-store";
-import { ProjectHomeTab, type WorkspaceOpenDestination } from "../panel/workspace-open-items";
+import { chatPanelTab, projectViewTab, type ProjectView } from "../panel/panel-tab-store";
+import type { WorkspaceOpenDestination } from "../panel/workspace-open-items";
 import { projectViewLabel } from "../panel/side-panel";
 import { WindowMenubar } from "@/react-app/shell/window-menubar";
 import type { AssistantProfile } from "@legalwork/types/main-assistant";
 import { useSearchNavigation } from "@/react-app/shell/search-navigation";
 import { ProjectReviews } from "../../reviews/project-reviews";
 import { ProjectsPage } from "../../workspace/projects-page";
-import { ProjectHome } from "../../workspace/project-home";
 import { ProjectNotesPage } from "../../workspace/project-notes-page";
 import { ProjectRecordingsPage } from "../../workspace/project-recordings";
 import { ProjectPersonalisationProvider } from "../../workspace/project-personalisation-modal";
@@ -42,7 +41,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ChevronLeft, ChevronRight, Columns2, Folder, MessageSquare, PanelsTopLeft, Plus, Settings2, X, Zap } from "lucide-react";
+import { ChevronLeft, ChevronRight, Columns2, Folder, MessageSquare, PanelsTopLeft, Plus, Settings2, SquareMenu, X, Zap } from "lucide-react";
+import { ProjectDetails } from "../../workspace/project-details";
 
 import { t } from "../../../../i18n";
 import { ReconnectNotice, type ReconnectNoticeProps } from "@/components/chat/reconnect-notice";
@@ -290,12 +290,10 @@ export type SessionPageProps = {
   projectsPage?: boolean;
   homePage?: boolean;
   projectPage?: ProjectView;
-  renderProjectComposer?: (onCreated?: (sessionId: string) => void) => React.ReactNode;
   onRenameProject?: (name: string) => Promise<boolean>;
   projectTasksView?: React.ReactNode | ((embedded: boolean, inWorkspace: boolean) => React.ReactNode);
   projectCalendarView?: React.ReactNode;
   onStartProjectRecording: () => void;
-  onCreateProjectSession?: (shareRecording: boolean, onCreated?: (sessionId: string) => void) => void | Promise<void>;
   terminalOpen?: boolean;
   onTerminalOpenChange?: (open: boolean) => void;
   onSessionTabsChange?: (tabs: OpenSessionTab[]) => void;
@@ -468,7 +466,9 @@ export function SessionPage(props: SessionPageProps) {
   const setSidePanelState = useUiStateStore((state) => state.setSidePanelState);
   const toggleSidePanelState = useUiStateStore((state) => state.toggleSidePanelState);
   const storedFileSidebar = useUiStateStore((state) => state.fileSidebarState[panelStateSessionId] ?? null);
-  const fileSidebar = storedFileSidebar === "wiki" ? null : storedFileSidebar;
+  // A project's details: not for a wiki's or the assistant's workspace.
+  const projectDetails = !wikiWorkspace && !assistantWorkspace && Boolean(props.selectedWorkspaceId);
+  const fileSidebar = storedFileSidebar === "wiki" || (storedFileSidebar === "details" && !projectDetails) ? null : storedFileSidebar;
   const setFileSidebarState = useUiStateStore((state) => state.setFileSidebarState);
   useEffect(() => {
     const search = new URLSearchParams(location.search);
@@ -535,7 +535,7 @@ export function SessionPage(props: SessionPageProps) {
   const preserveSidePanelOnPanelOpenRef = useRef(false);
 
   const setCurrentSidePanel = useCallback(function setPanel(panel: SidePanelItem | null) {
-    if (panel === "files" || panel === "memory" || panel === "wiki") {
+    if (panel === "files" || panel === "memory" || panel === "wiki" || panel === "details") {
       setFileSidebarState(panelStateSessionId, panel);
       return;
     }
@@ -584,7 +584,7 @@ export function SessionPage(props: SessionPageProps) {
   }, [setSidePanelState]);
 
   const toggleCurrentSidePanel = useCallback(function togglePanel(panel: SidePanelItem) {
-    if (panel === "files" || panel === "memory" || panel === "wiki") {
+    if (panel === "files" || panel === "memory" || panel === "wiki" || panel === "details") {
       setFileSidebarState(panelStateSessionId, fileSidebar === panel ? null : panel);
       return;
     }
@@ -1176,7 +1176,6 @@ export function SessionPage(props: SessionPageProps) {
             projectId={props.selectedWorkspaceId}
             renderRequests={props.renderRequests}
             renderProjectView={wikiWorkspace ? undefined : (view, active, tabId) => renderProjectView(view, true, active, tabId)}
-            projectHome={!wikiWorkspace && !assistantWorkspace}
             renderBackOffice={(tab, active) => props.legalworkServerClient
               ? <BackOfficeWorkspaceTab client={props.legalworkServerClient} scope={workspaceScope} tab={tab} active={active} />
               : <p className="p-6">{t("projects.connecting")}</p>}
@@ -1242,11 +1241,6 @@ export function SessionPage(props: SessionPageProps) {
       </Button>
     );
   };
-  // A chat started or reopened on a Home tab takes that tab's place.
-  const openHomeChat = (homeId: string) => (id: string) => {
-    const info = sessionInfo(id);
-    openFromProjectHome(workspaceScope, homeId, chatPanelTab(id, getDisplaySessionTitle(info?.title), info?.parentID ?? undefined));
-  };
   const renderProjectView = (view: ProjectView, inWorkspace = true, active = true, tabId?: string) => view === "dashboards" ? (
     props.legalworkServerClient && props.runtimeWorkspaceId ? <ProjectDashboards client={props.legalworkServerClient} workspaceId={props.runtimeWorkspaceId} onOpen={view => { openTab(workspaceScope, viewPanelTab(props.legalworkServerClient!.baseUrl, { owner: view.owner, viewId: view.id }, view.title)); if (!timeWorkspaceActive) navigate(workspaceSessionRoute(props.selectedWorkspaceId) + "?view=workspace"); }} /> : <p className="p-6">{t("projects.connecting")}</p>
   ) : view === "reviews" ? (
@@ -1292,35 +1286,6 @@ export function SessionPage(props: SessionPageProps) {
         return true;
       }}
     /> : <p className="lw-project-page-content lw-project-page-top text-muted-foreground">{t("projects.connecting")}</p>
-  ) : view === "home" ? (
-    props.legalworkServerClient && props.runtimeWorkspaceId ? <PanelTabDestinationProvider
-      destination={{ kind: "workspace", workspaceId: props.selectedWorkspaceId }}
-      onOpen={(tab, options) => {
-        if (tabId) openFromProjectHome(workspaceScope, tabId, tab, { preview: options?.preview });
-        else if (tab.type === "project-view") navigate(tab.view === "back-office" ? tab.backOfficePath ?? "/back-office" : workspaceViewRoute(props.selectedWorkspaceId, tab.view));
-        else requestPanelTab(tab, { kind: "workspace", workspaceId: props.selectedWorkspaceId }, options);
-      }}><ProjectHomeTab id={tabId}>
-      <ProjectHome
-        key={props.selectedWorkspaceId}
-        client={props.legalworkServerClient}
-        workspaceId={props.runtimeWorkspaceId}
-        projectId={props.selectedWorkspaceId}
-        isRemoteWorkspace={false}
-        onStartRecording={props.onStartProjectRecording}
-        active={active}
-        name={props.selectedWorkspaceDisplay.displayName || props.selectedWorkspaceDisplay.name || props.selectedWorkspaceId}
-        onOpenFile={openWorkspaceFileEntry}
-        onNewSession={(shareRecording) => props.onCreateProjectSession
-          ? props.onCreateProjectSession(shareRecording, tabId ? openHomeChat(tabId) : undefined)
-          : void props.sidebar.onCreateChatInWorkspace(props.selectedWorkspaceId)}
-        composer={props.renderProjectComposer?.(tabId ? openHomeChat(tabId) : undefined)}
-        sessionsPreview={<ProjectSessionPreview {...projectSessionList} onOpen={id => {
-          if (tabId) openHomeChat(tabId)(id);
-          projectSessionList.onOpen(id);
-        }} />}
-        onRename={props.onRenameProject}
-      />
-    </ProjectHomeTab></PanelTabDestinationProvider> : <p className="lw-project-page-content lw-project-page-top text-muted-foreground">{t("projects.connecting")}</p>
   ) : null;
 
   const fileSidebars = (
@@ -1330,6 +1295,18 @@ export function SessionPage(props: SessionPageProps) {
       viewerOpen={sidePanelOpen}
       onResize={setFilesHeaderWidth}
       memory={memoryDrivePanel}
+      details={projectDetails && props.legalworkServerClient && props.runtimeWorkspaceId ? <ProjectDetails
+        key={props.selectedWorkspaceId}
+        client={props.legalworkServerClient}
+        workspaceId={props.runtimeWorkspaceId}
+        projectId={props.selectedWorkspaceId}
+        isRemoteWorkspace={false}
+        onStartRecording={props.onStartProjectRecording}
+        active={fileSidebar === "details"}
+        name={workspaceName}
+        onOpenFile={openWorkspaceFileEntry}
+        onRename={props.onRenameProject}
+      /> : null}
       files={(
         // Every folder connected to the project, as on its Files page.
         <ProjectFoldersPanel onOpenStorageFile={openStorageFile} local={{
@@ -1363,6 +1340,21 @@ export function SessionPage(props: SessionPageProps) {
       <Folder size={17} />
     </Button>
   );
+
+  const projectDetailsRailButton = projectDetails ? (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      className={cn("lw-session-rail-button hover:bg-muted hover:text-foreground", fileSidebar === "details" && "text-foreground")}
+      onClick={() => toggleCurrentSidePanel("details")}
+      title={t("projects.details.title")}
+      aria-label={t("projects.details.title")}
+      aria-pressed={fileSidebar === "details"}
+      disabled={!props.legalworkServerClient || !props.runtimeWorkspaceId}
+    >
+      <SquareMenu size={17} />
+    </Button>
+  ) : null;
 
   // On an app's own page the title bar names the app; on /apps, the library.
   const openAppId = props.sidebar.activeNav === "apps" ? appPageId(location.pathname) : null;
@@ -1744,6 +1736,7 @@ export function SessionPage(props: SessionPageProps) {
           </ResizablePanelGroup>
           {shellConfig.panelRail ? (
           <aside aria-label={t("session.workspace_tools")} className="lw-session-rail flex w-[var(--lw-window-right-rail-width)] shrink-0 flex-col items-center gap-1.5 px-1 py-2 text-muted-foreground mac:titlebar-no-drag">
+              {projectDetailsRailButton}
               {workspaceFilesRailButton}
 
               <Button

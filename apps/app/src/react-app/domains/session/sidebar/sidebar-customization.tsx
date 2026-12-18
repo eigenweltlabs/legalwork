@@ -15,6 +15,7 @@ export const SIDEBAR_ITEMS = {
   navRequests: { label: "requests.title", icon: MailOpen },
   navBackOffice: { label: "sidebar.backOffice", icon: BriefcaseBusiness },
   navTimeTracking: { label: "timesheets.workspace_title", icon: Timer },
+  navHome: { label: "home.nav_label", icon: House },
   navAssistant: { label: "assistant.title" },
   navScheduled: { label: "scheduled.title", icon: Clock },
   navCalendar: { label: "calendar.title", icon: CalendarDays },

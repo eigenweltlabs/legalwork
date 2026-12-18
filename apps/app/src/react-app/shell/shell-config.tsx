@@ -9,12 +9,12 @@ import { useOrgPolicy } from "../domains/connections/org-policy";
 /*  Types                                                              */
 /* ------------------------------------------------------------------ */
 
-export type ShellNavKey = "navAssistant" | "navScheduled" | "navCalendar" | "navProjects" | "navFiles" | "navTasks" | "navWorkflows" | "navRecorder" | "navWikis" | "navEvaluations" | "navBackOffice" | "navTimeTracking" | "navRequests" | "navStore";
+export type ShellNavKey = "navHome" | "navAssistant" | "navScheduled" | "navCalendar" | "navProjects" | "navFiles" | "navTasks" | "navWorkflows" | "navRecorder" | "navWikis" | "navEvaluations" | "navBackOffice" | "navTimeTracking" | "navRequests" | "navStore";
 export type ShellWindowNavKey = Exclude<ShellNavKey, "navAssistant" | "navBackOffice" | "navTimeTracking" | "navRequests" | "navFiles" | "navStore">;
 /** An entry of the navigation rail: one of LegalWork's own, or an app pinned at that position. */
 export type RailKey = ShellNavKey | AppRailKey;
 
-export const DEFAULT_NAV_ORDER: ShellNavKey[] = ["navAssistant", "navProjects", "navFiles", "navCalendar", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations", "navTimeTracking", "navBackOffice", "navRequests", "navStore"];
+export const DEFAULT_NAV_ORDER: ShellNavKey[] = ["navHome", "navAssistant", "navProjects", "navFiles", "navCalendar", "navTasks", "navScheduled", "navWorkflows", "navRecorder", "navWikis", "navEvaluations", "navTimeTracking", "navBackOffice", "navRequests", "navStore"];
 
 export type ChatSectionKey = "navNewChat" | "sectionPinned" | "sectionPinnedProjects" | "sectionSharedProjects" | "sectionProjects" | "sectionRecent";
 export type ProjectNavKey = "projectCalendar" | "projectHome" | "projectReviews" | "projectTasks" | "projectFiles" | "projectSessions";
@@ -23,6 +23,7 @@ const DEFAULT_PROJECT_ORDER: ProjectNavKey[] = ["projectHome", "projectCalendar"
 
 export type ShellConfig = {
   newWindowBehavior: "ask" | "empty" | "copy";
+  navHome: boolean;
   navCalendar: boolean;
   navScheduled: boolean;
   navProjects: boolean;
@@ -92,6 +93,7 @@ export const DEFAULT_SHELL_CONFIG: ShellConfig = {
   newWindowBehavior: "ask",
   navOrder: DEFAULT_NAV_ORDER,
   navStore: false,
+  navHome: true,
   navCalendar: false,
   navScheduled: false,
   navProjects: false,
@@ -199,18 +201,18 @@ export function readShellConfig(): ShellConfig {
     const parsed = JSON.parse(raw);
     const next = { ...DEFAULT_SHELL_CONFIG, ...parsed };
     // Before More apps the rail stored all the old defaults as visible.
-    // Start those profiles with the new defaults. Retain installed app
+    // Start those profiles with the five new defaults. Retain installed app
     // pins in their relative order and leave all other preferences alone.
     const legacyRail = parsed.navStore === undefined && (parsed.navRequests !== undefined || parsed.sidebarAppsAsked !== undefined || parsed.navScheduled === true);
     if (legacyRail) {
       for (const key of DEFAULT_NAV_ORDER) next[key] = DEFAULT_SHELL_CONFIG[key];
     }
-    const savedNavOrder = Array.isArray(next.navOrder) ? next.navOrder.flatMap((key: unknown) => key === "navNewChat" ? ["navProjects"] : [key]) : next.navOrder;
+    const savedNavOrder = Array.isArray(next.navOrder) ? next.navOrder.flatMap((key: unknown) => key === "navNewChat" ? ["navHome", "navProjects"] : [key]) : next.navOrder;
     const navOrder = readOrder<RailKey>(savedNavOrder, DEFAULT_NAV_ORDER, PINNED_APP_KEY);
     // Place newly available items beside their default neighbors, preserving saved ordering.
     if (Array.isArray(savedNavOrder) && !savedNavOrder.includes("navAssistant")) {
       navOrder.splice(navOrder.indexOf("navAssistant"), 1);
-      navOrder.unshift("navAssistant");
+      navOrder.splice(navOrder.indexOf("navHome") + 1, 0, "navAssistant");
     }
     if (Array.isArray(savedNavOrder) && !savedNavOrder.includes("navCalendar")) {
       navOrder.splice(navOrder.indexOf("navCalendar"), 1);

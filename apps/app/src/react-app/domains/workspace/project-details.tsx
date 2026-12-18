@@ -5,7 +5,7 @@ import { useProjectPersonalisation } from "./project-personalisation-modal";
 import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, AudioLines, CalendarClock, Ellipsis, Folder, Mic, Pencil, Pin, Settings2, Square, SquareCheck, SquarePen, StickyNote, TableProperties, WandSparkles } from "lucide-react";
+import { CalendarClock, ChevronRight, Ellipsis, Mic, Pencil, Pin, Settings2, Square, SquareCheck, StickyNote, TableProperties, WandSparkles } from "lucide-react";
 import { LegalworkServerError, type LegalworkServerClient, type LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -22,15 +22,9 @@ import { ProjectTaskDialog } from "./project-task-dialog";
 import { NextProjectDeadline } from "../calendar/upcoming-deadlines";
 import { useRefreshProjectNotes } from "./project-notes-page";
 import { useRequestPanelTab } from "../session/panel/panel-tab-destination";
-import { backOfficeRecordTab, projectViewTab } from "../session/panel/panel-tab-store";
-import { projectViewLabel } from "../session/panel/project-view";
-import { useOpenProjectFiles } from "../session/panel/project-files-sidebar";
-import type { WorkspaceOpenItem } from "../session/panel/workspace-open-items";
-import { ProjectHomeApps } from "./project-home-apps";
+import { backOfficeRecordTab } from "../session/panel/panel-tab-store";
 import { ReviewNameDialog } from "../reviews/review-documents";
 import { refreshReview, reviewTab } from "../reviews/review-list";
-import "./project-home.css";
-import { ProjectFilesDropzone } from "./project-files-dropzone";
 import { useRecorderStore } from "../recorder/recorder-store";
 import { useProjectFavoritesStore } from "./project-favorites-store";
 import { t } from "@/i18n";
@@ -71,7 +65,20 @@ async function saveProjectField(client: LegalworkServerClient, workspaceId: stri
   }
 }
 
-export function ProjectHome(props: {
+/** A titled part of the details sidebar. */
+function DetailsSection({ title, children }: { title: string; children: ReactNode }) {
+  return <section aria-label={title} className="border-t border-border/70 px-3 py-3">
+    <h3 className="px-2 pb-1.5 text-xs font-medium text-muted-foreground">{title}</h3>
+    {children}
+  </section>;
+}
+
+/**
+ * The project's details in the right-hand sidebar: its name, sharing,
+ * matters and clients, next deadline and personalization. What the project
+ * opens is under + in its tab strip.
+ */
+export function ProjectDetails(props: {
   client: LegalworkServerClient;
   workspaceId: string;
   projectId: string;
@@ -80,26 +87,12 @@ export function ProjectHome(props: {
   onStartRecording: () => void;
   name: string;
   onOpenFile: (entry: LegalworkWorkspaceDirectoryEntry) => void;
-  onNewSession: (shareRecording: boolean) => void | Promise<void>;
-  composer?: ReactNode;
-  sessionsPreview: ReactNode;
   onRename?: (name: string) => Promise<boolean>;
 }) {
   const { client, workspaceId } = props;
   const navigate = useNavigate();
   const requestTab = useRequestPanelTab({ kind: "workspace", workspaceId: props.projectId });
   const [section, setSection] = useState<"edit" | "scheduled" | null>(null);
-  const openView = (view: "tasks" | "calendar" | "reviews" | "sessions" | "notes" | "recordings") => requestTab(projectViewTab(view, projectViewLabel(view)));
-  const openProjectFiles = useOpenProjectFiles();
-  // Home's own apps; More adds the workspace's pages and apps.
-  const ownApps: WorkspaceOpenItem[] = [
-    { id: "folders", label: t("projects.folders_files"), icon: <Folder />, group: "page", open: () => openProjectFiles(props.projectId) },
-    { id: "calendar", label: t("native.deadlines"), icon: <CalendarClock />, group: "page", open: () => openView("calendar") },
-    { id: "tasks", label: t("projects.tasks"), icon: <SquareCheck />, group: "page", open: () => openView("tasks") },
-    { id: "reviews", label: t("projects.tabular_reviews"), icon: <TableProperties />, group: "page", open: () => openView("reviews") },
-    { id: "notes", label: t("projects.notes"), icon: <StickyNote />, group: "page", open: () => openView("notes") },
-    { id: "recordings", label: t("recorder.recordings_title"), icon: <AudioLines />, group: "page", open: () => openView("recordings") },
-  ];
   const openPersonalisation = useProjectPersonalisation();
   const recordingActive = useRecorderStore((state) => Boolean(state.recording && state.recording.id !== state.dictationRecordingId));
   const recordingStarting = useRecorderStore((state) => state.starting || Boolean(state.importing) || Boolean(state.recording && state.recording.id === state.dictationRecordingId));
@@ -114,44 +107,33 @@ export function ProjectHome(props: {
   const [taskOpen, setTaskOpen] = useState(false);
   const [editMetadata, setEditMetadata] = useState<ProjectDetails | null>(null);
   useEffect(() => { setEditMetadata(null); }, [workspaceId, client.baseUrl]);
-  const [sessionStarting, setSessionStarting] = useState(false);
-  const newSession = async (shareRecording: boolean) => {
-    if (sessionStarting) return;
-    setSessionStarting(true);
-    try { await props.onNewSession(shareRecording); }
-    finally { setSessionStarting(false); }
-  };
   const details = useQuery({
     queryKey: ["project", workspaceId],
     queryFn: () => client.getProjectDetails(workspaceId),
   });
   const notesFolder = useProjectNotesFolder(client, workspaceId);
   const refreshNotes = useRefreshProjectNotes(workspaceId);
+  const empty = (text: string) => <p className="px-2 py-1 text-[13px] text-muted-foreground">{text}</p>;
 
   return (
-    <ProjectFilesDropzone projectId={props.projectId} workspaceId={workspaceId} isRemoteWorkspace={props.isRemoteWorkspace}>
-    <div className="@container/project-page flex min-h-0 flex-1 flex-col overflow-y-auto" data-testid="project-home">
-      <header className="flex shrink-0 flex-wrap items-center gap-2 px-4 pt-4 @min-[640px]/project-page:px-7">
-        {!props.isRemoteWorkspace && <ProjectSyncNotice client={client} workspaceId={workspaceId} onOpenFile={props.onOpenFile} />}
-        <div className="ml-auto flex items-center gap-2">
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-background text-sm" data-testid="project-details" aria-label={t("projects.details.title")}>
+      <header className="flex flex-col gap-2.5 px-5 pt-4 pb-3">
+        <div className="flex items-start gap-1">
+          <h2 className="min-w-0 flex-1 pt-1 text-[15px] leading-snug font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]">{props.name}</h2>
           <Tooltip>
-            <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={favoriteLabel} aria-pressed={isFavorite} onClick={() => toggleFavorite(workspaceId)}>
+            <TooltipTrigger render={<Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={favoriteLabel} aria-pressed={isFavorite} onClick={() => toggleFavorite(workspaceId)}>
               <Pin className={cn("size-4 rotate-[32deg]", isFavorite && "fill-current text-foreground")} />
             </Button>} />
             <TooltipContent>{favoriteLabel}</TooltipContent>
           </Tooltip>
-          {!props.isRemoteWorkspace && <ProjectShareButton client={client} workspaceId={workspaceId} projectName={props.name} />}
           <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("projects.project_options")}><Ellipsis /></Button>} />
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t("projects.project_options")}><Ellipsis /></Button>} />
             <DropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => setSection("edit")}><Pencil />{t("projects.edit_project")}</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => openPersonalisation(props.projectId)}><WandSparkles />{t("personalisation.project_prompt_menu")}</DropdownMenuItem>
               <DropdownMenuItem disabled={!details.data} onClick={() => setEditMetadata(details.data ?? null)}><Settings2 />{t("projects.customize_connections")}</DropdownMenuItem>
               <DropdownMenuItem onClick={() => setSection("scheduled")}><CalendarClock />{t("projects.scheduled_tasks")}</DropdownMenuItem>
               <DropdownMenuItem onClick={() => navigate(`/settings/billing?project=${encodeURIComponent(workspaceId)}`)}><Settings2 />{t("back_office.billing.settings")}</DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem disabled={sessionStarting || recordingFinalizing} onClick={() => void newSession(recordingActive)}><SquarePen />{t(recordingActive ? "projects.new_chat_recording_on" : "projects.new_chat")}</DropdownMenuItem>
-              {recordingActive && <DropdownMenuItem disabled={sessionStarting || recordingFinalizing} onClick={() => void newSession(false)}><SquarePen />{t("projects.new_chat_recording_off")}</DropdownMenuItem>}
               <DropdownMenuItem onClick={() => setCreatingReview(true)}><TableProperties />{t("projects.new_tabular_review")}</DropdownMenuItem>
               <DropdownMenuItem onClick={() => setNoteOpen(true)}><StickyNote />{t("projects.add_note")}</DropdownMenuItem>
               <DropdownMenuItem onClick={() => setTaskOpen(true)}><SquareCheck />{t("tasks.new_task")}</DropdownMenuItem>
@@ -161,36 +143,33 @@ export function ProjectHome(props: {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+        {!props.isRemoteWorkspace && <div className="flex flex-wrap items-center gap-2">
+          <ProjectShareButton client={client} workspaceId={workspaceId} projectName={props.name} />
+          <ProjectSyncNotice client={client} workspaceId={workspaceId} onOpenFile={props.onOpenFile} />
+        </div>}
+        {details.error && <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
+          {projectErrorMessage(details.error)}
+          <Button variant="outline" size="sm" disabled={details.isFetching} onClick={() => void details.refetch()}>{t("workspace_files.try_again")}</Button>
+        </div>}
       </header>
 
-      <div className="lw-project-home-content">
-        <div className="mb-7 flex flex-col items-center text-center">
-          <h1 className="max-w-full text-[clamp(24px,4cqw,32px)] leading-[1.16] font-semibold tracking-[-0.04em] [overflow-wrap:anywhere]">{props.name}</h1>
-          {details.data && <ProjectMatterClients linksOnly client={client} fields={details.data.fields} projectId={details.data.projectId}
-            onOpenRecord={(objectId, id, name) => requestTab(backOfficeRecordTab(objectId, id, name))} />}
-          {details.error && <div role="alert" className="mt-2 flex items-center gap-2 text-xs text-destructive">
-            {projectErrorMessage(details.error)}
-            <Button variant="outline" size="sm" disabled={details.isFetching} onClick={() => void details.refetch()}>{t("workspace_files.try_again")}</Button>
-          </div>}
-        </div>
-
-        {props.composer ?? <Button className="mx-auto flex" disabled={sessionStarting || recordingFinalizing} onClick={() => void newSession(recordingActive)}>
-          <SquarePen />{t("projects.new_chat")}
-        </Button>}
-        <NextProjectDeadline client={client} workspaceId={workspaceId} projectId={props.projectId} projectName={props.name} />
-
-        <ProjectHomeApps projectId={props.projectId} label={props.name} own={ownApps} />
-
-        <section aria-label={t("projects.recent_sessions")}>
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <h2 className="text-[15px] font-semibold tracking-tight">{t("projects.recent_sessions")}</h2>
-            <Button variant="ghost" size="sm" className="-mr-2 gap-1 text-[13px] font-normal text-muted-foreground" onClick={() => openView("sessions")}>
-              {t("project_browser.recent")}<ArrowUpRight className="size-3.5" />
-            </Button>
-          </div>
-          {props.sessionsPreview}
-        </section>
-      </div>
+      <DetailsSection title={t("projects.details.records")}>
+        {details.data ? <ProjectMatterClients linksOnly client={client} fields={details.data.fields} projectId={details.data.projectId}
+          empty={empty(t("projects.details.no_records"))}
+          onOpenRecord={(objectId, id, name) => requestTab(backOfficeRecordTab(objectId, id, name))} /> : empty(t("projects.loading"))}
+      </DetailsSection>
+      <DetailsSection title={t("projects.next_deadline")}>
+        <NextProjectDeadline client={client} workspaceId={workspaceId} projectId={props.projectId} projectName={props.name}
+          empty={empty(t("projects.details.no_deadline"))} />
+      </DetailsSection>
+      <DetailsSection title={t("personalisation.project_prompt_menu")}>
+        <button type="button" className="flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-[13.5px] hover:bg-muted"
+          onClick={() => openPersonalisation(props.projectId)}>
+          <WandSparkles className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{t("projects.details.personalise")}</span>
+          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+        </button>
+      </DetailsSection>
 
       <Dialog open={section !== null} onOpenChange={open => { if (!open) setSection(null); }}>
         <DialogContent className="@container/project-page max-h-[85vh] overflow-y-auto sm:max-w-2xl">
@@ -241,7 +220,6 @@ export function ProjectHome(props: {
         </DialogContent>
       </Dialog>
     </div>
-    </ProjectFilesDropzone>
   );
 }
 

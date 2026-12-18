@@ -21,24 +21,19 @@ for (const [key, value] of Object.entries({
 // These project fields normally connect to the firm's record store.
 mock.module("../../src/react-app/domains/workspace/project-record-values", () => ({ ProjectRecordValues: () => null }));
 mock.module("../../src/react-app/domains/workspace/project-matter-clients", () => ({
-  ProjectMatterClients: ({ linksOnly }: { linksOnly: boolean }) => linksOnly ? "Matter and client links" : "Matter details",
+  ProjectMatterClients: ({ linksOnly }: { linksOnly: boolean }) => linksOnly ? "Matter and client rows" : "Matter details",
 }));
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
-const { AppHome } = await import("../../src/react-app/domains/session/home/app-home");
-const { submitHomeMessage } = await import("../../src/react-app/domains/session/home/home-submission");
 const { WorkspaceProvider } = await import("../../src/react-app/shell/workspace-provider");
-const { ProjectHome } = await import("../../src/react-app/domains/workspace/project-home");
-const { ProjectSessionPreview } = await import("../../src/react-app/domains/workspace/project-sessions-page");
+const { ProjectDetails } = await import("../../src/react-app/domains/workspace/project-details");
 const { ProjectFoldersPanel } = await import("../../src/react-app/domains/workspace/project-folders-panel");
 const { ProjectPersonalisationProvider } = await import("../../src/react-app/domains/workspace/project-personalisation-modal");
 const { PanelTabDestinationProvider } = await import("../../src/react-app/domains/session/panel/panel-tab-destination");
 const { t } = await import("../../src/i18n");
-const { useUiStateStore } = await import("../../src/react-app/shell/ui-state-store");
-const { useHomeAppsStore } = await import("../../src/react-app/domains/workspace/home-apps-store");
 
 const projectId = "desktop-project", workspaceId = "server-workspace";
 const group: WorkspaceSessionGroup = {
@@ -93,7 +88,7 @@ const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 const container = document.createElement("div");
 document.body.append(container);
 const root = createRoot(container);
-const tabs: PanelTab[] = [], chats: string[] = [], files: string[] = [];
+const tabs: PanelTab[] = [], files: string[] = [];
 const bySection = (label: string) => {
   const section = container.querySelector(`section[aria-label="${label}"]`);
   assert.ok(section, label);
@@ -121,96 +116,19 @@ const render = async (content: React.ReactNode) => {
   await settle();
 };
 try {
-  const submitted: string[] = [];
-  let failed = false;
-  const pending = { sessionId: null, uploads: new Map() };
-  await render(<ProjectHome client={client} workspaceId={workspaceId} projectId={projectId} name="Example" active isRemoteWorkspace
-    onOpenFile={() => {}} onNewSession={() => {}} onStartRecording={() => {}}
-    composer={<AppHome inProject projectId={projectId} disabled={false} providerConnectedCount={1} onConnect={() => {}}
-      selectedModel={{ providerID: "test", modelID: "example" }} modelLocked onModelChange={() => {}}
-      modelVariant={null} modelVariantLabel="Standard" modelBehaviorOptions={[]} onModelVariantChange={() => {}}
-      onSend={async (text, attachments) => {
-        await submitHomeMessage({ workspaceId, text, attachments, pending, files: [], client,
-          createSession: async () => ({ id: "example-chat" }),
-          sendPrompt: async (id, prompt) => {
-            if (!failed) { failed = true; throw new Error("Offline"); }
-            submitted.push(id, prompt);
-          },
-        });
-      }} />}
-    sessionsPreview={<ProjectSessionPreview group={group} onOpen={id => chats.push(id)} />} />);
-  assert.equal(container.querySelector("h1")?.textContent, "Example");
-  assert.equal(container.querySelector("[data-workspace-icon]"), null);
-  assert.ok(container.textContent?.includes("Matter and client links"));
+  await render(<ProjectDetails client={client} workspaceId={workspaceId} projectId={projectId} name="Example" active isRemoteWorkspace
+    onOpenFile={() => {}} onStartRecording={() => {}} />);
+  assert.equal(container.querySelector("h2")?.textContent, "Example");
+  const records = bySection(t("projects.details.records"));
+  assert.equal(records.textContent?.replace(t("projects.details.records"), ""), "Matter and client rows");
   assert.ok(!container.textContent?.includes("Matter details"));
-  assert.equal(container.querySelector(".lw-home-project-picker"), null);
-  assert.ok(container.querySelector(".lw-project-deadline")?.textContent?.includes("Next filing"));
+  // Only the next deadline shows: not later ones, cancelled ones or events.
+  assert.ok(bySection(t("projects.next_deadline")).querySelector(".lw-project-deadline")?.textContent?.includes("Next filing"));
   assert.doesNotMatch(container.textContent ?? "", /Later filing|Cancelled deadline|Meeting/);
-  // Home's box is the New Chat composer.
-  assert.ok(container.textContent?.includes(t("composer.placeholder")));
-  for (const label of [t("composer.attach_files"), t("composer.tools_label"), t("composer.run_task")])
-    assert.ok(container.querySelector(`button[aria-label="${label}"]`), label);
-  const { $getRoot, getNearestEditorFromDOMNode } = await import("lexical");
-  const editor = getNearestEditorFromDOMNode(container.querySelector('[contenteditable="true"]')!);
-  assert.ok(editor);
-  await act(async () => editor.update(() => $getRoot().selectEnd().insertText("Review the draft")));
-  await click(t("composer.run_task"));
-  await settle();
-  assert.ok(container.textContent?.includes("Offline"));
-  assert.equal(editor.getEditorState().read(() => $getRoot().getTextContent()), "Review the draft");
-  await click(t("composer.run_task"));
-  await settle();
-  assert.deepEqual(submitted, ["example-chat", "Review the draft"]);
-  assert.equal(editor.getEditorState().read(() => $getRoot().getTextContent()), "");
-  const sessions = bySection(t("projects.recent_sessions"));
-  assert.deepEqual([...sessions.querySelectorAll("li button")].map(b => b.title), ["Chat 6", "Chat 5", "Chat 4", "Chat 3"]);
-  await click("Chat 5", sessions);
-  assert.deepEqual(chats, ["5"]);
-  await click(t("project_browser.recent"), sessions);
-  {
-    // Four apps sit under the chat box: without history the defaults it has (no Browser or Back Office here), then the next in line.
-    const apps = container.querySelector(`nav[aria-label="Example"]`);
-    assert.ok(apps);
-    const shown = () => [...apps.querySelectorAll(":scope > button")].map(button => button.textContent?.trim());
-    const [folders, reviews, deadlines, tasks, notes, recordings, more] = ["projects.folders_files", "projects.tabular_reviews", "native.deadlines",
-      "projects.tasks", "projects.notes", "recorder.recordings_title", "projects.more_apps"].map(key => t(key));
-    assert.deepEqual(shown(), [folders, reviews, deadlines, tasks, more]);
-    await click(tasks, apps);
-    await click(deadlines, apps);
-    await click(reviews, apps);
-    await click(folders, apps);
-    assert.deepEqual(tabs.map(tab => tab.type === "project-view" && tab.view), ["sessions", "tasks", "calendar", "reviews"]);
-    // Folders & files opens in the sidebar.
-    assert.equal(useUiStateStore.getState().fileSidebarState[`workspace:${projectId}`], "files");
-    // More lists every app. One used from there joins the four in place of the one used longest ago; the others keep their places.
-    await click(more, apps);
-    await settle();
-    const all = document.querySelector(`[aria-label="${t("projects.all_apps")}"]`);
-    assert.ok(all);
-    // Your apps always shows, with the way to the App Store, even before the member has an app.
-    assert.ok(all.textContent?.includes(t("apps.tab_menu_empty")));
-    assert.ok([...all.querySelectorAll("button")].some(button => button.textContent === t("sidebar.app_store")));
-    assert.deepEqual([...all.querySelectorAll("button[aria-pressed]")].map(button => button.getAttribute("aria-label")),
-      [folders, reviews, deadlines, tasks, notes, recordings].map(name => t("projects.pin_home_app", { name })));
-    await click(notes, all);
-    await settle();
-    assert.equal(tabs.at(-1)?.type === "project-view" && tabs.at(-1)?.view, "notes");
-    assert.deepEqual(shown(), [folders, reviews, deadlines, notes, more]);
-    // A pinned app always shows, first. Four pins fill the row, and More says so.
-    await click(more, apps);
-    await settle();
-    const menu = document.querySelector(`[aria-label="${t("projects.all_apps")}"]`);
-    assert.ok(menu);
-    await click(t("projects.pin_home_app", { name: recordings }), menu);
-    assert.deepEqual(shown(), [recordings, folders, reviews, notes, more]);
-    for (const name of [tasks, notes, deadlines]) await click(t("projects.pin_home_app", { name }), menu);
-    assert.deepEqual(shown(), [recordings, tasks, notes, deadlines, more]);
-    assert.ok(menu.textContent?.includes(t("projects.home_apps_full")));
-    assert.ok(menu.querySelector<HTMLButtonElement>(`button[aria-label="${t("projects.pin_home_app", { name: folders })}"]`)?.disabled);
-    await click(t("projects.unpin_home_app", { name: tasks }), menu);
-    assert.deepEqual(useHomeAppsStore.getState().pinned, ["recordings", "notes", "calendar"]);
-    assert.deepEqual(shown(), [recordings, notes, deadlines, folders, more]);
-  }
+  assert.ok(bySection(t("personalisation.project_prompt_menu")).textContent?.includes(t("projects.details.personalise")));
+  // No chat box and no app links: those are New chat and + in the tab strip.
+  assert.equal(container.querySelector('[contenteditable="true"]'), null);
+  assert.ok(!container.textContent?.includes(t("projects.folders_files")));
   const menu = container.querySelector(`button[aria-label="${t("projects.project_options")}"]`);
   assert.ok(menu);
   await act(async () => { menu.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
@@ -261,7 +179,7 @@ try {
   assert.ok(folders.textContent?.includes(t("workspace_files.empty_title")));
   await click(t("common.back"), folders);
   assert.ok(folders.textContent?.includes("Original folder"));
-  console.log("Project Home passed");
+  console.log("Project details passed");
 } finally {
   await act(async () => root.unmount());
   cache.clear();

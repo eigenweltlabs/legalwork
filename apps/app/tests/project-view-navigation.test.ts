@@ -18,7 +18,7 @@ function payload() {
 }
 
 describe("project view navigation", () => {
-  const views: ProjectView[] = ["home", "calendar", "tasks", "reviews", "sessions", "notes", "recordings", "dashboards"];
+  const views: ProjectView[] = ["calendar", "tasks", "reviews", "sessions", "notes", "recordings", "dashboards"];
   for (const view of views) {
     test(`${view} has an unambiguous project route`, () => {
       const route = workspaceViewRoute("project / a", view);
@@ -42,8 +42,9 @@ describe("project view navigation", () => {
       setFirmLanguage(null);
     }
   });
-  test("Folders & files has no page: its old address opens the workspace's sidebar", () => {
+  test("Folders & files and Project Home have no page: their old addresses open the workspace's sidebar", () => {
     expect(projectViewFromPath(workspaceViewRoute("project-a", "files"))).toBeUndefined();
+    expect(projectViewFromPath(workspaceViewRoute("project-a", "home"))).toBeUndefined();
   });
   test("global pages and chat routes are not project overviews", () => {
     for (const path of ["/home", "/tasks", "/files", "/workspace/a/session", "/workspace/a/session/sessions", "/workspace/a/settings/files", "/workspace/a/back-office"]) {

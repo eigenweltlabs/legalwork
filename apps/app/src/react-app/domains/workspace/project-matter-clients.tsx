@@ -1,5 +1,5 @@
+import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowUpRight } from "lucide-react";
 import type { ProjectField } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
@@ -12,11 +12,14 @@ import { useProjectBackOffice } from "./project-record-field";
 import { pageRecords, useRecord, useRecordsById } from "../back-office/record-pages";
 
 /** The project's matters with a few of their own fields, read-only: such details live on the matter. */
-export function ProjectMatterClients({ client, fields, projectId, linksOnly, onOpenRecord }: {
+export function ProjectMatterClients({ client, fields, projectId, linksOnly, empty = null, onOpenRecord }: {
   client: LegalworkServerClient;
   fields: ProjectField[];
   projectId?: string;
+  /** One row per matter and client, as in the project's details sidebar. */
   linksOnly?: boolean;
+  /** Shown in place of the rows when the project has no matter or client. */
+  empty?: ReactNode;
   onOpenRecord?: (objectId: string, id: string, name: string) => void;
 }) {
   const { data, error, source } = useProjectBackOffice(client);
@@ -42,12 +45,14 @@ export function ProjectMatterClients({ client, fields, projectId, linksOnly, onO
     const linked = [...matters, ...relatedRecords([...clientIds], [...pageRecords(clientPage), ...records], "clients")];
     const unique = new Map(linked.filter(item => !unreadable.has(item.id)).map(item => [item.id, item]));
     const hidden = [...hiddenMatters, ...restricted([...clientIds])];
-    if (!unique.size && !hidden.length) return null;
-    return <div className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
-      {[...unique.values()].map(item => <Button key={item.id} variant="ghost" size="sm" className="h-auto min-w-0 max-w-full gap-1.5 px-1 py-0.5 text-[13px] font-normal" onClick={() => open(item.objectId, item.id, String(item.values.name))}>
-        <ObjectIcon id={item.objectId} size={15} /><span className="truncate">{String(item.values.name)}</span><ArrowUpRight className="size-3.5 opacity-70" />
-      </Button>)}
-      {hidden.map(id => <RestrictedChip key={id} />)}
+    if (!unique.size && !hidden.length) return empty;
+    return <div className="flex flex-col gap-0.5">
+      {[...unique.values()].map(item => <button type="button" key={item.id} className="flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-[13.5px] hover:bg-muted"
+        onClick={() => open(item.objectId, item.id, String(item.values.name))}>
+        <ObjectIcon id={item.objectId} size={15} /><span className="min-w-0 flex-1 truncate">{String(item.values.name)}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">{t(item.objectId === "clients" ? "back_office.clients.singular" : "back_office.matters.singular")}</span>
+      </button>)}
+      {hidden.length > 0 && <div className="flex flex-wrap gap-1 px-2 pt-1">{hidden.map(id => <RestrictedChip key={id} />)}</div>}
     </div>;
   }
   const object = data?.model.objects.find(object => object.id === "matters");

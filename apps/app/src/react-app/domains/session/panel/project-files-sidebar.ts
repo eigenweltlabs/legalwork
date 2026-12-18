@@ -13,15 +13,20 @@ function showsWorkspace({ pathname, search }: { pathname: string; search: string
   return pathname.startsWith(`${route}/`) || (pathname === route && new URLSearchParams(search).get("view") === "workspace");
 }
 
-/** Opens the project's workspace with its folders and files in the right-hand sidebar. Where the workspace shows already, only the sidebar opens. */
-export function useOpenProjectFiles() {
+/** Opens the project's workspace with this right-hand sidebar. Where the workspace shows already, only the sidebar opens. */
+function useOpenProjectSidebar(panel: "files" | "details") {
   const navigate = useNavigate();
   const location = useLocation();
   return useCallback((workspaceId: string) => {
-    useUiStateStore.getState().setFileSidebarState(workspacePanelKey(workspaceId), "files");
+    useUiStateStore.getState().setFileSidebarState(workspacePanelKey(workspaceId), panel);
     if (!showsWorkspace(location, workspaceId)) navigate(workspaceSessionRoute(workspaceId) + "?view=workspace");
-  }, [navigate, location]);
+  }, [navigate, location, panel]);
 }
+
+/** The project's folders and files, in the right-hand sidebar. */
+export const useOpenProjectFiles = () => useOpenProjectSidebar("files");
+/** The project's details (name, sharing, matters and clients), in the right-hand sidebar. */
+export const useOpenProjectDetails = () => useOpenProjectSidebar("details");
 
 /** A Folders & files tab (from an earlier version, a drag or a stale link) closes, and its workspace's sidebar shows the files instead. */
 export function moveFilesTabsToSidebar(state: PanelTabStore) {
@@ -39,18 +44,24 @@ function routeWorkspaceId(value: string | undefined) {
   try { return value ? decodeURIComponent(value) : undefined; } catch { return undefined; }
 }
 
-/** Keeps Folders & files in the sidebar: its old address (links, other windows, the Projects page) and any such tab open the sidebar instead. */
+/**
+ * Keeps Folders & files and the project's details in the sidebar: their old
+ * addresses (links, other windows, the Projects page) and any Folders & files
+ * tab open the sidebar instead. Project Home's address shows the details.
+ */
 export function ProjectFilesSidebarListener() {
   const { pathname, search } = useLocation();
   const navigate = useNavigate();
-  const workspaceId = routeWorkspaceId(matchPath("/workspace/:workspaceId/files", pathname)?.params.workspaceId);
+  const match = matchPath("/workspace/:workspaceId/:page", pathname);
+  const panel = match?.params.page === "files" ? "files" : match?.params.page === "project" ? "details" : null;
+  const workspaceId = panel ? routeWorkspaceId(match?.params.workspaceId) : undefined;
   useEffect(() => {
-    if (!workspaceId) return;
-    useUiStateStore.getState().setFileSidebarState(workspacePanelKey(workspaceId), "files");
+    if (!workspaceId || !panel) return;
+    useUiStateStore.getState().setFileSidebarState(workspacePanelKey(workspaceId), panel);
     const params = new URLSearchParams(search);
     params.set("view", "workspace");
     navigate({ pathname: workspaceSessionRoute(workspaceId), search: params.toString() }, { replace: true });
-  }, [workspaceId, search, navigate]);
+  }, [workspaceId, panel, search, navigate]);
   useEffect(() => {
     moveFilesTabsToSidebar(usePanelTabStore.getState());
     return usePanelTabStore.subscribe(moveFilesTabsToSidebar);

@@ -11,7 +11,7 @@ export type SidebarContextValue = {
   onOpenWorkspace: (workspaceId: string) => Promise<void>;
   /** Opens a project page as a tab in the project's workspace. */
   onOpenProjectTab: (workspaceId: string, page: ProjectView, label: string) => Promise<void>;
-  /** A new chat: the project's Home tab, with the cursor in its composer. */
+  /** A new chat in the project, as a tab of its own. */
   onStartChat: (workspaceId: string) => void;
   onOpenProjectFiles: (workspaceId: string) => void;
   projectFilesOpen?: boolean;

@@ -24,7 +24,7 @@ const app = (id: string, name: string, health: AppSummary["health"] = "ok"): App
 const APPS = [app("deadline-register", "Deadline register"), app("intake-form", "Intake form", "failing"), app("conflict-check", "Conflict check")];
 const noop = () => {};
 const actions: MainRailActions = {
-  navAssistant: { onClick: noop }, navScheduled: { onClick: noop }, navCalendar: { onClick: noop },
+  navHome: { onClick: noop }, navAssistant: { onClick: noop }, navScheduled: { onClick: noop }, navCalendar: { onClick: noop },
   navProjects: { onClick: noop }, navTasks: { onClick: noop }, navWorkflows: { onClick: noop }, navRecorder: { onClick: noop },
   navWikis: { onClick: noop }, navEvaluations: { onClick: noop },
 };
@@ -56,11 +56,9 @@ const button = (html: string, label: string) => {
 };
 
 test("pinned apps sit on the rail at their saved place, as entries like LegalWork's own", () => {
-  // A rail saved before Home left it still lists Home: it loads without it.
-  const html = rail({ navOrder: order, navStore: false, navProjects: true, navCalendar: true, navWikis: true, navEvaluations: true, navHome: true });
+  const html = rail({ navOrder: order, navStore: false, navProjects: true, navCalendar: true, navWikis: true, navEvaluations: true });
   const shown = entries(html).map((entry) => entry.split(":")[0]);
-  expect(shown.slice(0, 3)).toEqual(["Deadline register", "Projects", "Files"]);
-  expect(shown).not.toContain("Home");
+  expect(shown.slice(0, 4)).toEqual(["Home", "Deadline register", "Projects", "Files"]);
   expect(shown.slice(shown.indexOf("Wiki"), shown.indexOf("Wiki") + 3)).toEqual(["Wiki", "Intake form", "Evaluations"]);
   // More apps ends the list after every entry; an app this computer does not have shows nothing and keeps its place.
   expect(shown.slice(-3)).toEqual(["Back Office", "More apps", "Settings"]);
@@ -140,8 +138,8 @@ test("the sidebar, Home and new chats use the same personal or firm logo and res
 
 test("every default app has a context menu and can be unpinned, leaving More apps available", () => {
   const initial = rail({});
-  expect(initial.match(/data-slot="context-menu-trigger"/g)).toHaveLength(4);
-  const saved = { ...DEFAULT_SHELL_CONFIG, navWorkflows: false, navBackOffice: false, navFiles: false, navAssistant: false };
+  expect(initial.match(/data-slot="context-menu-trigger"/g)).toHaveLength(5);
+  const saved = { ...DEFAULT_SHELL_CONFIG, navHome: false, navWorkflows: false, navBackOffice: false, navFiles: false, navAssistant: false };
   expect(entries(rail(saved))).toEqual(["More apps:false", "Settings:false"]);
 });
 

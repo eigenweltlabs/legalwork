@@ -15,6 +15,7 @@ export function FileSidebars(props: {
   memory: ReactNode;
   files: ReactNode;
   wiki?: ReactNode;
+  details?: ReactNode;
   onResize?: (width: number) => void;
 }) {
   const panelRef = usePanelRef();
@@ -56,7 +57,7 @@ export function FileSidebars(props: {
         }}
         className={props.active ? "lw-right-sidebar min-h-0 !overflow-visible" : "min-h-0 overflow-hidden"}
       >
-        {(["memory", "files", "wiki"] satisfies FileSidebarItem[]).map((kind) => (
+        {(["memory", "files", "wiki", "details"] satisfies FileSidebarItem[]).map((kind) => (
           <div key={kind} hidden={props.active !== kind} className="h-full min-h-0 overflow-hidden" data-file-sidebar={kind}
             // Mark after row/selection handlers have finished replacing drag payloads.
             onDragStart={event => event.dataTransfer.setData(FILE_SIDEBAR_DRAG_TYPE, "")}>

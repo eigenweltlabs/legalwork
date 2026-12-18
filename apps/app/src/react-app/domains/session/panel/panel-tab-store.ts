@@ -64,14 +64,6 @@ export function backOfficeRecordTab(objectId: string, recordId: string, name: st
   const tab = projectViewTab("back-office", name, backOfficeRecordPath(objectId, recordId));
   return { ...tab, id: `${tab.id}:record:${recordId}` };
 }
-/** The Home an empty project shows. A + button adds another Home to its pane (newProjectHomeTab). */
-export const PROJECT_HOME_TAB_ID = "project-view:home";
-export function newProjectHomeTab(): ProjectViewTab {
-  return { ...projectViewTab("home", projectViewLabel("home")), id: `${PROJECT_HOME_TAB_ID}:${crypto.randomUUID()}` };
-}
-export function isProjectHomeTab(tab: PanelTab) {
-  return tab.type === "project-view" && tab.view === "home";
-}
 export type ChatPanelTab = { id: string; type: "chat"; sessionId: string; label: string; parentID?: string };
 export type ReviewPanelTab = { id: string; type: "review"; reviewId: string; label: string };
 export function chatPanelTab(sessionId: string, label: string, parentID?: string): ChatPanelTab {
@@ -189,7 +181,9 @@ function restoredTab(value: unknown): PanelTab | null {
     if (value.type === "app" && typeof value.appId === "string" && value.appId) return appPanelTab(value.appId, value.label);
     if (value.type === "project-view" && isProjectView(value.view)) {
       const tab = projectViewTab(value.view, value.label, typeof value.backOfficePath === "string" ? value.backOfficePath : undefined);
-      return (tab.view === "back-office" || tab.view === "home") && value.id.startsWith(`${tab.id}:`) ? { ...tab, id: value.id } : tab;
+      // Project Home is no longer a tab: its details are in the right-hand sidebar.
+      if (tab.view === "home") return null;
+      return tab.view === "back-office" && value.id.startsWith(`${tab.id}:`) ? { ...tab, id: value.id } : tab;
     }
     if (value.type === "chat" && typeof value.sessionId === "string") return chatPanelTab(value.sessionId, value.label, typeof value.parentID === "string" ? value.parentID : undefined);
     if (value.type === "review" && typeof value.reviewId === "string") return { id: value.id, type: "review", reviewId: value.reviewId, label: value.label };
@@ -941,35 +935,6 @@ export const createPanelTabStore = (storage?: () => StateStorage) => create<Pane
 );
 
 export const usePanelTabStore = createPanelTabStore();
-
-/** A project without tabs shows its Home as a tab. It is stored once something opens beside it. */
-export function showProjectHome(session: SessionPanelState): SessionPanelState {
-  if (session.tabs.length) return session;
-  const home = projectViewTab("home", projectViewLabel("home"));
-  return { ...session, tabs: [home], activeTabId: home.id, panes: [{ id: session.panes[0].id, tabIds: [home.id], activeTabId: home.id }] };
-}
-
-/** Where Project Home opens what it is asked for: in a new pane to Home's right while the layout has one pane, otherwise next to Home in its pane. */
-export function besideProjectHome(scope: string, homeId: string, store = usePanelTabStore): { pane: string; edge?: DocumentDropEdge } {
-  if (!store.getState().sessions[scope]?.tabs.length) store.getState().openTab(scope, projectViewTab("home", projectViewLabel("home")));
-  const session = store.getState().sessions[scope] ?? EMPTY_SESSION;
-  const pane = session.panes.find(pane => pane.tabIds.includes(homeId)) ?? session.panes.find(pane => pane.id === session.focusedPaneId) ?? session.panes[0];
-  return { pane: pane.id, edge: session.panes.length === 1 ? "right" : undefined };
-}
-
-/** Opens what Project Home asks for. A chat takes the place of its Home tab; anything else opens beside Home, which stays open. An open tab is selected instead. */
-export function openFromProjectHome(scope: string, homeId: string, tab: PanelTab, options?: { preview?: boolean }, store = usePanelTabStore) {
-  const panel = store.getState();
-  const session = panel.sessions[scope];
-  if (session?.tabs.some(entry => samePanelTab(scope, tab, entry))) panel.openTab(scope, tab, undefined, undefined, options);
-  else if (tab.type !== "chat") {
-    const { pane, edge } = besideProjectHome(scope, homeId, store);
-    store.getState().openTab(scope, tab, pane, edge, options);
-  } else if (session?.tabs.some(entry => entry.id === homeId)) {
-    panel.replaceTab(homeId, tab, scope);
-    panel.selectTab(scope, tab.id);
-  } else panel.openTab(scope, tab);
-}
 
 export function useSessionPanelState(sessionId: string): SessionPanelState {
   return usePanelTabStore((state) => state.sessions[sessionId] ?? EMPTY_SESSION);
