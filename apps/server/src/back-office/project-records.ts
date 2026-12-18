@@ -7,6 +7,7 @@ import { syncWork, syncWorkSignal } from "../sync-work.js";
 import { stat } from "node:fs/promises";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField, ProjectRecordReference, ProjectSyncRole, ProjectSyncSettings } from "@legalwork/types/workspace";
+import { holdsProjectField, projectLinkField } from "@legalwork/types/workspace";
 import { ensureProjectId, projectStorageMoving, readProjectDetails, renameProjectFieldObjects, updateProjectDetails } from "../project-store.js";
 import { projectSyncStore } from "../project-sync-store.js";
 import { noteProjectDetailsSaved, noteProjectRenamed } from "../project-sync.js";
@@ -19,7 +20,6 @@ import { backOfficeStore, existingBackOfficeStore, type BackOfficeStore } from "
 import { matterProjectId } from "./matter-projects.js";
 import { readableRecordsOf } from "./record-query.js";
 import { scheduleBackOfficeSync } from "./sync.js";
-import { holdsProjectField, projectLinkField } from "./project-record-fields.js";
 import { moveEarlierDetails } from "./project-details.js";
 import { announceSyncChange } from "../app-sync-events.js";
 import { backOfficeMatterProject, backOfficeRecordUrl, backOfficeRoleAllows, backOfficeSharing, builtInBackOfficeObject, canonicalBackOfficeAudit, readableBackOfficeRecord, type BackOfficeAccessRole, type BackOfficeActor, type BackOfficeField, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";

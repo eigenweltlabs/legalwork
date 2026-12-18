@@ -1,5 +1,5 @@
 import { projectReferenceFiltersSchema } from "./project-reference-filters.js";
-import { DEFAULT_INTERNAL_PERSON_TYPES } from "./back-office.js";
+import { DEFAULT_INTERNAL_PERSON_TYPES, type BackOfficeField } from "./back-office.js";
 export * from "./project-reference-filters.js";
 import { z } from "zod";
 import { projectFieldStrings } from "./project-field-strings.js";
@@ -151,6 +151,29 @@ export const projectFieldSchema = z.discriminatedUnion("type", [standardProjectF
 export const projectFieldValueSchema = z.union([z.string().max(4000), z.number().finite(), projectRecordReferenceSchema, z.null()]);
 export type ProjectField = z.infer<typeof projectFieldSchema>;
 export type ProjectRecordReference = z.infer<typeof projectRecordReferenceSchema>;
+
+// Which field of the `projects` type holds a project detail (docs/back-office.md, "Project records").
+/** The type's own fields: a detail never takes one of them by its id. */
+const RECORD_OWN = new Set(["name", "matters", "clients", "projectType"]);
+
+/** The first Matters and Clients references (several records each) are the record's Matters and Clients. */
+export function projectLinkField(field: ProjectField, fields: ProjectField[]): "matters" | "clients" | undefined {
+  if (field.type !== "backoffice" || !field.multiple || (field.objectId !== "matters" && field.objectId !== "clients")) return undefined;
+  return fields.find(other => other.type === "backoffice" && other.objectId === field.objectId) === field ? field.objectId : undefined;
+}
+
+/** Whether this field of the type holds the detail as it is: same type, a selection's choices among its options, a reference's target and cardinality. */
+export function holdsProjectField(target: BackOfficeField, field: ProjectField): boolean {
+  if (target.visibility !== "normal" || RECORD_OWN.has(target.id)) return false;
+  if (field.type === "backoffice") return target.type === "relation" && target.target === field.objectId && target.multiple === field.multiple;
+  if (field.type === "select") return target.type === "select" && (field.options ?? []).every(option => target.options.includes(option));
+  return target.type === field.type;
+}
+
+/** The details only the project keeps (project.json): neither its Matters and Clients nor one a field of the type holds. */
+export function projectOwnFields(fields: ProjectField[], typeFields: readonly BackOfficeField[]): ProjectField[] {
+  return fields.filter(field => !projectLinkField(field, fields) && !typeFields.some(target => target.id === field.id && holdsProjectField(target, field)));
+}
 
 /** Reuse the project's matter field, preserving its selection rules and cardinality. */
 export function projectMatterField(fields: ProjectField[], locale: Locale = "en"): Extract<ProjectField, { type: "backoffice" }> {
