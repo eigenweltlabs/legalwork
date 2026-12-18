@@ -155,7 +155,9 @@ import { usePlatform } from "@/react-app/kernel/platform";
 import { useCalendarReminderClaims } from "./use-calendar-reminder-claims";
 import { onSyncPoke, useSyncEvents } from "@/react-app/kernel/sync-events";
 import { SessionPage, type OpenSessionTab } from "@/react-app/domains/session/chat/session-page";
-import { AppHome } from "@/react-app/domains/session/home/app-home";
+import { AppHome, type HomeDraftParts } from "@/react-app/domains/session/home/app-home";
+import { buildComposerDraft } from "@/react-app/domains/session/surface/composer/composer-draft";
+import { composerTools } from "@/react-app/domains/session/surface/composer/composer-tools";
 import { submitHomeMessage, type PendingHomeMessage } from "@/react-app/domains/session/home/home-submission";
 import type { HomeDraftAttachment } from "@/react-app/domains/session/home/home-attachments";
 import { seedSubmittedMessage, snapshotKey } from "@/react-app/domains/session/sync/session-sync";
@@ -2540,7 +2542,7 @@ export function SessionRoute() {
     pendingHomeMessage.current = null;
   }, [homePage, composerProjectId, homeComposerActive]);
 
-  const handleHomeSend = async (text: string, attachments: HomeDraftAttachment[], onCreated?: (sessionId: string) => void) => {
+  const handleHomeSend = async (text: string, attachments: HomeDraftAttachment[], draftParts: HomeDraftParts, onCreated?: (sessionId: string) => void) => {
     if (homeSending.current) throw new Error(t("home.sending_message"));
     if (homeModelStartup) throw new Error(t("provider_auth.loading_models"));
     if (homeAssistant && !assistantIncluded) {
@@ -2603,22 +2605,36 @@ export function SessionRoute() {
           return session;
         },
         sendPrompt: async (sessionId, prompt, fileContext, message) => {
-          const environmentContext = await buildLegalworkEnvSystemContext(endpoint.client, { cacheKey: sessionId });
-          const turnContext = [environmentContext, fileContext].filter(Boolean).join("\n\n");
-          const result = await sendSessionPrompt(workspaceClient,{
-            sessionID: sessionId,
-            messageID: message.id,
-            parts: [{ id: message.partId, type: "text", text: prompt }, ...(turnContext ? [systemReminderPart(turnContext)] : [])],
-            model,
-            agent: selectedAgent ?? undefined,
-            ...(homeModelBehavior.modelVariantValue ? { variant: homeModelBehavior.modelVariantValue } : {}),
-          });
-          seedSubmittedMessage(endpoint.workspaceId, sessionId, {
-            id: message.id,
-            role: "user",
-            metadata: { opencode: { created: message.created } },
-            parts: [{ type: "text", text: prompt, state: "done", providerMetadata: { opencode: { partId: message.partId } } }],
-          });
+          // Commands, skills, connectors, @ mentions and pasted text go as a chat's composer sends them.
+          const draft = buildComposerDraft(prompt, [], draftParts.mentions, draftParts.pasteParts);
+          const variant = homeModelBehavior.modelVariantValue ?? undefined;
+          if (draft.command) {
+            await sendSessionCommand(workspaceClient, { sessionID: sessionId, command: draft.command.name, arguments: draft.command.arguments,
+              model: `${model.providerID}/${model.modelID}`, agent: selectedAgent ?? undefined, variant });
+          } else {
+            const root = targetWorkspace.path || "";
+            const [environmentContext, pluginContext, promptParts] = await Promise.all([
+              buildLegalworkEnvSystemContext(endpoint.client, { cacheKey: sessionId }),
+              loadPluginSelectionContext({ parts: draft.parts, client: endpoint.client, workspaceId: endpoint.workspaceId,
+                readStatuses: () => readMcpStatuses(workspaceClient, root || undefined) }),
+              draftToParts(draft, root, workspaceClient, targetWorkspace.contentPath ?? undefined),
+            ]);
+            const turnContext = [environmentContext, fileContext, draft.modelContext, pluginContext].filter(Boolean).join("\n\n");
+            await sendSessionPrompt(workspaceClient,{
+              sessionID: sessionId,
+              messageID: message.id,
+              parts: [...promptParts, ...(turnContext ? [systemReminderPart(turnContext)] : [])],
+              model,
+              agent: selectedAgent ?? undefined,
+              ...(variant ? { variant } : {}),
+            });
+            seedSubmittedMessage(endpoint.workspaceId, sessionId, {
+              id: message.id,
+              role: "user",
+              metadata: { opencode: { created: message.created } },
+              parts: [{ type: "text", text: promptParts.flatMap(part => part.type === "text" ? [part.text] : []).join("\n"), state: "done", providerMetadata: { opencode: { partId: message.partId } } }],
+            });
+          }
           markTaskRunStart(sessionId);
           captureAnalyticsEvent("task_message_sent", { session_id: sessionId, provider_id: model.providerID, model_id: model.modelID, surface: analyticsSurface() });
         },
@@ -2639,6 +2655,14 @@ export function SessionRoute() {
 
   const homeComposer = {
     onSend: handleHomeSend,
+    // The composer's / and plug menus and @ mentions list the project's commands, tools and files.
+    tools: selectedWorkspaceEndpoint && composerProjectId === selectedWorkspaceId ? {
+      ...composerTools(selectedWorkspaceEndpoint.client, selectedWorkspaceEndpoint.workspaceId,
+        async () => opencodeClient && selectedWorkspaceRoot ? readMcpStatuses(opencodeClient, selectedWorkspaceRoot) : {}),
+      listCommands: listSlashCommands,
+      searchFiles: surfaceProps?.searchFiles,
+      onOpenSettingsSection: surfaceProps?.onOpenSettingsSection,
+    } : undefined,
     disabled: effectiveLoading || createWorkspaceBusy || !client,
     providerConnectedCount: usableProviderCount,
     onConnect: () => void sessionProviderAuthStore.openProviderAuthModal({ returnFocusTarget: "composer" }),
@@ -2868,7 +2892,7 @@ export function SessionRoute() {
       projectsPage={mainPage === "projects"}
       projectPage={projectPage}
       renderProjectComposer={onCreated => !homePage && selectedWorkspaceId ? <AppHome {...homeComposer} inProject projectId={selectedWorkspaceId}
-        onSend={(text, attachments) => handleHomeSend(text, attachments, onCreated)} /> : null}
+        onSend={(text, attachments, parts) => handleHomeSend(text, attachments, parts, onCreated)} /> : null}
       onRenameProject={(name) => handleRenameWorkspace(selectedWorkspaceId, name)}
       onCreateProjectSession={async (shareRecording, onCreated) => {
         if (recordingSessionStarting.current) return;

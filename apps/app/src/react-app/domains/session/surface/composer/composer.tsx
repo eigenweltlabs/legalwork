@@ -84,11 +84,11 @@ type ComposerProps = {
   engineStarting?: boolean;
   /** The notice above the composer already explains the dead selection. */
   modelUnavailableLabelHidden?: boolean;
-  statusLabel: string;
+  statusLabel?: string;
   modelPickerOpen: boolean;
   classPicker?: ClassPicker | null;
   modelStartup?: ModelPickerStartup;
-  selectedModel: ModelRef;
+  selectedModel: ModelRef | null;
   /** Single provider, single model: show a plain label, no picker. */
   modelLocked?: boolean;
   onModelPickerOpenChange: (open: boolean) => void;
@@ -104,10 +104,10 @@ type ComposerProps = {
   modelVariant: string | null;
   modelBehaviorOptions?: { value: string | null; label: string }[];
   onModelVariantChange: (value: string | null) => void;
-  agentLabel: string;
-  selectedAgent: string | null;
-  listAgents: () => Promise<Agent[]>;
-  onSelectAgent: (agent: string | null) => void;
+  agentLabel?: string;
+  selectedAgent?: string | null;
+  listAgents?: () => Promise<Agent[]>;
+  onSelectAgent?: (agent: string | null) => void;
   listCommands: () => Promise<SlashCommandOption[]>;
   listSkills?: () => Promise<SkillCard[]>;
   skills?: SkillCard[];
@@ -135,7 +135,7 @@ type ComposerProps = {
   onDropWorkspaceFile: (file: WorkspaceFileDragItem) => void | Promise<void>;
   pastedText: PastedTextChip[];
   onExpandPastedText: (id: string) => void;
-  onRemovePastedText: (id: string) => void;
+  onRemovePastedText?: (id: string) => void;
   isRemoteWorkspace: boolean;
   isSandboxWorkspace: boolean;
   onUploadInboxFiles?: ((files: File[]) => void | Promise<unknown>) | null;
@@ -159,6 +159,8 @@ type ComposerProps = {
   realtimeVoiceSupported?: boolean;
   realtimeVoiceActive?: boolean;
   onToggleRealtimeVoice?: () => void;
+  /** Sits in a page, such as Home, instead of at the foot of a chat. The page puts the cursor in it itself. */
+  embedded?: boolean;
 };
 
 const FLUSH_PROMPT_EVENT = "legalwork:flushPromptDraft";
@@ -589,7 +591,7 @@ export function ReactSessionComposer(props: ComposerProps) {
   useEffect(() => {
     const handleFocus = () => {
       const root = rootRef.current;
-      if (!root || !root.isConnected || root.closest('[data-workspace-tab-active="false"]')) return;
+      if (props.embedded || !root || !root.isConnected || root.closest('[data-workspace-tab-active="false"]')) return;
       const editable = root.querySelector<HTMLElement>("[contenteditable='true']");
       editable?.focus();
     };
@@ -955,7 +957,7 @@ export function ReactSessionComposer(props: ComposerProps) {
   return (
     <div
       ref={rootRef}
-      className={`sticky bottom-0 ${toolMenuOpen ? "z-50" : "z-20"} bg-gradient-to-t from-dls-surface via-dls-surface/95 to-transparent px-4 pb-2 md:px-8 ${props.compactTopSpacing ? "pt-0" : "pt-1"}`}
+      className={`${toolMenuOpen ? "z-50" : "z-20"} ${props.embedded ? "relative" : `sticky bottom-0 bg-gradient-to-t from-dls-surface via-dls-surface/95 to-transparent px-4 pb-2 md:px-8 ${props.compactTopSpacing ? "pt-0" : "pt-1"}`}`}
       style={{ contain: "layout style" }}
       onKeyDownCapture={handleKeyDownCapture}
       onCompositionStart={() => {
@@ -1188,7 +1190,7 @@ export function ReactSessionComposer(props: ComposerProps) {
             {/* Action row — attachments, quick actions, model controls, and send */}
             {dictation.active ? <ComposerDictationBar dictation={dictation} sendDisabled={props.disabled || props.inputDisabled || props.uploading || !props.onSendDictation} /> : (
             <div ref={toolbarRef} className={props.assistantName ? "contents" : `mt-2 flex ${compactToolbar ? "flex-nowrap" : "flex-wrap"} items-center justify-between gap-2`}>
-              <div className={props.assistantName ? "contents" : "flex min-w-0 flex-1 flex-wrap items-center gap-1.5"}>
+              <div className={props.assistantName ? "contents" : `flex min-w-0 flex-1 ${compactToolbar ? "" : "flex-wrap"} items-center gap-1.5`}>
                 <input
                   ref={fileInput}
                   type="file"
