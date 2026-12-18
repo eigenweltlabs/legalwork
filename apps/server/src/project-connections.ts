@@ -22,6 +22,7 @@ import { projectSyncStore } from "./project-sync-store.js";
 import { noteConnectionChanges } from "./project-sync.js";
 import { driveReference, folderMarker, hideFolderMarker, isSharedFolderRemote, locateSharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
 import { folderLocation } from "./folder-location.js";
+import { cloudPlace, cloudRoots } from "./cloud-folder.js";
 import { relocateLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
@@ -593,7 +594,7 @@ export async function reviewDocumentPaths(config: ServerConfig, workspace: Works
 
 // --- What the app sees ----------------------------------------------------------------
 
-type Place = { location: string[]; storagePath?: string };
+type Place = { location: string[]; storagePath?: string; service?: string };
 const places = new Map<string, { place: Place; at: number }>();
 
 /**
@@ -630,6 +631,9 @@ async function placeOf(config: ServerConfig, folder: ProjectFolder): Promise<Pla
   const path = resolve(folder.path ?? "");
   // The project's own folder in the app's data: just "On this computer".
   if (config.projectsDirectory && within(resolve(config.projectsDirectory), path)) return { location: [] };
+  // In a folder a sync app syncs on its own, not in a drive of its own here (a tresor synced to a folder of its choice): where it is in that app.
+  const synced = folder.shared ? cloudPlace(path, (await cloudRoots().catch(() => [])).filter((root) => root.partial && root.path)) : undefined;
+  if (synced) return { location: synced.path.split("/").filter(Boolean), service: synced.service };
   // Below the user's own folder, as people know it (the dev app runs with another HOME); elsewhere from the top of the drive.
   const userHome = process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME?.trim() || homedir();
   const below = within(userHome, path) ? relative(userHome, path) : path;

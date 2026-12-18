@@ -48,9 +48,11 @@ test(`${mode.name} uses pinned proxy targets, enterprise CA, NO_PROXY and Stop w
   let holdTunnel = false;
   let rejectTunnel = false;
   const certPath = join(root, "fixture-ca.pem"), keyPath = join(root, "fixture-key.pem"), proxyCertPath = join(root, "proxy-ca.pem"), proxyKeyPath = join(root, "proxy-key.pem"), bundlePath = join(root, "native-extra-roots.pem");
-  for (const [cert, key] of [[certPath, keyPath], [proxyCertPath, proxyKeyPath]]) {
+  // Distinct names: OpenSSL 4 adds no key identifiers, so trusted roots that
+  // share a name can be matched against the wrong certificate.
+  for (const [cert, key, name] of [[certPath, keyPath, "origin"], [proxyCertPath, proxyKeyPath, "proxy"]]) {
     const generated = Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert,
-      "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"]);
+      "-days", "1", "-subj", `/CN=LegalWork test ${name}`, "-addext", "subjectAltName=DNS:localhost"]);
     expect(generated.exitCode).toBe(0);
   }
   // Test-only startup configuration: the runtime parses all public certificate

@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Eye, FolderPlus, Laptop, Loader2, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Eye, FolderPlus, Laptop, Loader2, X } from "lucide-react";
 import type { StorageFolder, StorageRoot } from "@legalwork/types/file-storage";
 import { SHARED_FOLDER_CONNECTION, type ProjectFolder, type ProjectFolderInput, type ProjectFolderStatus } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -11,11 +11,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { t } from "@/i18n";
-import { StorageFolderPicker, useStorageFolder, type FolderCrumb } from "../files/storage-folder-picker";
+import { PlaceRow, StorageFolderPicker, useAddDrive, useStorageFolder, type FolderCrumb } from "../files/storage-folder-picker";
 import { DriveMark, LegalStorageMark, driveHint, driveName } from "../files/drive-mark";
 import { FolderLocationIcon, folderLogo } from "./connect-folder-menu";
 import { useRemoteFolderSources, type FolderSource } from "./remote-folder-picker";
-import { STORAGE_CHANGED_EVENT } from "../settings/pages/storage-providers";
 
 /** Legal storage's id among the storages of this computer. */
 export const LEGAL_STORAGE = "firm";
@@ -90,8 +89,9 @@ export function isDriveFolder(folder: Pick<ProjectFolder, "kind" | "remote">): b
 }
 
 /** The drive a project's folder is on: its own path's, or for a colleague's, where this computer has it or else its service's here. */
-export function folderDrive(drives: StorageRoot[], folder: Pick<ProjectFolderStatus, "kind" | "path" | "localPath" | "remote">): StorageRoot | undefined {
-  if (folder.kind === "local") return driveOf(drives, folder.path);
+export function folderDrive(drives: StorageRoot[], folder: Pick<ProjectFolderStatus, "kind" | "path" | "localPath" | "remote" | "service">): StorageRoot | undefined {
+  // One a sync app syncs on its own folder here (a tresor): that app's drive.
+  if (folder.kind === "local") return driveOf(drives, folder.path) ?? (folder.service ? drives.find((drive) => drive.service === folder.service) : undefined);
   if (!isDriveFolder(folder)) return undefined;
   return driveOf(drives, folder.localPath) ?? drives.find((drive) => drive.service === folder.remote?.connectionName);
 }
@@ -198,17 +198,6 @@ function FolderPickerDialog(props: {
   </Dialog>;
 }
 
-function PlaceRow(props: { icon: ReactNode; name: string; detail: string; onClick: () => void }) {
-  return <button type="button" onClick={props.onClick} className="flex min-h-14 w-full items-center gap-3 px-4 py-2 text-left hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none">
-    <span className="flex size-6 shrink-0 items-center justify-center">{props.icon}</span>
-    <span className="min-w-0 flex-1">
-      <span className="block truncate text-sm font-medium">{props.name}</span>
-      <span className="block truncate text-xs text-muted-foreground">{props.detail}</span>
-    </span>
-    <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
-  </button>;
-}
-
 /**
  * One place, browsed to the folder to use (never a storage's top): the one
  * selected, else the one open. New folder makes a folder where the user may
@@ -273,9 +262,12 @@ function PlaceBrowser(props: {
   const use = () => {
     if (!usable) return;
     if (place.kind === "drive" && chosen && place.root.localPath) {
-      // A folder on this computer, where the drive or sync app keeps it.
+      // A folder on this computer, where the drive or sync app keeps it. One a link in the drive leads elsewhere
+      // is where it really is: a synced tresor's own folder, not Tresorit Drive's online copy.
       const separator = place.root.localPath.includes("\\") ? "\\" : "/";
-      const folder = { ...computerFolder([place.root.localPath.replace(/[\\/]+$/, ""), ...chosen.path.split("/")].join(separator)), location: parents };
+      const root = place.root.localPath.replace(/[\\/]+$/, "");
+      const elsewhere = info?.localPath && info.localPath !== root && !info.localPath.startsWith(root + separator) ? info.localPath : undefined;
+      const folder = { ...computerFolder(elsewhere ?? [root, ...chosen.path.split("/")].join(separator)), name: chosen.name, location: parents };
       // A drive found here, not added yet: offered for every project first.
       if (place.root.kind === "disk") setOffer(folder);
       else props.onPick(folder);
@@ -316,23 +308,8 @@ function PlaceBrowser(props: {
  * every project use it. Either way the folder is used.
  */
 export function AddDrive(props: { client: LegalworkServerClient; workspaceId: string; root: StorageRoot; onDone: () => void; onBack: () => void }) {
-  const queryClient = useQueryClient();
-  const [adding, setAdding] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
+  const { mutate, isPending: adding, error } = useAddDrive(props.client, props.workspaceId);
   const name = driveName(props.root);
-  const add = async () => {
-    setAdding(true);
-    setFailed(null);
-    try {
-      await props.client.saveStorageConnection(props.workspaceId, { name, config: { kind: "drive", place: { kind: "local", path: props.root.localPath ?? "" } }, readOnly: false, enabled: true, secrets: {} });
-      await Promise.all([queryClient.invalidateQueries({ queryKey: ["files-roots"] }), queryClient.invalidateQueries({ queryKey: ["storage-roots"] }), queryClient.invalidateQueries({ queryKey: ["storage-connections"] })]);
-      window.dispatchEvent(new Event(STORAGE_CHANGED_EVENT));
-      props.onDone();
-    } catch (error) {
-      setFailed(error instanceof Error ? error.message : t("storage.failed"));
-      setAdding(false);
-    }
-  };
   return <>
     <div className="flex items-start gap-3 rounded-xl border border-border px-4 py-3">
       <span className="flex size-6 shrink-0 items-center justify-center"><DriveMark root={props.root} /></span>
@@ -341,11 +318,11 @@ export function AddDrive(props: { client: LegalworkServerClient; workspaceId: st
         <span className="block text-sm text-muted-foreground">{t("project_folders.add_drive_body", { name })}</span>
       </span>
     </div>
-    {failed ? <p role="alert" className="text-sm text-destructive">{failed}</p> : null}
+    {error && <p role="alert" className="text-sm text-destructive">{error.message || t("storage.failed")}</p>}
     <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
       <Button type="button" variant="ghost" disabled={adding} onClick={props.onBack}>{t("common.back")}</Button>
       <Button type="button" variant="outline" disabled={adding} onClick={props.onDone}>{t("project_folders.add_drive_no")}</Button>
-      <Button type="button" disabled={adding} aria-busy={adding} onClick={() => void add()}>{adding ? <Loader2 className="animate-spin" /> : null}{t("project_folders.add_drive_yes", { name })}</Button>
+      <Button type="button" disabled={adding} aria-busy={adding} onClick={() => mutate(props.root, { onSuccess: props.onDone })}>{adding ? <Loader2 className="animate-spin" /> : null}{t("project_folders.add_drive_yes", { name })}</Button>
     </DialogFooter>
   </>;
 }

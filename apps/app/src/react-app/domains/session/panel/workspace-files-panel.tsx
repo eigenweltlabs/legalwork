@@ -191,7 +191,8 @@ function WorkspaceFilesPanelContent({
 
   const visibleEntries = React.useMemo(() => {
     const entries = data?.entries ?? [];
-    return showHidden ? entries : entries.filter((entry) => !entry.name.startsWith("."));
+    // Hidden as Finder and Explorer hide them: dot files, and a folder's icon (desktop.ini, macOS's "Icon\r").
+    return showHidden ? entries : entries.filter((entry) => !entry.name.startsWith(".") && !["desktop.ini", "icon\r"].includes(entry.name.toLowerCase()));
   }, [data?.entries, showHidden]);
 
   const hiddenCount = (data?.entries.length ?? 0) - visibleEntries.length;

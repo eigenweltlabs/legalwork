@@ -15,7 +15,7 @@ Open **Settings** using the gear at the bottom left, directly above your account
 | Personalisation | Custom instruction additions, response personality and deletion of legacy local memories. |
 | Notifications | Task arrivals, due/overdue reminders, notification scope and system/badge delivery. |
 | Tool Permissions | Which tool actions may proceed automatically or require approval, across workspaces. |
-| Customization | App language, task suggestions and display of reasoning. Appearance, project defaults, branding and new-window choices depend on the build. |
+| Customization | App language, task suggestions, follow-up suggestions and display of reasoning. Appearance, project defaults, branding and new-window choices depend on the build. |
 | Secrets | Browser passwords and environment variables for services and integrations. |
 | Privacy | Usage analytics and online model-catalog updates. |
 | Updates | Version/channel, update checks, download and install/restart controls. |
@@ -141,7 +141,7 @@ To support gradual updates, the updater creates a random installation ID at the 
 
 ## Privacy and data flow
 
-Workspace files and local processing remain on the selected worker, but provider requests and connector actions can transmit task data to the chosen service. Local transcription runs on-device; cloud transcription and Voice Mode transmit audio to their selected services. Shared projects, wiki sharing and published calendar feeds also copy the chosen data to the firm's service. Ordinary connected storage is not automatically ingested into a knowledge index.
+Workspace files and local processing remain on the selected worker, but provider requests and connector actions can transmit task data to the chosen service. Cloud OCR, the default OCR model while your firm offers it, sends each scanned page as a single-page PDF to the provider your firm's platform names, in its region; Settings shows the provider and region. See [Models and OCR](models-fusion.md#cloud-ocr-through-your-eigenwelt-subscription). Local transcription runs on-device; cloud transcription and Voice Mode transmit audio to their selected services. Shared projects, wiki sharing and published calendar feeds also copy the chosen data to the firm's service. Ordinary connected storage is not automatically ingested into a knowledge index.
 
 Official builds can send content-free usage telemetry when enabled. **Settings > Privacy** controls the analytics preference; development builds do not send it. Where offered, online model-catalog updates control refreshing provider/model metadata, not downloading a local transcription model. These settings are separate from network access needed for a provider or connector. App-hiding controls live under Recorder > Meetings. They affect visibility, not provider data handling.
 

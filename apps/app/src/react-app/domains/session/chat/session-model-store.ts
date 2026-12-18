@@ -4,7 +4,7 @@ import { localWorkdayModel } from "@legalwork/types/time-capture";
 import type { ModelRef, ProviderListView } from "@/app/types";
 import { getAvailableDefaultModel, isModelAvailableInConnectedProviders } from "../../../infra/provider-list-query";
 
-export type ChatModelSelection = { model: ModelRef; variant: string | null };
+export type ChatModelSelection = { model: ModelRef; variant: string | null; autoSelected?: boolean };
 export function isOnDeviceTimekeepingModel(model?: ModelRef) {
   return model?.providerID === localWorkdayModel.providerID && model.modelID === localWorkdayModel.modelID;
 }

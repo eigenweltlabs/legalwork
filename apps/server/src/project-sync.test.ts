@@ -1,5 +1,5 @@
 import { finishLocalProject, prepareLocalProjects, workspaceFileRoot, workspaceContentPath } from "./project-storage.js";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -46,11 +46,13 @@ import {
   runProjectSync,
   saveProjectSyncSettings,
   scheduleProjectSync,
+  setProjectSyncPoked,
   signOutOfFirmProjects,
   startProjectSyncTimer,
   stopProjectSync,
   type ProjectSyncPlatform,
 } from "./project-sync.js";
+import { notePlatformBusy } from "./platform-answer-timeout.js";
 import { ReviewStore } from "./reviews/storage.js";
 import { createLocalProjectFolder, moveLocalProjectFolder, registerLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
@@ -1852,6 +1854,123 @@ describe("project sync rounds", () => {
     expect(status.conflicts).toHaveLength(1);
     expect(await read(akte, status.conflicts[0].copyPath)).toBe("Anna");
   });
+
+  test("a retry round takes only the projects it is for", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    const zweite = await localProject(owner.config, "Zweite");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await saveProjectSyncSettings(owner.config, zweite, settings());
+    await runProjectSync(owner.config, { platform });
+    await write(akte, "a.txt", "A");
+    await write(zweite, "b.txt", "B");
+    const atTheFirm = () => [...projects.values()].flatMap((project) => [...project.files.values()].map((file) => file.path)).sort();
+    await runProjectSync(owner.config, { platform, push: true, only: new Set([akte.id]) });
+    expect(atTheFirm()).toEqual(["a.txt"]);
+    // The other project's change waits for a round of its own.
+    await runProjectSync(owner.config, { platform, push: true });
+    expect(atTheFirm()).toEqual(["a.txt", "b.txt"]);
+  });
+
+  test("a poke's round asks the firm's list and goes through only the project it says changed", async () => {
+    const { platform: firm, projects } = fakeFirm();
+    const through: string[] = [];
+    const platform: ProjectSyncPlatform = { ...firm, storage: (client, projectId, index) => { through.push(projectId); return firm.storage(client, projectId, index); } };
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    const akte = await localProject(owner.config, "Akte");
+    const zweite = await localProject(owner.config, "Zweite");
+    await write(akte, "a.txt", "eins");
+    await write(zweite, "b.txt", "eins");
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
+    await saveProjectSyncSettings(owner.config, zweite, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    await runProjectSync(member.config, { platform });
+    const copyOf = (name: string) => projectsOf(member.config).find((workspace) => workspace.name === name)!;
+    expect(await read(copyOf("Akte"), "a.txt")).toBe("eins");
+    const idOf = (name: string) => [...projects.values()].find((project) => project.record.name === name)?.record.id ?? "";
+    const poke = () => runProjectSync(member.config, { platform, tracked: true, only: new Set(), changed: true });
+
+    // Nothing changed at the firm: the list says so, and no project is gone through.
+    through.length = 0;
+    await poke();
+    expect(through).toEqual([]);
+
+    // One project changed there: only that one, and its change arrives.
+    await write(akte, "a.txt", "zwei");
+    await runProjectSync(owner.config, { platform, push: true });
+    through.length = 0;
+    await poke();
+    expect([...new Set(through)]).toEqual([idOf("Akte")]);
+    expect(await read(copyOf("Akte"), "a.txt")).toBe("zwei");
+    through.length = 0;
+    await poke();
+    expect(through).toEqual([]);
+
+    // A round through every project still takes both.
+    await runProjectSync(member.config, { platform, tracked: true });
+    expect(new Set(through)).toEqual(new Set([idOf("Akte"), idOf("Zweite")]));
+  });
+
+  test("while pokes come, the timer still goes through every project five minutes after the last round that did", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    setProjectSyncPoked(owner.config, true);
+    const requests: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+      if (String(input).startsWith("https://platform.test/")) requests.push(String(input));
+      return new Response("unavailable", { status: 503 });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    const stopTimer = startProjectSyncTimer(owner.config, 25, 60_000);
+    try {
+      // A round went through every project just now: the timer leaves the firm alone.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(requests).toEqual([]);
+      // Six minutes on, a poke's round has just run: it is not a round through every project, so the timer starts one.
+      setSystemTime(new Date(Date.now() + 6 * 60_000));
+      await runProjectSync(owner.config, { platform, tracked: true, only: new Set(), changed: true });
+      for (let waited = 0; requests.length === 0 && waited < 2_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(requests.length).toBeGreaterThan(0);
+    } finally {
+      stopTimer();
+      setSystemTime();
+      setProjectSyncPoked(owner.config, false);
+      // The round that went to the firm itself ends before the folder is removed.
+      await runProjectSync(owner.config, { platform });
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("after the firm said it is busy (429), background rounds wait the time it named", async () => {
+    const { platform } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    const requests: number[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: RequestInfo | URL) => {
+      if (String(input).startsWith("https://platform.test/")) requests.push(Date.now());
+      return new Response("unavailable", { status: 503 });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    try {
+      const asked = Date.now();
+      notePlatformBusy("https://platform.test/api/projects", "2");
+      scheduleProjectSync(owner.config, 0);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(requests).toEqual([]);
+      for (let waited = 0; requests.length === 0 && waited < 4_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect((requests[0] ?? 0) - asked).toBeGreaterThanOrEqual(1_900);
+    } finally {
+      // The round that went to the firm itself ends before the folder is removed.
+      await runProjectSync(owner.config, { platform });
+      fetchSpy.mockRestore();
+    }
+  }, 15_000);
 });
 
 describe("what the app hears", () => {

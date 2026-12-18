@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ApiError } from "../errors.js";
 import type { ConnectorRequest, StreamingConnectorRequest } from "./request.js";
 import { nativePagePath } from "./native.js";
+import { checkSignature, isSmimeMessage, isSmimePart, openSmime, responseBuffer } from "./smime.js";
 
 const account = { connectionId: z.string().min(1).max(500).optional() };
 const outlookReadOptions = { headers: { Prefer: 'IdType="ImmutableId"' } };
@@ -34,6 +35,7 @@ const outlookMessage = z.object({ id: z.string(), subject: z.string().nullish(),
   bodyPreview: z.string().nullish(), conversationId: z.string().nullish(),
   parentFolderId: z.string().optional(), categories: z.array(z.string()).default([]), isRead: z.boolean().optional(), flag: z.object({ flagStatus: z.string() }).optional(),
   body: z.object({ contentType: z.string(), content: z.string() }).nullish(),
+  internetMessageHeaders: z.array(z.object({ name: z.string(), value: z.string() })).nullish(),
 });
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -60,6 +62,31 @@ function gmailAttachments(part: GmailPart | undefined): { id: string; providerId
     ? [{ id: part.partId === undefined ? part.body.attachmentId : `part:${part.partId}`, providerId: part.body.attachmentId, filename: part.filename, mimeType: part.mimeType ?? null, size: part.body.size ?? null }] : [];
   return [...own, ...(part.parts ?? []).flatMap(gmailAttachments)];
 }
+
+/** Read S/MIME email from its full MIME and check its signature. Its attachments get smime:<n> identifiers. */
+async function smimeView(load: () => Promise<Buffer>) {
+  try {
+    const content = await openSmime(await load());
+    return { body: content.text || content.html, bodyType: content.text ? "text" : "html",
+      attachments: content.attachments.map((item, index) => ({ id: `smime:${index}`, filename: item.filename, mimeType: item.mimeType, size: item.content.length })),
+      smime: { encrypted: content.encrypted, signed: content.signed, signature: await checkSignature(content) } };
+  } catch (error) {
+    if (error instanceof ApiError && error.code.startsWith("smime_")) return { smime: { error: error.message } };
+    throw error;
+  }
+}
+
+async function smimeAttachment(load: () => Promise<Buffer>, attachmentId: string): Promise<MailAttachment> {
+  const index = /^smime:(\d{1,4})$/.exec(attachmentId)?.[1];
+  const item = index === undefined ? undefined : (await openSmime(await load())).attachments[Number(index)];
+  if (!item) throw new ApiError(404, "connector_item_not_found", "The requested attachment was not found in this email.");
+  return { filename: item.filename, mimeType: item.mimeType, expectedSize: item.content.length, encoding: "binary", response: new Response(new Uint8Array(item.content)) };
+}
+
+const gmailMime = async (request: ConnectorRequest, id: string) => Buffer.from(parse(z.object({ raw: z.string() }),
+  await request(`/gmail/v1/users/me/messages/${encodeURIComponent(id)}?format=raw&fields=raw`)).raw, "base64url");
+const outlookMime = async (request: StreamingConnectorRequest, id: string) => responseBuffer(
+  await request.response(`/v1.0/me/messages/${encodeURIComponent(id)}/$value`, { ...outlookReadOptions, bytes: true }));
 
 function outlookSummary(message: z.infer<typeof outlookMessage>) {
   return { id: message.id, threadId: message.conversationId ?? null, subject: message.subject ?? "",
@@ -88,10 +115,13 @@ export const gmailAdapter = {
   async get(request: ConnectorRequest, input: z.infer<typeof mailMessageInput>) {
     const message = parse(gmailMessage, await request(`/gmail/v1/users/me/messages/${encodeURIComponent(input.messageId)}?format=full`));
     const text = gmailBody(message.payload, "text/plain");
-    return { ...gmailSummary(message), body: text || gmailBody(message.payload, "text/html"), bodyType: text ? "text" : "html",
+    const result = { ...gmailSummary(message), body: text || gmailBody(message.payload, "text/html"), bodyType: text ? "text" : "html",
       attachments: gmailAttachments(message.payload).map(({ providerId: _providerId, ...attachment }) => attachment) };
+    const contentType = message.payload?.headers?.find((header) => header.name.toLowerCase() === "content-type")?.value ?? message.payload?.mimeType;
+    return isSmimeMessage(contentType) ? { ...result, ...await smimeView(() => gmailMime(request, input.messageId)) } : result;
   },
   async attachment(request: StreamingConnectorRequest, input: z.infer<typeof mailAttachmentInput>): Promise<MailAttachment> {
+    if (input.attachmentId.startsWith("smime:")) return smimeAttachment(() => gmailMime(request, input.messageId), input.attachmentId);
     const path = `/gmail/v1/users/me/messages/${encodeURIComponent(input.messageId)}`;
     const message = parse(gmailMessage, await request(`${path}?format=full&fields=id,payload`));
     const attachment = gmailAttachments(message.payload).find((item) => item.id === input.attachmentId || item.providerId === input.attachmentId);
@@ -129,14 +159,20 @@ export const outlookAdapter = {
     if (page["@odata.nextLink"]) nativePagePath(page["@odata.nextLink"], "https://graph.microsoft.com", endpoint);
     return { messages: page.value.map(outlookSummary), nextPageToken: page["@odata.nextLink"] ?? null };
   },
-  async get(request: ConnectorRequest, input: z.infer<typeof mailMessageInput>) {
-    const message = parse(outlookMessage, await request(`/v1.0/me/messages/${encodeURIComponent(input.messageId)}?$select=id,subject,from,toRecipients,receivedDateTime,body,bodyPreview,hasAttachments,conversationId,parentFolderId,categories,isRead,flag`, outlookReadOptions));
-    const attachments = message.hasAttachments ? parse(z.object({ value: z.array(z.object({ id: z.string(), name: z.string(), contentType: z.string(), size: z.number(), "@odata.type": z.string().optional() })) }),
+  async get(request: StreamingConnectorRequest, input: z.infer<typeof mailMessageInput>) {
+    const message = parse(outlookMessage, await request(`/v1.0/me/messages/${encodeURIComponent(input.messageId)}?$select=id,subject,from,toRecipients,receivedDateTime,body,bodyPreview,hasAttachments,conversationId,parentFolderId,categories,isRead,flag,internetMessageHeaders`, outlookReadOptions));
+    // Graph shows S/MIME email as an empty body with a smime.p7m attachment.
+    const attachments = message.hasAttachments || !message.body?.content.trim() ? parse(z.object({ value: z.array(z.object({ id: z.string(), name: z.string(), contentType: z.string(), size: z.number(), "@odata.type": z.string().optional() })) }),
       await request(`/v1.0/me/messages/${encodeURIComponent(input.messageId)}/attachments?$select=id,name,contentType,size`, outlookReadOptions)).value : [];
-    return { ...outlookSummary(message), body: message.body?.content ?? "", bodyType: message.body?.contentType ?? "text",
+    const result = { ...outlookSummary(message), body: message.body?.content ?? "", bodyType: message.body?.contentType ?? "text",
       attachments: attachments.map((entry) => ({ id: entry.id, filename: entry.name, mimeType: entry.contentType, size: entry.size })) };
+    const contentType = message.internetMessageHeaders?.find((header) => header.name.toLowerCase() === "content-type")?.value;
+    // Outlook shows an S/MIME email as one smime.p7m attachment; other .p7m files are signed documents.
+    return isSmimeMessage(contentType) || attachments.some((entry) => isSmimePart(null, entry.name))
+      ? { ...result, ...await smimeView(() => outlookMime(request, input.messageId)) } : result;
   },
   async attachment(request: StreamingConnectorRequest, input: z.infer<typeof mailAttachmentInput>): Promise<MailAttachment> {
+    if (input.attachmentId.startsWith("smime:")) return smimeAttachment(() => outlookMime(request, input.messageId), input.attachmentId);
     const path = `/v1.0/me/messages/${encodeURIComponent(input.messageId)}/attachments/${encodeURIComponent(input.attachmentId)}`;
     const attachment = parse(z.object({ "@odata.type": z.string(), name: z.string(), contentType: z.string() }),
       await request(`${path}?$select=id,name,contentType,size`, outlookReadOptions));

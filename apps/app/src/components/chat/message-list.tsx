@@ -1060,7 +1060,7 @@ const MessageGroup = React.memo(function MessageGroup({
 
   const renderItem = (item: TurnRow) => {
     return (
-      <div key={item.message.id}>
+      <div key={item.message.id} data-source-message-id={items.find(entry => entry.index === item.index)?.message.id}>
         <MessageComponent
           message={item.message}
           groups={item.groups}

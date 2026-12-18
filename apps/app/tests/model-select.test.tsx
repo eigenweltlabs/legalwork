@@ -27,3 +27,12 @@ test("a selected model keeps its existing change action and locked presentation"
   expect(render(model, true)).not.toContain("<button");
   expect(render(model, true)).toContain("deployment");
 });
+
+test("an unresolved managed model never displays its gateway ID, even when locked", () => {
+  const model = { providerID: "eigenwelt", modelID: "Eigenwelt Europe Claude Opus" };
+  for (const locked of [false, true]) {
+    const html = render(model, locked);
+    expect(html).not.toContain("Eigenwelt Europe");
+    expect(html).toContain("Select model");
+  }
+});

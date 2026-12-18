@@ -34,6 +34,7 @@ import { ScheduledTaskRunner } from "./scheduled-tasks/runner.js";
 import { registerScheduledTaskRoutes } from "./routes/scheduled-tasks.js";
 import type { ScheduledTask } from "@legalwork/types/scheduled-tasks";
 import { composedSkill } from "./skill-composition.js";
+import { cloudOcrRuntime } from "./cloud-ocr.js";
 import { parseEigenweltCheckoutSelection } from "./eigenwelt-checkout.js";
 import { projectSyncStore } from "./project-sync-store.js";
 import { eigenweltUsageRequest } from "./eigenwelt-usage.js";
@@ -273,6 +274,7 @@ import {
 } from "./eigenwelt-auth.js";
 import {
   eigenweltPaidManifestRevision,
+  manifestRouting,
   parseManifestModels,
   readCachedEigenweltPaidManifest,
   refreshEigenweltPaidManifest,
@@ -956,7 +958,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     createClient: (workspace, directory) =>
       createDirectoryOpencodeClient(config, workspace, directory),
   });
-  const ocr = new OcrManager(join(config.configPath ? dirname(resolve(config.configPath)) : join(homedir(), ".config", "legalwork"), "ocr"), () => orgOcr(config), runtimeOptions.modelDownloadFetch);
+  const ocr = new OcrManager(join(config.configPath ? dirname(resolve(config.configPath)) : join(homedir(), ".config", "legalwork"), "ocr"), () => orgOcr(config), runtimeOptions.modelDownloadFetch, cloudOcrRuntime(config));
   const preparation = new DocumentPreparation(ocr, { layout: runtimeOptions.documentLayout });
   const corpus = new CorpusService({
     selection: async () => {
@@ -3263,6 +3265,24 @@ function createRoutes(
     }
   });
 
+  // The composer can use the installed catalog while the normal account
+  // refresh is still in flight. Read the identity and manifest together so
+  // a sign-in cannot pair one member's choices with another member's models.
+  addRoute(routes, "GET", "/api/eigenwelt/model-routing", "client", async () => {
+    const snapshot = await withEigenweltConnectionLock(config, async () => {
+      const { connected, account, platformURL } = await readEigenweltEntitlementsView(config);
+      if (!connected) return null;
+      return {
+        platformURL,
+        account: account && { orgId: account.orgId, userId: account.userId },
+        manifest: await readCachedEigenweltPaidManifest(config),
+      };
+    });
+    if (!snapshot) return jsonResponse(null);
+    const { account, platformURL, manifest } = snapshot;
+    return jsonResponse({ account, platformURL, modelRouting: await manifestRouting(manifest) });
+  });
+
   addRoute(routes, "GET", "/api/eigenwelt/models", "client", async () => {
     try {
       return jsonResponse(await fetchEigenweltManifest());
@@ -3614,7 +3634,7 @@ function createRoutes(
       lastModelsRevision = modelsRevision;
       await rebuildEngineConfigFile(workspace);
     }
-    return jsonResponse({ ...view, modelsRevision, servedModelIds });
+    return jsonResponse({ ...view, modelsRevision, servedModelIds, modelRouting: await manifestRouting(cachedManifest) });
   });
 
   // Manual "Refresh models": re-pull the gateway manifest into the GLOBAL

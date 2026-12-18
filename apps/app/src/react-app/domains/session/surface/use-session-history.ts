@@ -4,7 +4,7 @@ import type { LegalworkServerClient, LegalworkSessionSnapshot } from "@/app/lib/
 import { resolvePagedForkBoundaryId } from "../sync/transcript-reconcile";
 import { snapshotToUIMessages } from "../sync/usechat-adapter";
 import { getSessionScrollState, useSessionScrollStore } from "./scroll-store";
-import { captureHistoryAnchor, restoreHistoryAnchor, nearbyHistoryBatches, historyBatchMessages, HISTORY_BATCH_COUNT, HISTORY_BATCH_SIZE, VIRTUAL_HISTORY_BATCH_COUNT, type HistoryAnchor, type HistoryBatch } from "./history-window";
+import { captureHistoryAnchor, restoreHistoryAnchor, nearbyHistoryBatches, historyBatchMessages, liveBelow, HISTORY_BATCH_COUNT, HISTORY_BATCH_SIZE, VIRTUAL_HISTORY_BATCH_COUNT, type HistoryAnchor, type HistoryBatch } from "./history-window";
 
 const ASSISTANT_DAYS_PER_LOAD = 7;
 const LOADING_PILL_DELAY_MS = 200;
@@ -46,13 +46,14 @@ export function useSessionHistory(input: {
   virtual?: boolean;
 }) {
   const scope = `${input.client.baseUrl}:${input.workspaceId}:${input.sessionId}`;
-  const [state, setState] = useState<{ scope: string; batches: HistoryBatch[] } | null>(null);
+  const [state, setState] = useState<{ scope: string; batches: HistoryBatch[]; initialView?: HistoryBatch[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<"older" | "newer" | null>(null);
   const [latestRevision, setLatestRevision] = useState(0);
-  const batches = state?.scope === scope ? state.batches : null;
-  const current = useRef({ input, batches, scope });
-  current.current = { input, batches, scope };
+  const pages = state?.scope === scope ? state.batches : null;
+  const batches = pages && (state?.initialView ?? pages);
+  const current = useRef({ input, batches, pages, scope });
+  current.current = { input, batches, pages, scope };
   const pending = useRef<AbortController | null>(null);
   const anchor = useRef<HistoryAnchor | null>(null);
   // Distance from the bottom, kept when older pages are prepended above a
@@ -106,6 +107,7 @@ export function useSessionHistory(input: {
     adjusting.current = false;
     latestReady.current = onReady;
     current.current.batches = null;
+    current.current.pages = null;
     setState(null); setLoading(false); setError(null);
     setLatestRevision(revision => revision + 1);
   }, []);
@@ -117,9 +119,9 @@ export function useSessionHistory(input: {
   }, [batches, latestRevision]);
 
   const load = useCallback(async (direction: "older" | "newer") => {
-    const { input, batches, scope } = current.current;
+    const { input, pages, scope } = current.current;
     if (latestReady.current || pending.current || !input.snapshot?.historyPage) return;
-    const existing = batches ?? [batchOf(input.snapshot, input.assistantDate)];
+    const existing = pages ?? [batchOf(input.snapshot, input.assistantDate)];
     // Native cursors can point past the end. The live tail already tells us
     // that this window contains the newest message, so no probe is needed.
     if (direction === "newer" && (includesLatest(existing, input.live, input.sessionId) || (input.virtual && reachesAssistantToday(existing, input.live, input.sessionId)))) return;
@@ -220,7 +222,15 @@ export function useSessionHistory(input: {
     // stay loaded as one continuous scroll.
     if (atLatest && atBottom && !input.assistantDate) return true;
     const manual = getSessionScrollState(useSessionScrollStore.getState().sessions, input.sessionId).mode === "manual";
-    if (!batches && manual) setState({ scope, batches: [batchOf(input.snapshot, input.assistantDate)] });
+    if (!batches && manual) {
+      // The engine page counts hidden messages, so switching to it can
+      // remove rows above the reader and clamp scrollTop back to the end.
+      // Freeze the ordered rows already on screen. Page against the real
+      // snapshot so overlapping cached rows never follow a fetched page.
+      const page = batchOf(input.snapshot, input.assistantDate);
+      const initialView = input.virtual && !input.assistantDate ? [{ ...page, messages: input.live }] : undefined;
+      setState({ scope, batches: [page], initialView });
+    }
     // A window that ends in today's live messages scrolls like a live chat:
     // the scroll controller decides whether the view follows new messages.
     // Any other window is history, where its bottom is not the latest message.
@@ -245,32 +255,25 @@ export function useSessionHistory(input: {
     void load("older");
   }, [preload, batches, scope, load, input.containerRef]);
 
-  const find = useCallback(async (messageId: string) => {
-    const { input, scope } = current.current;
-    if (!input.snapshot) return false;
+  // A search scan reads pages independently of the visible window. Only a
+  // deliberate jump replaces that window, using the cursor saved with the hit.
+  const readPage = useCallback(async (cursor: string, signal: AbortSignal) => {
+    const { input } = current.current;
+    const { item } = await input.client.getSessionSnapshot(input.workspaceId, input.sessionId, {
+      page: true, cursor, limit: HISTORY_BATCH_SIZE, fileReferences: true, signal,
+    });
+    signal.throwIfAborted();
+    return batchOf(item, input.assistantDate);
+  }, []);
+
+  const showPage = useCallback((page: HistoryBatch | undefined) => {
     pending.current?.abort();
-    const controller = new AbortController(); pending.current = controller;
-    setLoading(true); setError(null);
-    let pages = [batchOf(input.snapshot, input.assistantDate)];
-    const seen = new Set<string>();
-    try {
-      while (!pages.some(page => page.messages.some(message => message.id === messageId))) {
-        const cursor = pages[0]?.olderCursor;
-        if (!cursor || seen.has(cursor)) return false;
-        seen.add(cursor);
-        const snapshot = (await input.client.getSessionSnapshot(input.workspaceId, input.sessionId, {
-          page: true, cursor, limit: HISTORY_BATCH_SIZE, fileReferences: true, signal: controller.signal,
-        })).item;
-        if (controller.signal.aborted || scope !== current.current.scope) return false;
-        const page = batchOf(snapshot, input.assistantDate);
-        if (page.count === 0) return false;
-        pages = nearbyHistoryBatches(pages, page, "older", windowPages(input));
-      }
-      replace(pages);
-      return true;
-    } finally {
-      if (pending.current === controller) { pending.current = null; setLoading(false); }
-    }
+    pending.current = null;
+    latestReady.current = null;
+    setLoading(false);
+    setError(null);
+    if (page) replace([page]);
+    else setState(null);
   }, [replace]);
 
   const forkBoundary = useCallback(async (messageId: string) => {
@@ -295,7 +298,7 @@ export function useSessionHistory(input: {
     if (!batches) return input.live;
     // Today's new messages keep arriving below loaded past days, and a
     // virtual chat's new messages below its loaded history.
-    const liveTail = (input.assistantDate || input.virtual) && reachesAssistantToday(batches, input.live, input.sessionId) ? [{ count: input.live.length, messages: input.live }] : [];
+    const liveTail = (input.assistantDate || input.virtual) && reachesAssistantToday(batches, input.live, input.sessionId) ? [{ count: input.live.length, messages: liveBelow(batches, input.live) }] : [];
     return historyBatchMessages([...batches, ...liveTail], input.live);
   }, [batches, input.live, input.assistantDate, input.virtual, input.sessionId]);
   const sections = useMemo(() => {
@@ -312,5 +315,5 @@ export function useSessionHistory(input: {
   }, [batches, input.live, input.sessionId]);
   // The loaded window already ends in today's live messages: jumping to the latest is only a scroll.
   const endsLive = Boolean(input.assistantDate) && (!batches || reachesAssistantToday(batches, input.live, input.sessionId));
-  return { messages, sections, loading, error, retry: () => error && void load(error), onScroll, load, latest, find, forkBoundary, browsing: Boolean(batches), endsLive };
+  return { messages, sections, loading, error, retry: () => error && void load(error), onScroll, load, latest, readPage, showPage, forkBoundary, browsing: Boolean(batches), endsLive };
 }

@@ -7,6 +7,8 @@ import {
   applyEigenweltPaidManifestModels,
   applyEigenweltSystemOne,
   eigenweltPaidManifestRevision,
+  manifestRouting,
+  buildEigenweltPaidProviderBlock,
   parseManifestModels,
   readCachedEigenweltPaidManifest,
   refreshEigenweltPaidManifest,
@@ -181,4 +183,23 @@ test("SystemOne metadata survives model refresh with the same subscription key, 
   await applyEigenweltPaidManifestModels(config, [US]);
   await applyEigenweltSystemOne(config, undefined);
   expect(await readCachedEigenweltPaidManifest(config)).toMatchObject({ apiKey: "same-subscription-key", models: [US], systemOne });
+});
+
+test("picker metadata survives refresh and is isolated from engine requests and credentials", async () => {
+  const routing: import("@legalwork/types/model-routing").ModelRouting = { tier: "medium", rank: 1, defaultFor: ["small", "large"] };
+  const models = parseManifestModels([{ id: "model", routing: { ...routing, prices: {}, weights: {} } }, { id: "other", routing: { ...routing, tier: "invalid" } }]);
+  const manifest = { apiKey: "test-key", baseURL: "https://example.test", models };
+  expect(await manifestRouting(manifest)).toEqual({ model: routing });
+  expect(JSON.stringify(buildEigenweltPaidProviderBlock(manifest))).not.toContain("defaultFor");
+  expect(models[1]?.routing).toBeUndefined();
+  expect(parseManifestModels(models)).toEqual(models);
+});
+
+test("manual-only dial labels survive the manifest and stay out of engine requests", async () => {
+  const routing: import("@legalwork/types/model-routing").ModelRouting = { tier: null, displayTier: "medium", rank: null, defaultFor: [] };
+  const models = parseManifestModels([{ id: "manual", routing }]);
+  const manifest = { apiKey: "test-key", baseURL: "https://example.test", models };
+  expect(await manifestRouting(manifest)).toEqual({ manual: routing });
+  expect(JSON.stringify(buildEigenweltPaidProviderBlock(manifest))).not.toContain("displayTier");
+  expect(parseManifestModels(models)).toEqual(models);
 });

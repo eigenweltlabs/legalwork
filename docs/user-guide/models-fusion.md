@@ -49,10 +49,27 @@ For Azure, open **Settings > AI Providers > Add provider**, choose **Azure**, an
 
 After adding a deployment, reconnect Azure to reload its deployment list. If discovery fails, the provider can show its general catalog instead of your resource's deployments. Check the resource name, key, network access and Azure firewall rules before retrying. Switching accounts loads the new account's deployments.
 
-Choosing a model in a regular chat also sets the default for new regular chats.
-Existing chats keep their own selections. The personal Assistant has its own
-model and thinking effort under **Customize assistant > Advanced**; regular chat
-choices do not change them. See [Personal Assistant](assistant.md).
+### Choose a model in the message box
+
+While LegalWork starts, you can type your message. **Send** becomes available once LegalWork has checked which models the project can use. If **Refresh models** appears in the message box, click it to retry. Your draft stays in place.
+
+On **Home** or in a chat, click the dial beside the microphone to open **Choose difficulty**. If you have no saved choice, the slider starts at **Default** when available. Choose **Low**, **Default** or **High** to see which model will answer. You can also use the arrow keys to skip unavailable positions.
+
+When you first use the dial, LegalWork checks your saved choice for the chat or Assistant. If the dial would select that exact model in the same region, it opens at that difficulty. Otherwise, an available saved model keeps its name and thinking level. If your model is unavailable, the dial uses an available position.
+
+Click the info icon to the left of the model name to see how LegalWork chooses a model. Click the model name below the slider to search by model or provider. Eigenwelt models appear in order of **Default**, **High**, then **Low**, with unclassified models last. A dial to the right of each Eigenwelt model shows its difficulty. Hover over the dial to see whether the model participates in automatic price selection. Models without a difficulty have a dotted circle.
+
+When you choose a difficulty or pick a model by name, LegalWork remembers that choice for **New Chat** and **Home** on this device. A manual choice includes the thinking level. Each existing chat keeps its own selection. The personal Assistant has a separate preference. If a project does not allow your choice, LegalWork uses an available option there and keeps your preference for other projects.
+
+Picking any model from the list replaces the dial with its name, even if you pick the same model the slider selected. If the model offers thinking levels, choose a level beside its name. Click the name and select **Use defaults** beside the dial to switch back.
+
+Only admins can set slider defaults. LegalWork uses the firm's default for the selected position when available. Otherwise, it selects the model with the lowest weighted price. The Model API ranks the models by price. The dial compares enabled Eigenwelt models across the regions your firm allows. Models disabled for your firm, seat or project are excluded. Models connected through your own provider are available for manual selection only.
+
+In the Model API, admins open **Models > Default models** and choose any enabled Eigenwelt model for each position. The dial next to a model shows its usual difficulty. You can assign it to another position or use it for several positions. Select **Automatic** to restore price selection. Click **Save changes**.
+
+The **Members & plans** table shows each member's model access. Use **Edit > Model access** to change it. All three levels are available by default. A default model still needs to be available to the member. Refresh the models in **Settings > AI Providers** after a change.
+
+Without model classes, the regular picker sets the default for new regular chats. The personal Assistant also has model and thinking settings under **Customize assistant > Advanced**. See [Personal Assistant](assistant.md).
 
 When upgrading from the earlier engine, LegalWork keeps custom providers and their selected models. You do not need to recreate a provider. Models you excluded from that provider stay excluded from the project's model selection.
 
@@ -101,6 +118,16 @@ Requests are sent to the model provider you select. Connecting a local model can
 ## Document recognition and review models
 
 In builds exposing **Document recognition providers (OCR)** under AI Providers, choose how scanned pages and images are read. Download the offered local model before using it, or configure a supported custom provider with its endpoint, model and credentials. Test the connection with the supplied sample, then check the selected default. Provider choice determines whether document images leave the computer. A chat-model change does not automatically change OCR.
+
+### Cloud OCR through your Eigenwelt subscription
+
+With an Eigenwelt firm account, LegalWork reads scans with cloud OCR by default while your firm offers it. Your firm's platform chooses the OCR model for its region. **Settings > AI Providers > Document recognition providers (OCR)** shows it under **Cloud OCR** with the model's name and, below its status, the provider and region, for example **Provided by** a provider **· Region EU**. No key or endpoint is needed: your Eigenwelt subscription provides access, and each recognized page counts toward your usage. Whenever cloud OCR cannot read, for example because an administrator turned it off, LegalWork reads scans with the model marked **Fallback** instead, and returns to cloud OCR once it is offered again. The fallback is the model you used before cloud OCR, or **Fast · Local**.
+
+To keep scans on this computer even while cloud OCR is offered, open **Settings > AI Providers > Document recognition providers (OCR)** and choose **Use as default** for a local model. To return to cloud OCR, choose **Use as default** on the cloud OCR model; the model you used until then becomes the fallback. A default set by your firm applies instead of your own choice. If you chose cloud OCR in an earlier version, that choice carries over.
+
+The status explains what is missing. **Sign in to use cloud OCR** means the firm account is disconnected; the model then shows as **Eigenwelt cloud OCR**. **Not available for your firm** means an administrator turned **Document OCR** off on the platform's **Models** page, the firm's region is off there, or the firm's plan does not include premium models. **Cloud OCR is unavailable** means the service cannot be reached right now; try the sample again later. LegalWork never switches to another region or to a custom provider on its own. If your firm's platform does not offer cloud OCR, the model is not shown.
+
+Cloud OCR sends each page as a single-page PDF to the provider shown, in its region, and returns the page text. A page from a PDF is sent as it is, without the document's other pages, title or author, bookmarks or attachments. A scanned image, a page that cannot be copied out of its PDF (for example from a password-protected file) and a page larger than 8 MB (for example a high-resolution colour scan) are sent as an image inside a single-page PDF, reduced to fit. Eigenwelt stores neither the page nor the text. Cloud OCR returns text without word positions, so review citations point to the page rather than a highlighted area. For PDF reading, cloud OCR recognizes up to four pages at once; local OCR reads one page at a time.
 
 The Windows desktop app includes the runtime dependencies for its fast local OCR engine. You do not need to install Python, Visual Studio, or a separate Visual C++ runtime package. Download the recognition model from this settings page before using local OCR.
 

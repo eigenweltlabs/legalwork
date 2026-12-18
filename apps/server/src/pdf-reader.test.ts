@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PDFDocument, rgb } from "pdf-lib";
+import { PDFDocument, PDFName, rgb } from "pdf-lib";
 import { PdfReader } from "./pdf-reader.js";
 import { OcrService } from "./ocr/service.js";
 import { OcrError } from "./ocr/types.js";
@@ -142,4 +142,92 @@ test("cancellation interrupts OCR and does not become a successful partial read"
   const state = fixture(async () => { controller.abort(); return "cancelled"; });
   await expect(state.reader.read(await document(), { ocr: true, pages: [3] }, controller.signal)).rejects.toThrow();
   expect(state.calls).toEqual([3]);
+});
+
+test("remote OCR reads several pages of one scan at once, within the engine's limit, in page order", async () => {
+  const pdf = await PDFDocument.create();
+  for (let index = 0; index < 7; index++) pdf.addPage([200, 200]).drawRectangle({ x: 0, y: 0, width: 100, height: 100, color: rgb(0, 0, 0) });
+  const bytes = await pdf.save();
+  async function read(execution: "remote" | "local") {
+    let active = 0, peak = 0;
+    const reader = new PdfReader({ async serviceSnapshot() {
+      return { fingerprint: execution, service: new OcrService([{ info: { id: "test", label: "Test", model: "test", execution, regions: false, languages: null, warnings: [], concurrentPages: 3 },
+        async recognize(page) {
+          peak = Math.max(peak, ++active);
+          await new Promise(resolve => setTimeout(resolve, 20 + (7 - page.pageNumber) * 5));
+          active--;
+          return { text: `Recognized page ${page.pageNumber}`, regions: [], truncated: false };
+        },
+      }], "test") };
+    } });
+    const result = await reader.read(bytes, { ocr: true }, signal());
+    return { result, peak };
+  }
+  const remote = await read("remote");
+  expect(remote.peak).toBe(3);
+  expect(remote.result.complete).toBe(true);
+  expect(remote.result.pages.map(page => page.text)).toEqual([1, 2, 3, 4, 5, 6, 7].map(number => `Recognized page ${number}`));
+  expect((await read("local")).peak).toBe(1);
+});
+
+test("an engine that reads PDF pages gets each scanned page as a PDF of its own, and nothing is rendered", async () => {
+  const pdf = await PDFDocument.create();
+  pdf.setTitle("Synthetic matter");
+  for (let index = 0; index < 3; index++) pdf.addPage([200 + index, 300]).drawRectangle({ x: 0, y: 0, width: 100, height: 100, color: rgb(0, 0, 0) });
+  const bytes = await pdf.save(), received: OcrPage[] = [];
+  let renders = 0;
+  const reader = new PdfReader({ async serviceSnapshot() {
+    return { fingerprint: "pdf", service: new OcrService([{ info: { id: "cloud", label: "Cloud", model: "cloud", execution: "remote", regions: false, languages: null, warnings: [], concurrentPages: 2, input: "pdf" },
+      async recognize(page) { received.push(page); return { text: `Recognized page ${page.pageNumber}`, regions: [], truncated: false }; },
+    }], "cloud") };
+  } }, async () => { renders++; throw new Error("no page may be rendered"); });
+  const result = await reader.read(bytes, { ocr: true, pages: [1, 3] }, signal());
+  expect(result.pages.map(page => page.text)).toEqual(["Recognized page 1", "Recognized page 3"]);
+  expect(renders).toBe(0);
+  expect(received.map(page => [page.pageNumber, page.mimeType, page.width])).toEqual([[1, "application/pdf", 200], [3, "application/pdf", 202]]);
+  for (const page of received) {
+    const split = await PDFDocument.load(page.data, { updateMetadata: false });
+    expect(split.getPageCount()).toBe(1);
+    expect(split.getTitle()).toBeUndefined();
+  }
+});
+
+test("a page that cannot be copied is rendered for an engine that reads PDF pages", async () => {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([200, 200]);
+  page.node.set(PDFName.of("Contents"), pdf.context.register(pdf.context.stream("q Q", { Filter: "JBIG2Decode" })));
+  const received: string[] = [];
+  let renders = 0;
+  const reader = new PdfReader({ async serviceSnapshot() {
+    return { fingerprint: "pdf", service: new OcrService([{ info: { id: "cloud", label: "Cloud", model: "cloud", execution: "remote", regions: false, languages: null, warnings: [], input: "pdf" },
+      async recognize(page) { received.push(page.mimeType); return { text: "Recognized", regions: [], truncated: false }; },
+    }], "cloud") };
+  } }, async () => {
+    renders++;
+    return { pageCount: 1, async close() {}, async page(number) {
+      return { nativeText: "", image: { pageNumber: number, mimeType: "image/png", width: 1, height: 1, data: new Uint8Array([1]) } };
+    } };
+  });
+  expect((await reader.read(await pdf.save(), { ocr: true }, signal())).pages[0]?.text).toBe("Recognized");
+  expect(renders).toBe(1); expect(received).toEqual(["image/png"]);
+});
+
+test("a page whose PDF is larger than the engine reads is rendered for it, and the read succeeds", async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage([200, 300]).drawRectangle({ x: 0, y: 0, width: 100, height: 100, color: rgb(0, 0, 0) });
+  const received: string[] = [];
+  let renders = 0;
+  const reader = new PdfReader({ async serviceSnapshot() {
+    return { fingerprint: "pdf-small", service: new OcrService([{ info: { id: "cloud", label: "Cloud", model: "cloud", execution: "remote", regions: false, languages: null, warnings: [], input: "pdf", pdfMaxBytes: 64 },
+      async recognize(page) { received.push(page.mimeType); return { text: "Recognized", regions: [], truncated: false }; },
+    }], "cloud") };
+  } }, async () => {
+    renders++;
+    return { pageCount: 1, async close() {}, async page(number) {
+      return { nativeText: "", image: { pageNumber: number, mimeType: "image/png", width: 1, height: 1, data: new Uint8Array([1]) } };
+    } };
+  });
+  const result = await reader.read(await pdf.save(), { ocr: true }, signal());
+  expect(result).toMatchObject({ complete: true, pages: [{ text: "Recognized" }] });
+  expect(renders).toBe(1); expect(received).toEqual(["image/png"]);
 });

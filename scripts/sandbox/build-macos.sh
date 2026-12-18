@@ -55,11 +55,11 @@ source_archive libslirp-v4.9.5 https://gitlab.freedesktop.org/slirp/libslirp/-/a
 meson setup "$work/slirp-build" "$work/sandbox-source/libslirp-v4.9.5" --prefix="$work/qemu-deps" --libdir=lib --buildtype=release --wrap-mode=nofallback
 meson compile -C "$work/slirp-build" -j3
 meson install -C "$work/slirp-build"
-source_archive qemu-11.1.2 https://download.qemu.org/qemu-11.1.2.tar.xz 731b5681e4bb18be313231579b8efd0296c5b015fa36dc533874b639ba838016
+source_archive qemu-11.1.4 https://download.qemu.org/qemu-11.1.4.tar.xz 2ec793f6eb71425797906837e05f7539df2ba580810d5bcfcbb06f2dc9b07458
 # Keep the source path used by the packaging job and license collection.
-ln -s "$work/sandbox-source/qemu-11.1.2" "$work/qemu-11.1.2"
-cp "$root/scripts/sandbox/qemu-aarch64.mak" "$work/qemu-11.1.2/configs/devices/aarch64-softmmu/legalwork.mak"
-cd "$work/qemu-11.1.2"
+ln -s "$work/sandbox-source/qemu-11.1.4" "$work/qemu-11.1.4"
+cp "$root/scripts/sandbox/qemu-aarch64.mak" "$work/qemu-11.1.4/configs/devices/aarch64-softmmu/legalwork.mak"
+cd "$work/qemu-11.1.4"
 set -- --prefix="$work/qemu" --target-list="$arch-softmmu" --without-default-features --enable-tcg --enable-hvf --enable-slirp
 if [ "$arch" = aarch64 ]; then set -- "$@" --without-default-devices --with-devices-aarch64=legalwork; fi
 ./configure "$@"

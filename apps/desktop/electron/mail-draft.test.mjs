@@ -51,7 +51,7 @@ test(`${name} rejects path escapes, header injection, oversized payloads and uns
     await assert.rejects(compose({ ...draft, attachments: [{ ...draft.attachments[0], name }] }, options));
   }
   await assert.rejects(compose({ ...draft, subject: "Subject\nBcc: injected@example.com" }, options));
-  await assert.rejects(compose({ ...draft, attachments: [{ name: "large", data: new Uint8Array(20 * 1024 * 1024 + 1) }] }, options), /20 MB/);
+  await assert.rejects(compose({ ...draft, attachments: [{ name: "large", data: new Uint8Array(150 * 1024 * 1024 + 1) }] }, options), /150 MB/);
   await assert.rejects(compose(draft, { ...options, platform: "linux" }), /macOS.*only/);
 });
 

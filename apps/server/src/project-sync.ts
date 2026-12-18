@@ -31,6 +31,7 @@ import { driveReference, findSharedProjectFolder, joinProjectRemote, markSharedF
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
 import { hashInWorker } from "./file-hash-worker.js";
+import { platformBusyMs } from "./platform-answer-timeout.js";
 import { eigenweltProjectStorage, type RemoteFileIndex } from "./eigenwelt-project-storage.js";
 import {
   createRemoteProject,
@@ -155,7 +156,12 @@ const isNote = (path: string) => /^[^/]+\.md$/i.test(path);
 const CHANGE_DEBOUNCE_MS = 450;
 /** A file changed more recently than this is still being written: it waits for the next round. */
 const SETTLE_MS = 400;
-/** After a round left something to retry (a refused write, a file still being written): the next one this soon, backing off while it repeats. */
+/**
+ * After a round left something to retry (a refused write, a file still being
+ * written): the next one this soon, for those projects only, backing off while
+ * it repeats. After the last step the usual rounds try again: what is refused
+ * for good must not keep a round running every half minute.
+ */
 const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 15_000, 30_000];
 /** The same after a review changed: a running review writes after every answer. */
 const REVIEW_DEBOUNCE_MS = 15_000;
@@ -191,13 +197,27 @@ const removedWorkspaces = new Map<string, Set<string>>();
 const roundStates = new Map<string, RoundState>();
 const rounds = new Map<string, { promise: Promise<ProjectSyncResult>; controller: AbortController; uploadOnly: boolean }>();
 const pendingRounds = new Map<string, ReturnType<typeof setTimeout>>();
-/** A change or poke came while a round ran, perhaps after it read: one more round follows. */
-const roundsAgain = new Set<string>();
+/**
+ * A change or poke came while a round ran, perhaps after it read: one more
+ * round follows. null: for all projects; a set: a poke's round, with these to retry.
+ */
+const roundsAgain = new Map<string, ReadonlySet<string> | null>();
 const watchers = new Map<string, Map<string, FSWatcher>>();
 /** Per project, its folder as change tracking knows it. */
 const trees = new Map<string, Map<string, LocalTree>>();
 /** The round waiting to start was asked for by local file changes only: it pushes them, nothing else. */
 const pushOnly = new Map<string, boolean>();
+/** The round waiting to start is a retry for these projects only; absent: for all of them. */
+const retryOnly = new Map<string, Set<string>>();
+/** The round waiting to start is a poke's: besides what it retries, it takes the projects the firm's list says changed. */
+const changedToo = new Set<string>();
+/** Per project, the firm's change time of it when a round last went through it: a poke's round leaves it alone until that moves. */
+const walked = new Map<string, string | null>();
+/** When a round last went through every project. */
+const wholeAt = new Map<string, number>();
+/** The firm's address as the last round knew it: whether it asked to be left alone (429) is kept by address. */
+const addresses = new Map<string, string>();
+const busyMs = (key: string) => platformBusyMs(addresses.get(key) ?? "");
 /** Rounds in a row that left something to retry. */
 const retries = new Map<string, number>();
 /**
@@ -1161,7 +1181,7 @@ function localTree(config: ServerConfig, link: ProjectLink, workspace: Workspace
 /** One full round, now. Concurrent callers share the round in flight. */
 export function runProjectSync(
   config: ServerConfig,
-  options: { platform?: ProjectSyncPlatform; uploadOnly?: boolean; push?: boolean; tracked?: boolean } = {},
+  options: { platform?: ProjectSyncPlatform; uploadOnly?: boolean; push?: boolean; tracked?: boolean; only?: ReadonlySet<string>; changed?: boolean } = {},
 ): Promise<ProjectSyncResult> {
   const key = keyOf(config);
   const inFlight = rounds.get(key);
@@ -1179,9 +1199,12 @@ export function runProjectSync(
   pendingRounds.delete(key);
   const controller = new AbortController(), uploadOnly = options.uploadOnly === true;
   const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config)]);
-  const round = runRound(config, options.platform ?? REAL_PLATFORM, uploadOnly, signal, options.push === true, options.tracked === true).finally(() => {
+  const round = runRound(config, options.platform ?? REAL_PLATFORM, uploadOnly, signal, options.push === true, options.tracked === true, options.only, options.changed === true).finally(() => {
     if (rounds.get(key)?.promise === round) rounds.delete(key);
-    if (roundsAgain.delete(key)) scheduleProjectSync(config, 0);
+    const again = roundsAgain.get(key);
+    roundsAgain.delete(key);
+    if (again) scheduleProjectSync(config, 0, false, again, true);
+    else if (again === null) scheduleProjectSync(config, 0);
   });
   rounds.set(key, { promise: round, controller, uploadOnly });
   return round;
@@ -1233,9 +1256,15 @@ async function syncLegalStorage(config: ServerConfig): Promise<void> {
  * One round. `push`: only local changes go up (a folder change asked for
  * it): nothing is pulled, and documents are not compared with a listing.
  * `tracked`: a background round, which takes the folders as their watchers
- * reported them; any other round walks them.
+ * reported them; any other round walks them. `only`: a retry, for these
+ * projects (workspace IDs) and nothing that concerns the others. `changed`,
+ * with `only`: a poke's round, which also takes the projects the firm's list
+ * says changed since a round last went through them. The list is asked with
+ * the member's own access, so the poke need not name a project.
  */
-async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, uploadOnly: boolean, signal: AbortSignal, push = false, tracked = false): Promise<ProjectSyncResult> {
+async function runRound(
+  config: ServerConfig, platform: ProjectSyncPlatform, uploadOnly: boolean, signal: AbortSignal, push = false, tracked = false, only?: ReadonlySet<string>, changed = false,
+): Promise<ProjectSyncResult> {
   await ensureFreshPlatformToken(config, { signal }).catch(() => null);
   const connection = await readEigenweltConnection(config);
   const orgId = connectedTaskOrgId(connection);
@@ -1244,10 +1273,11 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
   result.ran = true;
   const key = keyOf(config);
   const store = await projectSyncStore(config);
-  const followUp = { stale: false, waiting: false };
+  const followUp = { stale: false, waiting: false, links: new Set<string>() };
   const local = uploadOnly || push;
   try {
     const client: IntakeClient = { ...requireIntakeClient(connection), signal };
+    addresses.set(key, client.platformURL);
     // A round outlives a token: each request asks for the current one, a 401 refreshes it once.
     client.renew = async (force) => {
       await ensureFreshPlatformToken(config, { force });
@@ -1268,9 +1298,14 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
       userId: connection.account?.userId ?? "",
       name: connection.account?.userName?.trim() || connection.account?.userEmail?.trim() || null,
     };
+    const moved = (link: ProjectLink) => walked.get(`${key}\n${link.workspaceId}`) !== link.remoteUpdatedAt;
+    const scope = only && changed && !local
+      ? new Set([...only, ...store.links(orgId).filter(moved).map((link) => link.workspaceId)])
+      : only;
     for (const link of store.links(orgId)) {
       signal.throwIfAborted();
       if (link.state !== "active" || !link.confirmed) continue;
+      if (scope && !scope.has(link.workspaceId)) continue;
       if (platform === REAL_PLATFORM) {
         try { await syncProjectCalendar(config, client, link, local); }
         catch (error) { if (!(error instanceof ApiError && error.status === 404)) throw error; /* An older platform may not have the calendar API yet. Keep the outbox and continue document sync. */ }
@@ -1279,6 +1314,9 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
       const settled = await syncDocuments(config, platform, client, store, link, runner, local, tracked);
       followUp.stale ||= settled.stale;
       followUp.waiting ||= settled.waiting;
+      if (settled.stale || settled.waiting) followUp.links.add(link.workspaceId);
+      // Gone through as the firm's list had it: a poke's round leaves it alone until that moves.
+      else if (!local && store.linkByWorkspace(link.workspaceId)?.lastError === null) walked.set(`${key}\n${link.workspaceId}`, link.remoteUpdatedAt);
       if (platform === REAL_PLATFORM) {
         const pendingCalendar = (await calendarStore(config)).pending(link.workspaceId).length;
         const report = store.linkByWorkspace(link.workspaceId)?.report;
@@ -1287,6 +1325,7 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
     }
     signal.throwIfAborted();
     roundStates.set(key, { offline: false, error: null, at: Date.now() });
+    if (!local && !only) wholeAt.set(key, Date.now());
     // Tasks published this round go up with the task sync (which waits for a
     // project's first upload before sending its tasks); a project that
     // arrived brings its tasks down with it.
@@ -1295,11 +1334,15 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
     result.error = messageOf(error);
     roundStates.set(key, { offline: unreachable(error), error: result.error, at: Date.now() });
     // Offline or busy: try again soon (backing off), so changes made meanwhile go as soon as the firm answers again.
-    if (unreachable(error)) followUp.stale = true;
+    if (unreachable(error)) {
+      followUp.stale = true;
+      // Whatever the round was for is still to do.
+      followUp.links = new Set(only);
+    }
   }
   // Last, so the folders of projects that arrived this round are there already; also when the round failed.
-  if (!local && !signal.aborted) await syncLegalStorage(config);
-  if (platform === REAL_PLATFORM && !local && !signal.aborted) {
+  if (!local && !only && !signal.aborted) await syncLegalStorage(config);
+  if (platform === REAL_PLATFORM && !local && !only && !signal.aborted) {
     try { await syncCalendarSubscriptions(config); }
     catch (error) { result.error ??= messageOf(error); }
   }
@@ -1313,8 +1356,9 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
     if (followUp.stale || followUp.waiting) {
       const count = retries.get(key) ?? 0;
       retries.set(key, count + 1);
-      const delay = RETRY_DELAYS_MS[Math.min(count, RETRY_DELAYS_MS.length - 1)];
-      scheduleProjectSync(config, delay, !followUp.stale);
+      const delay = RETRY_DELAYS_MS[count];
+      // No project named: the firm could not be reached in a whole round, which is tried again whole; a poke's round stays one.
+      if (delay !== undefined) scheduleProjectSync(config, delay, !followUp.stale, followUp.links.size > 0 ? followUp.links : undefined, changed);
     } else retries.delete(key);
   }
   // What the round changed (states, files, conflicts) shows in the app now; a round that changed nothing says nothing.
@@ -1336,25 +1380,39 @@ async function runRound(config: ServerConfig, platform: ProjectSyncPlatform, upl
 /**
  * A round soon, coalescing a burst of changes into one. `push`: asked for by
  * local file changes only, so the round only pushes them; any other reason
- * pending makes it a whole round.
+ * pending makes it a whole round. `only`: a retry for these projects.
+ * `changed`: the firm poked; the round takes the projects its list says
+ * changed. Any other reason pending makes it a round for all of them.
  */
-export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHANGE_DEBOUNCE_MS, push = false): void {
+export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHANGE_DEBOUNCE_MS, push = false, only?: ReadonlySet<string>, changed = false): void {
   const key = keyOf(config);
   const pending = pendingRounds.get(key);
   if (pending) clearTimeout(pending);
   pushOnly.set(key, push && (!pending || pushOnly.get(key) === true));
+  // Nothing pending: this is the only reason. A round for all projects pending: it stays one.
+  const others = pending ? retryOnly.get(key) : new Set<string>();
+  if ((only || changed) && others) retryOnly.set(key, new Set([...others, ...only ?? []]));
+  else retryOnly.delete(key);
+  if (changed || (pending && changedToo.has(key))) changedToo.add(key);
+  else changedToo.delete(key);
   const timer = setTimeout(() => {
     pendingRounds.delete(key);
     const pushing = pushOnly.get(key) === true;
     pushOnly.delete(key);
+    const scope = retryOnly.get(key);
+    retryOnly.delete(key);
+    const byPoke = changedToo.delete(key);
     // The round running now may have read before this change or poke, or be
     // failing against an address the firm just left: it does not count.
     if (rounds.has(key)) {
-      roundsAgain.add(key);
+      const before = roundsAgain.get(key);
+      // A poke's round stays one, with what it retries; anything else is a round for all.
+      roundsAgain.set(key, scope && byPoke && before !== null ? new Set([...before ?? [], ...scope]) : null);
       return;
     }
-    void runProjectSync(config, { push: pushing, tracked: true }).catch(() => undefined);
-  }, delayMs);
+    void runProjectSync(config, { push: pushing, tracked: true, only: scope, changed: byPoke }).catch(() => undefined);
+  // The firm said it is busy (429): no background round before the time it named.
+  }, Math.max(delayMs, busyMs(key)));
   timer.unref?.();
   pendingRounds.set(key, timer);
 }
@@ -1434,7 +1492,9 @@ export function startProjectSyncTimer(
   const timer = setInterval(() => {
     // While pokes come the timer is a safety net; a round that failed is tried again at the usual pace.
     const last = roundStates.get(key);
-    if (poked.get(key) && last?.error === null && Date.now() - (last.at ?? 0) < POKED_INTERVAL_MS) return;
+    // Counted from the last round through every project: a poke's round, or one that only pushed, is not one.
+    if (poked.get(key) && last?.error === null && Date.now() - (wholeAt.get(key) ?? 0) < POKED_INTERVAL_MS) return;
+    if (busyMs(key) > 0) return;
     void runProjectSync(config, { tracked: true }).catch(() => undefined);
   }, intervalMs);
   timer.unref?.();

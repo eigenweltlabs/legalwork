@@ -233,6 +233,8 @@ export const orgPolicyDefinitions = {
   "personalization.personality": { section: "personalisation", scope: "server", modes: both, schema: z.enum(["pragmatic", "professional", "friendly", "candid"]) },
   "reviews.defaults": { section: "reviews", scope: "server", modes: both, schema: ReviewDefaultsSchema },
   "branding": { section: "customization", scope: "app", modes: both, schema: BrandingSchema },
+  /** Follow-up suggestions in the empty message box after a reply, as in Settings → Customization. */
+  "chat.promptSuggestions": { section: "customization", scope: "app", modes: both, schema: z.boolean() },
   "language": { section: "language", scope: "app", modes: both, schema: z.enum(["en", "de"]) },
   "notifications": { section: "notifications", scope: "app", modes: both, schema: NotificationsSchema },
 

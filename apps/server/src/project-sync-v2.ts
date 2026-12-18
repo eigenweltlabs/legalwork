@@ -4,6 +4,7 @@ import { z } from "zod";
 import { intakeRequest, type IntakeClient } from "./eigenwelt-intake.js";
 import { fileSchema, parsed } from "./eigenwelt-projects.js";
 import { ApiError } from "./errors.js";
+import { platformBusyMs } from "./platform-answer-timeout.js";
 import { eachLimited, type BatchDelete, type BatchOutcome, type BatchPut, type BatchRemote } from "./project-file-sync.js";
 
 /**
@@ -129,7 +130,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 /**
- * One request of the protocol, with its retries: busy (429) after 2–10 s, a
+ * One request of the protocol, with its retries: busy (429) after 2–10 s, or the time the firm named if that is longer, a
  * failing server (5xx answer) after 1, 2, 4, 8 s. An unreachable one is the
  * round's to report, as in the first version. The token is asked for anew per
  * request (a long round outlives it); a 401 refreshes it once (intakeFetch).
@@ -143,7 +144,7 @@ async function call(client: IntakeClient, path: string, body: unknown): Promise<
       client.signal?.throwIfAborted();
       if (!(error instanceof ApiError) || attempt >= 5 || error.code === "intake_unreachable") throw error;
       if (error.status === 404) servers.delete(client.platformURL);
-      if (error.status === 429) await sleep(2_000 + Math.random() * 8_000, client.signal);
+      if (error.status === 429) await sleep(Math.max(2_000 + Math.random() * 8_000, platformBusyMs(client.platformURL)), client.signal);
       else if (error.status >= 500) await sleep(1_000 * 2 ** (attempt - 1), client.signal);
       else throw error;
     }

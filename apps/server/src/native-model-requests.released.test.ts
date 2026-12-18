@@ -126,6 +126,21 @@ test.skipIf(!binary)("a follow-up suggestion repeats the chat's last request bef
   });
 }, 60_000);
 
+test.skipIf(!binary)("a compaction summary repeats the chat's last request before its own instruction, so it reads that request's prompt cache", async () => {
+  await fixture(async ({ client, config, captures }) => {
+    const session = await prompt(client(), config.workspaces[0]!.path, "temperature-unsupported");
+    const chat = captures.filter(request => request.sessionID === session.id && request.primary).at(-1);
+    const before = captures.length;
+    await client().session.compact({ sessionID: session.id });
+    await client().session.wait({ sessionID: session.id }, { signal: AbortSignal.timeout(20_000) });
+    const summary = captures.slice(before).find(request => request.sessionID === session.id
+      && JSON.stringify(request.body.messages.at(-1)).includes("summarize the conversation above"));
+    if (!chat || !summary) throw new Error("Both requests must reach the provider.");
+    expect(summary.body.tools).toEqual(chat.body.tools);
+    expect(summary.body.messages.slice(0, chat.body.messages.length)).toEqual(chat.body.messages);
+  });
+}, 60_000);
+
 test.skipIf(!binary)("a project registered after native engine startup admits its first new chat", async () => {
   await fixture(async ({ client, config, captures }) => {
     const existing = config.workspaces[0];

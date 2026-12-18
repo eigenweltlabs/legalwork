@@ -47,6 +47,7 @@ function listenForNetworkBack() {
 }
 
 export const requestsStartupKey = ["startup-requests-account"] as const;
+export const startupModelRoutingKey = ["startup-model-routing"] as const;
 
 export function requestsStartupOptions() {
   return queryOptions({
@@ -75,6 +76,7 @@ export function eigenweltEntitlementsQueryKey() {
 export function invalidateEigenweltEntitlements() {
   const queryClient = getReactQueryClient();
   void queryClient.resetQueries({ queryKey: requestsStartupKey });
+  void queryClient.resetQueries({ queryKey: startupModelRoutingKey });
   void queryClient.invalidateQueries({ queryKey: EIGENWELT_ENTITLEMENTS_ROOT });
   void queryClient.invalidateQueries({ queryKey: supportAccountQueryOptions().queryKey });
 }

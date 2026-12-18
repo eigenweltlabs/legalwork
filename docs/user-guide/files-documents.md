@@ -7,9 +7,23 @@ Select **Files** in the left navigation to see all your documents in one place, 
 The locations are:
 
 - **LegalStorage**: your firm's document storage. See [LegalStorage](#legalstorage).
-- Every storage you connected under **Settings > Integrations**, including network drives and sync apps' folders you added, such as S:, OneDrive or Tresorit. A drive on this computer shows here once you add it, in **Settings > Integrations > Files & storage** or when you choose a folder on it for a project. A connection to all of Tresorit opens Tresorit Drive, with all your tresors, when it is on.
+- Your connected storage, including network drives and sync folders such as S:, OneDrive or Tresorit. A connection to all of Tresorit opens Tresorit Drive, with all your tresors, when it is on.
 
 Projects are not folders here. A project connects to the folders it works with, for example a folder in LegalStorage. See [Projects and sharing](projects-sharing.md).
+
+### Add file storage
+
+1. Open **Files** in the left navigation. If you're inside a location, select **Files** at the start of the path.
+2. Select **Add** to open **Integrations > Files & storage**. If LegalWork detects any network drives or sync folders on this device that you haven't added yet, it offers to connect them first.
+3. Choose **Connect** beside a location to add the entire drive or sync folder. It appears in **Files** and **Memory Drive**, and agents in every chat can use it with your permissions. Connecting the last suggestion returns you to **Files**.
+
+To set up another service, choose **Continue to Integrations**. If there are no suggestions, **Add** takes you straight there. Select the provider and choose **Connect**. See [Connected storage](connected-storage.md) for setup and read-only access.
+
+### Disconnect storage
+
+In **Files**, right-click the location or select its **…** menu. Choose **Disconnect storage**, check the name and confirm. This removes your connection from **Files** and **Memory Drive** in every project. Your files stay where they are. If your device still detects the drive or sync folder, you can reconnect it with **Add**.
+
+For optional team storage, choose **Remove from this workspace** and confirm with **Remove**. Your teammates keep their access. LegalStorage and storage your firm adds automatically stay connected. For a linked cloud account, choose **Open Integrations** to manage the account.
 
 ### Work with documents
 

@@ -4,7 +4,7 @@ Agent command sandboxing is **off by default**, including existing installations
 
 Off runs commands directly on the host (Bash on macOS/Linux, PowerShell on Windows), with the computer's installed tools and OS access. It creates no VM and does not apply sandbox folder or network restrictions. Shell, read, edit, external-folder and network tool permissions are still evaluated conservatively for the whole command; they are approvals, not an OS confinement boundary. Read-only workers refuse native execution. Native processes have bounded output and timeouts; Windows commands use a bundled native supervisor with a kill-on-close job, avoiding runtime C# compilation. Unix commands clean up their process group; cancellation first freezes the live process tree and finds children even if they called `setsid()`. Full host access is not revocable confinement: work which already daemonized and lost its ancestry, installed a service, or scheduled later execution can survive a subsequent setting change. Enable sandboxing before running untrusted code. The VM boundary does not have this limitation.
 
-On uses isolated command environments inside a shared Linux VM. The desktop includes QEMU 11.1.2, the Linux kernel, Python, Node, and the guest supervisor. Users do not install Docker, WSL, Homebrew, MSYS2, or a Python runtime for protected commands. Missing or damaged resources block protected execution, with no host fallback. The structured calculation tool remains a separate, always-isolated, offline evaluator; its internal runtime is not the agent shell setting.
+On uses isolated command environments inside a shared Linux VM. The desktop includes QEMU 11.1.4, the Linux kernel, Python, Node, and the guest supervisor. Users do not install Docker, WSL, Homebrew, MSYS2, or a Python runtime for protected commands. Missing or damaged resources block protected execution, with no host fallback. The structured calculation tool remains a separate, always-isolated, offline evaluator; its internal runtime is not the agent shell setting.
 
 Remote approvals are read from each workspace’s owning server with its explicitly stored host credential. Local host credentials are never forwarded to a remote server. Requests from different servers have separate caches even if their workspace and chat IDs match; replies use the selected workspace’s endpoint. A viewer without a host credential cannot approve.
 
@@ -115,7 +115,7 @@ node scripts/sandbox/build-guest.mjs arm64
 brew install ninja pkgconf
 sandbox_build="$(mktemp -d)"
 RUNNER_TEMP="$sandbox_build" bash scripts/sandbox/build-macos.sh aarch64
-QEMU_SOURCE_DIR="$sandbox_build/qemu-11.1.2" \
+QEMU_SOURCE_DIR="$sandbox_build/qemu-11.1.4" \
   SANDBOX_DEPENDENCY_LICENSES="$sandbox_build/qemu-deps/share/licenses" \
   node scripts/sandbox/package-runtime.mjs "$sandbox_build/qemu/bin/qemu-system-aarch64"
 LEGALWORK_SANDBOX_INTEGRATION=1 bun test --preload ./apps/server/test-preload.ts --timeout 180000 apps/server/src/agent-sandbox

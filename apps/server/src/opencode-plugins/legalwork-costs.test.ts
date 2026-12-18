@@ -48,6 +48,34 @@ test("captures gateway identifiers and numeric usage while preserving streamed b
   } finally { await runtime.close(); }
 });
 
+test("tags each gateway request with its kind for the gateway's spend logs, keeping the body and earlier tags", async () => {
+  const { runtime, directory } = await setup();
+  try {
+    for (const kind of ["primary", "title", "compaction", "generate"]) {
+      const input = { ...event(), kind }; await runtime.hook("session", "http.request", input);
+      expect(input.request.headers.get("x-litellm-tags")).toBe(`legalwork-kind-${kind}`);
+      expect(input.request.headers.get("authorization")).toBe("Bearer private-secret");
+      expect(await input.request.text()).toBe('{"messages":[{"content":"private-prompt"}]}');
+    }
+    const tagged = event(); tagged.request.headers.set("x-litellm-tags", "earlier");
+    await runtime.hook("session", "http.request", tagged);
+    expect(tagged.request.headers.get("x-litellm-tags")).toBe("earlier,legalwork-kind-primary");
+    // The cost record still finds the request it tagged.
+    const output = { ...tagged, response: Response.json({ id: "gen-tagged", usage: { cost: 0.0042 } }) };
+    await runtime.hook("session", "http.response", output);
+    await output.response.json();
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if ((await readGatewayCostRequests(directory, "ses_sample")).some(record => record.completedAt)) break;
+      await Bun.sleep(10);
+    }
+    expect(await readGatewayCostRequests(directory, "ses_sample")).toMatchObject([{ responseId: "gen-tagged", costEur: 0.0042 }]);
+    for (const input of [event("other"), event("eigenwelt", "https://other.example/v1/chat/completions")]) {
+      await runtime.hook("session", "http.request", input);
+      expect(input.request.headers.get("x-litellm-tags")).toBeNull();
+    }
+  } finally { await runtime.close(); }
+});
+
 test("ignores other providers and wrong origins", async () => {
   const { runtime, directory } = await setup();
   try {

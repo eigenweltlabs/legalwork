@@ -15,7 +15,7 @@ For an ordinary how-to question, read the matching page with `legalwork_skill_re
 | --- | --- |
 | Personal Assistant, proactive updates, scratchpad, morning briefings, daily chats or custom instructions | [assistant.md](references/assistant.md) |
 | Austrian RIS, Austrian laws or decisions, enabling or testing the public RIS integration | [integrations.md](references/integrations.md#austrian-ris) |
-| Gmail or Outlook email, direct Microsoft sign-in, or an OAuth app override | [email.md](references/email.md) |
+| Gmail or Outlook email, direct Microsoft sign-in, an OAuth app override, or encrypted and signed (S/MIME) email | [email.md](references/email.md) |
 | Workflows, Review prompts, Skills tab, create/run workflows or install skills | [skills-workflows.md](references/skills-workflows.md) |
 | Calendar, deadlines, reminders or subscriptions | [calendar.md](references/calendar.md) |
 | Transcription models, recording setup, dictation shortcut, meeting detection or Meeting Summarisation | [recorder-settings.md](references/recorder-settings.md) |
@@ -23,13 +23,13 @@ For an ordinary how-to question, read the matching page with `legalwork_skill_re
 | Projects, matter/client links, field names/types/content, More and Customize fields, templates, linked folders or sharing | [projects-sharing.md](references/projects-sharing.md) |
 | Time tracking, hourly or daily suggestions, enabled mail and calendar sources, unchecked intervals, live suggestions, date and range history, table options, timekeeping project and private chat, matter stopwatch, saved client or matter billing guidelines, billing settings, approvals and the Invoices tab for invoice records or Word/PDF | [time-tracking.md](references/time-tracking.md) |
 | Back Office, clients, matters, people, companies, short creation forms, data models, ordered text lists, named web links, record history, signed exports or history verification | [back-office.md](references/back-office.md) |
-| Chats, history, workspace tabs, keyboard shortcuts, folders or remote workers | [workspaces-chats.md](references/workspaces-chats.md) |
-| Model providers, Fusion, OCR or JEV | [models-fusion.md](references/models-fusion.md) |
+| Chats, Find in chat, prompt previews, history, workspace tabs, keyboard shortcuts, folders or remote workers | [workspaces-chats.md](references/workspaces-chats.md) |
+| Model picker, dial, slider, thinking levels, automatic prices, providers, Fusion, OCR, cloud OCR through the Eigenwelt subscription or JEV | [models-fusion.md](references/models-fusion.md) |
 | Web search, AWS versus Exa, search costs, query length or search processing location | [models-fusion.md](references/models-fusion.md) |
 | Tabular Review or review prompt sets | [reviews.md](references/reviews.md) |
 | Schedules that run the assistant | [scheduled-tasks.md](references/scheduled-tasks.md) |
 | Tasks, client requests, inbox or notifications | [tasks-intake.md](references/tasks-intake.md) |
-| Files, document editors or saving outputs | [files-documents.md](references/files-documents.md) |
+| Files, adding a drive or sync folder, disconnecting storage, Remove from this workspace, Continue to Integrations, document editors or saving outputs | [files-documents.md](references/files-documents.md) |
 | Cloud drives, network storage, or moving and copying connected files | [connected-storage.md](references/connected-storage.md) |
 | Website logins, the general legal-research skill, research databases, country suggestions, beck-online, Lexis, Westlaw, CourtListener setup or learned website experience | [integrations.md](references/integrations.md) |
 | Integration categories, installed connections, connector detail pages, multiple named connections, browser or Computer Use | [integrations.md](references/integrations.md) |
