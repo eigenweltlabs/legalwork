@@ -9,6 +9,7 @@ import { displayBackOfficeObject } from "../back-office/labels";
 import { RestrictedChip } from "../back-office/record-values";
 import { projectLinkedIds, recordIds, relatedRecords } from "./project-connections";
 import { useProjectBackOffice } from "./project-record-field";
+import { DetailsRow } from "./details-row";
 import { pageRecords, useRecord, useRecordsById } from "../back-office/record-pages";
 
 /** The project's matters with a few of their own fields, read-only: such details live on the matter. */
@@ -47,11 +48,9 @@ export function ProjectMatterClients({ client, fields, projectId, linksOnly, emp
     const hidden = [...hiddenMatters, ...restricted([...clientIds])];
     if (!unique.size && !hidden.length) return empty;
     return <div className="flex flex-col gap-0.5">
-      {[...unique.values()].map(item => <button type="button" key={item.id} className="flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-[13.5px] hover:bg-muted"
-        onClick={() => open(item.objectId, item.id, String(item.values.name))}>
-        <ObjectIcon id={item.objectId} size={15} /><span className="min-w-0 flex-1 truncate">{String(item.values.name)}</span>
-        <span className="shrink-0 text-xs text-muted-foreground">{t(item.objectId === "clients" ? "back_office.clients.singular" : "back_office.matters.singular")}</span>
-      </button>)}
+      {[...unique.values()].map(item => <DetailsRow key={item.id} icon={<ObjectIcon id={item.objectId} />} label={String(item.values.name)}
+        title={String(item.values.name)} detail={t(item.objectId === "clients" ? "back_office.clients.singular" : "back_office.matters.singular")}
+        onClick={() => open(item.objectId, item.id, String(item.values.name))} />)}
       {hidden.length > 0 && <div className="flex flex-wrap gap-1 px-2 pt-1">{hidden.map(id => <RestrictedChip key={id} />)}</div>}
     </div>;
   }

@@ -20,6 +20,7 @@ import {
   StickyNote,
   TableProperties,
   UserPlus,
+  UserRound,
   Users,
 } from "lucide-react";
 import type {
@@ -47,7 +48,6 @@ import { WorkspaceIcon } from "@/react-app/design-system/workspace-icon";
 import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { currentLocale, t } from "@/i18n";
 import { formatTaskDateTime } from "../tasks/task-format";
-import { initialsOf } from "../tasks/task-glyphs";
 import { useTaskMembers } from "../tasks/tasks-queries";
 import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store";
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
@@ -60,6 +60,7 @@ import { FolderKindIcon, LEGAL_STORAGE, folderDrive, folderProvider, onlyHere, u
 import type { BackOfficeAccessEntry, BackOfficeAccessRole, BackOfficeSharing } from "@legalwork/types/back-office";
 import { followLabel, plainEntry, removesViewer, roleLabel, sameSharing, saveRecordSharing, SharingPeople, sharingNames, useRecordSharing } from "../back-office/record-sharing";
 import { useProjectBackOffice } from "./project-record-field";
+import { DetailsRow } from "./details-row";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -174,21 +175,6 @@ function errorText(error: unknown): string {
   return t("project_sync.failed");
 }
 
-/** A neutral round mark, for a person's initials or an icon. */
-function Mark(props: { children: ReactNode; className?: string }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-xs font-semibold text-foreground/80 [&_svg]:size-4",
-        props.className,
-      )}
-    >
-      {props.children}
-    </span>
-  );
-}
-
 /** Rows of people the details show before "{count} more". */
 const PERMISSION_ROWS = 5;
 
@@ -209,44 +195,38 @@ export function ProjectPermissions(props: { client: LegalworkServerClient; works
   const ownerId = record?.owner.id ?? data?.ownerUserId ?? null;
   const viewerId = data?.viewerUserId ?? null;
   const names = sharingNames(record);
-  const plainName = (id: string | null) => {
+  const nameOf = (id: string | null) => {
     const member = members.data?.find((entry) => entry.userId === id);
-    return member ? memberName(member) : (id && names.get(id)) || t("project_sync.owner_unknown");
+    const name = member ? memberName(member) : (id && names.get(id)) || t("project_sync.owner_unknown");
+    return id !== null && id === viewerId ? t("project_sync.you", { name }) : name;
   };
-  const nameOf = (id: string | null) => id !== null && id === viewerId ? t("project_sync.you", { name: plainName(id) }) : plainName(id);
   const others = sharing?.entries.filter((entry) => entry.kind !== "user" || entry.id !== ownerId) ?? [];
   const alone = !others.length && !sharing?.follows;
   const rows = others.slice(0, PERMISSION_ROWS);
-  const row = (key: string, mark: ReactNode, name: string, detail: string) => (
-    <li key={key} className="flex min-h-8 min-w-0 items-center gap-2 px-2 py-1 text-[13px]">
-      <Mark className="size-5 text-[9px] [&_svg]:size-3">{mark}</Mark>
-      <span className="min-w-0 flex-1 truncate" title={name}>{name}</span>
-      <span className="shrink-0 text-xs text-muted-foreground">{detail}</span>
-    </li>
+  const row = (key: string, icon: ReactNode, name: string, detail?: string) => (
+    <li key={key}><DetailsRow icon={icon} label={name} title={name} detail={detail} /></li>
   );
   return (
-    <>
+    <div className="flex flex-col gap-0.5">
       {sharing ? (
-        <ul>
+        <ul className="flex flex-col gap-0.5">
           {alone && (!ownerId || ownerId === viewerId)
             ? row("owner", <Lock />, t("sharing.hint_only_you"), t("project_sync.owner"))
-            : row("owner", initialsOf(plainName(ownerId)), nameOf(ownerId), t("project_sync.owner"))}
+            : row("owner", <UserRound />, nameOf(ownerId), t("project_sync.owner"))}
           {rows.map((entry) => entry.kind === "firm"
             ? row("firm", <Building2 />, t("project_sync.access_org"), roleLabel(entry.role))
             : entry.kind === "group"
               ? row(entry.id, <Users />, t("sharing.group"), roleLabel(entry.role))
-              : row(entry.id, initialsOf(plainName(entry.id)), nameOf(entry.id), roleLabel(entry.role)))}
-          {others.length > rows.length ? <li className="px-2 py-1 text-xs text-muted-foreground">{t("projects.details.more_people", { count: others.length - rows.length })}</li> : null}
+              : row(entry.id, <UserRound />, nameOf(entry.id), roleLabel(entry.role)))}
+          {others.length > rows.length ? <li><DetailsRow muted label={t("projects.details.more_people", { count: others.length - rows.length })} /></li> : null}
           {record?.follows && record.follow
-            ? row("follows", <Users />, t("sharing.follow", { relation: followLabel(model, "projects", record.follow) }), "")
+            ? row("follows", <Users />, t("sharing.follow", { relation: followLabel(model, "projects", record.follow) }))
             : null}
         </ul>
       ) : null}
-      <Button variant="outline" size="sm" className="mx-2 mt-1.5 text-[13px]" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-        <UserPlus />{t("projects.details.change_permissions")}
-      </Button>
+      <DetailsRow icon={<UserPlus />} label={t("projects.details.change_permissions")} onClick={() => setOpen(true)} />
       {open ? <ProjectShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => setOpen(false)} /> : null}
-    </>
+    </div>
   );
 }
 

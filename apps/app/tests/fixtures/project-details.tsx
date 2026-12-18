@@ -200,11 +200,11 @@ try {
   </section>);
   const permissions = [...bySection(t("projects.details.permissions")).querySelectorAll("li")].map(item => item.textContent);
   assert.deepEqual(permissions, [
-    "DE" + t("project_sync.you", { name: "Dana Example" }) + t("project_sync.owner"),
-    "AEAna Example" + t("sharing.role_edit"),
-    "BEBen Example" + t("sharing.role_view"),
+    t("project_sync.you", { name: "Dana Example" }) + t("project_sync.owner"),
+    "Ana Example" + t("sharing.role_edit"),
+    "Ben Example" + t("sharing.role_view"),
   ]);
-  assert.equal(bySection(t("projects.details.permissions")).querySelector(`button[aria-haspopup="dialog"]`)?.textContent, t("projects.details.change_permissions"));
+  assert.ok([...bySection(t("projects.details.permissions")).querySelectorAll("button")].some(button => button.textContent === t("projects.details.change_permissions")));
   console.log("Project details passed");
 } finally {
   await act(async () => root.unmount());

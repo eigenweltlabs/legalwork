@@ -243,7 +243,8 @@ try {
   assert.ok(text().includes("Acme ./. Beta"));
   assert.equal(text().split("Acme AG").length - 1, 1);
   assert.ok(!text().includes("12/2026"));
-  await click("Acme AG");
+  // The row names the record and its type.
+  await click("Acme AGClient");
   assert.equal(location(), `/back-office/clients?record=${acme.id}`);
   console.log("Back Office projects flow passed");
 } finally { await act(async () => root.unmount()); cache.clear(); store.close(); await window.happyDOM.close(); }
