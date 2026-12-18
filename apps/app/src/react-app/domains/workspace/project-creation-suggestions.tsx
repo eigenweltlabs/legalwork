@@ -23,6 +23,10 @@ const norm = (value: string) => value.trim().normalize("NFC").toLocaleLowerCase(
 const byName = (query: string, name: string) => norm(name) === norm(query) ? 0 : norm(name).startsWith(norm(query)) ? 1 : 2;
 
 /** A field of the project form: a soft surface at rest, white with a hairline ring while in use. Its list opens right below it. */
+/** A chosen record or folder inside a field. */
+export const fieldChip = "inline-flex h-7 min-w-0 max-w-full cursor-default items-center gap-1.5 rounded-md bg-background ps-1.5 pe-0.5 text-sm shadow-[0_0_0_1px_var(--lw-border),0_1px_1px_rgb(0_0_0/0.03)]";
+/** The plus in front of a field's input once it holds something. */
+export const fieldPlus = "pointer-events-none absolute start-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground";
 export const fieldSurface = "rounded-[var(--lw-radius-lg)] bg-foreground/[0.03] transition-[background-color,box-shadow] duration-150 hover:bg-foreground/[0.05] focus-within:bg-background focus-within:shadow-[0_0_0_1px_var(--lw-border-strong),0_1px_2px_rgb(0_0_0/0.04)] focus-within:hover:bg-background";
 export const fieldActive = "bg-background shadow-[0_0_0_1px_var(--lw-border-strong),0_1px_2px_rgb(0_0_0/0.04)] hover:bg-background";
 export const fieldPopup = "w-(--anchor-width) max-w-(--available-width) rounded-[var(--lw-radius-lg)] border border-border bg-popover shadow-[0_6px_20px_rgb(16_24_40/0.08)]";
@@ -130,23 +134,26 @@ export function useProjectSuggestions(props: {
   return { options, loading, failed };
 }
 
-export function ProjectSearchInput({ id, field, label, value, placeholder, onChange, active, onActive, results }: {
+export function ProjectSearchInput({ id, field, label, value, placeholder, plus, onChange, active, onActive, results }: {
   field: SearchField; label: string; value: string; placeholder: string; onChange: (value: string) => void;
   active?: SearchField; onActive: (field?: SearchField) => void; results: ReturnType<typeof useProjectSuggestions>;
   id?: string;
+  /** Show only a plus instead of the placeholder, once the field holds something. */
+  plus?: boolean;
 }) {
   const title = field === "title";
   const input = useRef<HTMLInputElement>(null);
   const { options, loading, failed } = results;
   const show = active === field && (options.length > 0 || !title && (loading || failed || !!value.trim()));
-  return <div className="min-w-0 flex-1">
+  return <div className="relative min-w-0 flex-1">
+    {plus && <Plus className={fieldPlus} aria-hidden />}
     <Autocomplete items={options.map(item => item.id)} filter={null} value={value} open={show} autoHighlight="always"
       onOpenChange={open => { if (open) onActive(field); else if (active === field) onActive(); }}
       onValueChange={(next, details) => {
         if (details.reason === "item-press") return;
         onChange(next); onActive(field);
       }}>
-      <AutocompleteInput ref={input} id={id} autoFocus={title} aria-label={label} placeholder={placeholder} autoComplete="off"
+      <AutocompleteInput ref={input} id={id} autoFocus={title} aria-label={label} placeholder={plus ? "" : placeholder} autoComplete="off"
         // Focus coming back from the list after a choice keeps it closed.
         onFocus={event => { if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest("[data-slot=autocomplete-popup]"))) onActive(field); }}
         onClick={() => onActive(field)} onBlur={() => { if (active === field) onActive(); }}
@@ -154,6 +161,7 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, onCha
         className={cn(
           "w-full truncate rounded-none border-0 bg-transparent px-2 shadow-none hover:enabled:border-transparent focus-visible:ring-0 placeholder:text-muted-foreground",
           title ? "h-10 text-lg font-semibold tracking-tight md:text-lg" : "h-7 text-sm",
+          plus && "ps-8",
         )} />
       <AutocompletePopup anchor={() => fieldOf(input.current)} sideOffset={6} className={fieldPopup}>
         <AutocompleteList className="max-h-64 overflow-y-auto">
@@ -189,13 +197,13 @@ export function ProjectRecordInput({ choices, loading, onRemove, children }: {
     {loading && <Loader2 className="mx-1.5 size-4 animate-spin text-muted-foreground" />}
     {choices.map(({ record, fresh }) => <ConnectedRecord key={record.id} record={record} fresh={fresh}
       onRemove={() => onRemove(record.id)} />)}
-    <div className="min-w-0 flex-[1_1_10rem]">{children}</div>
+    <div className={cn("min-w-0", choices.length ? "flex-[1_1_6rem]" : "flex-[1_1_10rem]")}>{children}</div>
   </div>;
 }
 
 function ConnectedRecord({ record, fresh, onRemove }: { record: BackOfficeRecord; fresh?: boolean; onRemove: () => void }) {
   const name = recordName(record);
-  return <span className="inline-flex h-7 min-w-0 max-w-full cursor-default items-center gap-1.5 rounded-md bg-background ps-1.5 pe-0.5 text-sm shadow-[0_0_0_1px_var(--lw-border),0_1px_1px_rgb(0_0_0/0.03)]">
+  return <span className={fieldChip}>
     <RecordAvatar size="xs" shape="square" name={name} colorSeed={record.id} />
     <span className="truncate" title={name}>{name}</span>
     {fresh && <span className="text-xs text-muted-foreground">{t("review.column_new")}</span>}

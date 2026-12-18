@@ -169,12 +169,16 @@ const byLabel = (label: string) => {
   assert.ok(el, label + ": " + text().slice(-600)); return el;
 };
 const folderChips = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="listbox"]'));
+/** A folder chip shows its name and its full path on hover. */
+const folderPaths = () => folderChips().map(chip => chip.title);
 const editFolder = (index = 0) => {
   const chip = folderChips().at(index);
   assert.ok(chip, "folder chip: " + text().slice(-600)); return click(chip);
 };
 const addFolder = (name: string) => click(byLabel(t("projects.new.add_folder", { name })));
 const editSuggestion = () => click(byLabel(t("projects.new.edit_path")));
+/** A suggested folder is a chip with its full path on hover. */
+const suggestion = () => document.querySelector<HTMLButtonElement>(`button[aria-label="${t("projects.new.edit_path")}"]`)?.title ?? "";
 const removeFolder = (name: string) => click(byLabel(t("projects.new.remove_folder", { name })));
 const openFolders = async () => {
   await click(input("Folders"));
@@ -239,16 +243,18 @@ try {
   await press(input("Project name"), "Enter"); await settle(260);
   assert.equal(input("Project name").value, "Alpha");
   assert.ok(text().includes("ABC GmbH"));
-  assert.equal(input("Client name").placeholder, t("projects.new.add_client"));
-  assert.equal(input("Matter name").placeholder, t("projects.new.add_matter"));
+  // A field holding a record shows only a plus for the next one.
+  assert.equal(input("Client name").placeholder, "");
+  assert.equal(input("Matter name").placeholder, "");
   const removeRecord = (name: string) => byLabel(t("project_folders.remove_named", { name }));
   assert.ok(removeRecord("ABC GmbH"));
   // A missing matter folder is only suggested. It is planned once chosen and created with the project.
-  assert.ok(text().includes(`${t("projects.new.suggested_new")} · Legal storage / ABC / Alpha`), text().slice(-500));
-  assert.equal(input("Folders").placeholder, t("projects.new.find_folder"));
+  assert.equal(suggestion(), `${t("projects.new.suggested_new")} · Legal storage / ABC / Alpha`, text().slice(-500));
+  assert.equal(byLabel(t("projects.new.add_folder", { name: "Alpha" })).textContent, t("projects.new.create"));
+  assert.equal(input("Folders").placeholder, "");
   await addFolder("Alpha");
-  assert.equal(input("Folders").placeholder, t("project_folders.add_another"));
-  assert.ok(!text().includes(t("projects.new.suggested_new")));
+  assert.equal(input("Folders").placeholder, "");
+  assert.equal(suggestion(), "");
   await editFolder();
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
   await act(async () => { input("Folders").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
@@ -354,7 +360,7 @@ try {
   // The firm's folders need a client, so a new matter without one says so instead of suggesting nothing.
   assert.ok(text().includes(t("projects.new.folder_needs_client", { name: "Appeal" })), text().slice(-500));
   await type("Client name", "Forest GmbH"); await press(input("Client name"), "Enter"); await settle(260);
-  assert.ok(text().includes(`${t("projects.new.suggested_new")} · Legal storage / Forest GmbH / Appeal`), text().slice(-500));
+  assert.equal(suggestion(), `${t("projects.new.suggested_new")} · Legal storage / Forest GmbH / Appeal`, text().slice(-500));
   assert.ok(!folderChips().length);
   assert.equal(recordWrites, before); assert.equal(filing.length, 1);
   await create();
@@ -375,7 +381,7 @@ try {
   // A suggested path for a new matter can be edited before any record or folder exists.
   await reopen(); await choose("Matter name", "Original", "Create"); await type("Required detail", "Civil");
   await choose("Client name", "ABC GmbH");
-  assert.ok(text().includes("ABC GmbH / Original"));
+  assert.ok(suggestion().includes("ABC GmbH / Original"), suggestion());
   await editSuggestion(); await settle(260);
   await type(t("folders.new_folder_name"), "Different");
   await click(t("projects.new.use_path")); await settle(270);
@@ -409,7 +415,7 @@ try {
   await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Inner");
   await click(byLabel(t("folders.open_named", { name: "Inner" })));
   await click(t("folders.use_folder"));
-  assert.ok(text().includes("Legal storage / Outer"), text().slice(-400));
+  assert.deepEqual(folderPaths(), ["Legal storage / Outer / Inner"]);
   assert.equal(madeFolders.has("Outer"), false);
   await create();
   assert.ok(madeFolders.get("")?.some(folder => folder.path === "Outer"));
@@ -424,13 +430,13 @@ try {
   await click(byLabel(t("folders.open_named", { name: "2026" }))); await settle(260);
   await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Lease"); await settle(260);
   await click(t("projects.new.use_path")); await settle(270);
-  assert.ok(text().includes("Legal storage / ABC GmbH / 2026"), text().slice(-400));
+  assert.deepEqual(folderPaths(), ["Legal storage / ABC GmbH / 2026 / Lease"]);
   await create();
   assert.deepEqual(filing.at(-1)?.destination, { storageId: "firm", path: "ABC GmbH/2026/Lease" });
 
   exists = true;
   await reopen(); await select("Alpha");
-  assert.ok(text().includes(`${t("projects.new.suggested_existing")} · Legal storage / ABC / Alpha`), text().slice(-400));
+  assert.equal(suggestion(), `${t("projects.new.suggested_existing")} · Legal storage / ABC / Alpha`, text().slice(-400));
   await addFolder("Alpha"); await create();
   assert.equal(filing.at(-1)?.action, "attach");
   exists = false; rejectProject = true;

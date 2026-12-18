@@ -16,11 +16,11 @@ As you type the name, the first suggestion is the name exactly as you typed it: 
 
 ### Create a matter or client along the way
 
-Click **Matter** to search without changing the project name you entered. To start a new matter, choose **Create** beside the suggested name or type a different name and choose **Create**. Fill in any extra fields your firm requires. Choose **Add another matter…** to connect or create more matters.
+Click **Matter** to search without changing the project name you entered. To start a new matter, choose **Create** beside the suggested name or type a different name and choose **Create**. Fill in any extra fields your firm requires. Choose **+** in the field to connect or create more matters.
 
 In **Client**, search for a client and choose **Connect**, or enter a new name and choose **Create**. You can link clients directly to the project without a matter.
 
-- Clients from all selected matters appear automatically. Choose **Add another client…** to include more clients.
+- Clients from all selected matters appear automatically. Choose **+** in the **Client** field to include more clients.
 - Use **×** beside any matter or client to remove it from this project. Removing a client leaves the matter’s own client links intact.
 - The first client you add yourself also links to each selected matter without a client. Clients brought in automatically from another matter stay with their original matter. Additional clients link only to the project.
 
@@ -30,11 +30,11 @@ Only selected suggestions count. **Create project** saves your choices. If a lat
 
 Folders from your selected matters appear in **Folders**. Shared folders appear once and private links stay private. Use **×** to leave a folder out of this project. The original folder and its matter link stay intact. **Restore matter folders** brings back omitted links. If folders fail to load, retry or choose **Continue without matter folders**.
 
-When a selected matter has no folder yet, a suggestion appears inside the **Folders** field, for example **New folder · LegalStorage / ABC GmbH / Lease**. It follows your firm's [filing settings](back-office.md#configure-folder-creation). Nothing is created until you choose **New**: the folder then joins the list marked **New**, and LegalWork creates it when you choose **Create project**. To change its name or location first, click the suggested path. If a folder of that name exists already, the suggestion reads **Existing folder**; choose **Add** to use it.
+When a selected matter has no folder yet, a greyed-out suggestion appears inside the **Folders** field, for example **Lease** with a **Create** button. Point at it to see the full path, such as **New folder · LegalStorage / ABC GmbH / Lease**. It follows your firm's [filing settings](back-office.md#configure-folder-creation). Nothing is created until you choose **Create**: the folder then joins the field marked **New**, and LegalWork creates it when you choose **Create project**. To change its name or location first, click the suggested folder. If a folder of that name exists already, the suggestion has **Add** instead; choose it to use the folder.
 
 If no folder can be suggested, the line says why. **Add a client to get a folder suggestion** means your firm files matter folders under the client: add a client in **Client**, or pick a folder yourself in **Folders**. If the location can't be checked, the reason shows with **Choose location** and **Retry**. For a matter with several clients, choose the **Filing client** first.
 
-To add folders, click **Find or add a folder…** (or **Add another folder…** once the list has a folder) in the **Folders** field, or type a folder or storage name. A list opens right below the field. You can also choose a suggested client folder here.
+To add folders, click **Find or add a folder…** (or **+** once the field shows a folder) in the **Folders** field, or type a folder or storage name. Each chosen folder shows by name; point at it to see where it is. A list opens right below the field. You can also choose a suggested client folder here.
 
 - Select a storage location, such as **LegalStorage** or **Nextcloud**. Click a folder name or its arrow to see subfolders and use the path at the top to go back. Click **✓** beside a folder to add it, or open it and choose **Use this folder**. **This computer** opens your computer's folder chooser.
 - Type at least two characters to search unopened folders. Search checks a limited number of folders at a time. Choose **Show more** to continue or open a location to narrow the search.
@@ -54,7 +54,7 @@ Below the fields, **From the linked matters** shows each linked matter with its 
 
 Every project is also a record in **Back Office > More > Projects**. Fields your firm adds to the Projects type under **Data model** appear in **Edit project** of every project, where you fill them in as usual. A matter or client linked to the project in Back Office appears there too. See [Back Office](back-office.md#projects-in-back-office).
 
-In **Project details**, choose **⋯ > Customize fields**. Choose **Add field**, enter its **Field name** and choose its **Field type**. For a selection field, enter its comma-separated options. For a record field, choose the Back Office object it links to. Save the fields, then enter values in **Edit project**. A new field becomes a field of the **Projects** type in Back Office, so other projects can use it too; a field of the same name and type that exists already is used instead. In a firm, only people who may change the data model add fields: for anyone else the new field stays with this project until someone who may has opened it.
+In **Project details**, choose **⋯ > Customize fields**. Choose **Add field**, enter its **Field name** and choose its **Field type**. For a selection field, enter its comma-separated options. For a record field, choose the Back Office object it links to. Save the fields, then enter values in **Edit project**. A field added here belongs to this project only. To give every project a field, add it to the **Projects** type in Back Office **Data model** instead (see [Back Office](back-office.md#projects-in-back-office)).
 
 In **Customize fields**, a record field's optional **Selection settings** hold single/multiple cardinality and selection rules. Its name applies only in this project: a People field called Witnesses still selects People records. Choose the witnesses in **Edit project**. A matter you create there starts with the project's name unless you searched for another. Click a linked name to change the selection or its arrow to open the record in Back Office. Each × removes only that link, leaving the record and other links intact. Unavailable records are marked without showing copied names. Links from another directory cannot silently be reassigned to the current one.
 

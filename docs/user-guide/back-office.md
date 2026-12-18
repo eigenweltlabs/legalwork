@@ -58,6 +58,15 @@ When a project that follows its matters gets another matter, LegalWork asks **Ad
 
 To give every project another field, such as a court case number, open **Data model**, choose **Projects** and add the field. Open **Project details** (the icon at the top of the project's right edge) **> ⋯ > Edit project** to see the field in any project. The fields LegalWork needs (Name, Matters, Clients and Project type) are locked, like those of Matters and Clients.
 
+Projects made with an earlier project template (Legal matter, Contracts, Research, Internal, Operations or one of your own) had details of their own, such as Opposing party or Contract value. The first time LegalWork opens such a project, it moves them once:
+
+- Matter details (file number, subject, practice area, responsible person, status, opening date, external reference, department) go to the project's matter. A project with a matter number, opposing party, subject, responsible person, opening date, court or external reference but no matter gets one: the matter with that file number, or a new matter named after the project. A matter field that has a value already keeps it.
+- The opposing party, counterparty and court become parties of the matter.
+- Everything else goes to a table for its template, such as **Contract details** or **Legal matter details**, with one row per project and only the fields that were filled in. The project's record links its row, and whoever can see the project can see the row.
+- **Project type** is set from the template.
+
+In a firm, this happens on the computer of the project's owner and needs the right to edit records. Until then the details stay with the project.
+
 A table loads its records as you scroll: more rows load when you near the end, and **Show more** loads them by hand. The count beside the view name is the number of all matching records, and search, filters, sorting and column totals cover all of them, not only the loaded rows. **Select all rows** selects the rows loaded so far. To act on more records, scroll further first, then check the selected count before choosing **Archive** or **Restore**. If records cannot be loaded, the table says so; choose **Try again**.
 
 Drag the resize handle at a column's right edge to change its width. With the handle focused, use **Left Arrow** and **Right Arrow** for small adjustments. Drag the column name to move the column.
@@ -86,7 +95,7 @@ Use **Filter**, **Sort** and **Options** to control the table. Drag column heade
 
 Drag a Kanban card onto another stage to update its grouping field. The card moves on release while LegalWork saves the change. If the save fails, the board shows the current stored stage and an error. Press **Esc** before releasing to cancel a drag. Each Kanban column loads its own cards and shows how many records it holds. The calendar loads the records of the period on screen, up to 1,000 entries; with more, it says so, and search or a filter narrows it. Calendar cards can be dragged to another date, which updates the selected date field. Use a calendar day’s plus button to create a dated record. Creation and update timestamps are read-only. Cards and list rows open the same record panel and use the same field editors as Table.
 
-A project has optional **Matters** and **Client** links. Matter number, status, practice area and matter clients live on the linked matter. Use **Client** for a direct project assignment. Every other project detail is a field of the **Projects** type in **Data model**, the same for every project.
+A project has optional **Matters** and **Client** links. Matter number, status, practice area and matter clients live on the linked matter. Use **Client** for a direct project assignment. Fields added to the **Projects** type in **Data model** are the same for every project; a field added in **Customize fields** belongs to one project.
 
 In **Project details** (the icon at the top of the project's right edge) **> ⋯ > Edit project**, click **Not set** or the current record name to open the same searchable dropdown as the Back Office table. Choose a record or create one there. A single selection saves immediately. For multiple records, each selection saves immediately. Clients of linked matters appear with **via [matter name]**. Several projects can link the same record.
 
@@ -148,7 +157,7 @@ Use `{name}` for the record name, `{fileNumber}` for the matter number, and `{cl
 
 Open **Back Office > Data model**, select the record type and open **Settings > Folder creation**. Turn **Create missing folders automatically** on or off. If the record type has several folder fields, each has its own switch.
 
-For new rows, automatic filing waits until you enter a name and choose any required client, in either order. In **Create a project**, a missing matter folder is only suggested: it is created when you choose **New** beside the suggestion and then **Create project**. When a matching folder already exists, review the path and choose it or change the destination. An existing parent folder can hold the new matter folder without gaining a client link. To make that parent the client's folder, choose **Link** in the prompt after filing or link it later on the client.
+For new rows, automatic filing waits until you enter a name and choose any required client, in either order. In **Create a project**, a missing matter folder is only suggested: it is created when you choose **Create** on the suggestion and then **Create project**. When a matching folder already exists, review the path and choose it or change the destination. An existing parent folder can hold the new matter folder without gaining a client link. To make that parent the client's folder, choose **Link** in the prompt after filing or link it later on the client.
 
 - Under **Matters**, set **Require a client when filing a matter** and choose the **Folder hierarchy**. **Client / Matter** reuses a linked client folder or makes one first. **Matter / Client** creates the matter folder first. **Project / Client / Matter** adds a project folder when starting a new hierarchy. **Separate roots** uses each record type's own storage and base path. Existing links take precedence. Choose a filing client when a matter has several.
 - Under **Projects**, choose whether to **Require a matter for new projects**. This still lets you connect a matter without a matter folder.

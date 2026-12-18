@@ -429,7 +429,7 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
                   label={t("back_office.matters.singular") + (requireMatter ? " *" : "")}>
                   <ProjectRecordInput choices={linked} onRemove={removeMatter}>
                     <ProjectSearchInput {...searchProps} field="matters" id={matterInput} label={t("projects.new.matter_name")} value={search.matters}
-                      placeholder={first ? t("projects.new.add_matter") : projectName && matterObject
+                      plus={Boolean(first)} placeholder={projectName && matterObject
                         ? t("projects.new.suggest_matter", { name: projectName }) : t("projects.new.find_matter")}
                       onChange={value => updateQuery("matters", value)} />
                   </ProjectRecordInput>
@@ -441,7 +441,7 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
                 <ProjectProperty icon={<ObjectIcon id="clients" />} label={t("back_office.clients.singular")} inputId={clientInput}>
                   <ProjectRecordInput choices={selectedClients} loading={loadingClients} onRemove={removeClient}>
                     <ProjectSearchInput {...searchProps} field="clients" id={clientInput} label={t("projects.new.client_name")}
-                      placeholder={t(projectClients.length ? "projects.new.add_client" : "projects.new.find_client")} value={search.clients}
+                      plus={projectClients.length > 0} placeholder={t("projects.new.find_client")} value={search.clients}
                       onChange={value => updateQuery("clients", value)} />
                   </ProjectRecordInput>
                   {clientLoadFailed && <div role="alert" className="flex items-center gap-2 text-sm text-muted-foreground">
