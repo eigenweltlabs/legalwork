@@ -952,7 +952,11 @@ export function validateBackOfficeValues(
 ): void {
   for (const [id, value] of Object.entries(values)) {
     const field = object.fields.find((field) => field.id === id);
-    if (!field) throw new Error(`Unknown field ${id}. Refresh the data model.`);
+    if (!field) {
+      // A cleared value of a field the type no longer has is no value: a field can go once its values are cleared.
+      if (value === null) continue;
+      throw new Error(`Unknown field ${id}. Refresh the data model.`);
+    }
     if (value === null) continue;
     if (isOrderedListField(field.type)) {
       const schema = field.type === "textList" ? BackOfficeTextListSchema : BackOfficeLinkListSchema;

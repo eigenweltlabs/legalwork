@@ -545,6 +545,25 @@ describe("Back Office compatibility, previews and isolation", () => {
       store.previewModel("local", owner, candidate, model.revision).valid,
     ).toBe(false);
   });
+  test("a field whose values were cleared can be removed; a filled one cannot", async () => {
+    const store = await database();
+    const before = store.model("local");
+    const note = BackOfficeFieldSchema.parse({ id: "custom_note", label: "Note", type: "text" });
+    const model = store.saveModel("local", owner, { ...before, objects: before.objects.map((object) =>
+      object.id === "matters" ? { ...object, fields: [...object.fields, note] } : object) }, before.revision);
+    const without = { ...model, objects: model.objects.map((object) =>
+      object.id === "matters" ? { ...object, fields: object.fields.filter((field) => field.id !== note.id) } : object) };
+    const filled = add(store, "matters", "Case", { custom_note: "Call back" });
+    expect(store.previewModel("local", owner, without, model.revision).valid).toBe(false);
+    const cleared = store.saveRecord("local", owner, { id: filled.id, objectId: "matters", revision: filled.revision, values: { custom_note: null } });
+    expect(cleared.values.custom_note).toBeNull();
+    expect(store.previewModel("local", owner, without, model.revision).valid).toBe(true);
+    store.saveModel("local", owner, without, model.revision);
+    // The record stays editable and no longer shows the field.
+    const renamed = store.saveRecord("local", owner, { id: cleared.id, objectId: "matters", revision: cleared.revision, values: { name: "Case 2" } });
+    expect(renamed.values).toEqual(expect.not.objectContaining({ custom_note: null }));
+    expect(renamed.values.name).toBe("Case 2");
+  });
   test("a bounded sync round preserves more than 100 unsent local creations", async () => {
     const store = await database();
     const records = [];

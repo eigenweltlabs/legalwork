@@ -456,6 +456,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
           for (const key of change.changedFields ??
             Object.keys(candidate.values)) {
             const field = object.fields.find((field) => field.id === key);
+            // A cleared value of a removed field (validateBackOfficeValues) is not written.
+            if (!field && (candidate.values[key] ?? null) === null) continue;
             if (!field)
               throw new IntakeError(
                 409,
