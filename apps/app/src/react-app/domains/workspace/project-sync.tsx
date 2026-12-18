@@ -10,6 +10,7 @@ import {
   CloudOff,
   Folder,
   FolderClosed,
+  Lock,
   LogOut,
   Mic,
   RefreshCw,
@@ -57,7 +58,7 @@ import { portableFolderConnection } from "@legalwork/types/workspace";
 import { EmptyFolderConnections, type FolderDraft } from "./empty-folder-connections";
 import { FolderKindIcon, LEGAL_STORAGE, folderDrive, folderProvider, onlyHere, useLegalStorage } from "./project-folder-picker";
 import type { BackOfficeAccessEntry, BackOfficeAccessRole, BackOfficeSharing } from "@legalwork/types/back-office";
-import { followLabel, plainEntry, removesViewer, sameSharing, saveRecordSharing, SharingPeople, sharingNames, useRecordSharing } from "../back-office/record-sharing";
+import { followLabel, plainEntry, removesViewer, roleLabel, sameSharing, saveRecordSharing, SharingPeople, sharingNames, useRecordSharing } from "../back-office/record-sharing";
 import { useProjectBackOffice } from "./project-record-field";
 
 /**
@@ -188,50 +189,61 @@ function Mark(props: { children: ReactNode; className?: string }) {
   );
 }
 
+/** Rows of people the details show before "{count} more". */
+const PERMISSION_ROWS = 5;
+
 /**
- * The Share action on a project. Like a document's share button elsewhere, it
- * reads "Share" until someone else has the project, then "Shared" with their
- * faces. Sync issues have a separate button so sharing stays available.
+ * Who has a project, in its details: its owner, the firm or each colleague
+ * with their role, as the share dialog lists them, and the button to change it.
  */
-export function ProjectShareButton(props: { client: LegalworkServerClient; workspaceId: string; projectName: string }) {
+export function ProjectPermissions(props: { client: LegalworkServerClient; workspaceId: string; projectName: string }) {
   const [open, setOpen] = useState(false);
-  const status = useProjectSyncStatus(props.client, props.workspaceId);
-  const data = status.data;
-  // Synced is not shared: a project in Legal storage is at the firm, and its owner's alone until someone else has it.
-  const shared = useProjectSyncStore((store) => store.shared[props.workspaceId] === true) && data?.mode === "synced";
+  const data = useProjectSyncStatus(props.client, props.workspaceId).data;
+  const shared = data?.mode === "synced";
   const members = useTaskMembers({ client: shared ? props.client : null, workspaceId: props.workspaceId });
-  const others = shared && data.settings.access === "members"
-    ? [data.ownerUserId, ...data.settings.memberIds].flatMap((id) => {
-        const member = members.data?.find((entry) => entry.userId === id);
-        return member && id !== data.viewerUserId ? [memberName(member)] : [];
-      })
-    : [];
+  // At the firm with its record: who has it is the record's sharing, as in the dialog.
+  const details = useQuery({ queryKey: ["project", props.workspaceId], queryFn: () => props.client.getProjectDetails(props.workspaceId), enabled: shared });
+  const record = useRecordSharing(props.client, shared ? details.data?.projectId ?? null : null, 0).data;
+  const model = useProjectBackOffice(record?.follows ? props.client : null).data?.model;
+  const sharing: BackOfficeSharing | null = record ? { entries: record.entries.map(plainEntry), follows: record.follows } : data ? settingsSharing(data.settings) : null;
+  const ownerId = record?.owner.id ?? data?.ownerUserId ?? null;
+  const viewerId = data?.viewerUserId ?? null;
+  const names = sharingNames(record);
+  const plainName = (id: string | null) => {
+    const member = members.data?.find((entry) => entry.userId === id);
+    return member ? memberName(member) : (id && names.get(id)) || t("project_sync.owner_unknown");
+  };
+  const nameOf = (id: string | null) => id !== null && id === viewerId ? t("project_sync.you", { name: plainName(id) }) : plainName(id);
+  const others = sharing?.entries.filter((entry) => entry.kind !== "user" || entry.id !== ownerId) ?? [];
+  const alone = !others.length && !sharing?.follows;
+  const rows = others.slice(0, PERMISSION_ROWS);
+  const row = (key: string, mark: ReactNode, name: string, detail: string) => (
+    <li key={key} className="flex min-h-8 min-w-0 items-center gap-2 px-2 py-1 text-[13px]">
+      <Mark className="size-5 text-[9px] [&_svg]:size-3">{mark}</Mark>
+      <span className="min-w-0 flex-1 truncate" title={name}>{name}</span>
+      <span className="shrink-0 text-xs text-muted-foreground">{detail}</span>
+    </li>
+  );
   return (
     <>
-      <Button
-        variant="outline"
-        size="sm"
-        className="shrink-0 gap-1.5 px-3 text-[13px]"
-        aria-haspopup="dialog"
-        aria-label={shared ? t("project_sync.manage_sharing") : t("project_sync.share_project")}
-        title={shared && data.settings.access === "org" ? t("project_sync.access_org") : others.join(", ") || undefined}
-        onClick={() => setOpen(true)}
-      >
-        {!shared ? (
-          <UserPlus />
-        ) : data.settings.access === "org" ? (
-          <Building2 />
-        ) : others.length > 0 ? (
-          <span className="-ml-1 flex -space-x-1">
-            {others.slice(0, 3).map((name, index) => (
-              <Mark key={`${name}-${index}`} className="size-6 bg-secondary text-[10px] ring-2 ring-background">{initialsOf(name)}</Mark>
-            ))}
-            {others.length > 3 ? <Mark className="size-6 bg-secondary text-[10px] ring-2 ring-background">+{others.length - 3}</Mark> : null}
-          </span>
-        ) : (
-          <Users />
-        )}
-        {shared ? t("project_sync.shared_button") : t("project_sync.share")}
+      {sharing ? (
+        <ul>
+          {alone && (!ownerId || ownerId === viewerId)
+            ? row("owner", <Lock />, t("sharing.hint_only_you"), t("project_sync.owner"))
+            : row("owner", initialsOf(plainName(ownerId)), nameOf(ownerId), t("project_sync.owner"))}
+          {rows.map((entry) => entry.kind === "firm"
+            ? row("firm", <Building2 />, t("project_sync.access_org"), roleLabel(entry.role))
+            : entry.kind === "group"
+              ? row(entry.id, <Users />, t("sharing.group"), roleLabel(entry.role))
+              : row(entry.id, initialsOf(plainName(entry.id)), nameOf(entry.id), roleLabel(entry.role)))}
+          {others.length > rows.length ? <li className="px-2 py-1 text-xs text-muted-foreground">{t("projects.details.more_people", { count: others.length - rows.length })}</li> : null}
+          {record?.follows && record.follow
+            ? row("follows", <Users />, t("sharing.follow", { relation: followLabel(model, "projects", record.follow) }), "")
+            : null}
+        </ul>
+      ) : null}
+      <Button variant="outline" size="sm" className="mx-2 mt-1.5 text-[13px]" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        <UserPlus />{t("projects.details.change_permissions")}
       </Button>
       {open ? <ProjectShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => setOpen(false)} /> : null}
     </>

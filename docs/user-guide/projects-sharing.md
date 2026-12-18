@@ -77,7 +77,7 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 
 | Page or section | How to use it |
 | --- | --- |
-| Project details | The icon at the top of the project's right edge. See the project's linked matters and clients, its next deadline and its instructions, share it and open its **⋯** menu. |
+| Project details | The icon at the top of the project's right edge. See the project's linked matters and clients, who has it, its next deadline and its instructions, change its permissions and open its **⋯** menu. |
 | Folders & files | Opens **Project Files** in the right sidebar: browse every folder connected to the project, connect more folders and open supported editors. Linked storage keeps its own connection and save rules. |
 | Chats | Find and reopen this project's conversations, including archived chats. |
 | Tasks | Track and assign work belonging to the project; open a task to change its status or attach a result. |
@@ -98,10 +98,11 @@ Every entry has a pin. Choose it to put the entry at the top of **+**, below **N
 Choose **Project details** (the icon at the top of the project's right edge, above **Project Files**) to see the project in the right sidebar. You can also right-click the project in the sidebar and choose **Project overview**. Below the project's name, the sidebar shows:
 
 - **Back Office**: the project's matters and clients. Choose the arrow icon beside **Back Office** to open the project's own record in Back Office in a new tab. Select a matter or client to open it in Back Office, full screen in a tab named after the record. Choose the list name at the top left of the record, such as **‹ Matters**, to see the list in that tab.
+- **Permissions**: who has the project. The owner comes first, then **Everyone in your firm** or each colleague with their role, such as **Can edit**. **Only you** means nobody else has it. Choose **Change permissions** to share the project or change who has it.
 - **Next deadline**: the next deadline in the coming 90 days. Select it to open it.
 - **Personalization**: choose **Instructions for this project** to review the project's instructions. When you ask the assistant to change them, it saves the update directly. Clearing the project instructions restores the global defaults.
 
-Use the pin beside the project's name to keep the project in the sidebar. Choose **Share** or **Shared** to manage access. If a sync warning appears at the top, select it to inspect the affected items and the available actions.
+Use the pin beside the project's name to keep the project in the sidebar. If a sync warning appears at the top, select it to inspect the affected items and the available actions.
 
 Choose **⋯ > Edit project** to rename the project or change its linked records and field values. Choose **⋯ > Scheduled tasks** and select a task to open its schedule and run history in **Scheduled**. The **⋯** menu also has **Customize fields**, **Billing settings**, **New Tabular Review**, **Add note**, **New task** and **Record**.
 
@@ -192,7 +193,7 @@ In projects made before folders, use **Linked folders** on Home to add or remove
 
 ## Share with colleagues
 
-1. Select **Share** beside the project name on Home, or choose **Share project** in the project's **…** menu in the sidebar.
+1. Choose **Change permissions** under **Permissions** in **Project details**, or choose **Share project** in the project's **…** menu in the sidebar.
 2. Choose **Add people** and add named colleagues or **Everyone in your firm**. The latter also covers people who join the firm later. Each has a role: **Can view**, **Can edit** or **Can manage**; open it to change it or choose **Remove**. With **Also the people of its matters**, everyone who sees one of the project's matters gets the project too; they are listed below with the matter they come from. This is the same as **Share** on any Back Office record (see [Who sees what](back-office.md#who-sees-what)).
 3. Under **What is shared > Folder connections**, review which links the project's members will see. Shareable connections start on unless they came from a private matter link. Existing switches keep their settings. If there are no folders, choose **Link or create folder…** to add one. Turn off a switch before saving to keep the link private. Colleagues get a link and still need permission to open the folder in its storage. Turning a link off keeps it private on your own computers. A colleague who turns one of the project's folders off keeps it only on their own computer; for everyone else it stays shared. Click **ⓘ** beside **Folder connections** to read what colleagues get. Under **Project content**, check the summary, such as **All project content**, or expand it to choose whether Tabular Reviews, notes, recordings, the calendar, tasks and project details go with the project. With **Notes** or **Tabular Reviews** off, each note or review stays with the person who wrote it, on all their computers; colleagues don't get it.
 4. Select **Share** (or **Save**) and check the displayed sharing/sync status. Colleagues with access receive the project on their computers through the firm's service.

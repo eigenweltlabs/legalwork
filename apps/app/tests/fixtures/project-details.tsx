@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { SavedReviewSchema } from "@legalwork/types/reviews";
 import type { CalendarOccurrence } from "@legalwork/types/calendar";
+import type { ProjectSyncStatus } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "../../src/app/lib/legalwork-server";
 import type { WorkspaceSessionGroup } from "../../src/app/types";
 import type { PanelTab } from "../../src/react-app/domains/session/panel/panel-tab-store";
@@ -30,6 +31,7 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
 const { WorkspaceProvider } = await import("../../src/react-app/shell/workspace-provider");
 const { ProjectDetails } = await import("../../src/react-app/domains/workspace/project-details");
+const { ProjectPermissions } = await import("../../src/react-app/domains/workspace/project-sync");
 const { ProjectFoldersPanel } = await import("../../src/react-app/domains/workspace/project-folders-panel");
 const { ProjectPersonalisationProvider } = await import("../../src/react-app/domains/workspace/project-personalisation-modal");
 const { PanelTabDestinationProvider } = await import("../../src/react-app/domains/session/panel/panel-tab-destination");
@@ -183,6 +185,26 @@ try {
   assert.ok(folders.textContent?.includes(t("workspace_files.empty_title")));
   await click(t("common.back"), folders);
   assert.ok(folders.textContent?.includes("Original folder"));
+  // Permissions: the owner, then each colleague with their role, and the button to change them.
+  const status: ProjectSyncStatus = { workspaceId, connected: true, mode: "synced", role: "owner", viewerUserId: "me", ownerUserId: "me",
+    settings: { access: "members", memberIds: ["ana", "ben"], roles: { ben: "viewer" },
+      scope: { documents: true, notes: true, tasks: true, recordings: true, metadata: true, reviews: true } },
+    state: "synced", lastSyncAt: null, error: null, pendingChanges: 0, conflicts: [], skipped: [], notesPaused: null, notesBlockedBy: null,
+    pausedDeletions: 0, ownFolder: false, offer: null };
+  const person = (userId: string, name: string) => ({ userId, name, email: null, role: "member" });
+  const sharingClient: LegalworkServerClient = { ...client, projectSyncStatus: async () => status,
+    listTaskMembers: async () => ({ members: [person("me", "Dana Example"), person("ana", "Ana Example"), person("ben", "Ben Example")] }),
+    backOffice: async () => { throw new Error("offline"); } };
+  await render(<section aria-label={t("projects.details.permissions")}>
+    <ProjectPermissions client={sharingClient} workspaceId={workspaceId} projectName="Example" />
+  </section>);
+  const permissions = [...bySection(t("projects.details.permissions")).querySelectorAll("li")].map(item => item.textContent);
+  assert.deepEqual(permissions, [
+    "DE" + t("project_sync.you", { name: "Dana Example" }) + t("project_sync.owner"),
+    "AEAna Example" + t("sharing.role_edit"),
+    "BEBen Example" + t("sharing.role_view"),
+  ]);
+  assert.equal(bySection(t("projects.details.permissions")).querySelector(`button[aria-haspopup="dialog"]`)?.textContent, t("projects.details.change_permissions"));
   console.log("Project details passed");
 } finally {
   await act(async () => root.unmount());

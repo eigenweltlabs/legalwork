@@ -29,7 +29,7 @@ import { useRecorderStore } from "../recorder/recorder-store";
 import { useProjectFavoritesStore } from "./project-favorites-store";
 import { t } from "@/i18n";
 import { projectErrorMessage } from "./project-errors";
-import { ProjectShareButton, ProjectSyncNotice } from "./project-sync";
+import { ProjectPermissions, ProjectSyncNotice } from "./project-sync";
 import { announceAppDataChanged } from "../apps/app-bridge";
 
 async function saveProjectField(client: LegalworkServerClient, workspaceId: string, original: ProjectDetails, id: string,
@@ -148,10 +148,7 @@ export function ProjectDetails(props: {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        {!props.isRemoteWorkspace && <div className="flex flex-wrap items-center gap-2">
-          <ProjectShareButton client={client} workspaceId={workspaceId} projectName={props.name} />
-          <ProjectSyncNotice client={client} workspaceId={workspaceId} onOpenFile={props.onOpenFile} />
-        </div>}
+        {!props.isRemoteWorkspace && <ProjectSyncNotice client={client} workspaceId={workspaceId} onOpenFile={props.onOpenFile} />}
         {details.error && <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
           {projectErrorMessage(details.error)}
           <Button variant="outline" size="sm" disabled={details.isFetching} onClick={() => void details.refetch()}>{t("workspace_files.try_again")}</Button>
@@ -167,6 +164,9 @@ export function ProjectDetails(props: {
           empty={empty(t("projects.details.no_records"))}
           onOpenRecord={(objectId, id, name) => requestTab(backOfficeRecordTab(objectId, id, name))} /> : empty(t("projects.loading"))}
       </DetailsSection>
+      {!props.isRemoteWorkspace && <DetailsSection title={t("projects.details.permissions")}>
+        <ProjectPermissions client={client} workspaceId={workspaceId} projectName={props.name} />
+      </DetailsSection>}
       <DetailsSection title={t("projects.next_deadline")}>
         <NextProjectDeadline client={client} workspaceId={workspaceId} projectId={props.projectId} projectName={props.name}
           empty={empty(t("projects.details.no_deadline"))} />
