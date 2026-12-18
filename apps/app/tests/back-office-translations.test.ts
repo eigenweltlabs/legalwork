@@ -46,6 +46,17 @@ test("default choices translate while saved keys and customized choice lists sta
   expect(backOfficeOptionLabel(status, "Active")).toBe("Active");
 });
 
+test("every choice of the shipped types shows a translation, never its key", () => {
+  for (const locale of ["en", "de"] as const) {
+    setLocale(locale);
+    for (const object of defaultBackOfficeModel().objects) for (const field of object.fields) for (const option of field.options)
+      expect(`${object.id}.${field.id}: ${backOfficeOptionLabel(field, option)}`).not.toMatch(/: [a-z_]+(\.[a-z_]+)+$/);
+  }
+  setLocale("de");
+  const type = defaultBackOfficeModel().objects.find(object => object.id === "projects")?.fields.find(field => field.id === "projectType");
+  expect(type && backOfficeOptionLabel(type, "Legal Matter")).toBe("Akte");
+});
+
 test("matter screens switch language and save canonical values without rewriting model labels", () => {
   const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL("./fixtures/back-office-translations.tsx", import.meta.url))], {
     cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe",

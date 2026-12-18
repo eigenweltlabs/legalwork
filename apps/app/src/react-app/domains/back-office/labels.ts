@@ -237,10 +237,10 @@ const optionTranslationKeys: Record<string, string> = {
   "Paid": "back_office.option.paid",
   "Cancelled": "back_office.option.cancelled",
   "Credited": "back_office.option.credited",
-  "Legal Matter": "projects.templates.legal_matter",
-  "Internal Project": "projects.templates.internal",
-  "Contract & Deal": "projects.templates.contracts",
-  "Research & Analysis": "projects.templates.research"
+  "Legal Matter": "back_office.option.legal_matter",
+  "Internal Project": "back_office.option.internal_project",
+  "Contract & Deal": "back_office.option.contract_deal",
+  "Research & Analysis": "back_office.option.research_analysis"
 };
 const shippedFieldLabel = (field: BackOfficeField, baseline: BackOfficeField) => {
   const key = fieldTranslationKeys[baseline.label];

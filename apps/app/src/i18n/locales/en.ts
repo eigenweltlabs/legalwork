@@ -969,6 +969,10 @@ export default {
   "back_office.option.paid": "Paid",
   "back_office.option.cancelled": "Cancelled",
   "back_office.option.credited": "Credited",
+  "back_office.option.legal_matter": "Legal Matter",
+  "back_office.option.internal_project": "Internal Project",
+  "back_office.option.contract_deal": "Contract & Deal",
+  "back_office.option.research_analysis": "Research & Analysis",
 
   "ris.name": "Austrian RIS",
   "ris.description": "Search Austrian laws, court decisions and official publications directly in RIS. Based on Matteo Bürgler’s RIS MCP server.",
