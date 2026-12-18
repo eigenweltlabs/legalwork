@@ -1768,13 +1768,14 @@ function PinnedProjectRow({ workspace }: { workspace: WorkspaceInfo }) {
     <SidebarMenuItem>
       <ProjectRow workspace={workspace} removing={removing}>
         <SidebarMenuButton
-          className="h-[30px] gap-2 px-2 pe-3 text-[14px] data-active:font-normal group-hover/workspace-header:bg-sidebar-accent group-hover/workspace-header:pe-16 group-has-[:focus-visible]/workspace-header:pe-16 [@media(hover:none)]:pe-16"
+          className="h-[30px] gap-2 px-2 pe-3 text-[14px] data-active:font-normal [&_svg]:size-[15px] group-hover/workspace-header:bg-sidebar-accent group-hover/workspace-header:pe-16 group-has-[:focus-visible]/workspace-header:pe-16 [@media(hover:none)]:pe-16"
           disabled={removing}
           isActive={active}
           aria-current={active ? "page" : undefined}
           onClick={() => void ctx.onOpenProjectPage(workspace.id, "home")}
           onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "workspace")}
         >
+          <ProjectFolderIcon workspaceId={workspace.id} open={false} plain />
           <span className="min-w-0 flex-1 truncate">{workspaceLabel(workspace)}</span>
           <SessionInboxIndicators unread={unread} status={backgroundRunning ? "thinking" : "idle"} isStreaming={backgroundRunning} isActive={backgroundRunning} />
         </SidebarMenuButton>
