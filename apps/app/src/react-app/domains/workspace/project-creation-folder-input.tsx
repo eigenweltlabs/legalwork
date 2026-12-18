@@ -14,7 +14,7 @@ import {
   destinationOf, folderKey, pathLabel, type Filing, type FolderChip, type Preview, type ProjectFolderChoice,
 } from "./project-creation-folders";
 import { entryFolder, foldFolder, folderSource, useInlineFolderSearch, type FolderSource } from "./project-creation-folder-search";
-import { fieldActive, fieldChip, fieldPlus, fieldPopup, fieldSurface, focusField } from "./project-creation-suggestions";
+import { fieldActive, fieldChip, fieldPlus, fieldPlusBox, fieldPlusInput, fieldPopup, fieldSurface, focusField } from "./project-creation-suggestions";
 import {
   computerFolder, folderNameFrom, folderPlaces, FolderKindIcon, pickedAt, plannedAt, type PickedFolder, type useFolderPlaces,
 } from "./project-folder-picker";
@@ -305,15 +305,15 @@ export function ProjectFolderInputRow(props: Props) {
       {rows.map((row, i) => <FolderRow key={row.key} row={row} main={!i && rows.length > 1} editing={editing === row}
         edit={() => open(row)} remove={() => { close(); props.onRemove(row.key); }} />)}
       {offers.map(offerRow)}
-      {props.inputId && !full && <div className={cn("relative min-w-0", plus ? "flex-[1_1_6rem]" : "flex-[1_1_10rem]")}>
-        {plus && <Plus className={fieldPlus} aria-hidden />}
+      {props.inputId && !full && <div className={cn("relative min-w-0", !plus ? "flex-[1_1_10rem]" : query ? "flex-[1_1_6rem]" : cn(fieldPlusBox, "focus-within:flex-[1_1_6rem]"))}>
         <input ref={input} id={props.inputId} role="combobox" aria-expanded={!!editor} aria-autocomplete="list"
           aria-controls={editor ? listId : undefined} aria-activedescendant={actions[activeIndex] ? `${listId}-${activeIndex}` : undefined}
-          className={cn("h-7 w-full min-w-0 truncate bg-transparent px-2 text-sm outline-none placeholder:text-muted-foreground", plus && "ps-8")}
+          className={cn("h-7 w-full min-w-0 truncate bg-transparent px-2 text-sm outline-none placeholder:text-muted-foreground", plus && !query && fieldPlusInput)}
           aria-label={t("project_folders.title")} value={query} autoComplete="off" maxLength={512}
           placeholder={plus ? "" : t("projects.new.find_folder")}
           onKeyDown={onKey} onFocus={() => { if (!editor) open(); }} onClick={() => { if (!editor) open(); }}
           onChange={event => { if (!editor) open(); setError(""); setQuery(event.target.value); setHighlight(-1); }} />
+        {plus && !query && <Plus className={fieldPlus} aria-hidden />}
       </div>}
     </div>}
     {editor && <FolderDropdown anchor={field} popup={popup}>

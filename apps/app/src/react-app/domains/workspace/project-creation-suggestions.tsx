@@ -25,8 +25,13 @@ const byName = (query: string, name: string) => norm(name) === norm(query) ? 0 :
 /** A field of the project form: a soft surface at rest, white with a hairline ring while in use. Its list opens right below it. */
 /** A chosen record or folder inside a field. */
 export const fieldChip = "inline-flex h-7 min-w-0 max-w-full cursor-default items-center gap-1.5 rounded-md bg-background ps-1.5 pe-0.5 text-sm shadow-[0_0_0_1px_var(--lw-border),0_1px_1px_rgb(0_0_0/0.03)]";
-/** The plus in front of a field's input once it holds something. */
-export const fieldPlus = "pointer-events-none absolute start-2 top-1/2 size-4 -translate-y-1/2 text-muted-foreground";
+/**
+ * Once a field holds something, its empty input is only a plus: a small box to click, which then
+ * opens for typing without the plus. The input's box (group/plus) is w-7 until it has the focus.
+ */
+export const fieldPlusBox = "group/plus w-7 flex-none focus-within:w-full";
+export const fieldPlusInput = "cursor-pointer rounded-md px-0 hover:bg-foreground/5 focus:cursor-text focus:px-2 focus:hover:bg-transparent";
+export const fieldPlus = "pointer-events-none absolute start-1.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground group-focus-within/plus:hidden";
 export const fieldSurface = "rounded-[var(--lw-radius-lg)] bg-foreground/[0.03] transition-[background-color,box-shadow] duration-150 hover:bg-foreground/[0.05] focus-within:bg-background focus-within:shadow-[0_0_0_1px_var(--lw-border-strong),0_1px_2px_rgb(0_0_0/0.04)] focus-within:hover:bg-background";
 export const fieldActive = "bg-background shadow-[0_0_0_1px_var(--lw-border-strong),0_1px_2px_rgb(0_0_0/0.04)] hover:bg-background";
 export const fieldPopup = "w-(--anchor-width) max-w-(--available-width) rounded-[var(--lw-radius-lg)] border border-border bg-popover shadow-[0_6px_20px_rgb(16_24_40/0.08)]";
@@ -145,8 +150,8 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, plus,
   const input = useRef<HTMLInputElement>(null);
   const { options, loading, failed } = results;
   const show = active === field && (options.length > 0 || !title && (loading || failed || !!value.trim()));
-  return <div className="relative min-w-0 flex-1">
-    {plus && <Plus className={fieldPlus} aria-hidden />}
+  const collapsed = plus && !value;
+  return <div data-plus={collapsed || undefined} className={cn("relative min-w-0 flex-1", collapsed && fieldPlusBox)}>
     <Autocomplete items={options.map(item => item.id)} filter={null} value={value} open={show} autoHighlight="always"
       onOpenChange={open => { if (open) onActive(field); else if (active === field) onActive(); }}
       onValueChange={(next, details) => {
@@ -161,8 +166,9 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, plus,
         className={cn(
           "w-full truncate rounded-none border-0 bg-transparent px-2 shadow-none hover:enabled:border-transparent focus-visible:ring-0 placeholder:text-muted-foreground",
           title ? "h-10 text-lg font-semibold tracking-tight md:text-lg" : "h-7 text-sm",
-          plus && "ps-8",
+          collapsed && fieldPlusInput,
         )} />
+      {collapsed && <Plus className={fieldPlus} aria-hidden />}
       <AutocompletePopup anchor={() => fieldOf(input.current)} sideOffset={6} className={fieldPopup}>
         <AutocompleteList className="max-h-64 overflow-y-auto">
           {options.map(item => <AutocompleteItem key={item.id} value={item.id} className="min-w-0 cursor-pointer gap-2.5 rounded-md px-2 py-1.5"
@@ -197,7 +203,7 @@ export function ProjectRecordInput({ choices, loading, onRemove, children }: {
     {loading && <Loader2 className="mx-1.5 size-4 animate-spin text-muted-foreground" />}
     {choices.map(({ record, fresh }) => <ConnectedRecord key={record.id} record={record} fresh={fresh}
       onRemove={() => onRemove(record.id)} />)}
-    <div className={cn("min-w-0", choices.length ? "flex-[1_1_6rem]" : "flex-[1_1_10rem]")}>{children}</div>
+    <div className={cn("min-w-0", choices.length ? "flex-[1_1_6rem] [&:has([data-plus]):not(:focus-within)]:flex-none" : "flex-[1_1_10rem]")}>{children}</div>
   </div>;
 }
 
