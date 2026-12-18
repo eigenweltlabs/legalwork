@@ -218,6 +218,16 @@ async function macSyncedTresors(userHome: string): Promise<CloudRoot[]> {
   return (await syncedTresors(drives)).map(({ name, ...root }) => ({ service: cloudService(name), ...root }));
 }
 
+/** The OS mirror of the firm's global LegalStorage is already available via
+ * its native DMS connection. Match only our mount paths, never a generic
+ * "LegalStorage" folder inside Dropbox, iCloud or a network share. */
+export function isLegalStorageMount(path: string, platform = process.platform): boolean {
+  if (platform === "darwin") {
+    return /\/Library\/CloudStorage\/LegalWork(?: ?Dev)?-LegalStorage(?: \([^/]+\))?(?: \d+)?(?:\/|$)/i.test(posix.normalize(path));
+  }
+  return platform === "win32" && /\\legalstorage-explorer\\[a-f0-9]{64}\\LegalStorage(?:\\|$)/i.test(win32.normalize(path));
+}
+
 /** Every sync app's folder on this computer. Names of the folders only, never their documents. */
 export async function cloudRoots(): Promise<CloudRoot[]> {
   const userHome = osUserHome();
@@ -233,7 +243,7 @@ export async function cloudRoots(): Promise<CloudRoot[]> {
   }
   if (process.platform === "win32") roots.push(...(await windowsCloudRoots(userHome).catch(() => [])).map(({ name, ...root }) => ({ service: cloudService(name), ...root })));
   for (const root of await configuredCloudRoots(process.platform, userHome, process.env)) roots.push({ service: cloudService(basename(root)), root });
-  return roots;
+  return roots.filter(item => !isLegalStorageMount(item.root));
 }
 
 /** Where a folder is inside a sync app's folder: its service and the path from that folder's start. */

@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { buildLegalStorage, providerFingerprint } from "./build-legal-storage.mjs";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -24,10 +26,15 @@ export function prepareElectronDev(desktopRoot) {
   const signing = findNotificationSigning(identifier);
   // Distinct dev identities need distinct bundle URLs. Reusing one .app path
   // leaves macOS Launch Services pointing at the previous profile's identity.
-  const cache = resolve(desktopRoot, "dist-electron/dev-runtime", identifier);
+  // Launch Services ignores File Providers in hidden worktrees. Only the
+  // signed runtime belongs here. Renderer and server still run from this checkout.
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]+$/.test(identifier)) throw new Error("Invalid Electron identifier");
+  const cache = signing && desktopRoot.split("/").some(part => part.startsWith("."))
+    ? resolve(homedir(), "Library/Application Support", identifier, "Runtime")
+    : resolve(desktopRoot, "dist-electron/dev-runtime", identifier);
   const appPath = resolve(cache, "LegalWork Dev.app");
   const markerPath = resolve(cache, "runtime.json");
-  const signature = JSON.stringify({ sourceApp, modified: statSync(resolve(sourceApp, "Contents/Info.plist")).mtimeMs, identifier, name, signing, revision: 4 });
+  const signature = JSON.stringify({ sourceApp, modified: statSync(resolve(sourceApp, "Contents/Info.plist")).mtimeMs, identifier, name, signing, revision: 4, provider: signing && providerFingerprint() });
   const devExecutable = resolve(appPath, "Contents/MacOS/Electron");
   if (existsSync(devExecutable) && existsSync(markerPath) && readFileSync(markerPath, "utf8") === signature) return devExecutable;
 
@@ -45,9 +52,11 @@ export function prepareElectronDev(desktopRoot) {
   // Sign nested Electron code without the main app's restricted capability.
   run("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", appPath]);
   if (signing) {
+    buildLegalStorage(appPath, identifier, signing.identity, signing.team);
     copyFileSync(signing.path, resolve(appPath, "Contents/embedded.provisionprofile"));
     const entitlements = resolve(cache, "assistant.entitlements.plist");
     const values = JSON.parse(run("/usr/bin/plutil", ["-convert", "json", "-o", "-", resolve(desktopRoot, "build/entitlements.mac.assistant.plist")]));
+    values["com.apple.security.application-groups"] = [signing.team + "." + identifier + ".storage"];
     values["com.apple.application-identifier"] = `${signing.team}.${identifier}`;
     values["com.apple.developer.team-identifier"] = signing.team;
     writeFileSync(entitlements, JSON.stringify(values));
@@ -59,6 +68,7 @@ export function prepareElectronDev(desktopRoot) {
   }
   run("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath]);
   run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", ["-f", appPath]);
+  if (signing) run("/usr/bin/pluginkit", ["-a", resolve(appPath, "Contents/PlugIns/Provider.appex")]);
   writeFileSync(markerPath, signature);
   return devExecutable;
 }

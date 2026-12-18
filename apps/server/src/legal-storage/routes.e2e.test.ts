@@ -10,7 +10,7 @@ import * as client from "./client.js";
 import { syncMirrors } from "./mirrors.js";
 import { fakeLegalStorage } from "./testing.js";
 
-const variables = ["LEGALWORK_DATA_DIR", "LEGALWORK_TOKEN_STORE", "LEGALWORK_STORAGE_STORE", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] as const;
+const variables = ["LEGALWORK_PLUGIN_DISCOVERY_HOME", "LEGALWORK_DATA_DIR", "LEGALWORK_TOKEN_STORE", "LEGALWORK_STORAGE_STORE", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] as const;
 const prior = Object.fromEntries(variables.map((name) => [name, process.env[name]]));
 const dms = fakeLegalStorage();
 let root = "";
@@ -21,6 +21,12 @@ let stop: () => unknown = () => undefined;
 beforeAll(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-legal-storage-")));
   for (const name of variables) process.env[name] = join(root, name);
+  if (process.platform === "darwin") {
+    const mounts = join(root, "LEGALWORK_PLUGIN_DISCOVERY_HOME", "Library", "CloudStorage");
+    for (const mount of ["LegalWorkDev-LegalStorage", "LegalWork-LegalStorage", "Dropbox"]) {
+      await mkdir(join(mounts, mount), { recursive: true });
+    }
+  }
   const home = join(root, "home");
   await mkdir(home, { recursive: true });
   config = {
@@ -57,6 +63,11 @@ type Entry = { path: string; name: string; kind: string; id?: string; version?: 
 test("the Files page's Legal storage is the firm's DMS: files, versions, trash, sharing and links", async () => {
   expect(firm).toContain("/storage/firm");
   const roots = await (await fetch(`${server}/workspace/ws_home/storage/roots`, { headers })).json();
+  if (process.platform === "darwin") {
+    const disks = roots.roots.filter((item: { kind: string }) => item.kind === "disk");
+    expect(disks.some((disk: { service: string }) => /^LegalWork(Dev)?$/.test(disk.service))).toBe(false);
+    expect(disks.some((disk: { service: string }) => disk.service === "Dropbox")).toBe(true);
+  }
   expect(roots.roots.filter((item: { kind: string }) => ["firm", "projects"].includes(item.kind))).toEqual([{ id: "firm", name: "LegalStorage", kind: "firm", writable: true }]);
 
   expect((await send("POST", "/folders", { path: "Clients" })).status).toBe(201);

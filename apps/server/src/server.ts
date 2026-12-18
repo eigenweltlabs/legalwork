@@ -167,6 +167,7 @@ import { registerOfficeToolRoutes } from "./routes/office-tools.js";
 import { BenchmarkRunner, type BenchmarkOpencodeClient } from "./benchmarks/runner.js";
 import { openBenchmarkStore } from "./benchmarks/store.js";
 import { registerBenchmarkRoutes } from "./routes/benchmarks.js";
+import { startNativeLocation } from "./legal-storage/native/location.js";
 import { registerStorageRoutes } from "./routes/file-storage.js";
 import { DocumentPreparation } from "./document-preparation/service.js";
 import { ReviewService } from "./reviews/service.js";
@@ -1310,6 +1311,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   });
 
   config.port = server.port;
+  const stopNativeLocation = startNativeLocation(config);
 
   if (config.autoDownloadOcr && !config.readOnly) void ocr.downloadDefaultIfNeeded();
 
@@ -1388,6 +1390,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     invalidateRawHttpTrust: () => rawHttpTransport?.rotate(),
     stop: async () => {
       for (const stop of backgroundStops.splice(0).reverse()) stop();
+      await stopNativeLocation?.();
       await originalImageCleanup?.close();
       await agentSandbox.stop();
       await rawHttpTransport?.close();

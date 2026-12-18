@@ -22,7 +22,7 @@ import { projectSyncStore } from "./project-sync-store.js";
 import { noteConnectionChanges } from "./project-sync.js";
 import { driveReference, folderMarker, hideFolderMarker, isSharedFolderRemote, locateSharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
 import { folderLocation } from "./folder-location.js";
-import { cloudPlace, cloudRoots } from "./cloud-folder.js";
+import { cloudPlace, cloudRoots, isLegalStorageMount } from "./cloud-folder.js";
 import { relocateLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
@@ -253,6 +253,7 @@ async function requireLegalStorage(config: ServerConfig) {
 /** A local folder: an existing folder on this computer, outside the project's own data. */
 async function localFolder(workspace: WorkspaceInfo, input: string): Promise<string> {
   const path = await canonicalFilePath(input.trim()).catch(() => "");
+  if (isLegalStorageMount(path)) throw new ApiError(409, "storage_account_reused", "This folder is already in LegalStorage. Choose it there.");
   if (!isAbsolute(path) || !(await isDirectory(path))) throw new ApiError(400, "project_folder_unavailable", "Choose an existing folder on this computer.");
   const home = await canonicalFilePath(workspace.path);
   const own = await canonicalFilePath(join(workspace.path, "files")).catch(() => join(home, "files"));

@@ -1,6 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import type { DrivePlace, StorageInput } from "@legalwork/types/file-storage";
 import { ApiError } from "../errors.js";
+import { isLegalStorageMount } from "../cloud-folder.js";
 import { folderLocation } from "../folder-location.js";
 import { findSharedFolder, networkAddress, sharedPlaces, type Places } from "../shared-folders.js";
 import type { ServerConfig } from "../types.js";
@@ -25,6 +26,7 @@ export async function drivePlace(place: DrivePlace): Promise<DrivePlace> {
     throw new ApiError(400, "storage_drive_missing", "This folder is not available on this computer. Choose another folder.");
   });
   if (!(await isFolder(path))) throw new ApiError(400, "storage_drive_missing", "Choose a folder, not a file.");
+  if (isLegalStorageMount(path)) throw new ApiError(409, "storage_account_reused", "This folder is already in LegalStorage. Choose it there.");
   const location = await folderLocation(path);
   if (location.kind === "network") return { kind: "network", server: location.server, share: location.share, path: segments(location.path).join("/") };
   if (location.kind === "cloud" && location.service && location.path !== undefined) return { kind: "cloud", service: location.service, path: segments(location.path).join("/") };
@@ -60,12 +62,18 @@ export function driveFolderHere(place: DrivePlace): Promise<string | undefined> 
   const key = JSON.stringify(place);
   const cached = found.get(key);
   if (cached && Date.now() - cached.at < 30_000) return cached.value;
-  const value = place.kind === "local"
+  const candidate = place.kind === "local"
     ? isFolder(place.path).then((folder) => folder ? place.path : undefined)
     : sharedPlaces().then((places) => findSharedFolder(place.kind === "network"
       ? { kind: "network", id: "", main: false, name: "", server: place.server, share: place.share, path: place.path }
-      : { kind: "cloud", id: "", main: false, name: "", service: place.service, path: place.path }, wholeService(place, places)))
-      .then((path) => path ? realpath(path).catch(() => path) : undefined);
+      : { kind: "cloud", id: "", main: false, name: "", service: place.service, path: place.path }, wholeService(place, places)));
+  // A previously saved connection or an alias may now resolve into our own mount.
+  const value = candidate.then(async path => {
+    if (!path) return undefined;
+    const target = await realpath(path).catch(() => path);
+    if (isLegalStorageMount(target)) return undefined;
+    return place.kind === "local" ? path : target;
+  });
   found.set(key, { at: Date.now(), value });
   return value;
 }

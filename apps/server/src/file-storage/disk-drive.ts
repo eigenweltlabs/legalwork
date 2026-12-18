@@ -8,7 +8,7 @@ import { folderLinkSchema } from "./schema.js";
 import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import { ApiError } from "../errors.js";
 import { projectReferenceDirectory } from "../back-office/project-references.js";
-import { cloudRoots } from "../cloud-folder.js";
+import { cloudRoots, isLegalStorageMount } from "../cloud-folder.js";
 import { networkMounts } from "../folder-location.js";
 import { workspaceContentPath } from "../project-storage.js";
 import { isTimekeepingProject } from "../time-capture/profile.js";
@@ -94,6 +94,7 @@ async function findDiskLocations(): Promise<DiskLocation[]> {
   const add = async (root: string, name: string, service: string) => {
     if (!(await isFolder(root))) return;
     const path = await real(root);
+    if (isLegalStorageMount(path)) return;
     if (!found.some((item) => item.root === path)) found.push({ id: `${DISK_PREFIX}${Buffer.from(path).toString("base64url")}`, name, service, root: path });
   };
   for (const mount of await networkMounts()) await add(mount.root, mount.service ?? mount.volume, mount.service ?? NETWORK_DRIVE);

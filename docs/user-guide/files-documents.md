@@ -43,6 +43,16 @@ Right-click a folder or open its **…** menu and choose **Link to client…** o
 
 LegalStorage is your firm's document storage. Its folders and files are kept by your firm's service, so you need to be signed in to your firm to use it. Everyone has the same folders in the same places, but sees only what is shared with them. Make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere. A new folder is yours alone until you share it, or a folder it is in.
 
+### LegalStorage in Finder and File Explorer
+
+Sign in to your firm in the LegalWork desktop app and leave it running. Open **Finder > Locations > LegalStorage** on Mac or **File Explorer > LegalStorage** on Windows. The folders match **Files > LegalStorage** across all projects, including shared folders and folders you see by name only. If two people share top-level folders with the same name, look for the same short identifier shown in Files.
+
+- On Mac, use a signed desktop build. If the location is missing, open **System Settings > General > Login Items & Extensions**. Under **Extensions**, select LegalWork, turn on **File Provider** and choose **Done**. In the development app the entry is **LegalWork Dev**.
+- On Windows, use a local drive with Cloud Files support. To keep a file offline, right-click it in File Explorer and choose **Always keep on this device**. Names Windows cannot represent remain available in **Files**.
+- Open a file to download its contents. Save inside an editable folder to upload a new file or revision. Allow time for the sync to finish before quitting LegalWork. If someone saved a newer version, keep your changes under a different name and compare both copies in **Files**.
+- Use **Files > LegalStorage** to manage sharing, rename or move items, and delete folders. On Windows, also delete files there. Removing a local placeholder in Explorer alone can make it reappear at the next sync. On Mac, deleting a writable file sends it to the LegalStorage **Trash**.
+- Downloaded files can remain on the device. Signing out disconnects the location. Use a separate operating system account for each person on a shared computer.
+
 ### Share a folder
 
 Right-click a folder in **LegalStorage** or open its **…** menu and choose **Share…**. Turn on **Everyone in your firm**, or add colleagues one by one with **Add a colleague…**, give each a role, then select **Save**:

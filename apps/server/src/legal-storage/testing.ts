@@ -198,6 +198,7 @@ export function fakeLegalStorage(me = "user-me"): FakeLegalStorage {
       return fileWire(file);
     },
     async download(id, target, revision) {
+      calls.push("download " + id);
       const file = files.get(id);
       if (!file) throw failure(404, "No such file.");
       live(file.folderId);

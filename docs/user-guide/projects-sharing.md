@@ -106,7 +106,7 @@ To add a folder, choose **Add folder** in **Folders** and pick one in **Choose a
 Open a folder's **…** menu (or right-click it) for more:
 
 - **Open in Files**, for a LegalStorage folder, opens it on the **Files** page, with its versions, trash and sharing.
-- **Open in Finder** (on Windows **Open in Explorer**), for a folder on this computer or in LegalStorage, opens it (or its synced copy) on this computer.
+- **Open in Finder** (on Windows **Open in Explorer**), opens a folder on this computer. For LegalStorage, browse the same folder structure under [LegalStorage in Finder and File Explorer](files-documents.md#legalstorage-in-finder-and-file-explorer).
 - **Make main folder** makes it the project's main folder. New files go there from now on.
 - **Copy into LegalStorage…**, for a folder only on this computer. See below.
 - **Remove from project** asks **Remove “…” from the project?** first. The folder and its files stay where they are; the assistant stops working with them in this project. A project keeps at least one folder.

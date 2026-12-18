@@ -50,6 +50,20 @@ test("a folder only on this computer keeps its path, is found while it is there 
   expect(driveAddress({ kind: "cloud", service: "Tresorit", path: "Mandate" })).toBe("Tresorit › Mandate");
 });
 
+test.skipIf(process.platform !== "darwin" && process.platform !== "win32")("native LegalStorage cannot be added back as a local drive or through an alias", async () => {
+  const mount = process.platform === "win32"
+    ? join(root, "legalstorage-explorer", "a".repeat(64), "LegalStorage")
+    : join(root, "Library", "CloudStorage", "LegalWorkDev-LegalStorage");
+  const child = join(mount, "Client");
+  const alias = join(root, "Shortcut");
+  await mkdir(child, { recursive: true });
+  await symlink(child, alias, process.platform === "win32" ? "junction" : "dir");
+  for (const path of [mount, child, alias]) {
+    await expect(drivePlace({ kind: "local", path })).rejects.toMatchObject({ status: 409 });
+    expect(await driveFolderHere({ kind: "local", path })).toBeUndefined();
+  }
+});
+
 test("a sync app as a whole is its folder with every folder, a folder in it the synced one", async () => {
   const synced = join(root, "Tresorit");
   const drive = join(root, "Tresorit Drive");

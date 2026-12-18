@@ -4,8 +4,23 @@ import { homedir, tmpdir } from "node:os";
 import * as os from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { cloudProbeTtlMs, configuredCloudRoots, forgetCloudFolderAnswers, isCloudFolder, isMacCloudFolder, isWithinCloudRoot, rememberedCloudProbe, syncClientRoots } from "./cloud-folder.js";
+import { cloudProbeTtlMs, configuredCloudRoots, forgetCloudFolderAnswers, isCloudFolder, isMacCloudFolder, isLegalStorageMount, isWithinCloudRoot, rememberedCloudProbe, syncClientRoots } from "./cloud-folder.js";
 import { isTresoritDrive, syncedTresors } from "./cloud-folder-windows.js";
+
+test("the folder picker excludes our own native mounts, including descendants and macOS preserved copies", () => {
+  const root = "/Users/test/Library/CloudStorage/";
+  for (const name of ["LegalWorkDev-LegalStorage", "LegalWork-LegalStorage", "LegalWork-LegalStorage 2", "LegalWorkDev-LegalStorage (18.12.26 12:05) 2"]) {
+    expect(isLegalStorageMount(root + name, "darwin")).toBe(true);
+    expect(isLegalStorageMount(root + name + "/Matters", "darwin")).toBe(true);
+  }
+  for (const name of ["Dropbox/LegalStorage", "LegalWorkDev-Other", "LegalWork-LegalStorageBackup", "OneDrive-Firm"]) {
+    expect(isLegalStorageMount(root + name, "darwin")).toBe(false);
+  }
+  const windows = "C:\\Profile\\legalstorage-explorer\\" + "a".repeat(64) + "\\LegalStorage";
+  expect(isLegalStorageMount(windows, "win32")).toBe(true);
+  expect(isLegalStorageMount(windows + "\\Client", "win32")).toBe(true);
+  expect(isLegalStorageMount("C:\\Dropbox\\LegalStorage", "win32")).toBe(false);
+});
 
 test("File Provider folders include their nested projects and fully local contents", () => {
   expect(isMacCloudFolder("/Users/test/Library/CloudStorage/OneDrive-Firm/Matters", "/Users/test")).toBe(true);
