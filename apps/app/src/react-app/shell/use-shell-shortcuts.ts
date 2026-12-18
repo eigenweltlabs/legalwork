@@ -15,7 +15,7 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
   const [terminalOpen, setTerminalOpen] = useState(false);
 
   // Global shortcuts:
-  //   Cmd/Ctrl+N        -> new chat in the open project, otherwise Home
+  //   Cmd/Ctrl+N        -> new chat: the open project's Home tab, otherwise Home
   //   Cmd/Ctrl+K        -> toggle command palette
   //   Cmd/Ctrl+J        -> toggle terminal panel (matches VS Code)
   //   Cmd/Ctrl+Shift+F  -> search every session (titles + messages)

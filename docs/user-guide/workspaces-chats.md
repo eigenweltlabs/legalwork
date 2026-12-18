@@ -34,13 +34,13 @@ Right-click a project in the sidebar to pin it, rename it or open it in another 
 
 ## Conversations
 
-Hover over a project or focus it with the keyboard to start a **New Chat** or open the **Project overview** tab with the house icon. Click the folder icon to show or hide its chats. If the project has no active chats, choose **New Chat** under its name to start one there.
+Click a project, also a pinned one, to return to its tabs as you left them. A project without open tabs shows its **Home**. Hover over a project or focus it with the keyboard and click the pen icon (**New Chat**) to open its **Home** tab with the cursor in the message box. Click the folder icon to show or hide its chats. If the project has no active chats, choose **New Chat** under its name to start one there.
 
 At the bottom of a project chat, LegalWork follows the reply as it arrives. Scroll up to read an earlier message. The chat holds your place while the assistant continues writing. Scroll back to the bottom or choose **Jump to latest** to follow the reply again.
 
 Long conversations load older messages automatically as you scroll up. LegalWork keeps only nearby messages loaded to limit memory use. The rest stay saved and load again when you scroll back.
 
-In a project, **New Chat** starts a conversation in that project. From the Personal Assistant, it opens a project picker so you can choose where the new conversation belongs. The Assistant conversation stays available. **Cmd/Ctrl+N** follows the same behavior.
+In a project, **Chat** at the top of the chat sidebar opens the project's **Home** tab, as **+** in the tab bar does, with the cursor in the message box. Type your message and press **Enter** to start the chat there. Outside a project, **Chat** opens **Home**, where you choose the project below the message box. The Assistant conversation stays available. **Cmd/Ctrl+N** does the same.
 
 **Home** selects the project you most recently worked in for new messages. Visiting the Personal Assistant or Wiki keeps that project remembered. Use the project picker below the composer to choose another project or explicitly send a message to your Assistant. If the remembered project is no longer available, Home selects an available project; with no projects, it uses the Assistant.
 
@@ -144,7 +144,7 @@ To switch workspace tabs, press **Cmd+1** through **Cmd+8** on macOS (**Ctrl+1**
 
 In a split workspace, click a tab or its content first; the shortcut switches tabs in that pane. These shortcuts also work while typing in a chat or document, or using the built-in browser. In the desktop app, you can also choose **View > Select Tab > Tab 1–8** or **Last Tab**. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle forward and backward through the current pane's tabs.
 
-Use Command on macOS and Control elsewhere. In the chat shell: `Cmd/Ctrl+K` opens the command palette, `Cmd/Ctrl+F` finds text in the active chat, `Cmd/Ctrl+Shift+F` searches chats, `Cmd/Ctrl+J` toggles the terminal, and `Cmd/Ctrl+T` / `Cmd/Ctrl+Shift+T` moves between chat tabs. `Cmd/Ctrl+N` creates a new chat when focus is not inside an editable field. These shortcuts are context-dependent; they are not Office shortcuts.
+Use Command on macOS and Control elsewhere. In the chat shell: `Cmd/Ctrl+K` opens the command palette, `Cmd/Ctrl+F` finds text in the active chat, `Cmd/Ctrl+Shift+F` searches chats, `Cmd/Ctrl+J` toggles the terminal, and `Cmd/Ctrl+T` / `Cmd/Ctrl+Shift+T` moves between chat tabs. `Cmd/Ctrl+N` opens **Home** for a new chat when focus is not inside an editable field. These shortcuts are context-dependent; they are not Office shortcuts.
 
 Related: [Tasks](tasks-intake.md), [Files](files-documents.md), [Troubleshooting](troubleshooting.md).
 

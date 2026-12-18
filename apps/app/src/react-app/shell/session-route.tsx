@@ -255,6 +255,7 @@ import { ensureDesktopLocalLegalworkConnection } from "./desktop-local-legalwork
 import { resolveLegalworkConnection } from "./legalwork-connection";
 import { useReloadCoordinator } from "./reload-coordinator";
 import { useShellShortcuts } from "./use-shell-shortcuts";
+import { useStartChat } from "../domains/session/sidebar/start-chat";
 import { useEngineReload } from "./use-engine-reload";
 import { useSessionGroupSync } from "./use-session-group-sync";
 import { useWorkspaceRouteState } from "./use-workspace-route-state";
@@ -2092,17 +2093,15 @@ export function SessionRoute() {
   const goToNextSessionTab = useCallback(() => goToSessionTabByOffset(1), [goToSessionTabByOffset]);
   const goToPrevSessionTab = useCallback(() => goToSessionTabByOffset(-1), [goToSessionTabByOffset]);
 
+  const startChat = useStartChat();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
     terminalOpen,
     setTerminalOpen,
   } = useShellShortcuts({
-    onCreateChat: () => {
-      const openProjectId = routeWorkspaceId || (selectedSessionId ? selectedWorkspaceId : null);
-      if (openProjectId) void handleCreateChatInWorkspace(openProjectId);
-      else setNewChatOpen(true);
-    },
+    // As the sidebar's Chat button: the open project's Home tab, otherwise Home.
+    onCreateChat: () => startChat(routeWorkspaceId || (selectedSessionId ? selectedWorkspaceId : null)),
     onNextSessionTab: goToNextSessionTab,
     onPrevSessionTab: goToPrevSessionTab,
   });

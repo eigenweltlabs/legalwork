@@ -16,7 +16,7 @@ available, and you can still stop delegated work. Reconnect an eligible account
 to continue; ordinary project chats with your own model remain available.
 
 Click the Assistant avatar in the navigation rail to coordinate work across your
-projects. It appears below **Home** by default. The conversation uses the space beside the rail
+projects. It appears at the top of the rail by default. The conversation uses the space beside the rail
 and hides the chat sidebar. On first use, choose a name and appearance. Each
 calendar day has its own chat. Scroll up to load earlier conversations.
 

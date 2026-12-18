@@ -6,7 +6,7 @@ A Tabular Review applies the same questions to a collection of documents. Docume
 
 ## Create and run a review
 
-1. Hover over the project in the sidebar and click the house icon (**Project overview**). Choose **⋯ > New Tabular Review**, enter a name and choose **Create review**. The review opens in a new tab. You can also choose **New review** on the project's **Tabular Review** page or ask the assistant to start a review of specific documents.
+1. Open the project's **Home** tab: hover over the project in the sidebar and click the pen icon (**New Chat**). Choose **⋯ > New Tabular Review**, enter a name and choose **Create review**. The review opens in a new tab. You can also choose **New review** on the project's **Tabular Review** page or ask the assistant to start a review of specific documents.
 2. Add the source files. Check that they are the intended versions and belong to the right project.
 3. Add questions as columns, or select a saved prompt set. Choose the expected answer type and clear instructions. For example, a yes/no question can ask whether an agreement permits assignment without consent; a text question can ask for the relevant wording.
 4. Open review settings and check its mode and models. New reviews inherit **Settings > Tabular Review** defaults; an existing review keeps its own saved settings.

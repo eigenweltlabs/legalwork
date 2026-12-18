@@ -14,6 +14,7 @@ import { WelcomeSurface } from "@/components/chat/session-welcome";
 import { MessageContent } from "@/components/ui/message";
 import { PendingStatus } from "@/components/chat/pending-status";
 import { LexicalPromptEditor } from "../surface/composer/editor";
+import { useHomeComposerFocus } from "./home-focus";
 import { activeHomeAttachments, hasHomeFileDrop, homeAttachmentToken, homeClipboardAttachment, readHomeFileReference, replaceHomeAttachmentTokens, stageHomeAttachment, type HomeDraftAttachment, type HomeFileReference } from "./home-attachments";
 import { useProjectFiles } from "../../workspace/project-file-context";
 import { t } from "@/i18n";
@@ -85,6 +86,8 @@ export function AppHome(props: AppHomeProps) {
   useEffect(() => {
     if (!props.inProject && !props.disabled && !sending) focusPrompt();
   }, [props.inProject, props.disabled, sending]);
+  // New chat (sidebar, Cmd/Ctrl+N) opens a Home and asks its composer for the cursor.
+  useHomeComposerFocus(props.inProject ? props.projectId : "", root);
 
   const addAttachments = (incoming: (File | HomeFileReference)[]) => {
     if (busy || sendingRef.current) return;

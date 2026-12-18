@@ -1,6 +1,6 @@
 # Apps
 
-The navigation rail starts with **Home**, **Your assistant**, **Files**, **Workflows** and **Back Office**. Select **More apps** (the three dots) for other LegalWork apps and the **App Store**. Your assistant can have a different name if you personalized it.
+The navigation rail starts with **Your assistant**, **Files**, **Workflows** and **Back Office**. Select **More apps** (the three dots) for other LegalWork apps and the **App Store**. Your assistant can have a different name if you personalized it.
 
 Your own apps are small tools for your way of working: a deadline register, an intake form, a conflict-check list, a tracker for a type of matter. You describe what you need and the assistant builds it. Such an app opens inside LegalWork and works with your Back Office records, your tasks and your calendar.
 
@@ -38,7 +38,7 @@ Select the row for the app's own page, which opens inside the library. The arrow
 
 ## Choose what is in your sidebar
 
-Select **More apps** and choose an app by name to open it. Find installed apps with a page under **More apps > Your apps**. Use the pin beside an app or the App Store to move it from the menu to the rail. To return any app to the menu, right-click its icon and select **Unpin from sidebar**. This works for all five default apps too. You can also choose **Add to sidebar** or **Remove from sidebar** on an app's page in the **App library**.
+Select **More apps** and choose an app by name to open it. Find installed apps with a page under **More apps > Your apps**. Use the pin beside an app or the App Store to move it from the menu to the rail. To return any app to the menu, right-click its icon and select **Unpin from sidebar**. This works for all four default apps too. You can also choose **Add to sidebar** or **Remove from sidebar** on an app's page in the **App library**.
 
 Taking one of LegalWork's apps out of the sidebar only hides its page. Everything behind it keeps working: without **Calendar** in the sidebar, deadlines still go into your connected calendar and the assistant still reads and creates appointments there; without **Tasks**, the assistant still files tasks. Open the app from the **App library** whenever you need its page.
 

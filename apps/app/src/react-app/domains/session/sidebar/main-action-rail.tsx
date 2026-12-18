@@ -41,7 +41,7 @@ export type MainRailActions = Record<ShellWindowNavKey, MainRailAction> & {
 };
 
 const WINDOW_PAGES = {
-  navHome: "home", navScheduled: "scheduled", navCalendar: "calendar", navProjects: "projects", navWorkflows: "workflows",
+  navScheduled: "scheduled", navCalendar: "calendar", navProjects: "projects", navWorkflows: "workflows",
   navTasks: "tasks", navRecorder: "recorder", navWikis: "wikis", navEvaluations: "evals",
 } satisfies Record<ShellWindowNavKey, Parameters<typeof desktopBridge.openAppWindow>[0]["page"]>;
 
