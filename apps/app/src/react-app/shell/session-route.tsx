@@ -19,7 +19,7 @@ import { useDocumentProjectResolver } from "../domains/session/artifacts/documen
 import { registerEmptySession } from "@/react-app/domains/session/sidebar/session-list-visibility";
 import { projectViewFromPath } from "./workspace-routes";
 import { visibleDashboardContext } from "@/react-app/domains/views/view-generation-sync";
-import { openRequestsWorkspaceTab, usePanelTabStore, workspacePanelKey } from "@/react-app/domains/session/panel/panel-tab-store";
+import { chatPanelTab, openRequestsWorkspaceTab, usePanelTabStore, workspacePanelKey } from "@/react-app/domains/session/panel/panel-tab-store";
 import type { QueueInput } from "@legalwork/types/session-queue";
 import { buildFusionDelegationSystemPrompt } from "@/react-app/domains/session/fusion/fusion-prompt";
 import type { AssistantAvatarIcon, AssistantProfile } from "@legalwork/types/main-assistant";
@@ -2519,7 +2519,9 @@ export function SessionRoute() {
   const projectPage = projectViewFromPath(location.pathname);
   const composerProjectId = homePage ? homeProjectId : selectedWorkspaceId;
   const homeAssistant = !composerProjectId || workspaces.find(item => item.id === composerProjectId)?.preset === "main-assistant";
-  const homeComposerActive = homePage;
+  // A project's workspace without tabs is its New Chat: the same chat box as Home's, for that project.
+  const workspaceNewChat = usePanelTabStore(state => !homePage && Boolean(selectedWorkspaceId) && !state.sessions[workspacePanelKey(selectedWorkspaceId)]?.tabs.length);
+  const homeComposerActive = homePage || workspaceNewChat;
   const homeModel = useChatModelPreferences(homeAssistant, homeComposerActive ? providerListQuery.data : undefined);
   const { picker: homePicker, startup: homeModelStartup } = useClassPicker({
     client, account: eigenweltEntitlementsQuery, providers: providerListQuery,
@@ -2674,6 +2676,20 @@ export function SessionRoute() {
     onModelVariantChange: (variant: string | null) => homePicker ? homePicker.select(homePicker.model, variant) : homeModel.onVariantChange(variant),
   };
 
+  const renderWorkspaceNewChat = (paneId: string) => <AppHome
+    workspaces={sidebarWorkspaces}
+    assistantProfile={assistant.data?.profile}
+    projectId={selectedWorkspaceId}
+    projectFixed
+    onProjectChange={() => undefined}
+    onCreateProject={() => undefined}
+    {...homeComposer}
+    // Sending turns it into a chat tab, in the pane it was typed in.
+    onSend={(text, attachments, parts) => handleHomeSend(text, attachments, parts, sessionId => {
+      usePanelTabStore.getState().openTab(workspacePanelKey(selectedWorkspaceId), chatPanelTab(sessionId, getDisplaySessionTitle(undefined)), paneId);
+    })}
+  />;
+
   const workflowLibraryView = <SettingsSurface embedded singleView active={showWorkflows} initialPath="workflows" workspaceId={selectedWorkspaceId}
     onClose={() => { navigate(workspaceSessionRoute(selectedWorkspaceId, selectedSessionId)); }} />;
   const handleOpenWikiSession = async (wiki: WikiVault, prompt?: string) => {
@@ -2815,6 +2831,7 @@ export function SessionRoute() {
       </DialogContent>
     </Dialog>
     <SessionPage
+      renderNewChat={renderWorkspaceNewChat}
       selectEmbeddedWorkspace={selectEmbeddedWorkspace}
       timeWorkspaceId={timeChatWorkspace?.id}
       fileWorkspaceGroups={fileWorkspaceGroups}

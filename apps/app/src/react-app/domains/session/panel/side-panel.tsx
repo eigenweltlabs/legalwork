@@ -143,6 +143,8 @@ type SidePanelProps = {
   onFocusChat?: (sessionId: string) => void;
   onCloseChat?: (sessionId: string, nextSessionId: string | null) => void;
   onNewChat?: (pane: string) => void;
+  /** What an empty pane shows instead of its buttons: the project's New Chat, which becomes a chat tab once sent. */
+  renderNewChat?: (pane: string) => React.ReactNode;
   onOpenWiki?: (destination: WorkspaceOpenDestination) => void;
   onOpenWikiGraph?: (destination: WorkspaceOpenDestination) => void;
   renderProjectView?: (view: ProjectView, active: boolean, tabId: string) => React.ReactNode;
@@ -831,7 +833,7 @@ function SidePanelContent({
   visible: workspaceVisible = true,
   onFocusChat,
   onCloseChat,
-  onNewChat, onOpenWiki, onOpenWikiGraph, renderProjectView, renderRequests, renderBackOffice, onOpenTabWindow, onDropChat, projectId,
+  onNewChat, renderNewChat, onOpenWiki, onOpenWikiGraph, renderProjectView, renderRequests, renderBackOffice, onOpenTabWindow, onDropChat, projectId,
   renderWikiTab,
 }: SidePanelProps) {
   const controlSessionIds = useDocumentControlSessions(sessionId);
@@ -1265,7 +1267,7 @@ function SidePanelContent({
       label={t("side_panel.drop_to_move_here")} onDrop={(id, split) => moveToPane(id, pane.id, split)} onFileDrop={client && workspaceId ? openFilesInViewer : undefined} className="flex min-h-0 flex-1 flex-col">
       {notice}
       {/* Keep editor toolbars in their own stacking context, below the drop overlay. */}
-      {tab ? <div ref={destinationRef(pane.id)} className="isolate min-h-0 flex-1 overflow-hidden" /> : pageCatalog && !workspaceId ? <PanelEmptyState icon={<PanelsTopLeft />} title={t("side_panel.new_tab")} description={t("workspace.open_tab_hint")} /> : <PanelEmpty
+      {tab ? <div ref={destinationRef(pane.id)} className="isolate min-h-0 flex-1 overflow-hidden" /> : pageCatalog && !workspaceId ? <PanelEmptyState icon={<PanelsTopLeft />} title={t("side_panel.new_tab")} description={t("workspace.open_tab_hint")} /> : renderNewChat && workspaceVisible ? renderNewChat(pane.id) : <PanelEmpty
         onNewChat={onNewChat ? () => onNewChat(pane.id) : undefined}
         onOpenFile={client && workspaceId && !openingFile ? () => setFilePicker({ pane: pane.id }) : undefined}
         onOpenBrowser={isBrowserAvailable ? () => createTab(undefined, pane.id) : undefined}

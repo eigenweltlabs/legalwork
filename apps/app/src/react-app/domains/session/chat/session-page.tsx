@@ -216,6 +216,8 @@ export type SessionPageSurfaceProps = Omit<
 >;
 
 export type SessionPageProps = {
+  /** The project's New Chat, shown in its workspace while no tab is open. */
+  renderNewChat?: (pane: string) => React.ReactNode;
   timeWorkspaceId?: string;
   selectEmbeddedWorkspace?: (workspace: WorkspaceInfo | null) => void;
   selectedSessionId: string | null;
@@ -1192,6 +1194,7 @@ export function SessionPage(props: SessionPageProps) {
               }
             }}
             onNewChat={assistantWorkspace || !props.legalworkServerClient || !props.runtimeWorkspaceId ? undefined : pane => { void props.sidebar.onCreateChatInWorkspace(props.selectedWorkspaceId, { paneId: pane }); }}
+            renderNewChat={pages || assistantWorkspace || wikiWorkspace || !props.legalworkServerClient || !props.runtimeWorkspaceId ? undefined : props.renderNewChat}
             onFocusChat={id => openSessionTab(props.selectedWorkspaceId, id)}
             onCloseChat={(id, nextId) => {
               if (!timeWorkspaceActive && id === props.selectedSessionId) navigate(wikiWorkspace ? wikiWorkspaceRoute(props.selectedWorkspaceId, nextId) : workspaceSessionRoute(props.selectedWorkspaceId, nextId) + (nextId ? "" : "?view=workspace"), { replace: true });

@@ -34,7 +34,7 @@ Right-click a project in the sidebar to pin it, rename it or open it in another 
 
 ## Conversations
 
-Click a project, also a pinned one, to return to its tabs as you left them. A project without open tabs starts a new chat. Hover over a project or focus it with the keyboard and click the pen icon (**New Chat**) to start a new chat in it, or the list icon (**All chats**) to open a tab with all of its chats. Click the folder icon to show or hide its chats. If the project has no active chats, choose **New Chat** under its name to start one there.
+Click a project, also a pinned one, to return to its tabs as you left them. A project without open tabs shows a chat box, as **Home** does. When you send your first message, the chat opens in a tab. Hover over a project or focus it with the keyboard and click the pen icon (**New Chat**) to start a new chat in it, or the list icon (**All chats**) to open a tab with all of its chats. Click the folder icon to show or hide its chats. If the project has no active chats, choose **New Chat** under its name to start one there.
 
 At the bottom of a project chat, LegalWork follows the reply as it arrives. Scroll up to read an earlier message. The chat holds your place while the assistant continues writing. Scroll back to the bottom or choose **Jump to latest** to follow the reply again.
 

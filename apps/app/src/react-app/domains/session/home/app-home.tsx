@@ -27,6 +27,8 @@ type HomeTarget = {
   assistantProfile?: AssistantProfile;
   onProjectChange: (id: string | null) => void;
   onCreateProject: () => void;
+  /** A project's own New Chat (its empty workspace): the chat starts there, without the project picker. */
+  projectFixed?: boolean;
 };
 
 /** What the draft's mentions (skills, connectors, files) and pasted text chips stand for. */
@@ -220,7 +222,7 @@ export function AppHome(props: AppHomeProps) {
   const form = <form aria-label={t("home.start_chat")} aria-busy={sending} onSubmit={(event) => { event.preventDefault(); void sendText(text); }}>
     {composer(true)}
     {/* Only the project picker: where the chat starts. */}
-    <div className="lw-home-project-bar">
+    {!props.projectFixed && <div className="lw-home-project-bar">
       <DropdownMenu>
         <DropdownMenuTrigger render={<Button type="button" variant="ghost" disabled={busy} className="lw-home-project-picker" />}>
           {project ? <Folder size={18} /> : <AssistantAvatar icon={props.assistantProfile?.icon} />}<span>{project ? project.displayName || project.name : assistantName}</span><ChevronDown size={14} />
@@ -232,7 +234,7 @@ export function AppHome(props: AppHomeProps) {
           {props.workspaces.map((workspace) => <DropdownMenuItem key={workspace.id} onClick={() => props.onProjectChange(workspace.id)}><Folder size={16} /><span className="truncate">{workspace.displayName || workspace.name}</span></DropdownMenuItem>)}
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>
+    </div>}
     {error ? <p role="alert" className="lw-home-error">{error}</p> : null}
     {sending && <p role="status" className="mt-2 text-center text-xs text-muted-foreground">{t("home.sending_message")}</p>}
   </form>;

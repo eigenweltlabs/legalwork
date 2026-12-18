@@ -86,7 +86,7 @@ Filters constrain new selections. If someone later becomes inactive, changes typ
 | Dashboards | Open saved live dashboards or snapshot reports. |
 | Back Office tab | Choose **+ > Back Office** in the workspace tab bar to use the directory in a workspace tab. |
 
-Choose **+** in the workspace tab bar to open something in the project. **New Chat** starts a chat in a tab of its own. Below it come your pinned entries, at first **Browser**, **Back Office** and **Tabular Review**. **More** holds everything else: **Folders & files**, **Calendar**, **Tasks**, **Notes**, **Recordings**, **Dashboards** and, if you use wikis, **Wiki page…**. **Your apps** holds your own apps and your firm's, with the **App Store** at the end to add more. Choose an entry to open it. A tab that is open already is selected instead. A project with no open tab starts with a new chat.
+Choose **+** in the workspace tab bar to open something in the project. **New Chat** starts a chat in a tab of its own. Below it come your pinned entries, at first **Browser**, **Back Office** and **Tabular Review**. **More** holds everything else: **Folders & files**, **Calendar**, **Tasks**, **Notes**, **Recordings**, **Dashboards** and, if you use wikis, **Wiki page…**. **Your apps** holds your own apps and your firm's, with the **App Store** at the end to add more. Choose an entry to open it. A tab that is open already is selected instead. A project with no open tab, also after you close the last one, shows a chat box. Type your message and send it: the chat then opens in a tab.
 
 Every entry has a pin. Choose it to put the entry at the top of **+**, below **New Chat**, in every project. Choose the filled pin to move the entry back to **More** or **Your apps**.
 

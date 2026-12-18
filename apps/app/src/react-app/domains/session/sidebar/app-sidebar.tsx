@@ -859,9 +859,8 @@ function AppSidebarContent(props: AppSidebarProps) {
     onOpenWorkspace: async workspaceId => {
       if (await props.onSelectWorkspace(workspaceId, { navigate: false }) === false) return;
       if (location.pathname === "/requests") openRequestsWorkspaceTab(workspaceId,location.search,t("requests.title"));
-      // A project left without tabs starts with a new chat.
-      if (!usePanelTabStore.getState().sessions[workspacePanelKey(workspaceId)]?.tabs.length) props.onCreateChatInWorkspace(workspaceId);
-      else navigate(workspaceSessionRoute(workspaceId) + "?view=workspace");
+      // A project left without tabs shows its New Chat, which becomes a tab once sent.
+      navigate(workspaceSessionRoute(workspaceId) + "?view=workspace");
     },
     onOpenProjectTab: async (workspaceId, page, label) => {
       if (await props.onSelectWorkspace(workspaceId, { navigate: false }) === false) return;
