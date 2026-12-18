@@ -6475,6 +6475,7 @@ const de = {
   "sidebar.chat_short": "Chat",
   "sidebar.project_short": "Projekt",
   "sidebar.project_overview": "Projektübersicht",
+  "sidebar.project_all_chats": "Alle Chats",
   "workspace_list.show_more_fallback": "Mehr anzeigen",
   "workspace_list.loading_remote_tasks": "Chats vom Remote-Worker werden geladen…",
   "workspace_list.test_connection": "Verbindung testen",

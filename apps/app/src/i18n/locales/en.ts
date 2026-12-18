@@ -6234,6 +6234,7 @@ export default {
   "sidebar.chat_short": "Chat",
   "sidebar.project_short": "Project",
   "sidebar.project_overview": "Project overview",
+  "sidebar.project_all_chats": "All chats",
   "workspace_list.show_more_fallback": "Show more",
   "workspace_list.loading_remote_tasks": "Loading chats from remote worker...",
   "workspace_list.test_connection": "Test connection",

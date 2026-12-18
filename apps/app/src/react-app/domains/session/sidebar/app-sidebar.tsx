@@ -15,6 +15,7 @@ import {
   FlaskConical,
   ChevronRight,
   FolderPlus,
+  List,
   Inbox,
   Loader2,
   Mic,
@@ -35,6 +36,7 @@ import {
   SquareMenu,
 } from "lucide-react";
 import { LazyMotion, Reorder, domMax, m, useDragControls } from "motion/react";
+import { projectViewLabel } from "../panel/project-view";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { getDisplaySessionTitle } from "../../../../app/lib/session-title";
@@ -473,8 +475,18 @@ function ProjectRow({ workspace, children, expandable, removing }: ProjectRowPro
               type="button" variant="ghost" size="icon-xs"
               onClick={() => ctx.onStartChat(workspace.id)}
               aria-label={t("session.new_task")}
+              title={t("session.new_task")}
             >
               <SquarePen className="size-3.5" strokeWidth={1.5} />
+            </Button>
+            {/* All of the project's chats, on their own page in a tab. */}
+            <Button
+              type="button" variant="ghost" size="icon-xs"
+              onClick={() => void ctx.onOpenProjectTab(workspace.id, "sessions", projectViewLabel("sessions"))}
+              aria-label={t("sidebar.project_all_chats")}
+              title={t("sidebar.project_all_chats")}
+            >
+              <List className="size-3.5" strokeWidth={1.5} />
             </Button>
             {expandable && (
               <Button
@@ -1079,7 +1091,7 @@ function WorkspaceHeader({
         )}
       </span>
       <div
-        className="min-w-0 flex-1 cursor-grab touch-none active:cursor-grabbing group-hover/workspace-header:pr-20 group-has-[:focus-visible]/workspace-header:pr-20 group-has-data-popup-open/workspace-header:pr-20 [@media(hover:none)]:pr-20"
+        className="min-w-0 flex-1 cursor-grab touch-none active:cursor-grabbing group-hover/workspace-header:pr-24 group-has-[:focus-visible]/workspace-header:pr-24 group-has-data-popup-open/workspace-header:pr-24 [@media(hover:none)]:pr-24"
         data-workspace-drag-handle
         onPointerDown={onTitlePointerDown}
       >
