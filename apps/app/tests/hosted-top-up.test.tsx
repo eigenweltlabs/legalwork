@@ -155,7 +155,8 @@ test("the server's recent payment stops a new checkout until the buyer confirms"
 test("a payment still in progress is restored after switching chats and is never offered again", async () => {
   const server = platform({ status: "processing", operationId: "earlier-purchase", amountCents: 10_000 });
   const view = await render(server);
-  await click(t("limits.check_payment"));
+  // The chat keeps its usual button; it opens the payment in progress.
+  await click(t("limits.topup"));
   expect(view.text()).toContain(t("limits.hosted_processing_hint"));
   expect(button(t("limits.continue_checkout"))).toBeUndefined();
   expect(server.state.actions.some((action) => action.action === "checkout")).toBe(false);

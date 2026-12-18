@@ -335,9 +335,8 @@ export function CardTopUp(props: Props & {
       }}
     >
       {!props.hideTrigger && <DialogTrigger render={<Button size={props.triggerSize} variant={props.triggerVariant} className="self-start" />}>
-        {paidOperationId && waiting || awaitingPayment ? <CreditCard /> : <Plus />}
-        {props.t(paidOperationId && waiting ? "limits.check_credits" : hosted?.status === "open" ? "limits.complete_payment"
-          : hosted?.status === "processing" ? "limits.check_payment" : "limits.topup")}
+        {paidOperationId && waiting ? <CreditCard /> : <Plus />}
+        {props.t(paidOperationId && waiting ? "limits.check_credits" : "limits.topup")}
       </DialogTrigger>}
       <DialogContent className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
