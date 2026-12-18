@@ -4,6 +4,8 @@ import { Window } from "happy-dom";
 import { SavedReviewSchema } from "@legalwork/types/reviews";
 import type { CalendarOccurrence } from "@legalwork/types/calendar";
 import type { ProjectSyncStatus } from "@legalwork/types/workspace";
+import { BackOfficeRecordSchema, defaultBackOfficeModel } from "@legalwork/types/back-office";
+import { answerFromRecords } from "./back-office-query";
 import type { LegalworkServerClient } from "../../src/app/lib/legalwork-server";
 import type { WorkspaceSessionGroup } from "../../src/app/types";
 import type { PanelTab } from "../../src/react-app/domains/session/panel/panel-tab-store";
@@ -39,6 +41,10 @@ const { backOfficeRecordTab } = await import("../../src/react-app/domains/sessio
 const { t } = await import("../../src/i18n");
 
 const projectId = "desktop-project", workspaceId = "server-workspace";
+// The project's record in Back Office: Edit project and the open button need it to be there.
+const recordId = "6f0c6b62-5d3e-4a59-9a43-2f1d8a7c9e01";
+const projectRecord = BackOfficeRecordSchema.parse({ id: recordId, objectId: "projects", revision: 1, schemaRevision: 1, ownerId: "me",
+  values: { name: "Example" }, createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", archivedAt: null });
 const group: WorkspaceSessionGroup = {
   workspace: { id: projectId, name: "Example", path: "/example", preset: "starter", workspaceType: "local" },
   status: "ready",
@@ -52,7 +58,13 @@ const saved = (name: string) => SavedReviewSchema.parse({
 const reviews = [saved("Supplier terms")];
 const client: LegalworkServerClient = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
-  getProjectDetails: async () => ({ version: 1, layout: 2, revision: 1, fields: [], projectId: "project-record" }),
+  getProjectDetails: async () => ({ version: 1, layout: 2, revision: 1, fields: [], projectId: recordId }),
+  backOffice: async (path, options) => {
+    if (path.startsWith("?")) return { scope: "local", directoryId: "local:details-fixture", model: defaultBackOfficeModel(), views: [],
+      permissions: { userId: "me", model: true, edit: true, finance: true }, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    if (path === "/query") return answerFromRecords([projectRecord], options?.body);
+    throw new Error(`Unexpected request ${path}`);
+  },
   projectFolderSources: async () => ({ sources: [] }),
   projectFolders: async () => ({ main: { name: "Original folder", path: "/example", location: { kind: "local" } }, folders: [] }),
   projectRemoteFolders: async () => ({ revision: 1, initialization: "ready", folders: [] }),
@@ -126,7 +138,7 @@ try {
   assert.equal(records.textContent?.replace(t("sidebar.backOffice"), ""), "Matter and client rows");
   // The project itself opens in Back Office, in a tab of its own.
   await click(t("projects.details.open_back_office"), records);
-  assert.deepEqual(tabs.at(-1), backOfficeRecordTab("projects", "project-record", "Example"));
+  assert.deepEqual(tabs.at(-1), backOfficeRecordTab("projects", recordId, "Example"));
   assert.ok(!container.textContent?.includes("Matter details"));
   // Only the next deadline shows: not later ones, cancelled ones or events.
   assert.ok(bySection(t("projects.next_deadline")).querySelector(".lw-project-deadline")?.textContent?.includes("Next filing"));
