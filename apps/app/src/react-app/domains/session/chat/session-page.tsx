@@ -21,7 +21,6 @@ import { ProjectFoldersPanel } from "../../workspace/project-folders-panel";
 import { ProjectSessionsPage } from "../../workspace/project-sessions-page";
 import { workspaceViewRoute } from "../../../shell/workspace-routes";
 import { PanelTabDestinationProvider } from "../panel/panel-tab-destination";
-import { WorkspaceViewMenu } from "../panel/workspace-view-menu";
 import { openWorkspaceWindow, restoreWorkspaceWindow } from "../panel/workspace-window";
 import { chatPanelTab, projectViewTab, type ProjectView } from "../panel/panel-tab-store";
 import type { WorkspaceOpenDestination } from "../panel/workspace-open-items";
@@ -1418,9 +1417,8 @@ export function SessionPage(props: SessionPageProps) {
                 : renderProjectTabAction(props.projectPage))}
               {/* Revert/redo moved to per-message actions */}
               {props.selectedWorkspaceId && isElectronRuntime() ? (
-                <WorkspaceWindowButton workspaceId={props.selectedWorkspaceId} showButton={!hasMainView} />
+                <WorkspaceWindowButton workspaceId={props.selectedWorkspaceId} showButton={false} />
               ) : null}
-              {!hasMainView && props.selectedWorkspaceId && <WorkspaceViewMenu scope={workspaceScope} />}
               {hasMainView && !page && (props.openRequestsWorkspace || !sidebarVisible) && props.selectedWorkspaceId && <Button variant="secondary" size="sm" onClick={props.openRequestsWorkspace ?? (() => navigate(workspaceSessionRoute(props.selectedWorkspaceId) + "?view=workspace"))} title={t("workspace.return_to", { name: workspaceName })}><PanelsTopLeft className="size-4" />{t("workspace.workbench")}</Button>}
               <NotificationBell />
               {props.developerMode ? (
