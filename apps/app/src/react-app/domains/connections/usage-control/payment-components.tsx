@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 "use client";
-import { useCallback, useEffect, useState } from "react";
-import { Check, CreditCard, Loader2, Plus } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Check, Circle, CircleCheck, CircleDot, CircleX, CreditCard, ExternalLink, Loader2, Plus, RefreshCw } from "lucide-react";
 import type {
   BillingPaymentDetails,
   HostedTopUp,
@@ -172,6 +172,8 @@ export function CardTopUp(props: Props & {
   const [hostedChecking, setHostedChecking] = useState(false);
   const [hostedFailed, setHostedFailed] = useState(false);
   const [stillOpen, setStillOpen] = useState(false);
+  // Automatic checks stop after a while; a manual check or a return to the app resumes them.
+  const [hostedPaused, setHostedPaused] = useState(false);
   const [another, setAnother] = useState<{ amountCents: number; recent: boolean } | null>(null);
   const [lastAmountCents, setLastAmountCents] = useState<number | null>(null);
   const hostedOperationId = hosted && hosted.status !== "none" ? hosted.operationId : null;
@@ -218,6 +220,7 @@ export function CardTopUp(props: Props & {
     let active = true, inFlight = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const started = Date.now();
+    setHostedPaused(false);
     async function check(returned: boolean) {
       if (inFlight) return;
       inFlight = true;
@@ -237,6 +240,7 @@ export function CardTopUp(props: Props & {
       if (next && next.status !== "open" && next.status !== "processing") return;
       const delay = hostedCheckDelay(Date.now() - started);
       if (delay !== null) timer = setTimeout(() => void check(false), delay);
+      else setHostedPaused(true);
     }
     void check(hostedAttempt > 0);
     const returned = () => void check(true);
@@ -362,7 +366,7 @@ export function CardTopUp(props: Props & {
           </Button>
           {hostedFailed && <p role="alert" className="text-sm text-destructive">{props.t("limits.action_error")}</p>}
         </div> : hosted && hosted.status !== "none" ? <HostedTopUpView hosted={hosted} t={props.t} busy={props.busy}
-          checking={hostedChecking} failed={hostedFailed} stillOpen={stillOpen}
+          checking={hostedChecking} paused={hostedPaused} failed={hostedFailed} stillOpen={stillOpen}
           onCheck={() => setHostedAttempt(value => value + 1)}
           onOpenPage={url => void transport.open(url)}
           onCancel={() => void cancelHosted(hosted.operationId)}
@@ -389,11 +393,12 @@ const HOSTED_TEXT = {
   failed: { title: "limits.hosted_failed_title", hint: "limits.hosted_failed_hint" },
   canceled: { title: "limits.hosted_canceled_title", hint: "limits.hosted_canceled_hint" },
 } satisfies Record<Exclude<HostedTopUp["status"], "none">, { title: UsageTextKey; hint: UsageTextKey }>;
-function HostedTopUpView({ hosted, t, busy, checking, failed, stillOpen, onCheck, onOpenPage, onCancel, onRetry, onClose, returnLabel }: {
+function HostedTopUpView({ hosted, t, busy, checking, paused, failed, stillOpen, onCheck, onOpenPage, onCancel, onRetry, onClose, returnLabel }: {
   hosted: Exclude<HostedTopUp, { status: "none" }>;
   t: Text;
   busy: boolean;
   checking: boolean;
+  paused: boolean;
   failed: boolean;
   stillOpen: boolean;
   onCheck: () => void;
@@ -404,26 +409,53 @@ function HostedTopUpView({ hosted, t, busy, checking, failed, stillOpen, onCheck
   returnLabel: UsageTextKey;
 }) {
   const waiting = hosted.status === "open" || hosted.status === "processing" || hosted.status === "paid";
+  const current = paused ? "paused" : "active";
+  const amount = <p className="text-sm font-medium">{t("limits.hosted_amount")} · {money(hosted.amountCents)}</p>;
   return (
     <div className="space-y-4">
-      <div role="status" className="flex items-start gap-3 rounded-xl border bg-muted/30 p-4">
-        {waiting && checking ? <Loader2 className="mt-0.5 size-5 shrink-0 animate-spin" /> : <CreditCard className="mt-0.5 size-5 shrink-0 text-muted-foreground" />}
-        <div className="space-y-1">
-          <p className="text-sm font-medium">{t("limits.usable_credits")} · {money(hosted.amountCents)}</p>
-          {hosted.status === "open" && stillOpen && !checking &&
-            <p className="text-sm leading-relaxed text-muted-foreground">{t("limits.hosted_not_received")}</p>}
+      {waiting ? <div role="status" className="space-y-3 rounded-xl border bg-muted/30 p-4">
+        <div className="flex items-center justify-between gap-3">
+          {amount}
+          <Button size="sm" variant="ghost" className="-my-1 -mr-2 text-muted-foreground" disabled={busy} onClick={onCheck}>
+            <RefreshCw />{t("limits.check_payment")}
+          </Button>
         </div>
-      </div>
+        <ol className="space-y-2">
+          <PaymentStep state="done">{t("limits.hosted_step_opened")}</PaymentStep>
+          <PaymentStep state={hosted.status === "paid" ? "done" : current}>
+            {t(hosted.status === "processing" ? "limits.hosted_step_confirming" : "limits.hosted_step_paying")}
+          </PaymentStep>
+          <PaymentStep state={hosted.status === "paid" ? current : "todo"}>{t("limits.credits_added")}</PaymentStep>
+        </ol>
+        {hosted.status === "open" && stillOpen &&
+          <p className="text-sm leading-relaxed text-muted-foreground">{t("limits.hosted_not_received")}</p>}
+      </div> : <div role="status" className="flex items-center gap-3 rounded-xl border bg-muted/30 p-4">
+        <CircleX className="size-5 shrink-0 text-muted-foreground" />{amount}
+      </div>}
       {failed && <p role="alert" className="text-sm text-destructive">{t("limits.hosted_check_error")}</p>}
-      {hosted.status === "open" && <Button className="w-full" disabled={busy} onClick={() => onOpenPage(hosted.url)}>{t("limits.open_payment_page")}</Button>}
-      {(hosted.status === "failed" || hosted.status === "canceled") &&
-        <Button className="w-full" disabled={busy || checking} onClick={onRetry}>{t("limits.try_payment_again")}</Button>}
-      {waiting && <Button variant="outline" className="w-full" disabled={busy || checking} onClick={onCheck}>{t("limits.check_payment")}</Button>}
-      {hosted.status === "open" ? <>
+      {hosted.status === "open" ? <div className="space-y-2">
+        <Button variant="outline" className="w-full" disabled={busy} onClick={() => onOpenPage(hosted.url)}>
+          <ExternalLink />{t("limits.open_payment_page")}
+        </Button>
         <Button variant="ghost" className="w-full" disabled={busy} onClick={onCancel}>{t("limits.cancel_topup")}</Button>
-        <p className="text-xs text-muted-foreground">{t("limits.cancel_topup_hint")}</p>
-      </> : <Button variant={waiting ? "default" : "outline"} className="w-full" onClick={onClose}>{t(returnLabel)}</Button>}
+        <p className="text-center text-xs text-muted-foreground">{t("limits.cancel_topup_hint")}</p>
+      </div> : <>
+        {!waiting && <Button className="w-full" disabled={busy || checking} onClick={onRetry}>{t("limits.try_payment_again")}</Button>}
+        <Button variant={waiting ? "default" : "outline"} className="w-full" onClick={onClose}>{t(returnLabel)}</Button>
+      </>}
     </div>
+  );
+}
+/** One step of a browser payment: done, under way (checked automatically or paused), or still to come. */
+function PaymentStep({ state, children }: { state: "done" | "active" | "paused" | "todo"; children: ReactNode }) {
+  const icon = state === "done" ? <CircleCheck className="size-4 shrink-0" />
+    : state === "active" ? <Loader2 className="size-4 shrink-0 animate-spin" />
+    : state === "paused" ? <CircleDot className="size-4 shrink-0" />
+    : <Circle className="size-4 shrink-0 opacity-50" />;
+  return (
+    <li className={`flex items-center gap-2.5 text-sm ${state === "todo" ? "text-muted-foreground" : state === "done" ? "" : "font-medium"}`}>
+      {icon}{children}
+    </li>
   );
 }
 function TopUpForm({ t, run, busy, transport, onPaid, trialUsage, onConfirming, onCheckout, initialAmountCents }: Props & {

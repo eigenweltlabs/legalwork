@@ -72,6 +72,7 @@ test("a Checkout payment is followed from the browser to its credits, without a 
   await click(t("limits.continue_checkout"));
   expect(server.state.opened).toEqual([CHECKOUT_URL]);
   expect(view.text()).toContain(t("limits.hosted_open_title"));
+  expect(view.text()).toContain(t("limits.hosted_step_paying"));
   expect(button(t("limits.continue_checkout"))).toBeUndefined();
 
   // The buyer returns before paying: nothing arrived, and the same page can be reopened.
