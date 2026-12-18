@@ -14,7 +14,6 @@ import {
   eigenweltBillingUrl,
   useEigenweltEntitlements,
 } from "../eigenwelt-entitlements";
-import { responseUrl } from "./transport";
 import { UsageRequestForm } from "./request-form";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,7 +31,7 @@ import { SeatPlanUpgrade, pendingSeatUpgrade } from "./seat-plan-upgrade";
 import { AdminUsageIntent } from "./admin-usage-intent";
 import { usageIntentForReason, type UsageIntent } from "./usage-intent";
 import { usageBlockMessageKey, usageBlockNeedsSettings, usageRequestMessageKey } from "./usage-block";
-import { isCardTopUpAction, planChangeRecovery, requestUsageBlockReason, usageIsAvailable, type TopUpRecovery } from "./usage-recovery";
+import { isTopUpAction, planChangeRecovery, requestUsageBlockReason, usageIsAvailable, type TopUpRecovery } from "./usage-recovery";
 
 const PROVIDER_NAMES: Record<string, string> = {
   openai: "ChatGPT / OpenAI",
@@ -166,14 +165,12 @@ export function ProviderLimitMessage({
     setError("");
     try {
       const result = await transport.write(action);
-      if (action.action === "checkout")
-        await transport.open(responseUrl(result));
       // Payment success must reach the confirmation even if reading usage fails.
-      // CardTopUp checks the verified grant and then publishes the refreshed usage.
+      // CardTopUp opens Checkout, checks the verified grant and then publishes the refreshed usage.
       if (action.action === "request") {
         setRequestSent(true);
         void refresh().catch(() => {});
-      } else if (!isCardTopUpAction(action)) await refresh();
+      } else if (!isTopUpAction(action)) await refresh();
       return result;
     } catch (err) {
       setError(t("provider_limit.error"));
@@ -270,7 +267,7 @@ export function ProviderLimitMessage({
         {options.topUp && managed?.isAdmin && (
           <CardTopUp transport={transport} run={run} busy={busy} t={t} triggerSize="sm"
             hideTrigger={recovered || needsSettings || reason === "seat_required" || reason === "service_limit" || (!reason && managed.walletCents !== null && managed.walletCents > 0) || (!topUpRecovery && recovery === "checking")}
-            returnLabel="limits.back_to_chat" readyHint={topUpReadyHint} onRecoveryChange={updateTopUpRecovery} limit={limit} />
+            returnLabel="limits.back_to_chat" readyHint={topUpReadyHint} onRecoveryChange={updateTopUpRecovery} onUsage={setView} limit={limit} />
         )}
       </div>
       {!resolved && !topUpRecovery && recovery === "checking" && refreshFailed && <Button size="sm" variant="outline" disabled={refreshing} onClick={() => void refresh().catch(() => {})}>{t("limits.refresh")}</Button>}
