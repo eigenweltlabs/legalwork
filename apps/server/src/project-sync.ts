@@ -27,6 +27,7 @@ import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
 import { stopMirrors } from "./legal-storage/mirrors.js";
 import { layoutTwo, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
+import { followFirmLayoutMove } from "./project-legacy-migration.js";
 import { ITEM_NAME_TAKEN, ITEM_NOT_SHARED, itemSyncReport, scheduleProjectItemSync, syncProjectItemRecords, unsentItemChanges } from "./project-item-records.js";
 import { taskStore } from "./task-store.js";
 import { findSharedProjectFolder, joinProjectRemote, markSharedFolder, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
@@ -38,6 +39,7 @@ import { eigenweltProjectStorage, type RemoteFileIndex } from "./eigenwelt-proje
 import {
   createRemoteProject,
   deleteRemoteProject,
+  listRemoteProjectFolders,
   listRemoteProjects,
   patchRemoteProject,
   PROJECT_MAX_FILE_BYTES,
@@ -111,6 +113,8 @@ export type ProjectSyncPlatform = {
   storage: (client: IntakeClient, projectId: string, index: RemoteFileIndex) => StorageAdapter;
   /** The firm's batch protocol for a project's uploads and deletions, when its server offers one (null: one file at a time). */
   batch?: (client: IntakeClient, projectId: string) => Promise<BatchRemote | null>;
+  /** The folders the firm says a project shares, as connections (a copy following the firm's move to layout 2). */
+  projectFolders?: typeof listRemoteProjectFolders;
 };
 
 const REAL_PLATFORM: ProjectSyncPlatform = {
@@ -119,6 +123,7 @@ const REAL_PLATFORM: ProjectSyncPlatform = {
   patchProject: patchRemoteProject,
   deleteProject: deleteRemoteProject,
   storage: eigenweltProjectStorage,
+  projectFolders: listRemoteProjectFolders,
   batch: async (client, projectId) => {
     const limits = await projectSyncV2Limits(client, projectId);
     return limits && projectSyncV2(client, projectId, limits);
@@ -674,6 +679,8 @@ async function applyRemote(config: ServerConfig, store: ProjectSyncStore, link: 
   });
   const workspace = workspaceOf(config, link.workspaceId);
   if (!workspace) return;
+  // The firm moved it to layout 2: this copy follows before it syncs again (followLayoutMove).
+  if (remote.layout === 2 && !(await layoutTwo(workspace))) store.noteMovedAtFirm(link.projectId);
   if (!pending.some((op) => op.kind === "rename") && nameOf(workspace) !== remote.name) {
     await renameRegisteredWorkspace(config, workspace.id, remote.name);
     workspacesChanged(config);
@@ -683,6 +690,31 @@ async function applyRemote(config: ServerConfig, store: ProjectSyncStore, link: 
   }
   if (settings.scope.metadata && (await folderAvailable(workspace.path))) {
     await applyRemoteProjectDetails(config, store, { ...link, settings }, workspace, remote);
+  }
+}
+
+/**
+ * A copy of a project the firm moved to layout 2 (step 3: data-service projects/layout-move.ts) becomes
+ * layout 2 too (project-legacy-migration.ts), with the firm's connections first. Null while it cannot
+ * yet (its folder or the firm out of reach, an older firm): it waits, and nothing of it syncs meanwhile.
+ */
+async function followLayoutMove(config: ServerConfig, platform: ProjectSyncPlatform, client: IntakeClient, store: ProjectSyncStore, link: ProjectLink,
+  workspace: WorkspaceInfo): Promise<WorkspaceInfo | null> {
+  if (!platform.projectFolders) return null;
+  try {
+    const firm = await platform.projectFolders(client, link.projectId);
+    const moved = await followFirmLayoutMove(config, workspace, link.projectId, firm, () => store.movedToLayoutTwo(link.projectId));
+    if (!moved) return null;
+    store.followedLayoutMove(link.projectId);
+    store.updateLink(link.workspaceId, { filesReconciledAt: null, report: null, lastError: null });
+    workspacesChanged(config);
+    // Its notes, reviews and connections as records now, at once.
+    scheduleProjectItemSync(config, 0);
+    return moved;
+  } catch (error) {
+    if (roundStopper(error)) throw error;
+    store.updateLink(link.workspaceId, { lastError: messageOf(error) });
+    return null;
   }
 }
 
@@ -969,7 +1001,12 @@ async function syncDocuments(
   const label = runner.name ?? "LegalWork";
   // A project leaves sync only when it is removed from the list (noteProjectRemoved),
   // never because a server with another project list does not know it.
-  const workspace = workspaceOf(config, link.workspaceId);
+  let workspace = workspaceOf(config, link.workspaceId);
+  // Moved to layout 2 at the firm: this copy follows first, and the older layout's sync never runs against it.
+  if (workspace && store.movedAtFirm(link.projectId)) {
+    workspace = await followLayoutMove(config, platform, client, store, link, workspace);
+    if (!workspace) return settled;
+  }
   // A layout 2 project syncs its recordings; its notes, reviews and folder connections are records (project-item-records.ts).
   const items = workspace ? await layoutTwo(workspace) !== null : false;
   if (!workspace || !(await folderAvailable(items ? workspace.path : workspaceContentPath(workspace)))) return settled;

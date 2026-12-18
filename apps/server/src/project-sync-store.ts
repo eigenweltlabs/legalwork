@@ -153,6 +153,9 @@ export const PROJECT_SYNC_SCHEMA = [
     exported_at INTEGER NOT NULL,
     PRIMARY KEY (project_id, recording_id)
   )`,
+  // Projects the firm moved to layout 2 whose copy here is still on the older layout (project-layout-move.ts).
+  // `rekeyed`: what the older layout's sync agreed on is a layout 2 project's already (movedToLayoutTwo).
+  "CREATE TABLE IF NOT EXISTS project_layout_moves (project_id TEXT PRIMARY KEY NOT NULL, noted_at INTEGER NOT NULL, rekeyed INTEGER NOT NULL DEFAULT 0)",
 ];
 
 function jsonOf(value: string): unknown {
@@ -418,6 +421,7 @@ export class ProjectSyncStore {
     this.db.run("DELETE FROM project_remote_seq WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_conflicts WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_recording_exports WHERE project_id = ?", [link.projectId]);
+    this.db.run("DELETE FROM project_layout_moves WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_links WHERE workspace_id = ?", [workspaceId]);
     this.releaseCopy(workspaceId);
   }
@@ -615,6 +619,48 @@ export class ProjectSyncStore {
 
   dismissConflict(projectId: string, copyPath: string): void {
     this.db.run("DELETE FROM project_conflicts WHERE project_id = ? AND copy_path = ?", [projectId, copyPath]);
+  }
+
+  /** The firm moved the project to layout 2: its copy here follows before it syncs again. */
+  movedAtFirm(projectId: string): boolean {
+    return this.db.get("SELECT 1 FROM project_layout_moves WHERE project_id = ?", [projectId]) !== undefined;
+  }
+  noteMovedAtFirm(projectId: string, now: number = Date.now()): void {
+    this.db.run("INSERT OR IGNORE INTO project_layout_moves (project_id, noted_at) VALUES (?, ?)", [projectId, now]);
+  }
+  /**
+   * The copy here turns layout 2, once: what the older layout's document sync agreed on goes, but its notes, which a
+   * layout 2 project keeps by their own name (`Notes/x.md` is `x.md`), so its first pass of notes knows them.
+   */
+  movedToLayoutTwo(projectId: string): void {
+    if (this.db.get("SELECT 1 FROM project_layout_moves WHERE project_id = ? AND rekeyed = 1", [projectId])) return;
+    const notes = this.fileBase(projectId);
+    const kept = [...notes.entries()].flatMap(([key, entry]) => {
+      const name = /^notes\/([^/]+\.md)$/i.exec(entry.path)?.[1];
+      return name ? [{ entry: { ...entry, path: name }, text: notes.text?.(key) ?? null }] : [];
+    });
+    this.remoteIndex(projectId).clear();
+    this.db.exec("BEGIN");
+    try {
+      this.clearFileBase(projectId);
+      for (const { entry, text } of kept) {
+        notes.put(entry.path.toLowerCase(), entry);
+        notes.putText?.(entry.path.toLowerCase(), text);
+      }
+      // Recordings copied in as documents went with them; a layout 2 project shares its recordings afresh.
+      this.db.run("DELETE FROM project_recording_exports WHERE project_id = ?", [projectId]);
+      this.db.run("DELETE FROM project_outbox WHERE project_id = ? AND json_extract(op_json, '$.kind') = 'remote'", [projectId]);
+      this.db.run("UPDATE project_layout_moves SET rekeyed = 1 WHERE project_id = ?", [projectId]);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** The copy here is layout 2 now. */
+  followedLayoutMove(projectId: string): void {
+    this.db.run("DELETE FROM project_layout_moves WHERE project_id = ?", [projectId]);
   }
 
   exportedRecordings(projectId: string): Set<string> {

@@ -2413,6 +2413,82 @@ describe("projects with folder connections (layout 2)", () => {
     await expect(addConnection(owner.config, legacy, { kind: "local", path: other })).rejects.toThrow("can't be changed here");
   });
 
+  test("a project the firm moved to layout 2: each computer's copy follows once, the firm's folder first and its own folder kept; nothing is deleted or sent again", async () => {
+    const { platform, projects } = fakeFirm();
+    const legal = fakeLegalStorage();
+    const owner = await machine("user_anna", "Anna");
+    const member = await machine("user_ben", "Ben");
+    legal.signIn(owner.config, owner.userId);
+    legal.signIn(member.config, member.userId);
+    const akte = await localProject(owner.config, "Akte Müller");
+    await write(akte, "Vertrag.pdf", "vertrag");
+    await write(akte, "Notes/Telefonat.md", "# Telefonat");
+    await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
+    await runProjectSync(owner.config, { platform });
+    await runProjectSync(member.config, { platform });
+    const [copy] = projectsOf(member.config);
+    expect(await read(copy, "Vertrag.pdf")).toBe("vertrag");
+    const before = { owner: workspaceContentPath(akte), member: workspaceContentPath(copy) };
+
+    // The firm moves it (data-service projects/layout-move.ts): its documents into Legal storage, its files out of the project.
+    const [stored] = projects.values();
+    const projectId = stored.record.id;
+    const folderId = legal.addFolder({ name: "Akte Müller", ownerUserId: owner.userId, members: { [member.userId]: "editor" } });
+    legal.folders.get(folderId)?.files.set("Vertrag.pdf", "vertrag");
+    const connection = crypto.randomUUID();
+    let asked = 0;
+    platform.projectFolders = async (_client, id) => {
+      asked += 1;
+      expect(id).toBe(projectId);
+      return [{ id: connection, kind: "legal-storage", name: "Akte Müller", folderId, shared: true }];
+    };
+    stored.files.clear();
+    stored.record = { ...stored.record, layout: 2, scope: { ...stored.record.scope, documents: false }, updatedAt: new Date().toISOString() };
+
+    for (const [machineOf, workspace] of [[owner, akte], [member, copy]] as const) {
+      expect((await runProjectSync(machineOf.config, { platform })).error).toBeNull();
+      const details = await readProjectDetails(workspace.path);
+      expect(details).toMatchObject({ layout: 2, projectId });
+      // The firm's folder is its main folder; its old folder stays, this computer's alone, with everything in it.
+      expect(details.folders).toEqual([
+        { id: connection, kind: "legal-storage", name: "Akte Müller", folderId, shared: true },
+        { id: expect.any(String), kind: "local", name: expect.any(String), path: machineOf === owner ? before.owner : before.member, shared: false },
+      ]);
+      expect(await readFile(join(machineOf === owner ? before.owner : before.member, "Vertrag.pdf"), "utf8")).toBe("vertrag");
+      // Its notes are where a layout 2 project keeps them, the old record beside the new one.
+      expect(await readFile(join(workspace.path, "Notes", "Telefonat.md"), "utf8")).toBe("# Telefonat");
+      expect(await stat(join(workspace.path, ".legalwork", "project.legacy.json")).then(() => true, () => false)).toBe(true);
+      const store = await projectSyncStore(machineOf.config);
+      expect(store.movedAtFirm(projectId)).toBe(false);
+      expect([...store.fileBase(projectId).entries()].map(([key, entry]) => [key, entry.path])).toEqual([["telefonat.md", "Telefonat.md"]]);
+    }
+    // Once each; the older layout's sync sent nothing back.
+    expect(asked).toBe(2);
+    expect(stored.files.size).toBe(0);
+    expect((await runProjectSync(owner.config, { platform })).error).toBeNull();
+    expect(asked).toBe(2);
+    expect(stored.files.size).toBe(0);
+  }, 20_000);
+
+  test("a moved project's copy whose firm cannot say its folders yet waits, and syncs nothing meanwhile", async () => {
+    const { platform, projects } = fakeFirm();
+    const owner = await machine("user_anna", "Anna");
+    const akte = await localProject(owner.config, "Akte");
+    await write(akte, "Vertrag.pdf", "vertrag");
+    await saveProjectSyncSettings(owner.config, akte, settings());
+    await runProjectSync(owner.config, { platform });
+    const [stored] = projects.values();
+    platform.projectFolders = async () => { throw new ApiError(503, "intake_unavailable", "The firm's server is not reachable."); };
+    stored.files.clear();
+    stored.record = { ...stored.record, layout: 2, scope: { ...stored.record.scope, documents: false }, updatedAt: new Date().toISOString() };
+    await runProjectSync(owner.config, { platform });
+    expect(await readProjectDetails(akte.path)).not.toHaveProperty("layout");
+    expect((await projectSyncStore(owner.config)).movedAtFirm(stored.record.id)).toBe(true);
+    // Nothing went to the sync trash, nothing went up again.
+    expect(await read(akte, "Vertrag.pdf")).toBe("vertrag");
+    expect(stored.files.size).toBe(0);
+  }, 15_000);
+
   test("a colleague's copy arrives as a layout 2 project, and the project's own folder stays on this computer", async () => {
     const { platform, projects } = fakeFirm();
     const owner = await machine("user_anna", "Anna");

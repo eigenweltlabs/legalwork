@@ -6,11 +6,11 @@ import type { ProjectDetails, ProjectFolder } from "@legalwork/types/workspace";
 import { announceSyncChange } from "./app-sync-events.js";
 import { folderLocation } from "./folder-location.js";
 import { isTimekeepingProject } from "./native-shared-values.js";
-import { connectionsChanged } from "./project-connections.js";
+import { connectionsChanged, layoutTwo } from "./project-connections.js";
 import { workspaceContentPath } from "./project-storage.js";
-import { convertProjectToConnections, projectLinkedFolders, readProjectDetails } from "./project-store.js";
+import { convertProjectToConnections, ensureProjectId, projectLinkedFolders, readProjectDetails } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
-import { sameSharedFolder, sharedReference, toRemoteFolder } from "./shared-folders.js";
+import { sameSharedFolder, sharedFolderOf, sharedReference, toRemoteFolder } from "./shared-folders.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
 /**
@@ -150,6 +150,41 @@ export async function migrateLegacyProject(config: ServerConfig, workspace: Work
   await backUp(workspace.path);
   await bringNotes(workspace);
   await convertProjectToConnections(workspace.path, folders);
+  return connectionsChanged(config, workspace);
+}
+
+/**
+ * A synced project the firm moved to layout 2 (step 3: data-service projects/layout-move.ts) whose
+ * copy here is still legacy follows, once: its connections are the firm's (`firm`, its main folder
+ * first: the project's folder in Legal storage, or its folder on a drive), then this computer's own
+ * folders, its old folder first, each this computer's alone, so nothing here goes out of sight. Its
+ * notes go where a layout 2 project keeps them; the old record stays beside the new one. Null when
+ * its folder is out of reach (it follows at a later round).
+ */
+export async function followFirmLayoutMove(config: ServerConfig, workspace: WorkspaceInfo, projectId: string, firm: ProjectFolder[], ready: () => void): Promise<WorkspaceInfo | null> {
+  if (await layoutTwo(workspace)) return workspace;
+  const content = workspaceContentPath(workspace);
+  if (!await isDirectory(workspace.path)) return null;
+  const details = await readProjectDetails(workspace.path);
+  const own = [
+    { id: randomUUID(), path: content, name: within(workspace.path, content) ? workspace.displayName?.trim() || workspace.name : basename(content) },
+    ...(details.localFolders ?? []).map((folder) => ({ id: folder.id, path: folder.path, name: basename(folder.path) })),
+  ];
+  const places = await Promise.all(own.map((folder) => folderLocation(folder.path)));
+  // A folder of its own on a drive the firm lists already is that connection.
+  const drives = firm.flatMap((folder) => folder.kind === "cloud" ? sharedFolderOf(folder.remote) ?? [] : []);
+  const listed = (index: number) => drives.some((drive) => sameSharedFolder(drive, places[index]));
+  // Its old folder out of reach (a drive not connected): it follows once it is there, nothing of it out of sight.
+  const here = await isDirectory(content);
+  if (!listed(0) && !here && !within(workspace.path, content)) return null;
+  const local = own.flatMap((folder, index): ProjectFolder[] => listed(index) || index === 0 && !here || firm.some((other) => other.id === folder.id) ? []
+    : [{ id: folder.id, kind: "local", name: (folder.name || folder.path).slice(0, 255), path: folder.path, shared: false }]);
+  await ensureProjectId(workspace.path, projectId);
+  await backUp(workspace.path);
+  await bringNotes(workspace);
+  // What sync agreed on is the layout 2 project's before its first pass of notes can read it.
+  ready();
+  await convertProjectToConnections(workspace.path, [...firm, ...local].slice(0, 30));
   return connectionsChanged(config, workspace);
 }
 
