@@ -59,6 +59,7 @@ import {
   createProjectsChanged,
   projectDetailsModelAddition,
   backOfficeNewSharing,
+  backOfficeSentSharing,
   backOfficeRecordRole,
   backOfficeMayLink,
   backOfficeRelationIds,
@@ -853,7 +854,8 @@ export class BackOfficeStore {
         const legacy = parsed.access !== undefined || parsed.members !== undefined;
         const old = legacy ? backOfficeSharing({ access: parsed.access ?? existing?.access ?? "org", members: parsed.members ?? existing?.members ?? [] }) : undefined;
         const asked = parsed.sharing && (!old || sameLegacySharing(parsed.sharing, old)) ? parsed.sharing : old;
-        const sharing = options.sharing ?? asked ?? (existing ? undefined : backOfficeNewSharing(object));
+        // A project's switches stay as they are when what is sent names none (backOfficeSentSharing).
+        const sharing = options.sharing ?? (asked && backOfficeSentSharing(asked, existing?.sharing)) ?? (existing ? undefined : backOfficeNewSharing(object));
         const sharingChanged = !options.sharing && Boolean(existing && sharing && !sameBackOfficeSharing(sharing, backOfficeSharing(existing)));
         const archiving = Boolean(existing && parsed.archived !== undefined && parsed.archived !== Boolean(existing.archivedAt));
         if (sharingChanged) refuseAgentAccessChange(actor);
@@ -1252,7 +1254,7 @@ export class BackOfficeStore {
       const sharing = backOfficeNewSharing(object), now = new Date().toISOString();
       const changed = this.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id=?", [scope, objectId])
         .map(row => BackOfficeRecordSchema.parse(JSON.parse(String(row.data))))
-        .filter(record => !sameBackOfficeSharing(backOfficeSharing(record), sharing));
+        .filter(record => !sameBackOfficeSharing(backOfficeSharing(record), backOfficeSentSharing(sharing, record.sharing)));
       const privateToOthers = changed.filter(record => record.ownerId !== actor.userId && !backOfficeSharing(record).entries.some(entry => entry.kind === "firm")).length;
       if (apply) for (const record of changed) {
         const next = withBackOfficeSharing({ ...record, revision: record.revision + 1, updatedAt: now }, sharing);

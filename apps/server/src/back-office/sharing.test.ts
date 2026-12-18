@@ -102,6 +102,22 @@ test("a firm admin changes the sharing of any record they can read, and gains no
   expect(() => recordSharing(store, "firm", admin, closed.id)).toThrow(/unavailable/);
 });
 
+test("what a project shares goes with its people: who manages it changes both, and a sharing that names none keeps it", async () => {
+  const scope = { documents: false, notes: true, reviews: true, tasks: true, calendar: true, recordings: false, metadata: true };
+  const team: BackOfficeSharing = { entries: [{ kind: "user", id: ada.userId, role: "manage" }, { kind: "user", id: tim.userId, role: "edit" }], follows: false, scope };
+  const project = record("projects", { name: "Projekt" }, team);
+  const store = await firm([project]);
+  expect(recordSharing(store, "firm", ada, project.id)).toMatchObject({ canShare: true, scope });
+  const fewer = { ...scope, tasks: false };
+  expect(() => store.saveRecord("firm", tim, { id: project.id, objectId: "projects", revision: 1, values: {}, sharing: { ...team, scope: fewer } })).toThrow(/manage/);
+  const saved = store.saveRecord("firm", ada, { id: project.id, objectId: "projects", revision: 1, values: {}, sharing: { ...team, scope: fewer } });
+  expect(saved.sharing?.scope).toEqual(fewer);
+  // Its people alone (as LegalWork before sent them): what is shared stays.
+  const { scope: _scope, ...people } = team;
+  expect(store.saveRecord("firm", ada, { id: project.id, objectId: "projects", revision: saved.revision, values: {}, sharing: people }).sharing?.scope).toEqual(fewer);
+  expect(recordSharing(store, "firm", tim, project.id)).toMatchObject({ canShare: false, scope: fewer });
+});
+
 test("naming a record that follows the records naming it takes edit on it; links already there may stay or go", async () => {
   const model = withRule(defaultBackOfficeModel(), "clients", { newRecords: "linked", follow: { objectId: "matters", fieldId: "clients" } });
   const client = record("clients", { name: "Folgt" }, { entries: [{ kind: "user", id: ada.userId, role: "view" }, { kind: "user", id: tim.userId, role: "edit" }], follows: true });

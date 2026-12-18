@@ -57,8 +57,8 @@ function memberName(store: BackOfficeStore, scope: string, actor: BackOfficeActo
 /**
  * A record's sharing: its owner, its entries, whether it follows (and by which
  * relation, from its type's rule), its people through following (`followers`,
- * each with the records it has them through, named in `followed`), the caller's own role, and whether
- * they may change the sharing (`canShare`). Only
+ * each with the records it has them through, named in `followed`), the caller's own role, whether
+ * they may change the sharing (`canShare`), and a project's switches (`scope`, null until set). Only
  * records this computer holds count, so followers are those the caller can see.
  */
 export function recordSharing(store: BackOfficeStore, scope: string, actor: BackOfficeActor, id: string) {
@@ -97,7 +97,7 @@ export function recordSharing(store: BackOfficeStore, scope: string, actor: Back
   return {
     recordId: record.id, objectId: record.objectId, revision: record.revision, role, canShare: backOfficeMayShare(role, Boolean(actor.admin)),
     owner: { id: record.ownerId, name: memberName(store, scope, actor, model, record.ownerId) },
-    entries: sharing.entries.map(named), follows: sharing.follows,
+    entries: sharing.entries.map(named), follows: sharing.follows, scope: sharing.scope ?? null,
     follow: backOfficeAccessRule(object).follow ?? null, followers: [...followers.values()], followed: [...linked.values()],
   };
 }

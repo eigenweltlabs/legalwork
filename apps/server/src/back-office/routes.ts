@@ -756,6 +756,8 @@ export function registerBackOfficeRoutes(options: {
     if (record.objectId === "tasks" || record.objectId === "calendarEntries") throw sharedRefused(record.objectId);
     if (Object.hasOwn(PROJECT_ITEMS, record.objectId))
       throw new ApiError(400, "back_office_project_item", "Notes and Tabular Reviews are shared with the project's people in the project's Share dialog.");
+    // What is shared is a project's alone, chosen with its people.
+    if (body.sharing.scope && record.objectId !== "projects") throw new ApiError(400, "back_office_sharing", "Only a project chooses what is shared with its people.");
     store.saveRecord(scope, actor, { id: record.id, objectId: record.objectId, revision: body.revision, values: {}, sharing: body.sharing });
     return recordSharing(store, scope, actor, record.id);
   });
