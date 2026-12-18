@@ -1210,7 +1210,7 @@ function SidePanelContent({
         </PanelTabScroller>
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("side_panel.new_tab")} title={t("side_panel.new_tab")}><Plus /></Button>} />
-          <DropdownMenuContent align="end">
+          <DropdownMenuContent align="start">
             {pageCatalog ? <>
               {pageCatalog.pages.filter(page => page.showInNewTab !== false).map(page => <DropdownMenuItem key={page.id} onClick={() => {
                 const store = usePanelTabStore.getState();
