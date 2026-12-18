@@ -268,17 +268,51 @@ export function ProjectFolderInputRow(props: Props) {
     }
   };
   const full = rows.length >= 30 && !editing;
+  /** A matter's suggested folder, inside the field before the input: the New button plans it. */
+  const offerRow = (item: Offer) => {
+    const { preview } = item;
+    const plan = preview?.plan;
+    const found = plan?.status === "folder";
+    const line = "flex min-h-7 min-w-0 cursor-default items-center gap-2 ps-2 pe-0.5 text-sm text-muted-foreground [&>svg]:size-4 [&>svg]:shrink-0";
+    if (preview?.checking) return <p key={item.key} role="status" className={line}><Loader2 className="animate-spin" />{t("filing.checking")}</p>;
+    if (item.hint || preview && !preview.error && !plan) return <p key={item.key} role="status" className={cn(line, "py-1")}>
+      <Info />{item.hint ?? t("projects.new.no_folder_suggestion", { name: item.name })}</p>;
+    if (preview?.error || !plan) return <div key={item.key} className={line}>
+      {preview ? <Info /> : <FolderPlus />}
+      <span role="status" className="min-w-0 flex-1 break-words py-1">{preview?.error || t("filing.create_for", { name: item.name })}</span>
+      <Button type="button" size="xs" variant="ghost" onClick={() => open(item)}>{t("projects.new.choose_location")}</Button>
+      {preview?.target && <Button type="button" size="xs" variant="ghost" onClick={() => void preview.retry()}>{t("back_office.history.retry")}</Button>}
+    </div>;
+    const path = pathLabel(places, plan.location);
+    const leaf = folderCrumbs(plan.location.path).at(-1)?.name ?? "";
+    const end = leaf ? path.length - leaf.length - 3 : path.length;
+    // A long path shortens before the folder name, so the name stays readable.
+    return <div key={item.key} className={cn(line, "rounded-md hover:bg-foreground/[0.04]")}>
+      {found ? <Folder /> : <FolderPlus />}
+      <button type="button" className="flex min-w-0 flex-1 text-left outline-none hover:text-foreground focus-visible:underline" title={path}
+        aria-label={t("projects.new.edit_path")} onClick={() => open(item)}>
+        <span className="truncate">{t(found ? "projects.new.suggested_existing" : "projects.new.suggested_new")} · {path.slice(0, end)}</span>
+        <span className="max-w-[75%] shrink-0 overflow-hidden text-ellipsis whitespace-pre">{path.slice(end)}</span>
+      </button>
+      <Button type="button" size="xs" variant="outline" className="h-6 bg-background" aria-label={t("projects.new.add_folder", { name: leaf || item.name })}
+        onClick={() => accept(found ? { mode: "existing", existing: { selection: plan.location, workspaceId: preview.workspaceId ?? "", private: plan.privateParent } }
+          : { mode: "create" }, item.key)}>
+        {t(found ? "projects.new.add" : "projects.new.new")}
+      </Button>
+    </div>;
+  };
   return <div ref={area} onKeyDownCapture={event => {
     if (event.key === "Escape" && editor && !event.nativeEvent.isComposing) {
       event.preventDefault(); event.stopPropagation(); focus(); close();
     }
   }}>
-    {(rows.length > 0 || (props.inputId && !full)) && <div ref={field} data-project-field="" onClick={focusField}
+    {(rows.length > 0 || offers.length > 0 || (props.inputId && !full)) && <div ref={field} data-project-field="" onClick={focusField}
       className={cn(fieldSurface, "min-w-0 cursor-text p-1", editor && fieldActive)}>
       {rows.map((row, i) => <FolderRow key={row.key} row={row} main={!i && rows.length > 1} editing={editing === row}
         edit={() => open(row)} remove={() => { close(); props.onRemove(row.key); }} />)}
+      {offers.map(offerRow)}
       {props.inputId && !full && <div className="flex h-7 min-w-0 items-center gap-2 px-2">
-        {rows.length > 0 && <Plus className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+        {rows.length + offers.length > 0 && <Plus className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
         <input ref={input} id={props.inputId} role="combobox" aria-expanded={!!editor} aria-autocomplete="list"
           aria-controls={editor ? listId : undefined} aria-activedescendant={actions[activeIndex] ? `${listId}-${activeIndex}` : undefined}
           className="h-7 min-w-0 flex-1 truncate bg-transparent text-sm outline-none placeholder:text-muted-foreground"
@@ -288,38 +322,6 @@ export function ProjectFolderInputRow(props: Props) {
           onChange={event => { if (!editor) open(); setError(""); setQuery(event.target.value); setHighlight(-1); }} />
       </div>}
     </div>}
-    {offers.map(item => {
-      const { preview } = item;
-      const plan = preview?.plan;
-      const found = plan?.status === "folder";
-      const line = "flex min-h-8 min-w-0 items-center gap-2 ps-3 pe-1 text-sm text-muted-foreground [&>svg]:size-4 [&>svg]:shrink-0";
-      if (preview?.checking) return <p key={item.key} role="status" className={line}><Loader2 className="animate-spin" />{t("filing.checking")}</p>;
-      if (item.hint || preview && !preview.error && !plan) return <p key={item.key} role="status" className={line}>
-        <Info />{item.hint ?? t("projects.new.no_folder_suggestion", { name: item.name })}</p>;
-      if (preview?.error || !plan) return <div key={item.key} className={line}>
-        {preview ? <Info /> : <FolderPlus />}
-        <span role="status" className="min-w-0 flex-1 break-words">{preview?.error || t("filing.create_for", { name: item.name })}</span>
-        <Button type="button" size="xs" variant="ghost" onClick={() => open(item)}>{t("projects.new.choose_location")}</Button>
-        {preview?.target && <Button type="button" size="xs" variant="ghost" onClick={() => void preview.retry()}>{t("back_office.history.retry")}</Button>}
-      </div>;
-      const path = pathLabel(places, plan.location);
-      const leaf = folderCrumbs(plan.location.path).at(-1)?.name ?? "";
-      const end = leaf ? path.length - leaf.length - 3 : path.length;
-      // A long path shortens before the folder name, so the name stays readable.
-      return <div key={item.key} className={line}>
-        {found ? <Folder /> : <FolderPlus />}
-        <button type="button" className="flex min-w-0 flex-1 text-left hover:text-foreground" title={path}
-          aria-label={t("projects.new.edit_path")} onClick={() => open(item)}>
-          <span className="truncate">{t(found ? "projects.new.suggested_existing" : "projects.new.suggested_new")} · {path.slice(0, end)}</span>
-          <span className="max-w-[75%] shrink-0 overflow-hidden text-ellipsis whitespace-pre">{path.slice(end)}</span>
-        </button>
-        <Button type="button" size="xs" variant="outline" aria-label={t("projects.new.add_folder", { name: leaf || item.name })}
-          onClick={() => accept(found ? { mode: "existing", existing: { selection: plan.location, workspaceId: preview.workspaceId ?? "", private: plan.privateParent } }
-            : { mode: "create" }, item.key)}>
-          {t(found ? "projects.new.add" : "projects.new.new")}
-        </Button>
-      </div>;
-    })}
     {editor && <FolderDropdown anchor={field} popup={popup}>
       {source && !text && <div className="flex flex-wrap items-center border-b border-border/70 pb-1 text-xs text-muted-foreground">
         <button type="button" className="rounded px-1.5 py-1 hover:bg-muted" onClick={() => go()}>{t("projects.new.locations")}</button>
