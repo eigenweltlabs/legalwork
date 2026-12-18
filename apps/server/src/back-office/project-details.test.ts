@@ -58,6 +58,11 @@ test("who edits records may add a details table, its fields and choices, and the
   expect(projectDetailsModelAddition(model, change(model, object => object.id === "projects" ? { ...object, fields: [...object.fields, { ...link("projectDetails_x"), multiple: true }] } : object,
     [table("projectDetails_x")]))).toBe(false);
   expect(projectDetailsModelAddition(model, change(model, withLink("projectDetails_x"), [table("projectDetails_x", [field("secret", { visibility: "private" })])]))).toBe(false);
+  // A matter's practice area may get a choice; its status may not.
+  const choice = (id: string) => change(model, object => object.id !== "matters" ? object
+    : { ...object, fields: object.fields.map(item => item.id === id ? { ...item, options: [...item.options, "Steuerrecht"] } : item) });
+  expect(projectDetailsModelAddition(model, choice("practiceArea"))).toBe(true);
+  expect(projectDetailsModelAddition(model, choice("status"))).toBe(false);
 });
 
 test("a matter made from a project's details gets no project of its own", () => {

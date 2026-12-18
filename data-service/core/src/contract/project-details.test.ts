@@ -16,6 +16,11 @@ describe("earlier project details", () => {
     expect(projectDetailsModelAddition(model, withLink(model, "projectDetails_internal", { multiple: true }))).toBe(false);
     expect(projectDetailsModelAddition(model, { ...model, objects: [...model.objects, { ...table("projectDetails_x"), accessRule: { newRecords: "everyone" } }] })).toBe(false);
     expect(projectDetailsModelAddition(model, { ...model, objects: model.objects.map(object => object.id === "matters" ? { ...object, label: "Akte" } : object) })).toBe(false);
+    // A matter's practice area may get a choice; its status may not.
+    const choice = (id: string): BackOfficeModel => ({ ...model, objects: model.objects.map(object => object.id !== "matters" ? object
+      : { ...object, fields: object.fields.map(item => item.id === id ? { ...item, options: [...item.options, "Steuerrecht"] } : item) }) });
+    expect(projectDetailsModelAddition(model, choice("practiceArea"))).toBe(true);
+    expect(projectDetailsModelAddition(model, choice("status"))).toBe(false);
   });
 
   it("makes no project for a matter made from a project's details", () => {

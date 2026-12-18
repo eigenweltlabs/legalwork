@@ -55,6 +55,11 @@ const MATTER_STATUS: Readonly<Record<string, string>> = {
   "open": "Intake", "offen": "Intake", "in progress": "Active", "in bearbeitung": "Active",
   "waiting": "On hold", "wartend": "On hold", "closed": "Closed", "abgeschlossen": "Closed",
 };
+/** A matter's practice areas by their German names (the app shows them so: labels.ts); the English ones are the choices themselves. */
+const PRACTICE_AREAS: Readonly<Record<string, string>> = {
+  "gesellschaftsrecht / m&a": "Corporate / M&A", "arbeitsrecht": "Employment", "handelsrecht": "Commercial", "streitigkeiten": "Disputes",
+  "datenschutz": "Privacy", "immobilienrecht": "Real estate", "sonstiges": "Other",
+};
 /** The ids of what the move makes, derived from the project's id, so a second pass (or computer) makes the same records. */
 const NAMESPACE = "3b0c2a8e-5d1f-4c6e-9a7b-8e2f1d4c6a90";
 const IDENTIFIER = /^[a-zA-Z][a-zA-Z0-9_-]{0,99}$/;
@@ -136,8 +141,12 @@ function matterValue(directory: Directory, field: ProjectField, target: BackOffi
   if (target.type === "date") return field.type === "date" ? value : undefined;
   if (target.type !== "select" || typeof value !== "string") return undefined;
   const choice = value.trim().toLowerCase();
-  const option = target.id === "status" && MATTER_STATUS[choice] ? MATTER_STATUS[choice] : target.options.find(item => item.toLowerCase() === choice);
-  return option && target.options.includes(option) ? option : undefined;
+  const named = target.id === "status" ? MATTER_STATUS[choice] : target.id === "practiceArea" ? PRACTICE_AREAS[choice] : undefined;
+  const option = named && target.options.includes(named) ? named : target.options.find(item => item.toLowerCase() === choice);
+  if (option) return option;
+  // A practice area the matter lacks becomes one of its choices (moveEarlierDetails adds it).
+  const area = label(value);
+  return target.id === "practiceArea" && area && target.options.length < OPTION_LIMIT && area.length <= OPTION_LENGTH ? area : undefined;
 }
 
 /** A detail as a field of its table, and its value there (undefined: it cannot go there). */
@@ -259,8 +268,11 @@ export async function moveEarlierDetails(config: ServerConfig, directory: Direct
     const value = target && target.visibility === "normal" ? matterValue(directory, field, target) : undefined;
     if (target && value !== undefined) {
       const current = Object.hasOwn(matterValues, target.id) ? matterValues[target.id] : create ? null : matter?.values[target.id] ?? null;
-      if (current === null || current === "") { matterValues[target.id] = value; continue; }
-      if (canonicalBackOfficeAudit(current) === canonicalBackOfficeAudit(value)) continue;
+      const vacant = current === null || current === "";
+      if (vacant) matterValues[target.id] = value;
+      // A field for one person takes the first of several; the detail then also goes to the table, as it was.
+      const whole = !(target.type === "relation" && !target.multiple && readable(directory, field).length > 1);
+      if (whole && (vacant || canonicalBackOfficeAudit(current) === canonicalBackOfficeAudit(value))) continue;
     }
     const role = PARTY_ROLES[field.id];
     const companies = role && (create || matter) && actor.edit && field.type === "backoffice" && field.objectId === "companies" ? readable(directory, field) : [];
@@ -279,17 +291,23 @@ export async function moveEarlierDetails(config: ServerConfig, directory: Direct
   });
   const kept = rest.filter(field => !placed.some(entry => entry.detail === field));
   const plan: Plan = { table, fields: placed.map(entry => entry.field), values: Object.fromEntries(placed.map(entry => [entry.field.id, entry.value])) };
+  // The model: the matter's new practice area, the table.
+  const area = matterValues.practiceArea;
+  let next = typeof area !== "string" || matterType?.fields.some(field => field.id === "practiceArea" && field.options.includes(area)) ? model
+    : { ...model, objects: model.objects.map(object => object.id !== "matters" ? object
+      : { ...object, fields: object.fields.map(field => field.id === "practiceArea" ? { ...field, options: [...field.options, area] } : field) }) };
   let tableValues: Record<string, BackOfficeValue> = {};
   if (placed.length) {
     if (!actor.edit) return details;
-    const change = placeTable(model, plan, language);
+    const change = placeTable(next, plan, language);
     if (!change) {
       kept.push(...placed.map(entry => entry.detail));
     } else {
-      if (change.model) store.saveModel(scope, actor, change.model, model.revision);
+      if (change.model) next = change.model;
       tableValues = change.values;
     }
   }
+  if (next !== model) store.saveModel(scope, actor, next, model.revision);
 
   // The records: the matter, its parties, the table's record, then the project's.
   const after = store.model(scope);

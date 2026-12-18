@@ -1226,12 +1226,13 @@ export function projectDetailsModelAddition(previous: BackOfficeModel, candidate
     }
     if (before.id !== object.id) return false;
     const { fields: was, ...rest } = before, { fields: now, ...next } = object;
-    // A details table's choice field may get further choices.
+    // A details table's choice field, and a matter's practice area, may get further choices.
     const kept = (field: BackOfficeField, index: number) => {
       const after = now[index];
       if (!after || canonicalBackOfficeAudit({ ...field, options: [] }) !== canonicalBackOfficeAudit({ ...after, options: [] })) return false;
       if (canonicalBackOfficeAudit(field.options) === canonicalBackOfficeAudit(after.options)) return true;
-      if (!details(object.id) || field.type !== "select" || canonicalBackOfficeAudit(after.options.slice(0, field.options.length)) !== canonicalBackOfficeAudit(field.options)) return false;
+      if (!(details(object.id) || (object.id === "matters" && field.id === "practiceArea")) || field.type !== "select" ||
+        canonicalBackOfficeAudit(after.options.slice(0, field.options.length)) !== canonicalBackOfficeAudit(field.options)) return false;
       added = true;
       return true;
     };

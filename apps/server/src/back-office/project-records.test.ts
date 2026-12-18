@@ -389,9 +389,9 @@ test("an older Legal Matter project's details become a matter, its parties and a
 
   const details = await syncProjectRecord(config, akte);
   const id = details.projectId ?? "";
-  // The matter: its values from the details (the first responsible person leads it), marked as made from the project.
+  // The matter: its values from the details (the first responsible person leads it; Arbeitsrecht is how Employment shows in German), marked as made from the project.
   const [matter] = recordsOf(store, "matters");
-  expect(matter?.values).toEqual({ name: "Müller ./. Schmidt", clients: [client.id], fileNumber: "2024/017", subject: "Kündigung", leadLawyer: lawyer.id, status: "On hold", openedOn: "2024-03-01" });
+  expect(matter?.values).toEqual({ name: "Müller ./. Schmidt", clients: [client.id], fileNumber: "2024/017", subject: "Kündigung", practiceArea: "Employment", leadLawyer: lawyer.id, status: "On hold", openedOn: "2024-03-01" });
   expect(matter?.sourceId).toBe(`legalwork-project:${id}`);
   expect(recordsOf(store, "parties").map(party => party.values)).toEqual([
     { name: "Schmidt AG", matter: matter?.id, role: "Counterparty", company: opponent.id },
@@ -399,13 +399,13 @@ test("an older Legal Matter project's details become a matter, its parties and a
   ]);
   // No second project for the matter.
   expect(projects(store).map(row => row.id)).toEqual([id]);
-  // What the matter has no field for: a table for the template, in the project's language, its records following their project.
+  // What the matter has no field for, and all responsible people: a table for the template, in the project's language, its records following their project.
   const table = store.model("local").objects.find(object => object.id === "projectDetails_legal_matter");
   expect(table).toMatchObject({ label: "Aktendetails", plural: "Aktendetails", protected: false, accessRule: { newRecords: "linked", follow: { fieldId: "projectDetails_legal_matter", objectId: "projects" } } });
   const custom = `custom_${hearing.replaceAll("-", "")}`;
-  expect(table?.fields.map(({ id, label, type }) => [id, label, type])).toEqual([["name", "Projekt", "text"], ["practice_area", "Rechtsgebiet", "text"], [custom, "Nächster Termin", "date"]]);
+  expect(table?.fields.map(({ id, label, type, multiple }) => [id, label, type, multiple])).toEqual([["name", "Projekt", "text", false], ["responsible", "Verantwortlich", "relation", true], [custom, "Nächster Termin", "date", false]]);
   const [row] = recordsOf(store, "projectDetails_legal_matter");
-  expect(row?.values).toEqual({ name: "Müller ./. Schmidt", practice_area: "Arbeitsrecht", [custom]: "2027-01-15" });
+  expect(row?.values).toEqual({ name: "Müller ./. Schmidt", responsible: [lawyer.id, colleague.id], [custom]: "2027-01-15" });
   expect(row?.sharing).toEqual({ entries: [], follows: true });
   expect(store.raw("local", id)?.values).toEqual({ name: "Müller ./. Schmidt", matters: [matter?.id], clients: [client.id], projectType: "Legal Matter", projectDetails_legal_matter: row?.id });
   // project.json: Matters (now the matter) and Clients, once.
@@ -513,6 +513,19 @@ test("at a firm a member without model rights adds the details table, sent befor
   // Any other model change stays an administrator's.
   const model = member.store.model("firm");
   expect(() => member.store.saveModel("firm", member.actor, withTypeField(model, "projectDetails_note"), model.revision)).toThrow(/model administrators/);
+});
+
+test("at a firm a member adds a practice area the matters lack as their choice; the new matter takes it", async () => {
+  const member = await firmComputer("member-area", "ben", false, ["ben"]);
+  const akte = await project(member.config, "Steuer", [known("matter_number", "Aktenzeichen", "text", "2026/9"), known("practice_area", "Rechtsgebiet", "text", " Steuerrecht ")]);
+  const details = await syncProjectRecord(member.config, akte);
+  expect(details.detailsMoved).toBe(true);
+  const area = member.store.model("firm").objects.find(object => object.id === "matters")?.fields.find(field => field.id === "practiceArea");
+  expect(area?.options.slice(-2)).toEqual(["Other", "Steuerrecht"]);
+  expect(member.store.records("firm", member.actor, "matters").map(matter => matter.values)).toEqual([{ name: "Steuer", fileNumber: "2026/9", practiceArea: "Steuerrecht" }]);
+  expect(member.store.model("firm").objects.some(object => object.id.startsWith("projectDetails_"))).toBe(false);
+  const pending = member.store.pending("firm", 100, member.actor).map(entry => entry.change.kind === "record" ? BackOfficeRecordSchema.parse(entry.change.data).objectId : entry.change.kind);
+  expect(pending.indexOf("model")).toBeLessThan(pending.indexOf("matters"));
 });
 
 test("at a firm a member without edit rights keeps the details until someone may move them", async () => {

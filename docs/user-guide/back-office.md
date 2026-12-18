@@ -60,7 +60,7 @@ To give every project another field, such as a court case number, open **Data mo
 
 Projects made with an earlier project template (Legal matter, Contracts, Research, Internal, Operations or one of your own) had details of their own, such as Opposing party or Contract value. The first time LegalWork opens such a project, it moves them once:
 
-- Matter details (file number, subject, practice area, responsible person, status, opening date, external reference, department) go to the project's matter. A project with a matter number, opposing party, subject, responsible person, opening date, court or external reference but no matter gets one: the matter with that file number, or a new matter named after the project. A matter field that has a value already keeps it.
+- Matter details (file number, subject, practice area, responsible person, status, opening date, external reference, department) go to the project's matter. A practice area the matter's list lacks is added to it. With several responsible people, the first becomes the matter's lead lawyer, and all of them are also kept in the details table. A project with a matter number, opposing party, subject, responsible person, opening date, court or external reference but no matter gets one: the matter with that file number, or a new matter named after the project. A matter field that has a value already keeps it.
 - The opposing party, counterparty and court become parties of the matter.
 - Everything else goes to a table for its template, such as **Contract details** or **Legal matter details**, with one row per project and only the fields that were filled in. The project's record links its row, and whoever can see the project can see the row.
 - **Project type** is set from the template.
