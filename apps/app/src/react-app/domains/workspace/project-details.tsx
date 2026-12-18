@@ -21,7 +21,6 @@ import { DetailsPage, DetailsPages, DetailsRow, DetailsSection } from "./details
 import { ObjectIcon } from "../back-office/object-icon";
 import { ProjectRecordValues } from "./project-record-values";
 import { ProjectName } from "./project-name";
-import { ProjectMetadata } from "./project-metadata";
 import { ProjectNoteDialog, useProjectNotesFolder } from "./project-note-dialog";
 import { ProjectTaskDialog } from "./project-task-dialog";
 import { NextProjectDeadline } from "../calendar/upcoming-deadlines";
@@ -106,11 +105,10 @@ export function ProjectDetails(props: {
   const [noteOpen, setNoteOpen] = useState(false);
   const [creatingReview, setCreatingReview] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
-  const [editMetadata, setEditMetadata] = useState<ProjectDetails | null>(null);
   // What the details open is a page of the sidebar with a back button, not a dialog over the app.
   const [page, setPage] = useState<ReactNode>(null);
   const back = () => {
-    setPage(null); setSection(null); setEditMetadata(null); setCreatingReview(false); setNoteOpen(false); setTaskOpen(false);
+    setPage(null); setSection(null); setCreatingReview(false); setNoteOpen(false); setTaskOpen(false);
   };
   useEffect(back, [workspaceId, client.baseUrl]);
   const details = useQuery({
@@ -126,7 +124,7 @@ export function ProjectDetails(props: {
   const syncRole = useProjectSyncStore(state => state.roles[workspaceId]);
   const waitsForOwner = Boolean(details.data?.projectId && !projectRecordId && recordPage.isSuccess && syncRole === "member");
   const empty = (text: string, icon?: ReactNode) => <DetailsRow muted icon={icon} label={text} />;
-  const paged = page !== null || section !== null || editMetadata !== null || creatingReview || (noteOpen && Boolean(notesFolder)) || taskOpen;
+  const paged = page !== null || section !== null || creatingReview || (noteOpen && Boolean(notesFolder)) || taskOpen;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-sm" data-testid="project-details" aria-label={t("projects.details.title")}>
@@ -142,7 +140,6 @@ export function ProjectDetails(props: {
           <DropdownMenuContent align="end">
             {/* The project is edited as its record in Back Office, in a tab of its own. */}
             <DropdownMenuItem onClick={() => projectRecordId ? requestTab(backOfficeRecordTab("projects", projectRecordId, props.name)) : setSection("edit")}><Pencil />{t("projects.edit_project")}</DropdownMenuItem>
-            <DropdownMenuItem disabled={!details.data} onClick={() => setEditMetadata(details.data ?? null)}><Settings2 />{t("projects.customize_connections")}</DropdownMenuItem>
             <DropdownMenuItem onClick={() => setSection("scheduled")}><CalendarClock />{t("projects.scheduled_tasks")}</DropdownMenuItem>
             <DropdownMenuItem onClick={() => navigate(`/settings/billing?project=${encodeURIComponent(workspaceId)}`)}><Settings2 />{t("back_office.billing.settings")}</DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -192,22 +189,6 @@ export function ProjectDetails(props: {
       }} />}
       {noteOpen && notesFolder ? <ProjectNoteDialog client={client} workspaceId={workspaceId} folder={notesFolder} onClose={() => setNoteOpen(false)} onSaved={refreshNotes} /> : null}
       {taskOpen ? <ProjectTaskDialog client={client} workspaceId={workspaceId} onClose={() => setTaskOpen(false)} /> : null}
-      <Dialog open={editMetadata !== null} onOpenChange={open => { if (!open) setEditMetadata(null); }}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader><DialogTitle>{t("projects.customize_connections")}</DialogTitle><DialogDescription>{t("projects.customize_connections_hint")}</DialogDescription></DialogHeader>
-          {editMetadata ? <ProjectMetadata client={client} details={editMetadata} onCancel={() => setEditMetadata(null)} onReload={async () => {
-            const data = await client.getProjectDetails(workspaceId);
-            queryClient.setQueryData(["project", workspaceId], data);
-            setEditMetadata(data);
-            return data;
-          }} onSave={async (fields) => {
-            const data = await client.updateProjectDetails(workspaceId, { revision: editMetadata.revision, fields });
-            queryClient.setQueryData(["project", workspaceId], data);
-            announceAppDataChanged("project");
-            setEditMetadata(null);
-          }} /> : null}
-        </DialogContent>
-      </Dialog>
       </>}</DetailsPage> : <>
       {/* Notices about the project, when there are any, above its sections. */}
       <div className="peer flex flex-col gap-2.5 px-5 pt-3 pb-3 empty:hidden">

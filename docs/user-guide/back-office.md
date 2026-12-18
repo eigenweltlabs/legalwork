@@ -99,7 +99,7 @@ A project has optional **Matters** and **Client** links. Matter number, status, 
 
 In **Project details** (the icon at the top of the project's right edge) **> ⋯ > Edit project**, which opens the project's record in Back Office, click **Not set** or the current record name to open the same searchable dropdown as the Back Office table. Choose a record or create one there. A single selection saves immediately. For multiple records, each selection saves immediately. Clients of linked matters appear with **via [matter name]**. Several projects can link the same record.
 
-For a custom role, add a field to the **Projects** type in **Data model**: a People field named Witnesses selects People records. In **Customize fields**, a project's record field has **Selection settings**: set the selection rules, allow multiple records, or enable **Show as a quick action**. Each shortcut fills that specific field. The arrow beside a linked record opens it in Back Office. Its × removes the project link.
+For a custom role, add a field to the **Projects** type in **Data model**: a People field named Witnesses selects People records. The arrow beside a linked record opens it in Back Office. Its × removes the project link.
 
 **Organisations** includes companies, courts, public authorities, law firms, associations and other institutions. Use **Organisation type** to distinguish them. Clients, people and matter parties can refer to an organisation.
 

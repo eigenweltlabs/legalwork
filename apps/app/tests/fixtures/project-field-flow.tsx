@@ -22,9 +22,7 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { projectFieldsSchema } = await import("@legalwork/types/workspace");
 const { createLegalworkServerClient, LegalworkServerError } = await import("../../src/app/lib/legalwork-server");
-const { ProjectMetadata } = await import("../../src/react-app/domains/workspace/project-metadata");
 const { ProjectProperties } = await import("../../src/react-app/domains/workspace/project-properties");
 const { t, setLocale } = await import("../../src/i18n");
 setLocale("en");
@@ -32,7 +30,6 @@ setLocale("en");
 const store = new BackOfficeStore(await openSqlite(":memory:"));
 const actor = { userId: "owner", model: true, edit: true, finance: true };
 const alice = store.saveRecord("local", actor, { objectId: "people", revision: 0, values: { name: "Alice" } });
-let recordWrites = 0;
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   backOffice: async (path: string, options?: { body?: unknown }) => {
@@ -41,7 +38,7 @@ const client = {
     const answer = answerRecordQuery(store, "local", actor, path, options?.body);
     if (answer) return answer;
     if (path === "/projects") return { projects: [] };
-    if (path === "/records" && options?.body) { recordWrites++; return { record: store.saveRecord("local", actor, options.body) }; }
+    if (path === "/records" && options?.body) return { record: store.saveRecord("local", actor, options.body) };
     throw new Error(`Unexpected request ${path}`);
   },
 };
@@ -49,9 +46,6 @@ const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 const host = document.createElement("div"); document.body.append(host);
 const root = createRoot(host);
 let renderKey = 0;
-const saves: ProjectField[][] = [];
-const save = async (fields: ProjectField[]) => { saves.push(projectFieldsSchema.parse(fields)); };
-const close = () => {};
 
 async function render(content: ReactNode, preserveState = false) {
   if (!preserveState) renderKey++;
@@ -77,41 +71,11 @@ async function type(label: string, value: string) {
 async function key(label: string, key: string) {
   await act(async () => input(label).dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
 }
-function lastSave() { const fields = saves.at(-1); assert.ok(fields); return fields; }
 
 try {
-  // A new field goes on the Projects type in Data model, never on one project (Customize fields adds none).
-  await render(<ProjectMetadata client={client} details={{ fields: [] }} onSave={save} onCancel={close} />);
-  assert.ok(![...document.querySelectorAll("button")].some(item => item.textContent?.trim() === t("projects.add_field")), "Customize fields adds no field");
   const empty: ProjectField = { id: "22222222-2222-4222-8222-222222222222", label: "Research note", labelSource: "custom", type: "text", value: null };
-
   const reference: ProjectField = { id: "11111111-1111-4111-8111-111111111111", label: "Witnesses", labelSource: "custom",
     type: "backoffice", objectId: "people", multiple: true, value: null };
-  const linked = { ...reference, value: { directoryId: "local:field-fixture", recordIds: [alice.id] } };
-  const populated: ProjectField[] = [
-    linked, { ...empty, value: "Check the governing-law clause" },
-    { id: "budget", label: "Budget", labelSource: "custom", type: "number", value: 0 },
-    { id: "due", label: "Due date", labelSource: "custom", type: "date", value: "2026-12-15" },
-    { id: "stage", label: "Stage", labelSource: "custom", type: "select", options: ["Draft", "Approved"], value: "Approved" },
-  ];
-  await render(<ProjectMetadata client={client} details={{ fields: populated }} onSave={save} onCancel={close} />);
-  await type(t("projects.field_name"), "Expert witnesses");
-  await type(t("projects.options"), "Draft, Approved, Closed");
-  await click(t("projects.save"));
-  assert.deepEqual(lastSave(), [
-    { ...linked, label: "Expert witnesses" }, ...populated.slice(1, -1), { ...populated[4], options: ["Draft", "Approved", "Closed"] },
-  ], "Editing field definitions preserves every project value and the original record IDs");
-  assert.equal(recordWrites, 0);
-
-  const choice: ProjectField = { id: "stage", label: "Stage", labelSource: "custom", type: "select", options: ["Draft", "Approved"], value: null };
-  const remoteChoice = { ...choice, options: ["Remote choice"] };
-  await render(<ProjectMetadata client={client} details={{ fields: [choice] }}
-    onSave={async () => { throw new LegalworkServerError(409, "project_changed", "Changed elsewhere"); }}
-    onReload={async () => ({ fields: [remoteChoice] })} onCancel={close} />);
-  await type(t("projects.options"), "Local draft choice"); await click(t("projects.save"));
-  await click(t("projects.reload_fields"));
-  assert.equal(input(t("projects.options")).value, "Remote choice", "Explicit reload resets the option input as well as the underlying field definition");
-
   const primary: ProjectField = { id: "matter", label: "Matters", labelSource: "suggested", type: "backoffice", objectId: "matters", multiple: true, quickAction: true, value: null };
   const values: { id: string; value: ProjectField["value"] }[] = [];
   await render(<ProjectProperties client={client} fields={[empty, reference, primary]} onSave={async (id, value) => { values.push({ id, value }); }} />);
@@ -124,10 +88,6 @@ try {
   assert.deepEqual(values, [{ id: empty.id, value: "Filled from Home" }]);
 
   const quickRole = { ...reference, quickAction: true };
-  await render(<ProjectMetadata client={client} details={{ fields: [reference] }} onSave={save} onCancel={close} />);
-  const toggle = [...document.querySelectorAll("label")].find(label => label.textContent?.includes(t("projects.field_quick_action")))?.querySelector<HTMLInputElement>('input[type="checkbox"]');
-  assert.ok(toggle); await act(async () => toggle.click()); await click(t("projects.save"));
-  assert.deepEqual(lastSave(), [quickRole]);
   const oldValues: ProjectField["value"][] = [], freshValues: ProjectField["value"][] = [];
   await render(<ProjectProperties client={client} fields={[quickRole]} onSave={async (_id, value) => {
     oldValues.push(value); throw new LegalworkServerError(409, "project_changed", "Changed elsewhere");
