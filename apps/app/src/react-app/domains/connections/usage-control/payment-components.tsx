@@ -338,7 +338,7 @@ export function CardTopUp(props: Props & {
       <DialogContent className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{props.t(paidOperationId ? waiting ? "limits.topup_paid" : "limits.credits_added"
-            : another ? "limits.topup_again_title" : hosted && hosted.status !== "none" ? HOSTED_TEXT[hosted.status].title : "limits.topup")}</DialogTitle>
+            : another ? another.recent ? "limits.topup_again_recent_title" : "limits.topup_again_title" : hosted && hosted.status !== "none" ? HOSTED_TEXT[hosted.status].title : "limits.topup")}</DialogTitle>
           <DialogDescription>{props.t(paidOperationId ? "limits.topup_confirmed_hint"
             : another ? another.recent ? "limits.topup_again_recent" : "limits.topup_again_available"
             : hosted && hosted.status !== "none" ? HOSTED_TEXT[hosted.status].hint

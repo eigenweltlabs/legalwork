@@ -145,6 +145,7 @@ test("the server's recent payment stops a new checkout until the buyer confirms"
   await click(t("limits.topup"));
   await click(t("limits.continue_checkout"));
   expect(server.state.opened).toEqual([]);
+  expect(view.text()).toContain(t("limits.topup_again_recent_title"));
   expect(view.text()).toContain(t("limits.topup_again_recent"));
   await click(t("limits.add_another"));
   expect(server.state.opened).toEqual([CHECKOUT_URL]);
