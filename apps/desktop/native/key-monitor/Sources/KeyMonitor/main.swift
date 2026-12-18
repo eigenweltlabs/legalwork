@@ -306,8 +306,12 @@ private func meetingDocuments(_ app: NSRunningApplication) -> [MeetingDocument] 
     }
 }
 
-private func runMeetingActivityMode() -> Never {
-    struct Result: Encodable { let supported: Bool; let processes: [MeetingProcess] }
+private struct MeetingActivity: Encodable {
+    let supported: Bool
+    let processes: [MeetingProcess]
+}
+
+private func meetingActivity() -> MeetingActivity {
     var processes: [MeetingProcess] = []
     let supported: Bool
     if #available(macOS 14.2, *) {
@@ -344,10 +348,30 @@ private func runMeetingActivityMode() -> Never {
             }
         }
     } else { supported = false }
-    if let data = try? JSONEncoder().encode(Result(supported: supported, processes: processes)) {
-        FileHandle.standardOutput.write(data)
-        FileHandle.standardOutput.write(Data("\n".utf8))
+    return MeetingActivity(supported: supported, processes: processes)
+}
+
+// One helper answers every poll: each line on stdin gets one JSON line back.
+// Launching a process per poll made macOS check microphone, screen and
+// Accessibility permission and re-evaluate Bluetooth audio routing on every
+// launch.
+// The app closing stdin (quit, detection off) ends the helper.
+private func runMeetingActivityWatchMode() -> Never {
+    let respond = {
+        autoreleasepool {
+            guard let data = try? JSONEncoder().encode(meetingActivity()) else { return }
+            FileHandle.standardOutput.write(data + Data("\n".utf8))
+        }
     }
+    FileHandle.standardInput.readabilityHandler = { handle in
+        let data = handle.availableData
+        if data.isEmpty { exit(0) }
+        // The app sends one request at a time; a burst still gets one answer.
+        if data.contains(UInt8(ascii: "\n")) { DispatchQueue.main.async(execute: respond) }
+    }
+    FileHandle.standardOutput.write(Data("\"ready\"\n".utf8))
+    // NSWorkspace.runningApplications only updates while the main run loop runs.
+    RunLoop.main.run()
     exit(0)
 }
 
@@ -383,7 +407,7 @@ if let mode = modeArguments.first {
     case "--dictation-input": runDictationInputMode()
     case "--paste": runPasteMode()
     case "--prepare-paste": runPreparePasteMode()
-    case "--meeting-activity": runMeetingActivityMode()
+    case "--watch-meeting-activity": runMeetingActivityWatchMode()
     case "--workday-foreground": runWorkdayForeground(documentRequested: modeArguments.dropFirst().first == "--document")
     case "--workday-accessibility": runWorkdayAccessibility(requested: modeArguments.dropFirst().first == "--request")
     case "--watch-focused-display": runFocusedDisplayMode()
