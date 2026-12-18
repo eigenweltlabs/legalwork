@@ -56,7 +56,7 @@ Until someone opens the project or renames it, it takes the matter's name whenev
 
 When a project that follows its matters gets another matter, LegalWork asks **Add another matter?** first: that matter's people get the project too. Choose **Add matter** or **Cancel**.
 
-To give every project another field, such as a court case number, open **Data model**, choose **Projects** and add the field. Open **Project details** (the icon at the top of the project's right edge) **> ⋯ > Edit project** to see the field in any project. The fields LegalWork needs (Name, Matters, Clients and Project type) are locked, like those of Matters and Clients.
+To give every project another field, such as a court case number, open **Data model**, choose **Projects** and add the field. Open **Project details** (the icon at the top of the project's right edge) **> ⋯ > Edit project** to open the project's record and see the field. The fields LegalWork needs (Name, Matters, Clients and Project type) are locked, like those of Matters and Clients.
 
 Projects made with an earlier project template (Legal matter, Contracts, Research, Internal, Operations or one of your own) had details of their own, such as Opposing party or Contract value. The first time LegalWork opens such a project, it moves them once:
 
@@ -97,7 +97,7 @@ Drag a Kanban card onto another stage to update its grouping field. The card mov
 
 A project has optional **Matters** and **Client** links. Matter number, status, practice area and matter clients live on the linked matter. Use **Client** for a direct project assignment. Fields added to the **Projects** type in **Data model** are the same for every project; a field added in **Customize fields** belongs to one project.
 
-In **Project details** (the icon at the top of the project's right edge) **> ⋯ > Edit project**, click **Not set** or the current record name to open the same searchable dropdown as the Back Office table. Choose a record or create one there. A single selection saves immediately. For multiple records, each selection saves immediately. Clients of linked matters appear with **via [matter name]**. Several projects can link the same record.
+In **Project details** (the icon at the top of the project's right edge) **> ⋯ > Edit project**, which opens the project's record in Back Office, click **Not set** or the current record name to open the same searchable dropdown as the Back Office table. Choose a record or create one there. A single selection saves immediately. For multiple records, each selection saves immediately. Clients of linked matters appear with **via [matter name]**. Several projects can link the same record.
 
 Choose **Customize fields > Add field** for a custom role or field. A People field named Witnesses selects People records. Under **Selection settings**, set the selection rules, allow multiple records, or enable **Show as a quick action**. Each shortcut fills that specific field. The arrow beside a linked record opens it in Back Office. Its × removes the project link.
 

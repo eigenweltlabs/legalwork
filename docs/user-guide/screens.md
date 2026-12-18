@@ -46,7 +46,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Create a project > Project name | Create by name alone or connect suggested matters, clients and folders | [Projects](projects-sharing.md#create-and-set-up-a-project) |
 | Create a project > Matter and Client rows | Connect or create multiple matters and clients, or remove a selection with × | [Projects](projects-sharing.md#create-a-matter-or-client-along-the-way) |
 | Create a project > Folders | Add a suggested matter folder with New, search or browse inline, edit or remove a folder, and choose the main folder | [Projects](projects-sharing.md#choose-project-folders) |
-| Project details > ⋯ > Edit project | Rename the project, edit its records and see linked matters and clients | [Projects](projects-sharing.md) |
+| Project details > ⋯ > Edit project | Opens the project's record in Back Office: rename the project, edit its records and see linked matters and clients | [Projects](projects-sharing.md) |
 | Project details > ⋯ > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
 | Project Files | Local files and linked storage, with import and document panels | [Files](files-documents.md), [Storage](connected-storage.md) |
 | Files | Browse connected storage, share LegalStorage folders, see a file's versions and restore from Trash | [Files page](files-documents.md#the-files-page), [LegalStorage](files-documents.md#legalstorage) |

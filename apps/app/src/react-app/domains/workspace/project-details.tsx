@@ -133,7 +133,8 @@ export function ProjectDetails(props: {
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("projects.project_options")}><Ellipsis /></Button>} />
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => setSection("edit")}><Pencil />{t("projects.edit_project")}</DropdownMenuItem>
+            {/* The project is edited as its record in Back Office, in a tab of its own. */}
+            <DropdownMenuItem onClick={() => projectRecordId ? requestTab(backOfficeRecordTab("projects", projectRecordId, props.name)) : setSection("edit")}><Pencil />{t("projects.edit_project")}</DropdownMenuItem>
             <DropdownMenuItem disabled={!details.data} onClick={() => setEditMetadata(details.data ?? null)}><Settings2 />{t("projects.customize_connections")}</DropdownMenuItem>
             <DropdownMenuItem onClick={() => setSection("scheduled")}><CalendarClock />{t("projects.scheduled_tasks")}</DropdownMenuItem>
             <DropdownMenuItem onClick={() => navigate(`/settings/billing?project=${encodeURIComponent(workspaceId)}`)}><Settings2 />{t("back_office.billing.settings")}</DropdownMenuItem>

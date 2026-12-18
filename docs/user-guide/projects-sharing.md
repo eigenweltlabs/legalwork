@@ -48,7 +48,7 @@ Upgrading moves the existing `.opencode` and `.legalwork` folders, including sav
 
 During migration, the startup screen shows the current stage and project, with actual file, byte or chat counts. The progress bar measures the current stage; it is not an estimate of time remaining. While LegalWork is still finding the total, the bar shows activity and the amount already processed. Keep LegalWork open until migration finishes. If migration reports an error, restart LegalWork to resume; do not delete its data or recovery copies. An unavailable document folder remains pending until it is reconnected.
 
-In **Project details** (the icon at the top of the project's right edge), choose **⋯ > Edit project**. Click **Not set** beside a record field or click a linked record’s name to open its dropdown. Search for a record or choose **Create** to add one. A single selection saves immediately. For a field that allows several records, each click saves the link and leaves the picker open. A project can link several matters, and a matter can belong to several projects.
+In **Project details** (the icon at the top of the project's right edge), choose **⋯ > Edit project**. The project's record opens in Back Office, in a tab of its own. Click **Not set** beside a record field or click a linked record’s name to open its dropdown. Search for a record or choose **Create** to add one. A single selection saves immediately. For a field that allows several records, each click saves the link and leaves the picker open. A project can link several matters, and a matter can belong to several projects.
 
 Below the fields, **From the linked matters** shows each linked matter with its file number and clients. These belong to the matter: click the matter's or a client's name to open and change it in Back Office.
 
@@ -106,7 +106,7 @@ What you open here, such as **Change permissions**, **Instructions for this proj
 
 Use the pin beside the project's name to keep the project in the sidebar. If a sync warning appears at the top, select it to inspect the affected items and the available actions.
 
-Choose **⋯ > Edit project** to rename the project or change its linked records and field values. Choose **⋯ > Scheduled tasks** and select a task to open its schedule and run history in **Scheduled**. The **⋯** menu also has **Customize fields**, **Billing settings**, **New Tabular Review**, **Add note**, **New task** and **Record**.
+Choose **⋯ > Edit project** to open the project's record in Back Office, where you rename the project or change its linked records and field values. Choose **⋯ > Scheduled tasks** and select a task to open its schedule and run history in **Scheduled**. The **⋯** menu also has **Customize fields**, **Billing settings**, **New Tabular Review**, **Add note**, **New task** and **Record**.
 
 Open **+ > More > Notes** to see saved project notes, including ones created by the assistant. The list refreshes after a note is added. Notes provide reusable project context. A new chat does not automatically treat details from earlier chats as established facts.
 
