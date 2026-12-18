@@ -97,6 +97,22 @@ test("a Checkout payment is followed from the browser to its credits, without a 
   expect(server.state.actions.filter((action) => action.action === "checkout")).toHaveLength(1);
 });
 
+test("Add credits starts at the form again while an earlier payment page is unpaid", async () => {
+  const server = platform();
+  const view = await render(server);
+  await click(t("limits.topup"));
+  await click(t("limits.continue_checkout"));
+  await click(t("common.close"));
+  await click(t("limits.topup"));
+  expect(view.text()).toContain(t("limits.topup_hint"));
+  expect(view.text()).not.toContain(t("limits.hosted_step_paying"));
+  // Paying again goes through the server, which resumes or replaces the unpaid page.
+  await click(t("limits.continue_checkout"));
+  expect(view.text()).toContain(t("limits.hosted_step_paying"));
+  expect(server.state.actions.filter((action) => action.action === "checkout")).toHaveLength(2);
+  expect(server.state.opened).toEqual([CHECKOUT_URL, CHECKOUT_URL]);
+});
+
 test("Try again after a canceled payment asks first when credits are already available", async () => {
   const server = platform();
   const view = await render(server);

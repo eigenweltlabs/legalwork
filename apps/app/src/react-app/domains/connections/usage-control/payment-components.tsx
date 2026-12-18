@@ -172,6 +172,11 @@ export function CardTopUp(props: Props & {
   const [hostedChecking, setHostedChecking] = useState(false);
   const [hostedFailed, setHostedFailed] = useState(false);
   const [stillOpen, setStillOpen] = useState(false);
+  // Add credits always starts at the form: an unpaid earlier payment page stays
+  // followed in the background, and paying again resumes or replaces it. Only a
+  // payment already submitted is shown instead, since it can no longer be stopped.
+  const [hostedAside, setHostedAside] = useState(false);
+  const shownHosted = hostedAside && hosted?.status !== "processing" ? null : hosted;
   // Automatic checks stop after a while; a manual check or a return to the app resumes them.
   const [hostedPaused, setHostedPaused] = useState(false);
   const [another, setAnother] = useState<{ amountCents: number; recent: boolean } | null>(null);
@@ -275,6 +280,7 @@ export function CardTopUp(props: Props & {
     setAnother(null);
     setStillOpen(false);
     setHostedFailed(false);
+    setHostedAside(false);
     // Instead of charging again, the server answers with a purchase paid moments ago.
     if (next.status === "paid" && next.operationId !== operationId) {
       setAnother({ amountCents, recent: true });
@@ -326,9 +332,10 @@ export function CardTopUp(props: Props & {
       open={open}
       onOpenChange={(value) => {
         if (props.busy || confirming) return;
-        if (value && !waiting) {
-          setPaidOperationId(null);
+        if (value) {
+          if (!waiting) setPaidOperationId(null);
           setAnother(null);
+          setHostedAside(true);
           if (!hostedInProgress(hosted)) setHosted(null);
         }
         setOpen(value);
@@ -341,10 +348,10 @@ export function CardTopUp(props: Props & {
       <DialogContent className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{props.t(paidOperationId ? waiting ? "limits.topup_paid" : "limits.credits_added"
-            : another ? another.recent ? "limits.topup_again_recent_title" : "limits.topup_again_title" : hosted && hosted.status !== "none" ? HOSTED_TEXT[hosted.status].title : "limits.topup")}</DialogTitle>
+            : another ? another.recent ? "limits.topup_again_recent_title" : "limits.topup_again_title" : shownHosted && shownHosted.status !== "none" ? HOSTED_TEXT[shownHosted.status].title : "limits.topup")}</DialogTitle>
           <DialogDescription>{props.t(paidOperationId ? "limits.topup_confirmed_hint"
             : another ? another.recent ? "limits.topup_again_recent" : "limits.topup_again_available"
-            : hosted && hosted.status !== "none" ? HOSTED_TEXT[hosted.status].hint
+            : shownHosted && shownHosted.status !== "none" ? HOSTED_TEXT[shownHosted.status].hint
             : props.trialUsage ? "limits.trial_topup_hint" : "limits.topup_hint")}</DialogDescription>
         </DialogHeader>
         {open && (paidOperationId ? <div className="space-y-4">
@@ -364,12 +371,12 @@ export function CardTopUp(props: Props & {
             {props.t("limits.add_another")} · {money(another.amountCents)}
           </Button>
           {hostedFailed && <p role="alert" className="text-sm text-destructive">{props.t("limits.action_error")}</p>}
-        </div> : hosted && hosted.status !== "none" ? <HostedTopUpView hosted={hosted} t={props.t} busy={props.busy}
+        </div> : shownHosted && shownHosted.status !== "none" ? <HostedTopUpView hosted={shownHosted} t={props.t} busy={props.busy}
           checking={hostedChecking} paused={hostedPaused} failed={hostedFailed} stillOpen={stillOpen}
           onCheck={() => setHostedAttempt(value => value + 1)}
           onOpenPage={url => void transport.open(url)}
-          onCancel={() => void cancelHosted(hosted.operationId)}
-          onRetry={() => void retryHosted(hosted.operationId)}
+          onCancel={() => void cancelHosted(shownHosted.operationId)}
+          onRetry={() => void retryHosted(shownHosted.operationId)}
           onClose={() => setOpen(false)} returnLabel={props.returnLabel ?? "limits.done"} />
         : <TopUpForm {...props} busy={props.busy || confirming} onConfirming={setConfirming} onPaid={setPaidOperationId}
           onCheckout={startCheckout} initialAmountCents={lastAmountCents} />)}
