@@ -947,7 +947,6 @@ describe("project sync between computers", () => {
     await runProjectSync(owner.config, { platform });
     await runProjectSync(member.config, { platform });
     expect((await readProjectDetails(copy.path)).fields).toEqual([]);
-    expect((await readProjectDetails(copy.path)).detailsMoved).toBeUndefined();
     const local: BackOfficeActor = { userId: "local", model: true, edit: true, finance: true };
     // The owner's record links its row of the Internal project details; the colleague's computer made none.
     const id = (await readProjectDetails(akte.path)).projectId ?? "";

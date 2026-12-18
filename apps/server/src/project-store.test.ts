@@ -57,6 +57,7 @@ test("metadata reads do not create files; typed fields survive reopening without
     version: 1,
     revision: 0,
     fields: [],
+    detailsMoved: true,
   });
   expect(await readdir(root)).toEqual(["contract.txt"]);
   const saved = await updateProjectDetails(root, {
@@ -164,7 +165,7 @@ test("an explicitly empty schema is saved and stays empty", async () => {
   const { initializeProjectFields, parseProjectFields } = await import("./project-store.js");
   const root = await folder();
   const created = await initializeProjectFields(root, []);
-  expect(created).toEqual({ version: 1, revision: 1, fields: [] });
+  expect(created).toEqual({ version: 1, revision: 1, fields: [], detailsMoved: true });
   const later = parseProjectFields([{ id: "client", label: "Client", type: "text", value: null }]);
   expect(await initializeProjectFields(root, later)).toEqual(created);
   expect(await readProjectDetails(root)).toEqual(created);

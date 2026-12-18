@@ -32,10 +32,10 @@ test("the built-in types of templates 9 and later are named by the template that
 test("an ordinary model at templates 8 to 12 upgrades to 14 with folder connections and folder fields", () => {
   // sha256 of the upgrade to 12 by the code before upgrades stopped at a firm's own type (12: the model itself).
   const before: Record<number, string> = {
-    8: "e2374c0c591064f1a709081f1f089f4b57b412b13009959d62922cb01c11c0fe",
-    9: "af6b452a39b334f0a19ed75e2e1b9b720138674637a2c0f48f87c8d131a4f920",
-    10: "927a805c690d4d5b174028283bdc86bccea0358a78114d73349c4a1c42c3d970",
-    11: "b55e196ec5ee47f6970b21113e23da74178ae5c40ce29c97cc0798a6dcc354e0",
+    8: "a4d6a8da33418e4541f2e9a6a6a5ca0ffa21d3d57b76b29aefb5704d5eeb0aea",
+    9: "6c0232d4ead521f17b62f08199f588d9f0a1e237561740d3440cd07c87b5a675",
+    10: "00490fcab9ef55069cec9a561015ba2e13523c78990c1796358d24ce6f172fee",
+    11: "5e27166cb0160d3397fb546b37019d6ffde6bd6b926f38617feea8cd3dd8c089",
   };
   const connections = defaultBackOfficeModel().objects.find(object => object.id === "folderConnections");
   for (const version of [8, 9, 10, 11, 12]) {

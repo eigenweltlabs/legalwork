@@ -41,7 +41,12 @@ async function project(config: ServerConfig, name: string, fields: ProjectField[
   const folderPath = join(config.projectsDirectory ?? "", name);
   await mkdir(folderPath, { recursive: true });
   const { workspace } = await registerLocalProject(config, { folderPath, name, preset: "starter" });
-  if (fields.length) await updateProjectDetails(workspace.path, { revision: 0, fields });
+  if (!fields.length) return workspace;
+  // As an older version wrote it: without the mark of the move.
+  await updateProjectDetails(workspace.path, { revision: 0, fields });
+  const file = join(workspace.path, ".legalwork", "project.json");
+  const { detailsMoved: _moved, ...older } = JSON.parse(await readFile(file, "utf8"));
+  await writeFile(file, JSON.stringify(older));
   return workspace;
 }
 

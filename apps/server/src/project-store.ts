@@ -165,7 +165,8 @@ export async function readProjectDetails(
     if (!parsed.success) throw new Error(parsed.error.message);
     return parsed.data;
   } catch (error) {
-    if (missing(error)) return { version: 1, revision: 0, fields: [] };
+    // No project.json yet: nothing from before project records to move (back-office/project-details.ts).
+    if (missing(error)) return { version: 1, revision: 0, fields: [], detailsMoved: true };
     throw new ApiError(
       422,
       "invalid_project_metadata",
