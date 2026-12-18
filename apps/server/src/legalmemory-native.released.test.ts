@@ -24,6 +24,8 @@ test.skipIf(!binary).each(["native", "v1 import"])("released LegalMemory preserv
   const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-native-legalmemory-")));
   for (const name of ["home", "config", "data", "cache", "state", "project", "other", "plugin", "probe"]) await mkdir(join(root, name));
   let validUntil = Infinity;
+  let expiredReads = 0;
+  let releaseChallenges: Promise<void> | undefined;
   let modelCalls = 0, refreshes = 0, initializations = 0, treeCalls = 0, toolCalls = 0, deleteCalls = 0;
   let redirectTree = false, redirectHits = 0;
   const redirectTarget = Bun.serve({ port: 0, fetch() { redirectHits++; return Response.json({ roots: [] }); } });
@@ -50,14 +52,21 @@ test.skipIf(!binary).each(["native", "v1 import"])("released LegalMemory preserv
       if (body.get("grant_type") === "refresh_token") {
         refreshes++;
         if (body.get("refresh_token") !== acceptedRefresh) return Response.json({ error: "invalid_grant" }, { status: 400 });
-        // Hold one token request briefly so concurrent native tool reads overlap.
+        // Simulate a token endpoint round trip while the engine shares the in-flight refresh.
         await Bun.sleep(50);
         acceptedAccess = `fixture-rotated-${refreshes}`; acceptedRefresh = `fixture-refresh-${refreshes}`;
       }
       validUntil = Date.now() + (body.get("grant_type") === "refresh_token" ? 3_600_000 : 5000);
       return Response.json({ access_token: acceptedAccess, refresh_token: acceptedRefresh, expires_in: body.get("grant_type") === "refresh_token" ? 3600 : 5, token_type: "Bearer" });
     }
-    if (request.headers.get("authorization") !== `Bearer ${acceptedAccess}` || Date.now() >= validUntil) return new Response("Authentication required", { status: 401, headers: { "WWW-Authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"` } });
+    const expired = Date.now() >= validUntil;
+    if (request.headers.get("authorization") !== `Bearer ${acceptedAccess}` || expired) {
+      if (releaseChallenges && expired && url.pathname === "/mcp" && request.method === "POST") {
+        expiredReads++;
+        await releaseChallenges;
+      }
+      return new Response("Authentication required", { status: 401, headers: { "WWW-Authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"` } });
+    }
     if (url.pathname === "/api/tree" || url.pathname.startsWith("/api/tree/")) {
       treeCalls++;
       if (redirectTree) return Response.redirect(redirectTarget.url.href);
@@ -143,7 +152,16 @@ test.skipIf(!binary).each(["native", "v1 import"])("released LegalMemory preserv
     await Bun.sleep(Math.max(0, credential.value.expires - Date.now()) + 20);
     const live = await client.session.create({ location, agent: "build", model: { providerID: "fixture", id: "fixture" }, permissions: [{ action: "legalmemory_list_connectors", resource: "*", effect: "allow" }] });
     const initializeBefore = initializations;
-    const [tree, nativeRead] = await Promise.all([request({ type: "tree", name: "roots", params: {} }), client.rpc.call({ rpcID: "legalwork.legalmemory-fixture", method: "tool", location, input: { sessionID: live.id } })]);
+    // Both reads must hit the expired token before either 401 can trigger rotation.
+    // A late 401 after rotation would challenge the new token and start a second refresh.
+    const challenges = Promise.withResolvers<void>();
+    releaseChallenges = challenges.promise;
+    const [tree, nativeRead] = await Promise.all([
+      request({ type: "tree", name: "roots", params: {} }),
+      client.rpc.call({ rpcID: "legalwork.legalmemory-fixture", method: "tool", location, input: { sessionID: live.id } }),
+      eventually(async () => expiredReads, count => count === 2).finally(challenges.resolve),
+    ]);
+    releaseChallenges = undefined;
     expect(tree.ok).toBe(true); expect(JSON.stringify(nativeRead.output)).toContain(fullText); expect(refreshes).toBe(1); expect(initializations).toBe(initializeBefore);
     const rotated = (await client.credential.list()).find(entry => entry.id === credential.id);
     expect(rotated?.value.type === "oauth" && rotated.value.refresh === acceptedRefresh).toBe(true);
