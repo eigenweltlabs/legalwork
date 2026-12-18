@@ -6,8 +6,27 @@ import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 import { t } from "@/i18n";
 
+/**
+ * Inside DialogPage, a dialog is a page of a side panel instead of a window
+ * over the app: `page` until its Dialog, `root` until its DialogContent,
+ * `content` inside it. A dialog that page opens is a dialog again.
+ */
+const DialogPageContext = React.createContext<{ stage: "page" | "root" | "content"; close: () => void } | null>(null)
+
+/** Shows the dialog inside it as a page of a side panel; closing it goes back. */
+function DialogPage({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
+  return <DialogPageContext.Provider value={{ stage: "page", close: onClose }}>{children}</DialogPageContext.Provider>
+}
+
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  const page = React.use(DialogPageContext)
+  if (page?.stage === "page") {
+    const { children } = props
+    return props.open === false ? null : <DialogPageContext.Provider value={{ stage: "root", close: page.close }}>
+      {typeof children === "function" ? children({ payload: undefined }) : children}
+    </DialogPageContext.Provider>
+  }
+  return <DialogPageContext.Provider value={null}><DialogPrimitive.Root data-slot="dialog" {...props} /></DialogPageContext.Provider>
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
@@ -45,6 +64,7 @@ function DialogContent({
   portalClassName,
   keepMounted,
   container,
+  pageClassName,
   children,
   showCloseButton = true,
   ...props
@@ -55,7 +75,17 @@ function DialogContent({
   keepMounted?: boolean
   /** Constrain the backdrop and popup to a positioned workspace pane. */
   container?: DialogPrimitive.Portal.Props["container"]
+  /** Its layout as a page of a side panel (DialogPage), instead of the window's. */
+  pageClassName?: string
 }) {
+  const page = React.use(DialogPageContext)
+  if (page?.stage === "root") {
+    return (
+      <DialogPageContext.Provider value={{ stage: "content", close: page.close }}>
+        <div data-slot="dialog-content" className={cn("flex min-w-0 flex-col gap-4 px-5 py-4 text-sm [&>*]:min-w-0", pageClassName)}>{children}</div>
+      </DialogPageContext.Provider>
+    )
+  }
   return (
     <DialogPortal className={portalClassName} keepMounted={keepMounted} container={container}>
       <DialogOverlay scoped={Boolean(container)} />
@@ -108,6 +138,16 @@ function DialogFooter({
 }: React.ComponentProps<"div"> & {
   showCloseButton?: boolean
 }) {
+  const page = React.use(DialogPageContext)
+  if (page?.stage === "content") {
+    return (
+      <div data-slot="dialog-footer" {...props}
+        className={cn("flex flex-wrap items-center justify-end gap-2 border-t border-border/70 pt-4", className)}>
+        {children}
+        {showCloseButton && <Button variant="outline" onClick={page.close}>{t("common.close")}</Button>}
+      </div>
+    )
+  }
   return (
     <div
       data-slot="dialog-footer"
@@ -128,6 +168,10 @@ function DialogFooter({
 }
 
 function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
+  const page = React.use(DialogPageContext)
+  if (page?.stage === "content") {
+    return <h2 data-slot="dialog-title" className="text-[15px] leading-snug font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]">{props.children}</h2>
+  }
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
@@ -144,6 +188,10 @@ function DialogDescription({
   className,
   ...props
 }: DialogPrimitive.Description.Props) {
+  const page = React.use(DialogPageContext)
+  if (page?.stage === "content") {
+    return <p data-slot="dialog-description" className="text-[13px] leading-relaxed text-muted-foreground">{props.children}</p>
+  }
   return (
     <DialogPrimitive.Description
       data-slot="dialog-description"
@@ -158,6 +206,7 @@ function DialogDescription({
 
 export {
   Dialog,
+  DialogPage,
   DialogClose,
   DialogContent,
   DialogDescription,

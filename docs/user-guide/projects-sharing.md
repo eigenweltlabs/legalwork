@@ -102,6 +102,8 @@ Choose **Project details** (the icon at the top of the project's right edge, abo
 - **Next deadline**: the next deadline in the coming 90 days. Select it to open it.
 - **Personalization**: choose **Instructions for this project** to review the project's instructions. When you ask the assistant to change them, it saves the update directly. Clearing the project instructions restores the global defaults.
 
+What you open here, such as **Change permissions**, **Instructions for this project**, the next deadline or an item of the **⋯** menu, opens in the same sidebar. Choose **Back** to return to the project details.
+
 Use the pin beside the project's name to keep the project in the sidebar. If a sync warning appears at the top, select it to inspect the affected items and the available actions.
 
 Choose **⋯ > Edit project** to rename the project or change its linked records and field values. Choose **⋯ > Scheduled tasks** and select a task to open its schedule and run history in **Scheduled**. The **⋯** menu also has **Customize fields**, **Billing settings**, **New Tabular Review**, **Add note**, **New task** and **Record**.

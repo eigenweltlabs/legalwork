@@ -1,7 +1,7 @@
 import { projectFieldsSchema, type ProjectDetails, type ProjectField } from "@legalwork/types/workspace";
 import { ProjectRemoteFolders } from "./project-remote-folders";
 import { ProjectScheduledTasks } from "./project-scheduled-tasks";
-import { useProjectPersonalisation } from "./project-personalisation-modal";
+import { ProjectPersonalisationSection } from "../settings/pages/project-personalisation-section";
 import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,7 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { cn } from "@/lib/utils";
 import { ProjectProperties } from "./project-properties";
 import { ProjectMatterClients } from "./project-matter-clients";
-import { DetailsRow } from "./details-row";
+import { DetailsPage, DetailsPages, DetailsRow } from "./details-row";
 import { ObjectIcon } from "../back-office/object-icon";
 import { ProjectRecordValues } from "./project-record-values";
 import { ProjectName } from "./project-name";
@@ -98,7 +98,6 @@ export function ProjectDetails(props: {
   const navigate = useNavigate();
   const requestTab = useRequestPanelTab({ kind: "workspace", workspaceId: props.projectId });
   const [section, setSection] = useState<"edit" | "scheduled" | null>(null);
-  const openPersonalisation = useProjectPersonalisation();
   const recordingActive = useRecorderStore((state) => Boolean(state.recording && state.recording.id !== state.dictationRecordingId));
   const recordingStarting = useRecorderStore((state) => state.starting || Boolean(state.importing) || Boolean(state.recording && state.recording.id === state.dictationRecordingId));
   const recordingFinalizing = useRecorderStore((state) => state.finalizing);
@@ -111,7 +110,12 @@ export function ProjectDetails(props: {
   const [creatingReview, setCreatingReview] = useState(false);
   const [taskOpen, setTaskOpen] = useState(false);
   const [editMetadata, setEditMetadata] = useState<ProjectDetails | null>(null);
-  useEffect(() => { setEditMetadata(null); }, [workspaceId, client.baseUrl]);
+  // What the details open is a page of the sidebar with a back button, not a dialog over the app.
+  const [page, setPage] = useState<ReactNode>(null);
+  const back = () => {
+    setPage(null); setSection(null); setEditMetadata(null); setCreatingReview(false); setNoteOpen(false); setTaskOpen(false);
+  };
+  useEffect(back, [workspaceId, client.baseUrl]);
   const details = useQuery({
     queryKey: ["project", workspaceId],
     queryFn: () => client.getProjectDetails(workspaceId),
@@ -121,9 +125,61 @@ export function ProjectDetails(props: {
   /** The project's own record in Back Office. */
   const projectRecordId = details.data?.projectId;
   const empty = (text: string, icon?: ReactNode) => <DetailsRow muted icon={icon} label={text} />;
+  const paged = page !== null || section !== null || editMetadata !== null || creatingReview || (noteOpen && Boolean(notesFolder)) || taskOpen;
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-background text-sm" data-testid="project-details" aria-label={t("projects.details.title")}>
+      <DetailsPages value={setPage}>
+      {paged ? <DetailsPage onBack={back}>{page ?? <>
+      <Dialog open={section !== null} onOpenChange={open => { if (!open) setSection(null); }}>
+        <DialogContent className="@container/project-page max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+          <DialogTitle>{t(section === "scheduled" ? "projects.scheduled_tasks" : "projects.edit_project")}</DialogTitle>
+          {section === "edit" && <>
+            <ProjectName name={props.name} onRename={props.onRename} />
+            <ProjectRemoteFolders client={client} workspaceId={workspaceId} />
+            <div>
+              {details.isPending ? <Notice>{t("projects.loading")}</Notice> : details.error ? <Notice error>{t("projects.failed")}</Notice> : details.data?.fields.length ? (
+                <ProjectProperties key={workspaceId} client={client} projectId={details.data.projectId} projectName={props.name} className="grid gap-x-10 space-y-0 @min-[640px]/project-page:grid-cols-2" fields={details.data.fields} onSave={async (id, value, previousSelection) => {
+                  if (!details.data) return;
+                  try {
+                    const data = await saveProjectField(client, workspaceId, details.data, id, value, previousSelection);
+                    queryClient.setQueryData(["project", workspaceId], data);
+                  } catch (error) {
+                    await details.refetch();
+                    throw error;
+                  }
+                }} />
+              ) : null}
+              {details.data && <ProjectRecordValues client={client} projectId={details.data.projectId} fields={details.data.fields} className="grid gap-x-10 space-y-0 @min-[640px]/project-page:grid-cols-2" />}
+              {details.data && <ProjectMatterClients client={client} fields={details.data.fields} projectId={details.data.projectId} />}
+            </div>
+          </>}
+          {section === "scheduled" && <ProjectScheduledTasks client={client} workspaceId={workspaceId} active={props.active} />}
+        </DialogContent>
+      </Dialog>
+      {creatingReview && <ReviewNameDialog client={client} workspaceId={workspaceId} onClose={() => setCreatingReview(false)} onSaved={review => {
+        void refreshReview(queryClient, workspaceId, review);
+        requestTab(reviewTab(review.id, review.name));
+      }} />}
+      {noteOpen && notesFolder ? <ProjectNoteDialog client={client} workspaceId={workspaceId} folder={notesFolder} onClose={() => setNoteOpen(false)} onSaved={refreshNotes} /> : null}
+      {taskOpen ? <ProjectTaskDialog client={client} workspaceId={workspaceId} onClose={() => setTaskOpen(false)} /> : null}
+      <Dialog open={editMetadata !== null} onOpenChange={open => { if (!open) setEditMetadata(null); }}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader><DialogTitle>{t("projects.customize_connections")}</DialogTitle><DialogDescription>{t("projects.customize_connections_hint")}</DialogDescription></DialogHeader>
+          {editMetadata ? <ProjectMetadata client={client} details={editMetadata} onCancel={() => setEditMetadata(null)} onReload={async () => {
+            const data = await client.getProjectDetails(workspaceId);
+            queryClient.setQueryData(["project", workspaceId], data);
+            setEditMetadata(data);
+            return data;
+          }} onSave={async (fields) => {
+            const data = await client.updateProjectDetails(workspaceId, { revision: editMetadata.revision, fields });
+            queryClient.setQueryData(["project", workspaceId], data);
+            announceAppDataChanged("project");
+            setEditMetadata(null);
+          }} /> : null}
+        </DialogContent>
+      </Dialog>
+      </>}</DetailsPage> : <>
       <header className="flex flex-col gap-2.5 px-5 pt-4 pb-3">
         <div className="flex items-start gap-1">
           <h2 className="min-w-0 flex-1 pt-1 text-[15px] leading-snug font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]">{props.name}</h2>
@@ -174,57 +230,15 @@ export function ProjectDetails(props: {
           empty={empty(t("projects.details.no_deadline"), <CalendarClock />)} />
       </DetailsSection>
       <DetailsSection title={t("personalisation.project_prompt_menu")}>
-        <DetailsRow icon={<WandSparkles />} label={t("projects.details.personalise")} onClick={() => openPersonalisation(props.projectId)} />
+        <DetailsRow icon={<WandSparkles />} label={t("projects.details.personalise")} onClick={() => setPage(<Dialog open>
+          <DialogContent>
+            <DialogHeader><DialogTitle>{t("personalisation.project_prompt_menu")}</DialogTitle><DialogDescription>{props.name}</DialogDescription></DialogHeader>
+            <ProjectPersonalisationSection client={client} workspaceId={workspaceId} projectName={props.name} active />
+          </DialogContent>
+        </Dialog>)} />
       </DetailsSection>
-
-      <Dialog open={section !== null} onOpenChange={open => { if (!open) setSection(null); }}>
-        <DialogContent className="@container/project-page max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-          <DialogTitle>{t(section === "scheduled" ? "projects.scheduled_tasks" : "projects.edit_project")}</DialogTitle>
-          {section === "edit" && <>
-            <ProjectName name={props.name} onRename={props.onRename} />
-            <ProjectRemoteFolders client={client} workspaceId={workspaceId} />
-            <div>
-              {details.isPending ? <Notice>{t("projects.loading")}</Notice> : details.error ? <Notice error>{t("projects.failed")}</Notice> : details.data?.fields.length ? (
-                <ProjectProperties key={workspaceId} client={client} projectId={details.data.projectId} projectName={props.name} className="grid gap-x-10 space-y-0 @min-[640px]/project-page:grid-cols-2" fields={details.data.fields} onSave={async (id, value, previousSelection) => {
-                  if (!details.data) return;
-                  try {
-                    const data = await saveProjectField(client, workspaceId, details.data, id, value, previousSelection);
-                    queryClient.setQueryData(["project", workspaceId], data);
-                  } catch (error) {
-                    await details.refetch();
-                    throw error;
-                  }
-                }} />
-              ) : null}
-              {details.data && <ProjectRecordValues client={client} projectId={details.data.projectId} fields={details.data.fields} className="grid gap-x-10 space-y-0 @min-[640px]/project-page:grid-cols-2" />}
-              {details.data && <ProjectMatterClients client={client} fields={details.data.fields} projectId={details.data.projectId} />}
-            </div>
-          </>}
-          {section === "scheduled" && <ProjectScheduledTasks client={client} workspaceId={workspaceId} active={props.active} />}
-        </DialogContent>
-      </Dialog>
-      {creatingReview && <ReviewNameDialog client={client} workspaceId={workspaceId} onClose={() => setCreatingReview(false)} onSaved={review => {
-        void refreshReview(queryClient, workspaceId, review);
-        requestTab(reviewTab(review.id, review.name));
-      }} />}
-      {noteOpen && notesFolder ? <ProjectNoteDialog client={client} workspaceId={workspaceId} folder={notesFolder} onClose={() => setNoteOpen(false)} onSaved={refreshNotes} /> : null}
-      {taskOpen ? <ProjectTaskDialog client={client} workspaceId={workspaceId} onClose={() => setTaskOpen(false)} /> : null}
-      <Dialog open={editMetadata !== null} onOpenChange={open => { if (!open) setEditMetadata(null); }}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-          <DialogHeader><DialogTitle>{t("projects.customize_connections")}</DialogTitle><DialogDescription>{t("projects.customize_connections_hint")}</DialogDescription></DialogHeader>
-          {editMetadata ? <ProjectMetadata client={client} details={editMetadata} onCancel={() => setEditMetadata(null)} onReload={async () => {
-            const data = await client.getProjectDetails(workspaceId);
-            queryClient.setQueryData(["project", workspaceId], data);
-            setEditMetadata(data);
-            return data;
-          }} onSave={async (fields) => {
-            const data = await client.updateProjectDetails(workspaceId, { revision: editMetadata.revision, fields });
-            queryClient.setQueryData(["project", workspaceId], data);
-            announceAppDataChanged("project");
-            setEditMetadata(null);
-          }} /> : null}
-        </DialogContent>
-      </Dialog>
+      </>}
+      </DetailsPages>
     </div>
   );
 }

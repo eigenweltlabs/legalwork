@@ -60,7 +60,7 @@ import { FolderKindIcon, LEGAL_STORAGE, folderDrive, folderProvider, onlyHere, u
 import type { BackOfficeAccessEntry, BackOfficeAccessRole, BackOfficeSharing } from "@legalwork/types/back-office";
 import { followLabel, plainEntry, removesViewer, roleLabel, sameSharing, saveRecordSharing, SharingPeople, sharingNames, useRecordSharing } from "../back-office/record-sharing";
 import { useProjectBackOffice } from "./project-record-field";
-import { DetailsRow } from "./details-row";
+import { DetailsRow, useDetailsPage } from "./details-row";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -184,6 +184,7 @@ const PERMISSION_ROWS = 5;
  */
 export function ProjectPermissions(props: { client: LegalworkServerClient; workspaceId: string; projectName: string }) {
   const [open, setOpen] = useState(false);
+  const openPage = useDetailsPage();
   const data = useProjectSyncStatus(props.client, props.workspaceId).data;
   const shared = data?.mode === "synced";
   const members = useTaskMembers({ client: shared ? props.client : null, workspaceId: props.workspaceId });
@@ -224,7 +225,9 @@ export function ProjectPermissions(props: { client: LegalworkServerClient; works
             : null}
         </ul>
       ) : null}
-      <DetailsRow icon={<UserPlus />} label={t("projects.details.change_permissions")} onClick={() => setOpen(true)} />
+      <DetailsRow icon={<UserPlus />} label={t("projects.details.change_permissions")} onClick={() => openPage
+        ? openPage(<ProjectShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => openPage(null)} />)
+        : setOpen(true)} />
       {open ? <ProjectShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => setOpen(false)} /> : null}
     </div>
   );

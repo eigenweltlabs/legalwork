@@ -143,8 +143,23 @@ try {
   assert.ok(create);
   await act(async () => create.click());
   await settle();
+  // It opens as a page of the sidebar with a back button, not as a dialog over the app.
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.equal(container.querySelector(`section[aria-label="${t("sidebar.backOffice")}"]`), null);
+  assert.equal(container.querySelector("h2")?.textContent, t("review.new"));
+  await click(t("common.back"));
+  assert.ok(bySection(t("sidebar.backOffice")));
+  const menuAgain = container.querySelector(`button[aria-label="${t("projects.project_options")}"]`);
+  assert.ok(menuAgain);
+  await act(async () => { menuAgain.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  await settle();
+  const again = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.trim() === t("projects.new_tabular_review"));
+  assert.ok(again);
+  await act(async () => again.click());
+  await settle();
   await click(t("review.create"));
   await settle();
+  assert.ok(bySection(t("sidebar.backOffice")), "Saving goes back to the details");
   assert.equal(reviews.length, 2);
   assert.equal(tabs.at(-1)?.id, `review:${reviews[0].id}`);
   await render(<section aria-label={t("projects.folders_files")}>
