@@ -33,6 +33,7 @@ const { ProjectDetails } = await import("../../src/react-app/domains/workspace/p
 const { ProjectFoldersPanel } = await import("../../src/react-app/domains/workspace/project-folders-panel");
 const { ProjectPersonalisationProvider } = await import("../../src/react-app/domains/workspace/project-personalisation-modal");
 const { PanelTabDestinationProvider } = await import("../../src/react-app/domains/session/panel/panel-tab-destination");
+const { backOfficeRecordTab } = await import("../../src/react-app/domains/session/panel/panel-tab-store");
 const { t } = await import("../../src/i18n");
 
 const projectId = "desktop-project", workspaceId = "server-workspace";
@@ -49,7 +50,7 @@ const saved = (name: string) => SavedReviewSchema.parse({
 const reviews = [saved("Supplier terms")];
 const client: LegalworkServerClient = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
-  getProjectDetails: async () => ({ version: 1, layout: 2, revision: 1, fields: [] }),
+  getProjectDetails: async () => ({ version: 1, layout: 2, revision: 1, fields: [], projectId: "project-record" }),
   projectFolderSources: async () => ({ sources: [] }),
   projectFolders: async () => ({ main: { name: "Original folder", path: "/example", location: { kind: "local" } }, folders: [] }),
   projectRemoteFolders: async () => ({ revision: 1, initialization: "ready", folders: [] }),
@@ -119,8 +120,11 @@ try {
   await render(<ProjectDetails client={client} workspaceId={workspaceId} projectId={projectId} name="Example" active isRemoteWorkspace
     onOpenFile={() => {}} onStartRecording={() => {}} />);
   assert.equal(container.querySelector("h2")?.textContent, "Example");
-  const records = bySection(t("projects.details.records"));
-  assert.equal(records.textContent?.replace(t("projects.details.records"), ""), "Matter and client rows");
+  const records = bySection(t("sidebar.backOffice"));
+  assert.equal(records.textContent?.replace(t("sidebar.backOffice"), ""), "Matter and client rows");
+  // The project itself opens in Back Office, in a tab of its own.
+  await click(t("projects.details.open_back_office"), records);
+  assert.deepEqual(tabs.at(-1), backOfficeRecordTab("projects", "project-record", "Example"));
   assert.ok(!container.textContent?.includes("Matter details"));
   // Only the next deadline shows: not later ones, cancelled ones or events.
   assert.ok(bySection(t("projects.next_deadline")).querySelector(".lw-project-deadline")?.textContent?.includes("Next filing"));

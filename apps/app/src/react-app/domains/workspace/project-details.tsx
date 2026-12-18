@@ -5,7 +5,7 @@ import { useProjectPersonalisation } from "./project-personalisation-modal";
 import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, ChevronRight, Ellipsis, Mic, Pencil, Pin, Settings2, Square, SquareCheck, StickyNote, TableProperties, WandSparkles } from "lucide-react";
+import { CalendarClock, ChevronRight, Ellipsis, Mic, Pencil, Pin, Settings2, Square, SquareArrowOutUpRight, SquareCheck, StickyNote, TableProperties, WandSparkles } from "lucide-react";
 import { LegalworkServerError, type LegalworkServerClient, type LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -66,9 +66,12 @@ async function saveProjectField(client: LegalworkServerClient, workspaceId: stri
 }
 
 /** A titled part of the details sidebar. */
-function DetailsSection({ title, children }: { title: string; children: ReactNode }) {
+function DetailsSection({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return <section aria-label={title} className="border-t border-border/70 px-3 py-3">
-    <h3 className="px-2 pb-1.5 text-xs font-medium text-muted-foreground">{title}</h3>
+    <div className="flex h-6 items-center gap-1 pb-1.5 ps-2">
+      <h3 className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">{title}</h3>
+      {action}
+    </div>
     {children}
   </section>;
 }
@@ -113,6 +116,8 @@ export function ProjectDetails(props: {
   });
   const notesFolder = useProjectNotesFolder(client, workspaceId);
   const refreshNotes = useRefreshProjectNotes(workspaceId);
+  /** The project's own record in Back Office. */
+  const projectRecordId = details.data?.projectId;
   const empty = (text: string) => <p className="px-2 py-1 text-[13px] text-muted-foreground">{text}</p>;
 
   return (
@@ -153,7 +158,11 @@ export function ProjectDetails(props: {
         </div>}
       </header>
 
-      <DetailsSection title={t("projects.details.records")}>
+      <DetailsSection title={t("sidebar.backOffice")} action={projectRecordId && <Tooltip>
+        <TooltipTrigger render={<Button variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={t("projects.details.open_back_office")}
+          onClick={() => requestTab(backOfficeRecordTab("projects", projectRecordId, props.name))}><SquareArrowOutUpRight /></Button>} />
+        <TooltipContent>{t("projects.details.open_back_office")}</TooltipContent>
+      </Tooltip>}>
         {details.data ? <ProjectMatterClients linksOnly client={client} fields={details.data.fields} projectId={details.data.projectId}
           empty={empty(t("projects.details.no_records"))}
           onOpenRecord={(objectId, id, name) => requestTab(backOfficeRecordTab(objectId, id, name))} /> : empty(t("projects.loading"))}

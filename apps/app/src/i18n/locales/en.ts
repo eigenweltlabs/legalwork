@@ -3578,7 +3578,7 @@ export default {
   "projects.metadata_hint": "Define field names and types. Each project has its own content.",
   "projects.sessions": "Chats",
   "projects.details.title": "Project details",
-  "projects.details.records": "Matter & clients",
+  "projects.details.open_back_office": "Open in a new tab",
   "projects.details.no_records": "No matter or client yet",
   "projects.details.no_deadline": "No deadline in the next 90 days",
   "projects.details.personalise": "Instructions for this project",

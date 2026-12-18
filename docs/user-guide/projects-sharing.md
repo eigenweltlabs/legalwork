@@ -97,7 +97,7 @@ Every entry has a pin. Choose it to put the entry at the top of **+**, below **N
 
 Choose **Project details** (the icon at the top of the project's right edge, above **Project Files**) to see the project in the right sidebar. You can also right-click the project in the sidebar and choose **Project overview**. Below the project's name, the sidebar shows:
 
-- **Matter & clients**: select a matter or client to open it in Back Office, full screen in a tab named after the record. Choose the list name at the top left of the record, such as **‹ Matters**, to see the list in that tab.
+- **Back Office**: the project's matters and clients. Choose the arrow icon beside **Back Office** to open the project's own record in Back Office in a new tab. Select a matter or client to open it in Back Office, full screen in a tab named after the record. Choose the list name at the top left of the record, such as **‹ Matters**, to see the list in that tab.
 - **Next deadline**: the next deadline in the coming 90 days. Select it to open it.
 - **Personalization**: choose **Instructions for this project** to review the project's instructions. When you ask the assistant to change them, it saves the update directly. Clearing the project instructions restores the global defaults.
 

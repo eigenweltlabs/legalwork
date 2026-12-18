@@ -3580,7 +3580,7 @@ const de = {
   "projects.metadata_hint": "Feldnamen und Typen festlegen. Die Inhalte gehören zum jeweiligen Projekt.",
   "projects.sessions": "Chats",
   "projects.details.title": "Projektdetails",
-  "projects.details.records": "Mandat & Mandanten",
+  "projects.details.open_back_office": "In neuem Tab öffnen",
   "projects.details.no_records": "Noch kein Mandat und kein Mandant",
   "projects.details.no_deadline": "Keine Frist in den nächsten 90 Tagen",
   "projects.details.personalise": "Anweisungen für dieses Projekt",
