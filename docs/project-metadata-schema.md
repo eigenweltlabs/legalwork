@@ -1,6 +1,6 @@
 # Project details
 
-A project's details are its Back Office record (`docs/back-office.md`, "Project records") and the fields in its `.legalwork/project.json`. There are no project templates: the Back Office `projects` type is the one schema for every project. It has Name, Matters, Clients and Project type; firms add fields in **Data model**. A new project starts with the details given at creation: its Matters and Clients, and what the caller adds. Every value is optional.
+A project's details are its Back Office record (`docs/back-office.md`, "Project records") and the fields in its `.legalwork/project.json`. There are no project templates: the Back Office `projects` type is the one schema for every project. It has Name, Matters, Clients and Project type; firms add fields in **Data model**. A new project starts with the details given at creation: its Matters and Clients, and values for fields of the `projects` type. Creating refuses any other detail (`project_field_outside_type`). Every value is optional.
 
 A matter's details (file number, status, practice area, lead lawyer, opening date, parties such as the opposing party and the court) live on the matter, not the project. Details from the retired templates moved once: to the project's matter, its parties, and one table per template (Legal matter details, Contract details, …) that the project's record links (`docs/back-office.md`, "Earlier project details").
 

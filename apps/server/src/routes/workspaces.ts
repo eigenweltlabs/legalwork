@@ -5,7 +5,7 @@ import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProjec
 import { prepareManagedCoreLibrary } from "../managed-core-library.js";
 import { firstProjectFields, firstProjectSchema } from "../back-office/first-project.js";
 import { validateProjectReferences, projectReferenceOptions } from "../back-office/project-references.js";
-import { archiveProjectRecord, projectForNewMatter, projectToOpen, saveProjectRecordEdit, syncProjectRecord } from "../back-office/project-records.js";
+import { archiveProjectRecord, projectFieldsOutsideType, projectForNewMatter, projectToOpen, saveProjectRecordEdit, syncProjectRecord } from "../back-office/project-records.js";
 import type { registerProjectFolderRoutes } from "./project-folders.js";
 import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
@@ -381,6 +381,10 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     if (body.templateLanguage !== undefined && body.templateLanguage !== "en" && body.templateLanguage !== "de")
       throw new ApiError(400, "invalid_project_language", "The language must be en or de.");
     let projectFields = body.projectFields === undefined ? [] : parseProjectFields(body.projectFields);
+    // Its Matters and Clients and fields of the projects type, nothing that only project.json would keep.
+    const outside = await projectFieldsOutsideType(config, projectFields);
+    if (outside.length) throw new ApiError(400, "project_field_outside_type", `Not a field of the Back Office projects type: ${outside.map(field => field.label).join(", ")}. `
+      + "A new project takes its Matters and Clients and values for fields of the projects type. Put a matter's details on the matter; add another field to the projects type in Data model first.");
     let forMatter: Awaited<ReturnType<typeof projectForNewMatter>>;
     if (body.matters !== undefined) {
       const matters = projectRecordReferenceSchema.safeParse(body.matters);

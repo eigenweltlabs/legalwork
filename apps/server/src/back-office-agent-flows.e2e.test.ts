@@ -53,6 +53,8 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
     const people = discovered.model.objects.find(object => object.id === "people")!;
     people.fields.find(field => field.id === "personType")!.options.push("Research fellow");
     discovered.model.objects.push({ ...people, id: "engagements", label: "Engagement", plural: "Engagements", protected: false, fields: people.fields.filter(field => field.id === "name") });
+    // A project's own detail is a field of the projects type: a new project may fill only those.
+    discovered.model.objects.find(object => object.id === "projects")!.fields.push({ id: "engagement", label: "Engagement", type: "relation", target: "engagements", multiple: false, options: [], required: false, protected: false, visibility: "normal" });
     await crm.tool.legalwork_back_office_model_preview.execute({ revision: discovered.model.revision, model: discovered.model });
     const updated = await crm.tool.legalwork_back_office_model.execute({ revision: discovered.model.revision, model: discovered.model });
     expect(updated).not.toContain('"error"');
