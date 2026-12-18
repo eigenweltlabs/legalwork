@@ -80,13 +80,10 @@ async function key(label: string, key: string) {
 function lastSave() { const fields = saves.at(-1); assert.ok(fields); return fields; }
 
 try {
+  // A new field goes on the Projects type in Data model, never on one project (Customize fields adds none).
   await render(<ProjectMetadata client={client} details={{ fields: [] }} onSave={save} onCancel={close} />);
-  await click(t("projects.add_field"));
-  await type(t("projects.field_name"), "Research note");
-  assert.equal(button(t("projects.save")).disabled, false, "A named field may be saved before its optional content is known");
-  await click(t("projects.save"));
-  const empty = lastSave()[0];
-  assert.equal(empty.label, "Research note"); assert.equal(empty.type, "text"); assert.equal(empty.value, null);
+  assert.ok(![...document.querySelectorAll("button")].some(item => item.textContent?.trim() === t("projects.add_field")), "Customize fields adds no field");
+  const empty: ProjectField = { id: "22222222-2222-4222-8222-222222222222", label: "Research note", labelSource: "custom", type: "text", value: null };
 
   const reference: ProjectField = { id: "11111111-1111-4111-8111-111111111111", label: "Witnesses", labelSource: "custom",
     type: "backoffice", objectId: "people", multiple: true, value: null };

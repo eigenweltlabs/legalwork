@@ -3,7 +3,7 @@ import { useRef, useState, type ReactNode } from "react";
 import type { ProjectDetails, ProjectField } from "@legalwork/types/workspace";
 import { ProjectRecordScope, useProjectBackOffice } from "./project-record-field";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
-import { Plus, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { localizedProjectFields } from "./project-field-labels";
@@ -27,7 +27,6 @@ export function ProjectMetadata(props: {
   const [conflict, setConflict] = useState(false);
   const saving = useRef(false);
   const [generation, setGeneration] = useState(0);
-  const [newFieldId, setNewFieldId] = useState<string | null>(null);
   const replace = (next: ProjectField) => setFields(current => current.map(field => field.id === next.id ? next : field));
   const save = async () => {
     if (saving.current || conflict || props.saveDisabled) return;
@@ -65,23 +64,11 @@ export function ProjectMetadata(props: {
       <fieldset disabled={busy} className="space-y-4">
         {props.children}
         {fields.map(field => <div key={field.id} className="rounded-xl border border-border p-4">
-          <ProjectFieldEditor key={`${field.id}:${generation}`} field={field} state={directory.data} disabled={busy} autoFocus={newFieldId === field.id}
+          <ProjectFieldEditor key={`${field.id}:${generation}`} field={field} state={directory.data} disabled={busy}
             onChange={next => { replace(next); setError(null); }}
             action={<Button type="button" variant="ghost" size="icon" disabled={busy} aria-label={t("projects.remove_field", { name: field.label })}
               onClick={() => setFields(current => current.filter(item => item.id !== field.id))}><Trash2 className="size-4" /></Button>} />
         </div>)}
-        <Button
-          type="button"
-          variant="outline"
-          disabled={fields.length >= 50}
-          onClick={() => {
-            const id = crypto.randomUUID(); setNewFieldId(id);
-            setFields(current => [...current, { id, labelSource: "custom", label: "", type: "text", value: null }]);
-          }}
-        >
-          <Plus className="size-4" />
-          {t("projects.add_field")}
-        </Button>
       </fieldset>
       {error ? (
         <p role="alert" className="text-sm text-destructive">

@@ -12,9 +12,9 @@ import { projectFieldLabel } from "./project-field-labels";
 import { changeProjectFieldType, parseProjectOptions } from "./project-field-editing";
 import { ProjectReferenceFilterEditor } from "./project-reference-filter-editor";
 
-export function ProjectFieldEditor({ field, state, disabled = false, autoFocus, action, onChange }: {
+export function ProjectFieldEditor({ field, state, disabled = false, action, onChange }: {
   field: ProjectField; state?: BackOfficeDirectory; disabled?: boolean;
-  autoFocus?: boolean; action?: ReactNode; onChange: (field: ProjectField) => void;
+  action?: ReactNode; onChange: (field: ProjectField) => void;
 }) {
   const id = useId(), objects = projectReferenceObjects(state);
   const object = field.type === "backoffice" ? objects.find(item => item.id === field.objectId) : undefined;
@@ -26,7 +26,7 @@ export function ProjectFieldEditor({ field, state, disabled = false, autoFocus, 
       <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-[minmax(0,1fr)_160px]">
         <label className="flex min-w-0 flex-col gap-1.5 text-xs text-muted-foreground" htmlFor={`${id}-name`}>
           {t("projects.field_name")}
-          <Input id={`${id}-name`} autoFocus={autoFocus} aria-label={t("projects.field_name")} placeholder={t("projects.field_name_example")}
+          <Input id={`${id}-name`} aria-label={t("projects.field_name")} placeholder={t("projects.field_name_example")}
             maxLength={100} required disabled={disabled} value={label} onChange={event => onChange({ ...field, label: event.target.value, labelSource: "custom" })} />
         </label>
         <div className="flex min-w-0 flex-col gap-1.5 text-xs text-muted-foreground">
