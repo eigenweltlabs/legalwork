@@ -19,7 +19,7 @@ export async function withFileWriteLock<T>(path: string, write: () => Promise<T>
   const key = await canonicalFilePath(path);
   const previous = pending.get(key) ?? Promise.resolve();
   let release = () => {};
-  const current = new Promise<void>((done) => { release = done; });
+  const current = new Promise<void>((done) => { release = () => done(); });
   pending.set(key, current);
   await previous;
   try { return await write(); }

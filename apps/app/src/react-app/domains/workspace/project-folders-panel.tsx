@@ -5,7 +5,8 @@ import { useNavigate } from "react-router-dom";
 import type { StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { ProjectFolderStatus, UnconnectedProjectFolder } from "@legalwork/types/workspace";
 import type { LegalworkServerClient, LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
-import { openDesktopPath, pickDirectory } from "@/app/lib/desktop";
+import { openDesktopPath } from "@/app/lib/desktop";
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import { linkedFolderDisplayPath } from "@/app/lib/storage-display-path";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { isWindowsPlatform } from "@/app/utils";
@@ -204,7 +205,7 @@ function LegacyFoldersPanel({ local, onOpenStorageFile, previewLimit }: PanelPro
     else void change(run, t(shared && role === "member" ? "folders.removed_here" : "folders.removed"));
   };
   const connectComputerFolder = async () => {
-    const picked = await pickDirectory({ title: t("folders.connect") });
+    const picked = await pickConnectionFolder(t("folders.connect"));
     if (typeof picked === "string" && client && workspaceId && await change(() => client.connectProjectFolders(workspaceId, [picked]), t("folders.connected"))) setOpened("list");
   };
   const others = (folders.data?.folders.length ?? 0) + (folders.data?.unconnected?.length ?? 0) + (remote.data?.folders.length ?? 0);

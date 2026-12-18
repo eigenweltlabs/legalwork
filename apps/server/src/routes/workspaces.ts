@@ -18,6 +18,7 @@ import type { ProjectField } from "@legalwork/types/workspace";
 import { projectFolderInputSchema } from "../project-schema.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { commitRegisteredEngineProjects } from "../project-engine-registration.js";
+import { assertExternalFolder, checkFolderConnection } from "../legal-storage/native/mount.js";
 import { forgetCloudFolderAnswers } from "../cloud-folder.js";
 import { ensureDir, exists, shortId } from "../utils.js";
 import { ensureWorkspaceFiles } from "../workspace-init.js";
@@ -151,6 +152,7 @@ export async function registerLocalProject(
 ): Promise<{ workspace: WorkspaceInfo; persisted: boolean }> {
   if (config.projectStorageMigrating) throw new ApiError(503, "project_storage_migrating", "Project storage is being upgraded. Retry when startup finishes.");
   const workspacePath = await canonicalFilePath(resolve(input.folderPath));
+  assertExternalFolder(workspacePath);
   // A newly chosen or re-added folder may sit under a sync root set up since the last check.
   forgetCloudFolderAnswers();
   await assertProjectFolderIndependent(workspacePath, await new WikiStore(config).list({ registrationsOnly: true }));
@@ -202,6 +204,7 @@ export async function createLocalProjectFolder(config: ServerConfig, name: strin
 export async function moveLocalProjectFolder(config: ServerConfig, workspace: WorkspaceInfo, folderPath: string): Promise<WorkspaceInfo | undefined> {
   const current = workspace.contentPath;
   const target = await canonicalFilePath(resolve(folderPath));
+  assertExternalFolder(target);
   if (!current || resolve(dirname(current)) !== resolve(workspace.path) || workspace.previousPath) return undefined;
   if ((await readdir(current).catch(() => [])).some((name) => !name.startsWith("."))) return undefined;
   if (config.workspaces.some((entry) => resolve(workspaceContentPath(entry)) === target)) return undefined;
@@ -219,8 +222,10 @@ export async function moveLocalProjectFolder(config: ServerConfig, workspace: Wo
  * main folder changed): registered with it. Its own data stays where it is.
  */
 export async function relocateLocalProject(config: ServerConfig, workspace: WorkspaceInfo, folderPath: string): Promise<WorkspaceInfo> {
-  const moved: WorkspaceInfo = { ...workspace, contentPath: await canonicalFilePath(resolve(folderPath)) };
-  await assertProjectFolderIndependent(moved.contentPath ?? folderPath, await new WikiStore(config).list({ registrationsOnly: true }));
+  const contentPath = await canonicalFilePath(resolve(folderPath));
+  assertExternalFolder(contentPath);
+  const moved: WorkspaceInfo = { ...workspace, contentPath };
+  await assertProjectFolderIndependent(contentPath, await new WikiStore(config).list({ registrationsOnly: true }));
   config.workspaces = config.workspaces.map((entry) => entry.id === workspace.id ? moved : entry);
   await commitRegisteredEngineProjects(config, () => persistServerWorkspaceState(config, [moved]), moved);
   return moved;
@@ -305,6 +310,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const defaultPath = readStringField(body, "defaultPath") || undefined;
     const returnFocusTo = readStringField(body, "returnFocusTo") || undefined;
     const path = await picker({ title, defaultPath, returnFocusTo });
+    if (path) await checkFolderConnection(path);
     return jsonResponse({ supported: true, path: path ?? null });
   });
 
@@ -374,8 +380,14 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const folderInputs = z.array(projectFolderInputSchema).max(30).optional().safeParse(body.folders);
     if (!folderInputs.success) throw new ApiError(400, "invalid_project_folders", "Choose up to 30 folders for the project.");
     if (body.folders !== undefined) body.folderMode = "default";
-    const preparedFolders = await options.projectFolders?.prepare(body.remoteFolders, ctx);
     const localFolders = z.array(z.string().min(1).max(4096)).max(30).optional().parse(body.localFolders) ?? [];
+    let folderPath = typeof body.folderPath === "string" ? body.folderPath.trim() : "";
+    // Validate all picker formats before creating a project, its records or a
+    // requested new firm folder. A later invalid selection must leave no copy.
+    const localInputs = (folderInputs.data ?? []).flatMap(folder => folder.kind === "local" ? [folder.path] : []);
+    const selected = new Set([folderPath, ...localFolders, ...localInputs].filter(Boolean));
+    await Promise.all(Array.from(selected, checkFolderConnection));
+    const preparedFolders = await options.projectFolders?.prepare(body.remoteFolders, ctx);
     if (body.fromRemoteFolder && !preparedFolders?.length) throw new ApiError(400, "project_folder_required", "Select a remote folder first.");
     // Details filled in at creation come as projectFields; the project's record has a field for each.
     if (body.templateLanguage !== undefined && body.templateLanguage !== "en" && body.templateLanguage !== "de")
@@ -394,7 +406,6 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       projectFields = parseProjectFields(withProjectMatters(projectFields, matters.data, body.templateLanguage === "de" ? "de" : "en"));
     }
     await validateProjectReferences(config, [], projectFields);
-    let folderPath = typeof body.folderPath === "string" ? body.folderPath.trim() : "";
     const initializeFromFolders = body.initializeFromFolders === true || body.fromRemoteFolder === true;
     if (initializeFromFolders && !folderPath && !preparedFolders?.length && !folderInputs.data?.length)
       throw new ApiError(400, "project_folder_required", "Choose a local or remote folder with existing project files first.");

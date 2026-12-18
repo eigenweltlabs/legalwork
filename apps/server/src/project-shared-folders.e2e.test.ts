@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { readProjectDetails, updateProjectSharedFolders } from "./project-store.js";
+import { readProjectDetails, updateProjectFolders, updateProjectSharedFolders } from "./project-store.js";
 import { startServer } from "./server.js";
-import { sharedReference } from "./shared-folders.js";
+import { FOLDER_MARKER, findSharedFolder, likelySharedFolder, locateSharedFolder, sharedReference, toRemoteFolder } from "./shared-folders.js";
 import type { ServerConfig } from "./types.js";
 
 const CLIENT_TOKEN = "owt_shared_folders_client";
@@ -48,8 +48,9 @@ afterEach(async () => {
   }
 });
 
-async function start(project: string) {
+async function start(project: string, pickDirectory?: ServerConfig["pickDirectory"]) {
   const config: ServerConfig = {
+    pickDirectory,
     host: "127.0.0.1",
     port: 0,
     configPath: join(project, "server.json"),
@@ -103,4 +104,58 @@ test("a folder the project shares joins it on a computer that has it, and stays 
   expect(connected.folders).toMatchObject([{ path: acme, shared: { main: false } }]);
   expect(connected.folders[0]!.auto).toBeUndefined();
   expect((await readProjectDetails(project)).removedSharedFolders).toBeUndefined();
+});
+
+test.skipIf(process.platform !== "darwin" && process.platform !== "win32")("the native mirror cannot be linked by a picker, a mixed request, or a shared marker", async () => {
+  const project = await temporary("legalwork-shared-native-");
+  const mount = process.platform === "win32"
+    ? join(home, "legalstorage-explorer", "a".repeat(64), "LegalStorage")
+    : join(home, "Library", "CloudStorage", "LegalWorkDev-LegalStorage");
+  const child = join(mount, "Matter");
+  const alias = join(home, "Dropbox", "Matter");
+  const ordinary = join(home, "External");
+  await mkdir(child, { recursive: true });
+  await mkdir(ordinary);
+  await mkdir(join(home, "Dropbox"), { recursive: true });
+  await symlink(child, alias, process.platform === "win32" ? "junction" : "dir");
+  const shared = sharedReference({ kind: "cloud", service: "Dropbox", path: "Matter" }, false);
+  if (!shared || shared.kind !== "cloud") throw new Error("Missing shared reference");
+  await writeFile(join(child, FOLDER_MARKER), JSON.stringify({ connections: [shared.id] }));
+  await updateProjectSharedFolders(project, () => [shared]);
+  const base = await start(project, async () => alias);
+  const api = "/workspace/ws_1/project/folders";
+  const owner = { ...headers, "x-legalwork-host-token": HOST_TOKEN };
+  const reject = async (path: string, body: unknown) => {
+    const response = await fetch(base + path, { method: "POST", headers: owner, body: JSON.stringify(body) });
+    expect(await response.json()).toMatchObject({ code: "legal_storage_native_folder" });
+    expect(response.status).toBe(409);
+  };
+  const grants = async () => (await fetch(base + "/workspace/ws_1/authorized-folders", { headers: owner })).json();
+  const before = await grants();
+  expect(await findSharedFolder(shared)).toBeUndefined();
+  expect(await locateSharedFolder(shared)).toEqual({});
+  expect(await likelySharedFolder({ ...shared, path: "Else/Matter" })).toBeUndefined();
+  const list = await (await fetch(base + api, { headers: owner })).json();
+  expect(list).toMatchObject({ folders: [], unconnected: [{ id: shared.id }] });
+  expect(JSON.stringify(list)).not.toContain(alias);
+  await reject(api, { paths: [ordinary, alias] });
+  await reject(api + "/shared/" + shared.id, { path: alias });
+  await reject("/workspaces/pick-folder", {});
+  await reject("/workspaces/local", { name: "Test", folderPath: join(alias, "Missing") });
+  await reject("/workspaces/local", { name: "Test", folderMode: "default", localFolders: [mount] });
+  await reject("/workspaces/local", { name: "Test", folders: [
+    { kind: "legal-storage-new", parentId: null, name: "Must not be created" }, { kind: "local", path: alias },
+  ] });
+  expect((await readProjectDetails(project)).localFolders ?? []).toEqual([]);
+  const localId = crypto.randomUUID();
+  await updateProjectFolders(project, () => [
+    { id: localId, kind: "local", name: "External", path: ordinary, shared: false },
+    { id: shared.id, kind: "cloud", name: "Matter", remote: toRemoteFolder(shared), shared: true },
+  ]);
+  const previous = (await readProjectDetails(project)).folders;
+  await reject(api + "/v2", { folder: { kind: "local", path: alias } });
+  for (const id of [localId, shared.id]) await reject(api + "/v2/" + id + "/here", { path: alias });
+  expect((await readProjectDetails(project)).folders).toEqual(previous);
+  expect(await grants()).toEqual(before);
+  expect(await readdir(child)).toEqual([FOLDER_MARKER]);
 });

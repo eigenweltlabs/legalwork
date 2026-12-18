@@ -2814,6 +2814,7 @@ export default {
   "folders.shared_main_title": "Use the shared project folder",
   "folders.shared_main_found": "Shared project folder · found at {found}",
   "folders.shared_main_found_notice": "“{name}” is on this computer at {found}. Use it as this project's folder so the agent can work on the same files as {owner}.",
+  "folders.native_legal_storage": "This folder is already in LegalStorage. Choose it under LegalStorage.",
   "folders.overlaps": "This folder is already part of the project folder. Choose a folder outside it.",
   "project_folders.title": "Folders",
   "project_folders.create_description": "Name the project and optionally connect a matter, clients and folders.",

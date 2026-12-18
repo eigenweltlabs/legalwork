@@ -2,7 +2,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { DrivePlace } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
-import { pickDirectory } from "@/app/lib/desktop";
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -27,8 +27,7 @@ export function StorageDriveField({ client, workspaceId, path, place, disabled, 
   const roots = useQuery({ queryKey: ["files-roots", client.baseUrl, workspaceId], queryFn: () => client.storageRoots(workspaceId) });
   const drives = (roots.data?.roots ?? []).filter((root) => root.kind === "disk" && root.localPath);
   const choose = async () => {
-    const picked = await pickDirectory({ title: t("storage.drive_choose_title") });
-    const folder = typeof picked === "string" ? picked : Array.isArray(picked) ? picked[0] : null;
+    const folder = await pickConnectionFolder(t("storage.drive_choose_title"));
     if (folder) onChange(folder, folderName(folder));
   };
   return <Field>

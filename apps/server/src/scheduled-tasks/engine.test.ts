@@ -8,6 +8,7 @@ import { z } from "zod";
 import { OpenCode } from "@opencode/client";
 import { ScheduledTaskInputSchema, ScheduledTaskSchema, type ScheduledTaskInput } from "@legalwork/types/scheduled-tasks";
 import { ALL_PROJECTS_TASK_AGENT, PROJECT_TASK_AGENT, hasProjectTaskBoundary, projectTaskPermissions, allProjectTaskPermissions } from "./access.js";
+import { CORE_OPENCODE_FILES } from "../core-skills.js";
 import { nativePermissions } from "../native-opencode-config.js";
 import { TaskStore } from "../task-store.js";
 import { readProjectContent, type ProjectContentSources } from "../project-contents.js";
@@ -52,6 +53,7 @@ test.skipIf(!binary)("real native engine preserves scheduled project scope, full
       return Response.json({ ok: true });
     }
     if (path === "/workspaces") return Response.json({ items: [{ id: "matter", path: folder }, { id: "other", path: otherFolder }] });
+    if (path === "/experimental/extensions/connected-accounts" && request.method === "GET") return Response.json({ accounts: [] });
     if (path === "/scheduled-tasks/projects") return Response.json({ projects: [{ id: "matter", name: "Matter", path: folder }, { id: "other", name: "Other", path: otherFolder }] });
     if (path === "/workspace/matter/scheduled-tasks" && request.method === "POST") {
       const input = ScheduledTaskInputSchema.parse(await request.json());
@@ -118,8 +120,13 @@ test.skipIf(!binary)("real native engine preserves scheduled project scope, full
     }
     const discovery = join(root, "ui-bridge.json");
     await writeFile(discovery, JSON.stringify({ baseUrl: fixture.url.origin, token }));
+    const scheduling = CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legalwork-scheduling/SKILL.md");
+    if (!scheduling) throw new Error("Missing bundled scheduling skill");
+    const skillDir = join(root, "legalwork-scheduling");
+    await mkdir(skillDir);
+    await writeFile(join(skillDir, "SKILL.md"), scheduling.content);
     const engineConfig = {
-      plugins, model: "openai/fixture", share: "disabled", update: "disable",
+      plugins, skills: [skillDir], model: "openai/fixture", share: "disabled", update: "disable",
       providers: { openai: { settings: { baseURL: `${fixture.url.origin}/v1`, apiKey: "fixture", transport: "http" }, models: { fixture: { modelID: "fixture", limit: { context: 200000, output: 32000 }, capabilities: { tools: true } } } } },
       permissions: nativePermissions("allow"),
       agents: {
@@ -205,8 +212,13 @@ test.skipIf(!binary)("real native engine preserves scheduled project scope, full
         expect(requests).toHaveLength(3);
         expect(last?.results.join(" ")).toContain("currentTime");
         expect(last?.results.join(" ")).toContain("Europe/Berlin");
-        expect(first?.system).toContain("Do not ask the user for their time zone");
-        expect(first?.system).toContain("use 06:00, starting at the next future morning");
+        // The engine loads detailed scheduling guidance on demand, outside the shared prompt.
+        const skills = (await client.skill.list({ location: { directory: folder } })).data;
+        const guidance = skills.find(skill => skill.id === "legalwork-scheduling")?.content;
+        for (const rule of ["Do not ask the user for their time zone", "use 06:00, starting at the next future morning"]) {
+          expect(guidance).toContain(rule);
+          expect(first?.system).not.toContain(rule);
+        }
         expect(created).toHaveLength(1);
         expect(created[0]).toMatchObject({ sessionId: session.id, reuseChat: true, projectAccess: "project", model: { providerID: "openai", modelID: "fixture" }, schedule: { timeZone: "Europe/Berlin", startAt: "2026-10-25T06:00:00" } });
         expect(last?.results.join(" ")).toContain("2026-10-25T05:00:00.000Z");

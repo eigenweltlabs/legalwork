@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import type { ServerConfig } from "../types.js";
 import { startServer } from "../server.js";
@@ -9,6 +9,8 @@ import { ensureWikiAgentToken, grantWikiAgentSession } from "../wiki/agent-acces
 import { diskDriveAdapter, diskLocations, folderInside } from "./disk-drive.js";
 import { bindDriveConnection, driveAddress, driveFolderHere, drivePlace, wholeService } from "./drive-connections.js";
 import { findSharedFolder } from "../shared-folders.js";
+import { StorageStore } from "./store.js";
+import { storageInputSchema } from "./schema.js";
 import { withStorage } from "./service.js";
 
 const keys = ["LEGALWORK_TOKEN_STORE", "LEGALWORK_RUNTIME_DB", "LEGALWORK_ENV_STORE", "LEGALWORK_STORAGE_STORE", "LEGALWORK_DATA_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "LEGALWORK_PLUGIN_DISCOVERY_HOME"];
@@ -48,6 +50,50 @@ test("a folder only on this computer keeps its path, is found while it is there 
   // Shares and sync apps are stored as where they are, the same for every computer.
   expect(await drivePlace({ kind: "network", server: "srv", share: "Daten", path: "\\Mandate\\Acme\\" })).toEqual({ kind: "network", server: "srv", share: "Daten", path: "Mandate/Acme" });
   expect(driveAddress({ kind: "cloud", service: "Tresorit", path: "Mandate" })).toBe("Tresorit › Mandate");
+});
+
+test.skipIf(process.platform !== "darwin" && process.platform !== "win32")("native LegalStorage cannot be added back as a local drive or through an alias", async () => {
+  const mount = process.platform === "win32"
+    ? join(root, "legalstorage-explorer", "a".repeat(64), "LegalStorage")
+    : join(root, "Library", "CloudStorage", "LegalWorkDev-LegalStorage");
+  const child = join(mount, "Client");
+  const alias = join(root, "Shortcut");
+  await mkdir(child, { recursive: true });
+  await symlink(child, alias, process.platform === "win32" ? "junction" : "dir");
+  for (const path of [mount, child, alias]) {
+    await expect(drivePlace({ kind: "local", path })).rejects.toMatchObject({ status: 409 });
+    expect(await driveFolderHere({ kind: "local", path })).toBeUndefined();
+  }
+  const parent = dirname(mount);
+  await mkdir(join(parent, "Other"));
+  const page = await diskDriveAdapter(config, parent).list("");
+  expect(page.entries.map(item => item.name)).toEqual(["Other"]);
+  await expect(folderInside(parent, basename(mount))).rejects.toMatchObject({ status: 404 });
+  expect(await folderInside(parent, "Other")).toBe(join(parent, "Other"));
+});
+
+test("saved self-connections stay out of Files and Settings without deleting data or hiding namesakes", async () => {
+  const store = new StorageStore(config);
+  const own = storageInputSchema.parse({ name: "Old", config: { kind: "drive", place: { kind: "cloud", service: "LegalWorkDev", path: "Client" } } });
+  const old = await store.save("project", own);
+  const ordinary = join(folder, "LegalStorage");
+  await mkdir(ordinary);
+  const valid = await store.save("project", storageInputSchema.parse({ name: "LegalWorkDev", config: { kind: "drive", place: { kind: "local", path: ordinary } } }));
+  const saved = await readFile(store.path, "utf8");
+  server = await startServer(config);
+  const base = "http://127.0.0.1:" + server.port + "/workspace/project/storage";
+  const headers = { authorization: "Bearer " + config.token, "x-legalwork-host-token": config.hostToken, "content-type": "application/json" };
+  const settings = await (await fetch(base, { headers })).json();
+  expect(settings.connections).toEqual([valid]);
+  const { roots } = rootsSchema.parse(await (await fetch(base + "/roots", { headers })).json());
+  expect(roots.find(item => item.id === valid.id)?.localPath).toBe(ordinary);
+  expect(roots.find(item => item.id === old.id)).toBeUndefined();
+  for (const [method, suffix] of [["POST", ""], ["POST", "/team"], ["POST", "/test"], ["PUT", "/" + valid.id]]) {
+    const response = await fetch(base + suffix, { method, headers, body: JSON.stringify(own) });
+    expect(await response.json()).toMatchObject({ code: "legal_storage_native_folder" });
+    expect(response.status).toBe(409);
+  }
+  expect(await readFile(store.path, "utf8")).toEqual(saved);
 });
 
 test("a sync app as a whole is its folder with every folder, a folder in it the synced one", async () => {
