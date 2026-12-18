@@ -2093,6 +2093,9 @@ export function SessionRoute() {
   const goToNextSessionTab = useCallback(() => goToSessionTabByOffset(1), [goToSessionTabByOffset]);
   const goToPrevSessionTab = useCallback(() => goToSessionTabByOffset(-1), [goToSessionTabByOffset]);
 
+  const homePage = location.pathname === "/home" || (!selectedSessionId && isSessionIndexRoute(location.pathname) && new URLSearchParams(location.search).get("view") !== "workspace");
+  // Home already is a new chat, so New Chat there does nothing.
+  const openNewChat = () => { if (!homePage) setNewChatOpen(true); };
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -2102,7 +2105,7 @@ export function SessionRoute() {
     onCreateChat: () => {
       const openProjectId = routeWorkspaceId || (selectedSessionId ? selectedWorkspaceId : null);
       if (openProjectId) void handleCreateChatInWorkspace(openProjectId);
-      else setNewChatOpen(true);
+      else openNewChat();
     },
     onNextSessionTab: goToNextSessionTab,
     onPrevSessionTab: goToPrevSessionTab,
@@ -2495,7 +2498,6 @@ export function SessionRoute() {
 
   const scheduledPage = mainPage === "scheduled";
   const calendarPage = mainPage === "calendar";
-  const homePage = location.pathname === "/home" || (!selectedSessionId && isSessionIndexRoute(location.pathname) && new URLSearchParams(location.search).get("view") !== "workspace");
   const homeEntryProjectId = routeWorkspaceId || homeProjectIdFromSearch(location.search);
   const homeDefaultProjectId = sidebarWorkspaces.find(workspace => workspace.id === selectedWorkspaceId)?.id
     ?? sidebarWorkspaces.find(workspace => workspace.id === readLastProjectId())?.id
@@ -3059,7 +3061,7 @@ export function SessionRoute() {
       }}
       sidebar={{
         onOpenSearch: () => setCommandPaletteOpen(true),
-        onNewChat: () => setNewChatOpen(true),
+        onNewChat: openNewChat,
         onOpenAssistant: () => { void openAssistant(); },
         assistantActive,
         assistantGreetingUnread: assistantOnboarding.data?.greetingUnread,
