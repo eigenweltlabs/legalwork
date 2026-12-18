@@ -21,7 +21,7 @@ export async function requireBrowserNetwork(context: OpenCodeContext) {
   if (!response.ok) throw new Error("Browser tools are unavailable because this chat's network policy could not be verified.");
   const settings = z.object({ enabled: z.boolean(), networkMode: z.enum(["allow", "approve", "block"]) }).parse(await response.json());
   if (settings.enabled && settings.networkMode !== "allow") {
-    throw new Error("Browser tools are disabled while sandboxing is on and network access is Approve or Off. Use legalwork_webfetch or legalwork_websearch, which enforce the chat's network setting.");
+    throw new Error("Browser tools are disabled while sandboxing is on and network access is Approve or Off. Use legalwork_webfetch or websearch, which enforce the chat's network setting.");
   }
   return { workspaceId, sessionId: context.sessionID, directory };
 }

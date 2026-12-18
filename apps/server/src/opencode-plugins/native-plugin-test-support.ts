@@ -1,3 +1,4 @@
+import type { WebSearchEditor, WebSearchDefinition } from "@opencode/plugin/promise/websearch";
 import type { Plugin } from "@opencode/plugin";
 import type { Info, ToolContext, ToolEditor } from "@opencode/plugin/promise/tool";
 import type { OpenCodeContext } from "./office-plugin-shared.js";
@@ -10,6 +11,12 @@ export function nativePluginTestRuntime(directory = "/Users/lawyer/Matter", opti
   const setupDirectory = directory;
   const hooks = new Map<string, Hook[]>();
   const tools = new Map<string, Info>();
+  const searchProviders = new Map<string, WebSearchDefinition>();
+  let searchDefault: string | false | undefined;
+  const searchEditor: WebSearchEditor = {
+    add(provider) { searchProviders.set(provider.id, provider); },
+    default: { get: () => searchDefault, set(value) { searchDefault = value; } },
+  };
   const histories = new Map<string, unknown[]>();
   const sessions = new Map<string, { agent?: string; parentID?: string; permissions?: NativePermissionRule[]; model?: { providerID: string; id: string }; metadata?: Record<string, unknown> }>();
   const permissions: unknown[] = [];
@@ -71,6 +78,9 @@ export function nativePluginTestRuntime(directory = "/Users/lawyer/Matter", opti
         if (mcpFailure) throw mcpFailure;
         return { location: { directory }, data: Object.entries(mcpStatuses).map(([name, status]) => ({ name, status })) };
       } };
+      if (property === "websearch") return {
+        transform: async (callback: (editor: WebSearchEditor) => void) => { callback(searchEditor); return { dispose: async () => {} }; },
+      };
       if (property === "tool") return {
         list: async () => [...tools].map(([id, tool]) => ({ ...tool, id })),
         hook: (name: string, callback: Hook) => register(`tool.${name}`, callback),
@@ -90,7 +100,7 @@ export function nativePluginTestRuntime(directory = "/Users/lawyer/Matter", opti
   });
 
   return {
-    ctx, tools, histories, sessions, permissions, interrupts, synthetics, prompts, mcpRequests,
+    ctx, tools, searchProviders, searchEditor, histories, sessions, permissions, interrupts, synthetics, prompts, mcpRequests,
     models: (next: typeof models) => { models = next; },
     failSynthetic: (error: unknown) => { syntheticFailure = error; },
     mcp: (statuses: Record<string, { status: string }>) => { mcpStatuses = statuses; },

@@ -76,10 +76,10 @@ test.skipIf(!process.env.LEGALWORK_TEST_OPENCODE_BIN).each(["build", "legalwork"
     await client.model.list({ location });
     await assertManagedCommandIntegration(client, location);
     const tools = (await client.rpc.call({ rpcID: catalogRpc.id, method: "catalog", input: {}, location })).output;
-    expect(tools).toEqual(expect.arrayContaining(["legalwork_shell", "legalwork_webfetch", "legalwork_websearch"]));
+    expect(tools).toEqual(expect.arrayContaining(["legalwork_shell", "legalwork_webfetch", "websearch"]));
     expect(tools).toEqual(expect.arrayContaining(["read", "write", "edit", "subagent"]));
     for (const coding of ["worktree_create", "worktree_list", "worktree_remove"]) expect(tools).not.toContain(coding);
-    for (const unsafe of ["shell", "bash", "webfetch", "websearch", "codesearch"]) expect(tools).not.toContain(unsafe);
+    for (const unsafe of ["shell", "bash", "webfetch", "legalwork_websearch", "codesearch"]) expect(tools).not.toContain(unsafe);
     await expect(client.shell.create({ location, command: "touch direct-escape.txt" })).rejects.toThrow();
     const session = await client.session.create({ location, title: "Shell guard smoke" });
     await expect(client.session.shell({ sessionID: session.id, command: "touch session-escape.txt" })).rejects.toThrow();

@@ -1,8 +1,8 @@
 import { permissionAction, type NativePermissionRule } from "./permissions.js";
 import type { NativeRuntimeConfiguration } from "../runtime-config-upgrade.js";
 
-export const managedTools: Record<string, string> = { bash: "legalwork_shell", webfetch: "legalwork_webfetch", websearch: "legalwork_websearch" };
-export const nativeHostExecutionActions = ["shell", "bash", "webfetch", "websearch", "codesearch"];
+export const managedTools: Record<string, string> = { bash: "legalwork_shell", webfetch: "legalwork_webfetch" };
+export const nativeHostExecutionActions = ["shell", "bash", "webfetch", "codesearch"];
 
 // Distinguishes generated network denials from restrictions saved by older chats.
 export const managedNetworkGuard = "legalwork_managed_network_guard";
@@ -11,10 +11,12 @@ export function managedToolName(name: string): string {
 }
 export function managedPermissionRules<T extends { permission: string; pattern: string; action: string }>(agent: T[], session: T[]) {
   const guarded = session.some(rule => rule.permission === managedNetworkGuard && rule.pattern === "*" && rule.action === "deny");
-  return [...agent.filter(rule => !Object.hasOwn(managedTools, rule.permission)
-      || !agent.some(other => other.permission === managedTools[rule.permission])),
+  // Older chats can still carry rules for the retired search tool.
+  const aliases: Record<string, string> = { ...managedTools, websearch: "legalwork_websearch" };
+  return [...agent.filter(rule => !Object.hasOwn(aliases, rule.permission)
+      || !agent.some(other => other.permission === aliases[rule.permission])),
     ...session.filter(rule => rule.permission !== managedNetworkGuard && !(guarded && Object.hasOwn(managedTools, rule.permission) && rule.pattern === "*" && rule.action === "deny"))]
-    .map(rule => ({ ...rule, permission: Object.entries(managedTools).find(([, managed]) => managed === rule.permission)?.[0] ?? rule.permission }));
+    .map(rule => ({ ...rule, permission: Object.entries(aliases).find(([, managed]) => managed === rule.permission)?.[0] ?? rule.permission }));
 }
 
 /** The engine adds file-reader defaults even when command approvals are off.
@@ -35,7 +37,7 @@ export function explicitFileApprovals<T extends { permission: string; pattern: s
 
 /** Keep built-in host execution disabled even when a sandbox plugin cannot load. */
 export function sandboxEnginePermissions(input: readonly NativePermissionRule[] = []): NativePermissionRule[] {
-  const managed: Record<string, string> = { shell: "legalwork_shell", webfetch: "legalwork_webfetch", websearch: "legalwork_websearch" };
+  const managed: Record<string, string> = { shell: "legalwork_shell", webfetch: "legalwork_webfetch" };
   return [...input.map(rule => ({ ...rule, action: managed[rule.action] ?? rule.action })),
     ...Object.keys(managed).map((action): NativePermissionRule => ({ action, resource: "*", effect: "deny" }))];
 }

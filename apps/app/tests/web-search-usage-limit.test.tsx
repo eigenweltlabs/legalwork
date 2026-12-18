@@ -55,7 +55,11 @@ test("direct and Code Mode search failures retain Eigenwelt billing identity ind
       metadata: { error: true, toolCalls: [{ tool: "legalwork_websearch", status: "error" }] } } };
   const mapped = parseDynamicToolUIPart(completed);
   if (!mapped) throw new Error("Missing Code Mode activity");
-  for (const part of [search, nested, mapped]) {
+  const native = parseDynamicToolUIPart({ ...completed, tool: "websearch",
+    state: { status: "error", input: { query: "fixture" }, error: "Search stopped", time: { start: 1, end: 2 },
+      metadata: { legalworkWebSearchUsageLimit: limit } } });
+  if (!native) throw new Error("Missing native websearch activity");
+  for (const part of [search, native, nested, mapped]) {
     expect(parseProviderUsageLimit(webSearchUsageLimitError([part]))).toEqual({ providerId: "eigenwelt", limit });
   }
   expect(webSearchUsageLimitError([{ ...search, toolName: "legalwork_webfetch" }])).toBeNull();

@@ -18,7 +18,7 @@ test("engine file-reader defaults do not turn allowed project commands into appr
 test("the protected tool keeps shell permissions while the host shell stays denied", () => {
   expect(sandboxEnginePermissions([{ action: "*", resource: "*", effect: "allow" }, { action: "shell", resource: "*", effect: "ask" }, { action: "edit", resource: "*", effect: "deny" }]))
     .toEqual([{ action: "*", resource: "*", effect: "allow" }, { action: "legalwork_shell", resource: "*", effect: "ask" }, { action: "edit", resource: "*", effect: "deny" },
-      { action: "shell", resource: "*", effect: "deny" }, { action: "webfetch", resource: "*", effect: "deny" }, { action: "websearch", resource: "*", effect: "deny" }]);
+      { action: "shell", resource: "*", effect: "deny" }, { action: "webfetch", resource: "*", effect: "deny" }]);
 });
 
 test("custom and built-in agents cannot restore the host shell", () => {
@@ -30,8 +30,8 @@ test("custom and built-in agents cannot restore the host shell", () => {
 
 test("managed web tools retain permission rules while built-in network routes stay denied", () => {
   expect(sandboxEnginePermissions([{ action: "webfetch", resource: "*", effect: "ask" }, { action: "webfetch", resource: "https://private/*", effect: "deny" }, { action: "websearch", resource: "*", effect: "deny" }]))
-    .toEqual([{ action: "legalwork_webfetch", resource: "*", effect: "ask" }, { action: "legalwork_webfetch", resource: "https://private/*", effect: "deny" }, { action: "legalwork_websearch", resource: "*", effect: "deny" },
-      { action: "shell", resource: "*", effect: "deny" }, { action: "webfetch", resource: "*", effect: "deny" }, { action: "websearch", resource: "*", effect: "deny" }]);
+    .toEqual([{ action: "legalwork_webfetch", resource: "*", effect: "ask" }, { action: "legalwork_webfetch", resource: "https://private/*", effect: "deny" }, { action: "websearch", resource: "*", effect: "deny" },
+      { action: "shell", resource: "*", effect: "deny" }, { action: "webfetch", resource: "*", effect: "deny" }]);
 });
 
 test("existing chat web restrictions survive the managed tool migration", () => {

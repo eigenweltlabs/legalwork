@@ -15,8 +15,8 @@ test("session rules and legacy tool switches cannot enable host execution", () =
   const protectedBody = sandboxSessionBody("/session/s1/message", body);
   expect(protectedBody).toBeDefined();
   const decoded = JSON.parse(new TextDecoder().decode(protectedBody));
-  expect(decoded.tools).toEqual({ "*": true, legalwork_shell: true, bash: false, webfetch: false, websearch: false });
-  for (const permission of ["bash", "webfetch", "websearch"]) expect(decoded.permission).toContainEqual({ permission, pattern: "*", action: "deny" });
+  expect(decoded.tools).toEqual({ "*": true, legalwork_shell: true, bash: false, webfetch: false });
+  for (const permission of ["bash", "webfetch"]) expect(decoded.permission).toContainEqual({ permission, pattern: "*", action: "deny" });
 });
 
 test.each(["/api/session/s1/shell", "/opencode/api/session/s1/%73hell", "/api/shell", "/api/experimental/config", "/api/websearch"])("native API route %s cannot bypass the sandbox", path => {
@@ -26,7 +26,7 @@ test("native session permission overrides cannot re-enable host tools", () => {
   const body = new TextEncoder().encode(JSON.stringify({ permissions: [{ action: "*", resource: "*", effect: "allow" }, { action: "shell", resource: "*", effect: "allow" }] })).buffer;
   const result = JSON.parse(new TextDecoder().decode(sandboxSessionBody("/api/session/s1", body)));
   expect(result.permissions).toContainEqual({ action: "legalwork_shell", resource: "*", effect: "allow" });
-  for (const action of ["shell", "webfetch", "websearch", "codesearch"]) expect(result.permissions).toContainEqual({ action, resource: "*", effect: "deny" });
+  for (const action of ["shell", "webfetch", "codesearch"]) expect(result.permissions).toContainEqual({ action, resource: "*", effect: "deny" });
 });
 
 test("native generated host denials do not block managed tools and explicit restrictions survive", () => {
@@ -48,4 +48,13 @@ test("native generated host denials do not block managed tools and explicit rest
       { permission: "codesearch", pattern: "*", action: "deny" },
     ]);
   }
+});
+
+test("an explicit websearch denial is preserved with the managed network guard", () => {
+  const rule = { action: "websearch", resource: "*", effect: "deny" };
+  const body = new TextEncoder().encode(JSON.stringify({ permissions: [rule] })).buffer;
+  const result = JSON.parse(new TextDecoder().decode(sandboxSessionBody("/api/session", body)));
+  expect(result.permissions).toContainEqual(rule);
+  const deny = { permission: "websearch", pattern: "*", action: "deny" };
+  expect(managedPermissionRules([], [deny, { ...deny, permission: managedNetworkGuard }])).toContainEqual(deny);
 });

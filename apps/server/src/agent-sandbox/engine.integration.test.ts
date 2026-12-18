@@ -104,7 +104,7 @@ test.skipIf(!binary || process.env.LEGALWORK_SANDBOX_INTEGRATION !== "1")("the s
     await client.session.wait({ sessionID: session.id }, { signal });
     expect(result.id).toBeTruthy();
     expect(offered.length).toBeGreaterThan(0);
-    for (const tools of offered) { expect(tools).not.toContain("bash"); expect(tools).toContain("legalwork_shell"); expect(tools).not.toContain("webfetch"); expect(tools).not.toContain("websearch"); expect(tools).toContain("legalwork_webfetch"); expect(tools).toContain("legalwork_websearch"); }
+    for (const tools of offered) { expect(tools).not.toContain("bash"); expect(tools).toContain("legalwork_shell"); expect(tools).not.toContain("webfetch"); expect(tools).not.toContain("legalwork_websearch"); expect(tools).toContain("legalwork_webfetch"); expect(tools).toContain("websearch"); }
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ agent: "build", sessionID: session.id });
     expect(approvals).toEqual(["sandbox.bash", "sandbox.edit", "sandbox.webfetch"]);

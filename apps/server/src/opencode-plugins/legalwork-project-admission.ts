@@ -82,6 +82,11 @@ export const LegalWorkProjectAdmission = Plugin.define({
       const target = directory.startsWith("~/") ? resolve(homedir(), directory.slice(2)) : resolve(ctx.location.directory, directory);
       if (!await nativeEngineLocationApproved(registryPath, target).catch(() => false)) throw new Error("Open the destination project in LegalWork before moving this chat there. " + diagnostic);
     });
+    // A missing sandbox must not fall through to a stored provider. The
+    // sandbox can register before or after this mandatory guard.
+    if (ctx.options.protectedHostExecution === true) await ctx.websearch.transform(editor => {
+      if (editor.default.get() !== "legalwork") editor.default.set(false);
+    });
     await ctx.shell.hook("create.before", () => {
       if (ctx.options.protectedHostExecution === true) throw new Error("Use legalwork_shell for command execution.");
       return assert();

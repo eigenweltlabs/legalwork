@@ -35,7 +35,9 @@ for (const directTools of [true, false]) for (const effect of ["allow", "ask", "
       await host.client.session.wait({ sessionID: chat.id }, { signal: AbortSignal.timeout(30_000) });
       expect(catalogs.length).toBeGreaterThan(0);
       const catalog = directTools ? catalogs.at(-1)! : discovered;
-      expect(catalog.includes("legalwork_websearch")).toBe(effect !== "deny");
+      expect(catalogs.at(-1)!.includes('"name":"websearch"')).toBe(effect !== "deny");
+      expect(catalogs.join("")).not.toContain("legalwork_websearch");
+      expect(discovered).not.toContain("legalwork_websearch");
       expect(catalog.includes("legalwork_webfetch")).toBe(effect !== "deny");
       expect(catalog).toContain("legalwork_shell");
     } finally { await host?.close(); provider.stop(true); }
