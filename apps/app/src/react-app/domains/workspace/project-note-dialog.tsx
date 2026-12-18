@@ -30,6 +30,8 @@ export function ProjectNoteDialog(props: {
   workspaceId: string;
   /** The project's notes folder (useProjectNotesFolder). */
   folder: string;
+  /** The side panel control it opens out of. */
+  flyout?: HTMLElement | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -77,7 +79,7 @@ export function ProjectNoteDialog(props: {
         if (!open && !busy) props.onClose();
       }}
     >
-      <DialogContent className="sm:max-w-xl" showCloseButton={!busy}>
+      <DialogContent flyout={props.flyout} className="sm:max-w-xl" showCloseButton={!busy}>
         <DialogHeader>
           <DialogTitle>{t("projects.add_note")}</DialogTitle>
           <DialogDescription>

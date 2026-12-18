@@ -204,7 +204,11 @@ try {
     "Ana Example" + t("sharing.role_edit"),
     "Ben Example" + t("sharing.role_view"),
   ]);
-  assert.ok([...bySection(t("projects.details.permissions")).querySelectorAll("button")].some(button => button.textContent === t("projects.details.change_permissions")));
+  // Changing them opens out of the sidebar, beside it, not in the middle of the window.
+  await click(t("projects.details.change_permissions"), bySection(t("projects.details.permissions")));
+  await settle();
+  const flyout = document.querySelector<HTMLElement>('[data-slot="dialog-content"]');
+  assert.ok(flyout && flyout.style.right && flyout.style.left === "auto", flyout?.outerHTML.slice(0, 300));
   console.log("Project details passed");
 } finally {
   await act(async () => root.unmount());

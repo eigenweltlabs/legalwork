@@ -98,6 +98,8 @@ export function ProjectDetails(props: {
   const navigate = useNavigate();
   const requestTab = useRequestPanelTab({ kind: "workspace", workspaceId: props.projectId });
   const [section, setSection] = useState<"edit" | "scheduled" | null>(null);
+  // What the ⋯ menu opens comes out of the sidebar, beside it.
+  const [menuButton, setMenuButton] = useState<HTMLElement | null>(null);
   const openPersonalisation = useProjectPersonalisation();
   const recordingActive = useRecorderStore((state) => Boolean(state.recording && state.recording.id !== state.dictationRecordingId));
   const recordingStarting = useRecorderStore((state) => state.starting || Boolean(state.importing) || Boolean(state.recording && state.recording.id === state.dictationRecordingId));
@@ -123,7 +125,7 @@ export function ProjectDetails(props: {
   const empty = (text: string, icon?: ReactNode) => <DetailsRow muted icon={icon} label={text} />;
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-background text-sm" data-testid="project-details" aria-label={t("projects.details.title")}>
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto bg-background text-sm" data-flyout-edge="" data-testid="project-details" aria-label={t("projects.details.title")}>
       <header className="flex flex-col gap-2.5 px-5 pt-4 pb-3">
         <div className="flex items-start gap-1">
           <h2 className="min-w-0 flex-1 pt-1 text-[15px] leading-snug font-semibold tracking-[-0.01em] [overflow-wrap:anywhere]">{props.name}</h2>
@@ -134,7 +136,7 @@ export function ProjectDetails(props: {
             <TooltipContent>{favoriteLabel}</TooltipContent>
           </Tooltip>
           <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t("projects.project_options")}><Ellipsis /></Button>} />
+            <DropdownMenuTrigger render={<Button ref={setMenuButton} variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={t("projects.project_options")}><Ellipsis /></Button>} />
             <DropdownMenuContent align="end">
               <DropdownMenuItem onClick={() => setSection("edit")}><Pencil />{t("projects.edit_project")}</DropdownMenuItem>
               <DropdownMenuItem disabled={!details.data} onClick={() => setEditMetadata(details.data ?? null)}><Settings2 />{t("projects.customize_connections")}</DropdownMenuItem>
@@ -174,11 +176,11 @@ export function ProjectDetails(props: {
           empty={empty(t("projects.details.no_deadline"), <CalendarClock />)} />
       </DetailsSection>
       <DetailsSection title={t("personalisation.project_prompt_menu")}>
-        <DetailsRow icon={<WandSparkles />} label={t("projects.details.personalise")} onClick={() => openPersonalisation(props.projectId)} />
+        <DetailsRow dialog icon={<WandSparkles />} label={t("projects.details.personalise")} onClick={row => openPersonalisation(props.projectId, row)} />
       </DetailsSection>
 
       <Dialog open={section !== null} onOpenChange={open => { if (!open) setSection(null); }}>
-        <DialogContent className="@container/project-page max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent flyout={menuButton} className="@container/project-page max-h-[85vh] overflow-y-auto sm:max-w-2xl">
           <DialogTitle>{t(section === "scheduled" ? "projects.scheduled_tasks" : "projects.edit_project")}</DialogTitle>
           {section === "edit" && <>
             <ProjectName name={props.name} onRename={props.onRename} />
@@ -203,14 +205,14 @@ export function ProjectDetails(props: {
           {section === "scheduled" && <ProjectScheduledTasks client={client} workspaceId={workspaceId} active={props.active} />}
         </DialogContent>
       </Dialog>
-      {creatingReview && <ReviewNameDialog client={client} workspaceId={workspaceId} onClose={() => setCreatingReview(false)} onSaved={review => {
+      {creatingReview && <ReviewNameDialog client={client} workspaceId={workspaceId} flyout={menuButton} onClose={() => setCreatingReview(false)} onSaved={review => {
         void refreshReview(queryClient, workspaceId, review);
         requestTab(reviewTab(review.id, review.name));
       }} />}
-      {noteOpen && notesFolder ? <ProjectNoteDialog client={client} workspaceId={workspaceId} folder={notesFolder} onClose={() => setNoteOpen(false)} onSaved={refreshNotes} /> : null}
-      {taskOpen ? <ProjectTaskDialog client={client} workspaceId={workspaceId} onClose={() => setTaskOpen(false)} /> : null}
+      {noteOpen && notesFolder ? <ProjectNoteDialog client={client} workspaceId={workspaceId} folder={notesFolder} flyout={menuButton} onClose={() => setNoteOpen(false)} onSaved={refreshNotes} /> : null}
+      {taskOpen ? <ProjectTaskDialog client={client} workspaceId={workspaceId} flyout={menuButton} onClose={() => setTaskOpen(false)} /> : null}
       <Dialog open={editMetadata !== null} onOpenChange={open => { if (!open) setEditMetadata(null); }}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent flyout={menuButton} className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader><DialogTitle>{t("projects.customize_connections")}</DialogTitle><DialogDescription>{t("projects.customize_connections_hint")}</DialogDescription></DialogHeader>
           {editMetadata ? <ProjectMetadata client={client} details={editMetadata} onCancel={() => setEditMetadata(null)} onReload={async () => {
             const data = await client.getProjectDetails(workspaceId);

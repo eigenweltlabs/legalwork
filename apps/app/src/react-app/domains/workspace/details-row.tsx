@@ -12,8 +12,11 @@ export function DetailsRow(props: {
   label: ReactNode;
   title?: string;
   detail?: ReactNode;
-  onClick?: () => void;
+  /** Gets the row, for what opens out of it. */
+  onClick?: (row: HTMLElement) => void;
   disabled?: boolean;
+  /** The row opens a dialog. */
+  dialog?: boolean;
   /** An empty or loading line. */
   muted?: boolean;
   className?: string;
@@ -26,6 +29,6 @@ export function DetailsRow(props: {
   </>;
   const className = cn("flex h-8 w-full min-w-0 items-center gap-2.5 rounded-md px-2 text-left text-[13px]", props.className);
   return props.onClick
-    ? <button type="button" className={cn(className, "hover:bg-muted disabled:opacity-60")} disabled={props.disabled} onClick={props.onClick}>{content}</button>
+    ? <button type="button" className={cn(className, "hover:bg-muted disabled:opacity-60")} disabled={props.disabled} aria-haspopup={props.dialog ? "dialog" : undefined} onClick={event => props.onClick?.(event.currentTarget)}>{content}</button>
     : <div className={className}>{content}</div>;
 }

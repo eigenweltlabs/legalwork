@@ -18,7 +18,7 @@ const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
-const { ProjectShareButton } = await import("../../src/react-app/domains/workspace/project-sync");
+const { ProjectPermissions } = await import("../../src/react-app/domains/workspace/project-sync");
 const { connectService, FolderStateChip, MissingDriveFolder } = await import("../../src/react-app/domains/workspace/project-folder-connections");
 const { t } = await import("../../src/i18n");
 
@@ -53,7 +53,7 @@ const byLabel = (label: string) => document.querySelector<HTMLElement>(`[aria-la
 
 try {
   await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter>
-    <ProjectShareButton client={client} workspaceId="workspace-1" projectName="Akte" />
+    <ProjectPermissions client={client} workspaceId="workspace-1" projectName="Akte" />
   </MemoryRouter></QueryClientProvider>));
   await settle();
   const open = document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
@@ -117,7 +117,7 @@ try {
   const slow = { ...client, storageRoots: () => new Promise<typeof roots>((resolve) => { release = () => resolve(roots); }) };
   cache.clear();
   await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter>
-    <ProjectShareButton client={slow} workspaceId="workspace-1" projectName="Akte" />
+    <ProjectPermissions client={slow} workspaceId="workspace-1" projectName="Akte" />
   </MemoryRouter></QueryClientProvider>));
   await settle();
   await act(async () => document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')?.click());

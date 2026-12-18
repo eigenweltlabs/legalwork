@@ -8,6 +8,8 @@ import { useRequestOpenTask } from "../session/panel/panel-tab-destination";
 export function ProjectTaskDialog(props: {
   client: LegalworkServerClient;
   workspaceId: string;
+  /** The side panel control it opens out of. */
+  flyout?: HTMLElement | null;
   onClose: () => void;
 }) {
   const openTask = useRequestOpenTask();
@@ -19,6 +21,7 @@ export function ProjectTaskDialog(props: {
 
   return <NewTaskDialog
     client={props.client}
+    flyout={props.flyout}
     open
     busy={createTask.isPending}
     connected={Boolean(sync.data?.connected ?? access.connected)}
