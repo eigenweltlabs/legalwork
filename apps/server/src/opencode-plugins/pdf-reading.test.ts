@@ -9,8 +9,9 @@ import { nativePluginTestRuntime, nativeTestInvocation } from "./native-plugin-t
 const document = await PDFDocument.create();
 for (const marker of ["First page only", "Second page only"]) document.addPage().drawText(marker);
 const pdfBytes = await document.save();
+const nativeReadHelp = "Native read. Images and PDFs are presented directly to the model. Text lines are numbered.";
 const pdfFile = { type: "file", mime: "application/pdf", uri: `data:application/pdf;base64,${Buffer.from(pdfBytes).toString("base64")}`, name: "scan.pdf" } satisfies Exclude<Result["content"], string | undefined>[number];
-async function setup(supportsPdf = true) {
+async function setup(supportsPdf = true, extraFields = {}) {
   const runtime = nativePluginTestRuntime("/project");
   let nativeResult: Result = { content: [pdfFile], output: { type: "file" }, metadata: { loaded: ["instructions"] } };
   let execute = async (_input: unknown): Promise<Result> => nativeResult;
@@ -22,7 +23,16 @@ async function setup(supportsPdf = true) {
     } }))) };
     return Reflect.get(target, property, receiver);
   } });
-  await ctx.tool.transform(editor => editor.add({ name: "read", description: "Native read.", input: { type: "object" }, async execute(input) { return execute(input); } }));
+  const input = {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "Original path guidance" },
+      offset: { type: "integer", minimum: 0, description: "Original line offset" },
+      ...extraFields,
+    },
+    required: ["path"], additionalProperties: false,
+  };
+  await ctx.tool.transform(editor => editor.add({ name: "read", description: nativeReadHelp, input, async execute(args) { return execute(args); } }));
   const plugin = pdfReading(); await plugin.register(ctx);
   const model = async (pdf: boolean, kind = "primary") => runtime.hook("session", "model.request", { sessionID: "chat", agent: "build", kind, model: { providerID: "fixture", id: pdf ? "pdf" : "text" } });
   await model(supportsPdf);
@@ -48,13 +58,28 @@ test("native reader advertises PDF options while retaining its path and ordinary
   expect(JSON.stringify(env.tool.input)).toContain('"text"');
   expect(JSON.stringify(env.tool.input)).toContain('"path"');
   expect(JSON.stringify(env.tool.input)).not.toContain('"filePath"');
-  expect(JSON.stringify(env.tool.input)).toContain("Does not select PDF pages");
+  expect(env.tool.description).toBe("Native read. Images are presented directly to the model. Text lines are numbered. OCR is available for PDFs with `ocr: true`.");
+  expect(env.tool.input).toMatchObject({
+    properties: { path: { type: "string", description: "Original path guidance" },
+      offset: { type: "integer", minimum: 0, description: "Original line offset" } },
+    required: ["path"], additionalProperties: false,
+  });
+  expect(JSON.stringify(env.tool.input)).toContain("does not select PDF pages");
   expect(JSON.stringify(env.tool.input)).toContain("Never runs automatically");
   const original = { content: "1: Ordinary file", output: { type: "text-page", content: "Ordinary file" }, metadata: { marker: true } };
   env.result(original);
   expect(await env.call({ path: "/project/notes.txt", offset: 2, limit: 10 })).toBe(original);
   env.execute(async () => { throw new Error("Permission denied"); });
   await expect(env.call()).rejects.toThrow("Permission denied");
+});
+
+test("a native reader with its own PDF field keeps its schema and executor", async () => {
+  const pages = { type: "string", description: "Native page range" };
+  const env = await setup(true, { pages });
+  expect(env.tool.description).toBe(nativeReadHelp);
+  expect(env.tool.input).toMatchObject({ properties: { pages } });
+  expect(JSON.stringify(env.tool.input)).not.toContain('"ocr"');
+  expect((await env.call()).content).toEqual([pdfFile]);
 });
 
 test("PDF text is the default for every model and forwards selected pages without attaching bytes", async () => server(async calls => {

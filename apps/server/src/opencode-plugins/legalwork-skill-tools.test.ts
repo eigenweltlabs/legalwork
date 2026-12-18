@@ -1,4 +1,5 @@
 import { nativePluginTools } from "./native-plugin-test-support.js";
+import { CORE_OPENCODE_FILES } from "../core-skills.js";
 const LegalWorkSkillTools = (context = {}) => nativePluginTools(LegalWorkSkillToolsDefinition, context);
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import LegalWorkSkillToolsDefinition from "./legalwork-skill-tools.js";
@@ -87,6 +88,61 @@ afterEach(() => {
   else process.env.LEGALWORK_WIKI_AGENT_TOKEN = originalWikiToken;
 });
 
+test("describe returns only requested, advertised metadata without loading packages or granting reads", async () => {
+  const plugin = await LegalWorkSkillTools();
+  try {
+    const workflow = { id: "workflow-assistant-cite", name: "workflow-assistant-cite",
+      description: "Verify authorities. ".repeat(10) + "Check quotations.", path: "/app/skills/cite/SKILL.md" };
+    const alias = { id: "firm-tables", name: "accounts", description: "Compare\nfinancial statements.", path: "/app/skills/firm-tables/SKILL.md" };
+    const builtin = { id: "report", name: "Report", description: "Report an issue." };
+    const hidden = { id: "private", name: "private", description: "Confidential", path: "/app/skills/private/SKILL.md" };
+    plugin.runtime.skills.push(workflow, alias, builtin, hidden);
+    const advertise = async (sessionID: string, entries: typeof plugin.runtime.skills) => {
+      const rows = entries.map(({id, name, description}) =>
+        `  <skill>\n    <id>${id}</id>\n    <name>${name}</name>\n    <description>${description}</description>\n  </skill>\n`);
+      const text = "Skills provide specialized instructions and workflows for specific tasks.\n<available_skills>\n" + rows.join("") + "</available_skills>";
+      const event = { agent: "legalwork", sessionID, system: [{ type: "text", text }], messages: [] };
+      await plugin.runtime.hook("session", "context", event);
+      return event.system[0].text;
+    };
+    const prompt = await advertise("first", [workflow, alias, builtin]);
+    expect(prompt).not.toContain("Check quotations.");
+    expect(prompt).toContain("<id>report</id>");
+    await advertise("second", [hidden]);
+    const describe = plugin.tool.legalwork_skill_describe;
+    const names = [alias.id, workflow.id, alias.id, "quotations", hidden.id, builtin.id];
+    expect(JSON.parse(await describe.execute({ names }, { sessionID: "first" }))).toEqual({
+      ok: true, unavailable: ["quotations", hidden.id],
+      skills: [
+        { name: alias.id, displayName: alias.name, description: alias.description, loader: "skill" },
+        { name: workflow.id, description: workflow.description, loader: "legalwork_skill_load" },
+        { name: builtin.id, displayName: builtin.name, description: builtin.description, loader: "skill" },
+      ],
+    });
+    expect(JSON.parse(await describe.execute({ names: [workflow.id] }, { sessionID: "second" }))).toEqual({
+      ok: true, skills: [], unavailable: [workflow.id],
+    });
+    expect(JSON.parse(await describe.execute({ names }, { sessionID: "unknown" })).ok).toBe(false);
+    expect(requests).toEqual([]);
+    await expect(plugin.tool.legalwork_skill_read.execute({ name: workflow.id, path: "SKILL.md" },
+      { sessionID: "first", directory: WORKSPACE.path })).rejects.toThrow("Load this skill");
+  } finally { await plugin.close(); }
+});
+
+test("describe requires names and list remains a library inventory without keyword queries", async () => {
+  const plugin = await LegalWorkSkillTools();
+  try {
+    for (const input of [{ names: [] }, { names: [" "] }, { query: "review" }]) {
+      await expect(plugin.tool.legalwork_skill_describe.execute(input)).rejects.toThrow();
+    }
+    await expect(plugin.tool.legalwork_skill_list.execute({ query: "review" })).rejects.toThrow();
+    installedNames.push("pdf-tools", "workflow-assistant-cite");
+    const inventory = JSON.parse(await plugin.tool.legalwork_skill_list.execute({}, { directory: WORKSPACE.path }));
+    expect(inventory.skills).toMatchObject([{ name: "pdf-tools" }]);
+    expect(inventory.workflows).toMatchObject([{ name: "workflow-assistant-cite" }]);
+  } finally { await plugin.close(); }
+});
+
 test("wiki-local skill loading and resource reads retain authenticated chat origin", async () => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "wiki-skill-origin-")));
   try {
@@ -160,8 +216,9 @@ describe("SKILL.md content", () => {
     const plugin = await LegalWorkSkillTools();
     const guidance: { system: Array<{type:"text";text:string}> } = { system: [] };
     await plugin.runtime.hook("session", "context", guidance);
-    expect(guidance.system.map((item: {text:string})=>item.text).join(" ")).toContain("author-review-prompts");
-    expect(guidance.system.map((item: {text:string})=>item.text).join(" ")).toContain("legalwork_review_library_save");
+    expect(guidance.system).toEqual([]);
+    expect((CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legalwork-skill-authoring/SKILL.md")?.content ?? "")).toContain("author-review-prompts");
+    expect((CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legalwork-skill-authoring/SKILL.md")?.content ?? "")).toContain("legalwork_review_library_save");
   });
 });
 
@@ -247,9 +304,9 @@ describe("system prompt", () => {
     const plugin = await LegalWorkSkillTools();
     const output: { system: Array<{type:"text";text:string}> } = { system: [] };
     await plugin.runtime.hook("session", "context", output);
-    expect(output.system.map((item: {text:string})=>item.text).join("\n")).toContain("legalwork_skill_create");
-    expect(output.system.map((item: {text:string})=>item.text).join("\n")).toContain("Both kinds can be loaded automatically");
-    expect(output.system.map((item: {text:string})=>item.text).join("\n")).toContain("kind=workflow, lesson=");
+    // Authoring rules load with the legalwork-skill-authoring skill.
+    expect(output.system).toEqual([]);
+    for (const text of ["legalwork_skill_create", "Both kinds can be loaded automatically", "kind=workflow, lesson="]) expect((CORE_OPENCODE_FILES.find(file => file.path === ".opencode/skills/legalwork-skill-authoring/SKILL.md")?.content ?? "")).toContain(text);
   });
 });
 
@@ -266,7 +323,8 @@ test("configured skill resources are used without speculative template reconfirm
   try {
     const context: { system: Array<{ type: "text"; text: string }> } = { system: [] };
     await plugin.runtime.hook("session", "context", context);
-    const guidance = context.system.map(item => item.text).join("\n");
+    expect(context.system).toEqual([]);
+    const guidance = plugin.tool.legalwork_skill_load.description;
     expect(guidance).toContain("load and use its configured resources, templates and defaults");
     expect(guidance).toContain("Do not ask the user to reconfirm the firm name");
     expect(guidance).toContain("an approval the skill or tool explicitly requires");

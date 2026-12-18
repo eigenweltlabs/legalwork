@@ -42,23 +42,34 @@ export type TopUpRecovery = {
 
 export const CHECKING_TOP_UP: TopUpRecovery = { status: "checking", view: null, refreshFailed: false };
 
-export function isCardTopUpAction(action: UsageControlAction) {
-  return action.action === "topUp" || action.action === "quoteTopUp" || action.action === "resumeTopUp" || action.action === "cancelTopUp";
+/** CardTopUp follows these purchases to their credits itself. */
+export function isTopUpAction(action: UsageControlAction) {
+  return action.action === "topUp" || action.action === "quoteTopUp" || action.action === "resumeTopUp" || action.action === "cancelTopUp" ||
+    action.action === "checkout" || action.action === "checkoutStatus" || action.action === "cancelCheckout";
 }
 
 /** A paid operation leaves the pending list only after its verified credit grant is applied.
  * Read usage afterwards so a webhook completing between reads cannot leave a stale allowance.
  * These checks never submit or retry a payment.
  */
-export async function checkConfirmedTopUp(
+export function checkConfirmedTopUp(
   operationId: string,
   readPaymentDetails: () => Promise<BillingPaymentDetails>,
   readUsage: () => Promise<UsageControlView>,
   limit?: UsageLimitDetails | null,
 ): Promise<TopUpRecovery> {
+  return checkFulfilledTopUp(async () => (await readPaymentDetails()).pendingTopUps.some(pending => pending.operationId === operationId),
+    readUsage, limit);
+}
+
+/** checkConfirmedTopUp for any paid purchase: `awaitingCredits` reports whether its grant is still outstanding. */
+export async function checkFulfilledTopUp(
+  awaitingCredits: () => Promise<boolean>,
+  readUsage: () => Promise<UsageControlView>,
+  limit?: UsageLimitDetails | null,
+): Promise<TopUpRecovery> {
   try {
-    const details = await readPaymentDetails();
-    if (details.pendingTopUps.some(pending => pending.operationId === operationId)) return CHECKING_TOP_UP;
+    if (await awaitingCredits()) return CHECKING_TOP_UP;
     const view = await readUsage();
     if (!view.enabled) return { ...CHECKING_TOP_UP, view };
     return { status: usageIsAvailable(view, limit) ? "ready" : "blocked", view, refreshFailed: false };

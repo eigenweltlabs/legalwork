@@ -1,4 +1,5 @@
 import type { Plugin } from "@opencode/plugin";
+import { bundledTools } from "./legalwork-catalog.js";
 
 /**
  * Several LegalWork plugins loaded as one engine plugin.
@@ -105,6 +106,7 @@ export function combinedPlugin(id: string, modules: readonly Plugin.Plugin[]): P
       const directory = ctx.location?.directory ?? "";
       // Without a location object (never the case in the engine) nothing is shared.
       const started = startedFor(isRecord(ctx.location) ? ctx.location : {});
+      const tools = new Set<string>();
       const cleanups: Array<{ key: string; cleanup?: () => unknown }> = [];
       // Without a list (a plain package reference in a shared document), every
       // bundled plugin runs in bundle order with no options of its own.
@@ -121,7 +123,9 @@ export function combinedPlugin(id: string, modules: readonly Plugin.Plugin[]): P
         const registered: Disposable[] = [];
         const begin = performance.now();
         try {
-          const cleanup = await plugin.setup(innerContext(ctx, entry.options, registered));
+          const inner = innerContext(ctx, entry.options, registered);
+          bundledTools.set(inner, tools);
+          const cleanup = await plugin.setup(inner);
           // Diagnostics only (lab measurements): per-plugin start time on stderr.
           if (process.env.LEGALWORK_PLUGIN_TIMING) console.error(JSON.stringify({ combined: id, plugin: entry.id, ms: Math.round(performance.now() - begin), directory }));
           cleanups.push({ key, cleanup: typeof cleanup === "function" ? cleanup : undefined });

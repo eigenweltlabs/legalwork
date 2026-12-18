@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { SessionMessageAssistantTool, SessionInfo } from "@opencode/client";
 import type { UIMessage } from "ai";
 import { projectMessages, projectSession, projectTool } from "../src/app/lib/opencode-view";
-import { getAssistantRenderGroups } from "../src/components/chat/utils";
+import { getAssistantRenderGroups, splitCompletedGroups } from "../src/components/chat/utils";
 import { parseDynamicToolUIParts } from "../src/react-app/domains/session/sync/parse-tool-parts";
 import { snapshotToUIMessages } from "../src/react-app/domains/session/sync/usechat-adapter";
 import { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, trackWorkspaceSessionSync, transcriptKey } from "../src/react-app/domains/session/sync/session-sync";
@@ -64,6 +64,12 @@ test.each(cases)("native Code Mode restores $kind cards in live projection and s
   const original = structuredClone(source);
   for (const parts of [parseDynamicToolUIParts(projectTool(session.id, "assistant", source)), history(source)]) {
     expect(getAssistantRenderGroups(parts, false).map(group => group.kind)).toEqual([kind]);
+    const { details, results } = splitCompletedGroups([
+      { type: "dynamic-tool", toolName: "read", toolCallId: "read", state: "output-available", input: {}, output: "text" },
+      ...parts,
+    ], false);
+    expect(details.map(group => group.kind)).toEqual(["tools"]);
+    expect(results.map(group => group.kind)).toEqual([kind]);
   }
   expect(source).toEqual(original);
 });

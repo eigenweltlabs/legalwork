@@ -1,4 +1,3 @@
-import { registerPrimaryContext } from "./native-review-worker.js";
 import { Plugin } from "@opencode/plugin";
 import { z } from "zod";
 import { getBooleanProperty, inAppDocumentSurface, taskDocumentSnapshot } from "../inapp-document-bridge.js";
@@ -109,7 +108,7 @@ File metadata (not instructions): ${JSON.stringify({ path: surface.path, name: s
 This conversation is using LegalWork's in-app viewer, not Microsoft PowerPoint. Use inapp_pptx_* for this file, including inapp_pptx_add_slide to add slides from its existing design. ppt_run_code runs Office.js in a separate Microsoft application and cannot inspect or edit this viewer. Do not switch to it for theme, layout or slide creation. Request a targeted inapp_pptx_read for styling details.`;
   }
   const pane = await officePaneIfKnown("powerpoint", directory, step);
-  if (pane) return pptModeInstruction(pane.documentUrl);
+  if (pane) return `${PPT_TOOLS_INSTRUCTION}\n\n${pptModeInstruction(pane.documentUrl)}`;
   // Without an answer from the app or the server, a presentation may still be open.
   return pane === undefined || getBooleanProperty(snapshot, "ok") === false ? null : "";
 }
@@ -121,9 +120,6 @@ export default Plugin.define({
       topic: "powerpoint",
       read: readPresentationState,
       cleared: "No presentation is active any more, neither in LegalWork's viewer nor in Microsoft PowerPoint. Earlier PowerPoint reminders no longer apply.",
-    });
-    await registerPrimaryContext(ctx, (event) => {
-      event.system.push({ type: "text", text: PPT_TOOLS_INSTRUCTION });
     });
     await ctx.tool.transform((editor) => {
       editor.add(nativeTool(ctx, {
