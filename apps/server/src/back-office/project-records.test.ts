@@ -116,6 +116,12 @@ test("an existing project gets its id and record once; its legacy projectLinks r
   // The project shows both, and the legacy row stays as it was.
   expect(details.fields[0]?.value).toEqual({ directoryId, recordIds: [first.id, second.id] });
   expect(store.raw("local", link.id)?.values).toEqual({ name: "Old", projectId: old.id, matter: second.id });
+  // Nothing else to move, yet marked: a field added later in Customize fields stays the project's.
+  expect(details.detailsMoved).toBe(true);
+  const added: ProjectField = { id: crypto.randomUUID(), label: "Gegner-Az.", labelSource: "custom", type: "text", value: "GZ 1" };
+  const later = await updateProjectDetails(old.path, { revision: details.revision, fields: [...details.fields, added] });
+  expect((await syncProjectRecord(config, old)).fields).toEqual(later.fields);
+  expect(store.model("local").objects.some(object => object.id.startsWith("projectDetails_"))).toBe(false);
   // A project without saved details stays one: only the id is written.
   const empty = await project(config, "Empty");
   expect((await syncProjectRecord(config, empty)).revision).toBe(0);
