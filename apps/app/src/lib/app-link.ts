@@ -3,7 +3,7 @@ import { AppIdSchema } from "@legalwork/types/apps";
 /** Navigation-only links in assistant answers and the bundled manual. */
 export const APP_LINK_EVENT = "legalwork:open-app-link";
 
-const pages = new Set(["home", "calendar", "projects", "workflows", "tasks", "scheduled", "recorder", "wikis", "evals", "apps"]);
+const pages = new Set(["home", "calendar", "projects", "workflows", "tasks", "scheduled", "recorder", "wikis", "evals", "apps", "back-office"]);
 const settings = new Set(["general", "account", "ai", "tabular-review", "workflows", "recorder", "office-addins", "extensions", "personalisation", "notifications", "safety", "shell", "environment", "preferences", "updates", "permissions"]);
 const integrationSections = new Set(["mcp", "storage", "skills", "plugins"]);
 const workflowSections = new Set(["skills", "prompts"]);

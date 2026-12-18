@@ -14,6 +14,7 @@ import type { RecorderBridge, WorkspaceInfo } from "./types.js";
 import { ApiError } from "./errors.js";
 import { sameProjectDirectory } from "./workspace-path-match.js";
 import { readProjectDetails } from "./project-store.js";
+import { noteTitleOf } from "./back-office/schema.js";
 
 export const contentKind = z.enum([
   "tasks",
@@ -116,12 +117,6 @@ async function readText(path: string, maxBytes: number) {
   }
 }
 
-/** The note's name without its file id, also on a sync conflict copy (`Hallo-ee006b29 (Anna, …).md`). */
-function noteTitle(name: string) {
-  return name
-    .replace(/\.md$/i, "")
-    .replace(/-[a-f0-9]{8}(?=( \([^)]*\))*$)/i, "");
-}
 function preview(text: string) {
   return text
     .replace(/^#{1,6}\s+/gm, "")
@@ -186,7 +181,7 @@ async function fileSection(
     kind,
     title:
       (kind === "notes" || folder === "Notes") && /\.md$/i.test(entry.name)
-        ? noteTitle(entry.name)
+        ? noteTitleOf(entry.name)
         : entry.name,
     directory: entry.isDirectory(),
   }));

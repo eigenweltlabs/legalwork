@@ -37,6 +37,8 @@ import type {
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router-dom");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const billingQueries = new QueryClient();
 const { BillingReview: BillingReviewView } = await import("../../src/react-app/domains/back-office/billing-review");
 const { BillingPreferences } = await import(
   "../../src/react-app/domains/back-office/billing-preferences"
@@ -120,7 +122,7 @@ const client = {
 const viewTarget = host.appendChild(document.createElement("div"));
 const billingRoot = createRoot(viewTarget);
 const render = async (node: ReactNode) =>
-  act(async () => billingRoot.render(<MemoryRouter><BackOfficeTheme>{node}</BackOfficeTheme></MemoryRouter>));
+  act(async () => billingRoot.render(<QueryClientProvider client={billingQueries}><MemoryRouter><BackOfficeTheme>{node}</BackOfficeTheme></MemoryRouter></QueryClientProvider>));
 const draw = (state: TimesheetState, canEdit = true) =>
   render(<BillingReview canEdit={canEdit} state={state} onCommand={command} client={client} />);
 const match = (s: string) => {
@@ -382,6 +384,19 @@ try {
   assert.equal(saved.policy.scope, "firm");
   assert.equal(saved.policy.targetId, "firm");
   assert.equal(saved.policy.enforceIncrement, false);
+  assert.match(host.textContent ?? "", /Default hourly rate/);
+  // Without finance the firm sends no rates or currencies: no fees are shown, not even empty ones.
+  await render(
+    <BillingPreferences
+      key="without-finance"
+      section="rules"
+      finance={false}
+      state={{ ...actor, scope: "local", policies: [{ ...policy, hourlyRate: undefined, currency: undefined }] }}
+      onCommand={command}
+    />,
+  );
+  assert.doesNotMatch(host.textContent ?? "", /hourly rate|currency|Fees/i);
+  assert.ok(host.querySelector('[role="switch"][aria-label="Enforce billing increment"]'));
   const bound: TimePolicy = {
     scope: "client",
     targetId: "c",
@@ -680,5 +695,6 @@ try {
   console.log("Billing review passed");
 } finally {
   await act(async () => billingRoot.unmount());
+  billingQueries.clear();
   await window.happyDOM.close();
 }

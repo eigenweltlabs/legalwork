@@ -10,4 +10,5 @@ export {
   STORAGE_MAX_FILE_BYTES,
   STORAGE_PAGE_SIZE,
   folderLinkSchema,
+  folderFieldRequest,
 } from "@legalwork/types/file-storage";

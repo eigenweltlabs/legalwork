@@ -92,7 +92,10 @@ export async function prepareConnectorStorage(config: ServerConfig) {
       const actual = await currentEntryDigests(vault);
       if ([...expected].some(key => !actual.includes(key))) throw recovery();
       for (const key of actual) expected.add(key);
-      const settingsExpected = await prepareConnectorSettings(config, state?.settingsExpected ?? false, true);
+      const settingsExpected = await prepareConnectorSettings(config, state?.settingsExpected ?? false, {
+        allowLegacy: true,
+        newProfile: !state && !table && actual.length === 0,
+      });
       state = { version: 1, phase: "retiring", connections: [...expected].sort(), settingsExpected, legacySourceDigest: state?.legacySourceDigest ?? sourceDigest(rows) };
       await writeConnectorStorageState(config, state);
       if (table && db) {

@@ -92,11 +92,11 @@ test("Installed lists what is on this computer in its groups, and not what the f
   expect(html).toContain('aria-label="1 app is waiting for you"');
 });
 
-test("LegalWork's apps stand together in one place, each on a tile of its own colour; the fixed sidebar entries are not among them", () => {
+test("LegalWork's apps stand together in one place, each on a tile of its own colour; the navigation shortcuts are not among them", () => {
   const shown = page(library("/apps?view=legalwork", { apps: [KYC], firm: FIRM }));
   expect(title(shown)).toBe("LegalWork");
   for (const entry of SYSTEM) expect(shown).toContain(en[entry.descriptionKey as keyof typeof en]);
-  for (const label of ["Home", "Projects", "Workflows", "Scheduled", "Back Office"]) expect(shown).not.toContain(`>${label}<`);
+  for (const label of ["Home", "Workflows", "Back Office"]) expect(shown).not.toContain(`>${label}<`);
   expect(shown).not.toContain("KYC check");
   expect(shown).not.toContain("bg-foreground text-background");
   // No two of them share a colour, and none casts a shadow.
@@ -105,9 +105,9 @@ test("LegalWork's apps stand together in one place, each on a tile of its own co
   expect(new Set(fills).size).toBe(SYSTEM.length);
   expect(shown).not.toContain("shadow-");
   // Each row says whether the app is in the sidebar, and switches it.
-  // Evaluations starts off the sidebar.
-  expect(shown.match(/aria-pressed="true" aria-label="Remove from sidebar"/g)?.length).toBe(SYSTEM.length - 1);
-  expect(shown.match(/aria-pressed="false" aria-label="Add to sidebar"/g)?.length).toBe(1);
+  // Assistant and Files are the two optional apps pinned initially.
+  expect(shown.match(/aria-pressed="true" aria-label="Remove from sidebar"/g)?.length).toBe(2);
+  expect(shown.match(/aria-pressed="false" aria-label="Add to sidebar"/g)?.length).toBe(SYSTEM.length - 2);
 });
 
 test("a category opens inside the Firm App Store and lists only its own; older Categories links open the same page", () => {

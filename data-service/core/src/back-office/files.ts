@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import {
+  BACK_OFFICE_ERASED,
   BackOfficeFileSchema,
   BackOfficeFilesSchema,
   BackOfficeModelSchema,
@@ -12,20 +13,21 @@ import {
   type BackOfficeFile,
 } from "../contract/index.ts";
 import { db } from "../db/client.ts";
-import {
-  backOfficeFiles,
-  backOfficeModels,
-  backOfficeRecords,
-} from "../db/schema.ts";
+import { backOfficeFiles, backOfficeModels } from "../db/schema.ts";
 import { objectStore } from "../storage/object-store.ts";
 import { discardUntrackedObject } from "../storage/object-deletions.ts";
 import { directoryActor } from "./service.ts";
-import { canReadDirectoryRecord, directoryProjectIds, parseDirectoryRecord } from "./permissions.ts";
+import { canReadDirectoryRecord, directoryProjectIds } from "./permissions.ts";
+import { accessRecords, erasedRecord, recordsById } from "./sync-page.ts";
 import { withBackOfficeRevisions } from "./revision-history.ts";
 import { platformBackOfficeHistory } from "./history.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
 
+/**
+ * Whether `caller` may read (`write`: attach to) the record's file field: decided with the record and
+ * what it follows (accessRecords), never the firm's whole directory, as a read of the directory decides it.
+ */
 export async function authorizeFile(
   caller: DataCaller,
   recordId: string,
@@ -42,12 +44,10 @@ export async function authorizeFile(
   const model = root
     ? upgradeBackOfficeModel(BackOfficeModelSchema.parse(root.model))
     : defaultBackOfficeModel();
-  const rows = await db
-    .select()
-    .from(backOfficeRecords)
-    .where(eq(backOfficeRecords.orgId, caller.orgId));
-  const records = rows.map(row => parseDirectoryRecord(row.data));
-  const record = records.find((item) => item.id === recordId);
+  const { record, records, erased } = await db.transaction(async (tx) => {
+    const [record] = await recordsById(tx, caller.orgId, [recordId]);
+    return { record, records: record ? [record, ...await accessRecords(tx, caller.orgId, model, [record])] : [], erased: write && await erasedRecord(tx, caller.orgId, record) };
+  });
   const object = model.objects.find(
     (item) => item.id === objectId && !item.archived,
   );
@@ -60,7 +60,7 @@ export async function authorizeFile(
     (!record && !allowNew) ||
     (record &&
       (record.objectId !== objectId ||
-        !canReadDirectoryRecord(record, records, actor) ||
+        !canReadDirectoryRecord(record, records, actor, model) ||
         (record.objectId === "timeEntries" && typeof record.values.projectId === "string" &&
           !backOfficeProjectAllowed(record, await directoryProjectIds(db, caller))))) ||
     (["feeAgreements", "billingItems", "invoices"].includes(objectId) &&
@@ -71,6 +71,7 @@ export async function authorizeFile(
       record.ownerId !== actor.userId)
   )
     throw new IntakeError(404, "not_found", "The attachment is unavailable.");
+  if (erased) throw new IntakeError(409, "conflict", BACK_OFFICE_ERASED);
   if (write && (!actor.edit || record?.archivedAt))
     throw new IntakeError(
       403,

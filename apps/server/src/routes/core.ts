@@ -1,3 +1,4 @@
+import { firstProjectInput, suggestFirstProjects } from "../first-projects.js";
 import { visibleTimekeepingProjects } from "../time-capture/profile.js";
 import { risStatus, saveRisSettings, testRisConnection } from "../extensions/ris.js";
 import { appendFile, mkdir } from "node:fs/promises";
@@ -84,6 +85,17 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
     createOpenAiRealtimeVoiceCall,
   } = options;
   const googleWorkspaceConnectFlows = createGoogleWorkspaceConnectFlowManager(config);
+  addRoute(routes, "POST", "/onboarding/project-suggestions", "host-token", async ctx => {
+    if (ctx.agentAccess || ctx.actor?.type !== "host") throw new ApiError(403, "forbidden", "Only the desktop owner can request project suggestions.");
+    const input = firstProjectInput.safeParse(await readJsonBody(ctx.request));
+    if (!input.success) throw new ApiError(400, "invalid_payload", "Invalid project suggestion request.");
+    // Suggestions are optional. Never return connector or model errors with private input.
+    const signal = AbortSignal.any([ctx.request.signal, AbortSignal.timeout(26000)]);
+    const projects = await suggestFirstProjects(config, input.data, signal).catch(() => []);
+    const response = jsonResponse({ projects });
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  });
   registerConnectorRoutes({ routes, config, jsonResponse, readOptionalJsonBody, resolveWorkspace });
   const envPendingChangesByRuntime = new Map<string, boolean>();
   registerBrowserPasswordRoutes({ routes, config, jsonResponse, readJsonBody, ensureWritable });

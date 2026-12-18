@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 
-import { createStartupGate, keepStorageFlushed, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
+import { clearAppHttpCache, createStartupGate, keepStorageFlushed, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
 
 test("the startup gate holds waiters until it opens", async () => {
   const gate = createStartupGate();
@@ -49,4 +49,12 @@ test("storage is written out on a timer and on demand, and a failing flush is ig
   flush();
   tick();
   assert.equal(flushes, 3);
+});
+
+test("the app windows' HTTP cache is emptied, and a failure does not stop the start", async () => {
+  let clears = 0;
+  await clearAppHttpCache({ clearCache: async () => { clears++; } });
+  assert.equal(clears, 1);
+  await clearAppHttpCache({ clearCache: async () => { throw new Error("gone"); } });
+  await clearAppHttpCache({ clearCache: () => { throw new Error("gone"); } });
 });

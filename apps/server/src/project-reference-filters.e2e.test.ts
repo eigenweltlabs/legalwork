@@ -7,7 +7,7 @@ import { z } from "zod";
 import { BackOfficeModelSchema, BackOfficeRecordSchema } from "./back-office/schema.js";
 import { startServer } from "./server.js";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
-import { defaultProjectTemplates, projectFieldsSchema } from "./project-schema.js";
+import { projectLinkFields, projectFieldsSchema } from "./project-schema.js";
 import { internalPeopleFilters } from "@legalwork/types/workspace";
 import { nativePluginTools } from "./opencode-plugins/native-plugin-test-support.js";
 import ProjectTools from "./opencode-plugins/legalwork-project-tools.js";
@@ -20,7 +20,7 @@ test("metadata record filters discover dynamic types, enforce agent/UI writes an
   const previous = { LEGALWORK_DATA_DIR: process.env.LEGALWORK_DATA_DIR, LEGALWORK_TOKEN_STORE: process.env.LEGALWORK_TOKEN_STORE, LEGALWORK_SERVER_URL: process.env.LEGALWORK_SERVER_URL, LEGALWORK_SERVER_TOKEN: process.env.LEGALWORK_SERVER_TOKEN };
   process.env.LEGALWORK_DATA_DIR = join(root, "data"); process.env.LEGALWORK_TOKEN_STORE = join(root, "tokens.json");
   const config = backOfficeTestConfig(root, { token: "owner", projectsDirectory: join(root, "projects"), corsOrigins: ["*"], authorizedRoots: [root] });
-  await validateProjectReferences(config, [], defaultProjectTemplates()[0].fields);
+  await validateProjectReferences(config, [], projectLinkFields());
   expect(await readdir(root)).toEqual([]);
   const server = await startServer(config), url = `http://127.0.0.1:${server.port}`;
   const request = (path: string, body?: unknown, method = body === undefined ? "GET" : "POST") => fetch(`${url}${path}`, { method, headers: { authorization: "Bearer owner", "x-legalwork-host-token": "host", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -30,6 +30,8 @@ test("metadata record filters discover dynamic types, enforce agent/UI writes an
     const directory = stateSchema.parse(await (await request("/back-office")).json());
     const people = directory.model.objects.find(object => object.id === "people")!;
     people.fields.find(field => field.id === "personType")!.options.push("Research fellow");
+    // A project's own detail is a field of the projects type: a new project may fill only those.
+    directory.model.objects.find(object => object.id === "projects")!.fields.push({ id: "responsible", label: "Project owner", type: "relation", target: "people", multiple: true, options: [], required: false, protected: false, visibility: "normal" });
     expect((await request("/back-office/model", { revision: directory.model.revision, model: directory.model }, "PUT")).status).toBe(200);
     const createPerson = async (name: string, personType: string, active?: boolean) => {
       const response = await request("/back-office/records", { objectId: "people", revision: 0, values: { name, personType, ...(active === undefined ? {} : { active }) } });

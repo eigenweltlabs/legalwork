@@ -108,6 +108,24 @@ test("missing expected account metadata and settings are recovery errors, while 
   await expect(saveConnectorWriteSetting(config, "gmail", { writeAccess: false })).rejects.toMatchObject({ code: "connector_settings_missing" });
 }));
 
+test("existing OneDrive credentials without saved settings keep read-only access", async () => fixture(async (config, root) => {
+  const legacy = { id: "old-drive", createdAt: null, needsReconnect: false };
+  await seed(root, [{ owner: "owner", id: "onedrive", value: JSON.stringify([legacy]) }]);
+  await prepareConnectorStorage(config);
+  await prepareConnectorStorage(config);
+  const { writeAccess } = await connectorSettings(config);
+  expect(writeAccess.onedrive).toBe(false);
+  expect(writeAccess["onedrive-personal"]).toBe(false);
+}));
+
+test("a new read-only profile does not seed writable OneDrive settings", async () => fixture(async config => {
+  config.readOnly = true;
+  await prepareConnectorStorage(config);
+  const { writeAccess } = await connectorSettings(config);
+  expect(writeAccess.onedrive).toBe(false);
+  expect(writeAccess["onedrive-personal"]).toBe(false);
+}));
+
 test.each([false, true])("legacy global flag %s imports once with the exact same all-deny baseline behavior and a byte backup", async value => fixture(async (config, root) => {
   const path = connectorSettingsPath(config), original = `{
   "writeAccess": ${value}

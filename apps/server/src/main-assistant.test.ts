@@ -3,7 +3,6 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { MainAssistant, isMainAssistant } from "./main-assistant.js";
-import type { ProjectField } from "@legalwork/types/workspace";
 import type { ServerConfig } from "./types.js";
 
 const roots: string[] = [];
@@ -187,18 +186,6 @@ test("the device calendar date handles midnight and daylight-saving days in diff
     expect(await child.exited).toBe(0);
     expect(JSON.parse(output)).toEqual(expected);
   }
-});
-
-test("assistant-created project schemas preserve custom defaults across restart and clear their values", async () => {
-  const f = await fixture();
-  const field: ProjectField = { id: "our_client", label: "Our client", type: "text", value: "Never copy a previous client" };
-  f.assistant.updateProjectDefaults([field]);
-  const resumed = await f.factory();
-  expect(resumed.projectDefaults()).toEqual([{ ...field, value: null }]);
-  resumed.updateProjectDefaults([]);
-  expect((await f.factory()).projectDefaults()).toEqual([]);
-  f.config.readOnly = true;
-  expect(() => resumed.updateProjectDefaults([field])).toThrow("writable");
 });
 
 test("Assistant preferences persist independently of appearance and keep daily history", async () => {

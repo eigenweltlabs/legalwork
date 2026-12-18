@@ -56,6 +56,19 @@ function gmailBody(part: GmailPart | undefined, mimeType: string): string {
   return (part.parts ?? []).map((child) => gmailBody(child, mimeType)).filter(Boolean).join("\n");
 }
 
+/** A thread for project suggestions contains every message body and no attachment data. */
+export async function gmailThread(request: ConnectorRequest, id: string, signal: AbortSignal) {
+  const thread = parse(z.object({ messages: z.array(gmailMessage.extend({ internalDate: z.string() })).min(1) }),
+    await request("/gmail/v1/users/me/threads/" + encodeURIComponent(id) + "?format=full", { signal }));
+  return thread.messages.map(message => {
+    const { subject, from, to } = gmailSummary(message);
+    const text = gmailBody(message.payload, "text/plain");
+    const html = text ? "" : gmailBody(message.payload, "text/html");
+    if (!text && !html) throw new Error("Missing message body");
+    return { subject, from, to, date: Number(message.internalDate), body: text || html, html: Boolean(html) };
+  });
+}
+
 function gmailAttachments(part: GmailPart | undefined): { id: string; providerId: string; filename: string; mimeType: string | null; size: number | null }[] {
   if (!part) return [];
   const own = part.filename && part.body?.attachmentId

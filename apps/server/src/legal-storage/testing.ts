@@ -110,6 +110,12 @@ export function fakeLegalStorage(me = "user-me"): FakeLegalStorage {
       if (!folder) throw failure(404, "No such folder.");
       return { folder: full(folder), path: crumbs(id), inherited: [] };
     },
+    async recordFolders(record) {
+      calls.push(`record ${record.kind} ${record.id}`);
+      const named = [...folders.values()].filter((folder) => !folder.deleted && folder.permission !== "limited" && folder.permission !== "none"
+        && folder.record?.kind === record.kind && folder.record.id === record.id);
+      return { record, folders: named.map((folder) => ({ folder: full(folder), path: crumbs(folder.id) })) };
+    },
     async createFolder({ parentId, name, unique }) {
       if (parentId) writable(parentId);
       let chosen = name;
@@ -198,6 +204,7 @@ export function fakeLegalStorage(me = "user-me"): FakeLegalStorage {
       return fileWire(file);
     },
     async download(id, target, revision) {
+      calls.push("download " + id);
       const file = files.get(id);
       if (!file) throw failure(404, "No such file.");
       live(file.folderId);

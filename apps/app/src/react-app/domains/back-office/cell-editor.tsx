@@ -1,12 +1,14 @@
 import { OrderedListEditor } from "./ordered-list-editor";
 import { isInternalBackOfficeObject, isOrderedListField } from "@legalwork/types/back-office";
-import { allRecordsTarget, nativeKind } from "./native-model";
+import { allRecordsTarget, linkTargetAllowed } from "./native-model";
 import { NativeDateEditor } from "./native-date-editor";
 import { useTimeDurationFormat } from "./time-duration-controls";
 import { formatTimeDuration, parseTimeDuration, isTimeDurationField } from "./time-duration";
 import { cellInputText, parseCellInput } from "./cell-input";
 import { FileCellEditor } from "./record-files";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { keepPreviousData, useQueries } from "@tanstack/react-query";
+import { linkRecord, queryAllWords, queryRecords, recordsPrefix, useDebounced, useRecordSource, useRecordsById, type RecordSource } from "./record-pages";
 import { toast } from "@/components/ui/sonner";
 import { Plus, X } from "lucide-react";
 import { DatePicker } from "twenty-ui/components/input";
@@ -21,9 +23,10 @@ import type {
 import { DirectorySelect } from "./twenty-controls";
 import { LocalCreationScope, useRecordCreation } from "./record-creation-context";
 import { creatableRecordObject, relationPickerOptions } from "./record-creation-values";
+import { useRestrictedLinks, useUnavailableLinks } from "./record-values";
 import { RecordCreateForm } from "./record-create-form";
 import { displayBackOfficeObject, backOfficeOptionLabel } from "./labels";
-import type { ProjectReferenceFilters } from "@legalwork/types/workspace";
+import { matchesProjectReferenceFilters, type ProjectReferenceFilters } from "@legalwork/types/workspace";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
 
@@ -31,20 +34,7 @@ function focusEditorInput(input: HTMLInputElement | HTMLTextAreaElement | null) 
   input?.focus({ preventScroll: true });
 }
 
-export function CellEditor({
-  field,
-  record,
-  value,
-  records,
-  onSave,
-  onCancel,
-  creationFilters,
-  projectScope,
-  canTab,
-  allowedRelationIds,
-  onTab,
-  multiline,
-}: {
+type CellEditorProps = {
   field: BackOfficeField;
   record?: BackOfficeRecord;
   value: BackOfficeValue | undefined;
@@ -52,17 +42,93 @@ export function CellEditor({
   onSave: (value: BackOfficeValue, previousSelection?: string[]) => Promise<void>;
   onCancel: () => void;
   creationFilters?: ProjectReferenceFilters | null;
+  /** The name a record created here starts with while nothing is searched for (a project's name, for its new matter). */
+  creationName?: string;
+  /** The enclosing flow will handle folder creation after the user confirms the location. */
+  creationNotice?: string;
   projectScope?: string;
   canTab?: (backward: boolean) => boolean;
   allowedRelationIds?: readonly string[];
+  /** A pending matter can also choose a firm project. Only that picker can hold a link until approval. */
+  localProjectChoices?: BackOfficeRecord[];
   onTab?: (event: KeyboardEvent<HTMLElement>) => void;
   multiline?: boolean;
+};
+
+/** Where records are read by query, a relation's choices are: the first page of its type, searched as you type, and the chosen ones by id. */
+export function CellEditor(props: CellEditorProps) {
+  const source = useRecordSource(), creation = useRecordCreation();
+  // Pending records normally have only this computer's choices. Project links have their own first-sync handling.
+  const local = useContext(LocalCreationScope) || props.record && creation?.state.localRows?.some(row => row.id === props.record?.id);
+  // Choices of a screen's own (time sheet members, activities) are not records to query.
+  const queried = props.field.target === allRecordsTarget || source?.directory.model.objects.some(object => object.id === props.field.target);
+  return source && (!local || props.localProjectChoices) && queried && props.field.type === "relation" && !props.allowedRelationIds ? <QueriedChoices {...props} source={source} /> : <EditorBody {...props} />;
+}
+const BILLING_OBJECTS = ["feeAgreements", "billingItems", "invoices"];
+function QueriedChoices({ source, ...props }: CellEditorProps & { source: RecordSource }) {
+  const [search, setSearch] = useState(""), [type, setType] = useState("");
+  const searched = useDebounced(search.trim());
+  const { model, permissions } = source.directory;
+  const types = props.field.target === allRecordsTarget
+    ? model.objects.filter(object => !object.archived && !isInternalBackOfficeObject(object.id, model) && linkTargetAllowed(props.field, object.id) && (permissions.finance || !BILLING_OBJECTS.includes(object.id)) && (!type || object.id === type)).map(object => object.id)
+    : [props.field.target ?? ""];
+  // A project's selectable records: only those its field's rules allow (checked here again, as the project does).
+  const rules = props.creationFilters?.conditions.length ? props.creationFilters : null;
+  // A project's matter picker matches each word across name, clients and reference (matterPickerOptions).
+  const matterSearch = props.field.target === "matters" && Boolean(props.projectScope);
+  const choices = useQueries({ queries: types.map(objectId => {
+    const input = { objectId, query: searched, limit: types.length > 1 ? 10 : 50, ...rules ? { filterCriteria: rules } : {} };
+    return { queryKey: [...recordsPrefix(source), "choices", input, matterSearch],
+      queryFn: ({ signal }: { signal: AbortSignal }) => matterSearch ? queryAllWords(source, input, signal) : queryRecords(source, input, signal), placeholderData: keepPreviousData };
+  }) });
+  const selected = Array.isArray(props.value) ? props.value.filter(item => typeof item === "string") : typeof props.value === "string" ? [props.value] : [];
+  const localProjects = props.localProjectChoices ?? [];
+  const chosen = useRecordsById(source, types.length === 1 ? types[0] : undefined, selected.filter(id => !localProjects.some(item => item.id === id)));
+  const object = rules ? model.objects.find(item => item.id === types[0]) : undefined;
+  const found = choices.flatMap(choice => choice.data?.records ?? []).filter(record => !object || matchesProjectReferenceFilters(record, object, rules));
+  // Searching shows what the search found; otherwise the chosen ones come first (known by id, also beyond the first page).
+  const local = localProjects.filter(item => !searched || String(item.values.name).toLocaleLowerCase().includes(searched.toLocaleLowerCase()));
+  const records = searched ? [...local, ...found] : [...new Map([...chosen.data?.records ?? props.records.filter(record => selected.includes(record.id)), ...local, ...found].map(record => [record.id, record])).values()];
+  return <EditorBody {...props} records={records} matchWords={matterSearch} linked={choices.flatMap(choice => choice.data?.links.map(linkRecord) ?? [])} onQuery={setSearch} onTargetType={setType} searching={choices.some(choice => choice.isFetching)} />;
+}
+
+function EditorBody({
+  field,
+  record,
+  value,
+  records,
+  onSave,
+  onCancel,
+  creationFilters,
+  creationName,
+  creationNotice,
+  projectScope,
+  canTab,
+  allowedRelationIds,
+  localProjectChoices,
+  onTab,
+  multiline,
+  onQuery,
+  onTargetType,
+  searching,
+  linked,
+  matchWords,
+}: CellEditorProps & {
+  /** By query: the search text and type go to the query, and `records` are already what it found. */
+  onQuery?: (query: string) => void;
+  onTargetType?: (type: string) => void;
+  searching?: boolean;
+  /** By query: the records the choices link to (a matter's clients), by title. */
+  linked?: BackOfficeRecord[];
+  /** By query too: the found records are still matched word by word. */
+  matchWords?: boolean;
 }) {
   const locale = useLocale();
   const duration = isTimeDurationField(record?.objectId, field.id);
   const selectedFormat = useTimeDurationFormat();
   const [format] = useState(selectedFormat);
   const creation = useRecordCreation();
+  const restrictedLinks = useRestrictedLinks(), unavailableLinks = useUnavailableLinks();
   const [targetType,setTargetType] = useState("");
   const polymorphic = field.target === allRecordsTarget;
   const targetId = polymorphic ? targetType : field.target;
@@ -83,6 +149,8 @@ export function CellEditor({
     ).slice(0, 7),
   );
   const [query, setQuery] = useState("");
+  useEffect(() => { onQuery?.(query); }, [query]);
+  useEffect(() => { onTargetType?.(targetType); }, [targetType]);
   const selectedValues = Array.isArray(value) ? value.filter(item => typeof item === "string") : typeof value === "string" && value ? [value] : [];
   const [pending, setPending] = useState<{ id: string; add: boolean }[]>([]);
   const queue = useRef(Promise.resolve());
@@ -110,13 +178,21 @@ export function CellEditor({
   let options: { id: string; label: string; subtitle?: string }[];
   if (field.type === "relation") {
     const available = [...new Map([...created.filter(item => item.replica === creation?.state.permissions.replicaId).map(item => item.record), ...records].map(item => [item.id, item])).values()]
-      .filter(item => (polymorphic ? !item.objectId.startsWith("@") && !isInternalBackOfficeObject(item.objectId) && (!targetType || item.objectId === targetType) : item.objectId === field.target) && !item.archivedAt && (!allowedRelationIds || allowedRelationIds.includes(item.id)));
-    options = relationPickerOptions(available, query, field.target === "matters" ? projectScope : undefined, creation?.state.records)
-      .map(({ record, subtitle }) => ({ id: record.id, label: String(record.values.name ?? ""), subtitle:polymorphic ? creation?.state.model.objects.find(o=>o.id===record.objectId)?.label : subtitle }))
+      .filter(item => (polymorphic ? !item.objectId.startsWith("@") && !isInternalBackOfficeObject(item.objectId, creation?.state.model) && linkTargetAllowed(field, item.objectId) && (!targetType || item.objectId === targetType) : item.objectId === field.target) && !item.archivedAt && (!allowedRelationIds || allowedRelationIds.includes(item.id)));
+    options = relationPickerOptions(available, onQuery && !matchWords ? "" : query, field.target === "matters" ? projectScope : undefined, linked ?? creation?.state.records)
+      .map(({ record, subtitle }) => ({
+        id: record.id, label: String(record.values.name ?? ""),
+        subtitle: localProjectChoices?.some(item => item.id === record.id) ? t("back_office.local_copy")
+          : polymorphic ? creation?.state.model.objects.find(o => o.id === record.objectId)?.label : subtitle,
+      }))
       .sort((a, b) => {
         const left = selected.indexOf(a.id), right = selected.indexOf(b.id);
         return (left < 0 ? selected.length : left) - (right < 0 ? selected.length : right);
       });
+    // Links to records this user cannot read, or billing records not available offline, stay chosen and can be removed,
+    // never offered otherwise.
+    options = [...selected.filter(id => unavailableLinks(id) && !options.some(option => option.id === id)).map(id => ({ id, label: t("back_office.unavailable_offline") })),
+      ...restrictedLinks(selected).filter(id => !unavailableLinks(id) && !options.some(option => option.id === id)).map(id => ({ id, label: t("back_office.restricted") })), ...options];
   } else {
     options = field.options.map(option => ({ id: option, label: backOfficeOptionLabel(field, option) })).filter(option => matchesName(option.label));
   }
@@ -143,14 +219,15 @@ export function CellEditor({
 
   };
   const localSource = record && creation?.state.localRows?.some(row => row.id === record.id) ? { id: record.id, objectId: record.objectId, fields: [field.id] } : undefined;
-  if (creating && target) return <LocalCreationScope.Provider value={localSource}><RecordCreateForm object={displayBackOfficeObject(target)} name={query.trim()} filters={creationFilters} persistenceNotice={projectScope ? t("back_office.create.persistence_notice") : undefined} onCancel={() => setCreating(false)} onCreated={async record => {
+  if (creating && target) return <LocalCreationScope.Provider value={localSource}><RecordCreateForm object={displayBackOfficeObject(target)} name={query.trim() || (creationName ?? "")} filters={creationFilters} persistenceNotice={creationNotice ?? (projectScope ? t("back_office.create.persistence_notice") : undefined)} onCancel={() => setCreating(false)} onCreated={async record => {
     setCreated(current => [{ record, replica: creation?.state.permissions.replicaId }, ...current]);
     setQuery(""); setCreating(false);
     const next = multiple ? [record.id, ...selected.filter(id => id !== record.id)] : [record.id];
     await queue.current;
     await save(multiple ? next : record.id, true, multiple ? selected : undefined);
   }} /></LocalCreationScope.Provider>;
-  if (record && nativeKind(record.objectId) && field.id === "due") return <NativeDateEditor value={typeof value === "string"?value:""} required={field.required} onSave={onSave} onCancel={onCancel}/>;
+  // A calendar entry's start and end: a day, or a time (floating, or with its offset).
+  if (record?.objectId === "calendarEntries" && (field.id === "start" || field.id === "end")) return <NativeDateEditor value={typeof value === "string"?value:""} required={field.id === "start"} onSave={onSave} onCancel={onCancel}/>;
   if (isOrderedListField(field.type)) return <OrderedListEditor field={field} value={value} onSave={onSave} onCancel={onCancel} />;
   if (field.type === "file")
     return (
@@ -224,7 +301,7 @@ export function CellEditor({
           />
         ) : isChoices ? (
           <>
-            {polymorphic && creation && <DirectorySelect label={t("native.all_models")} value={targetType} onChange={setTargetType} options={[{value:"",label:t("native.all_models")},...creation.state.model.objects.filter(o => creatableRecordObject(creation.state,o.id)).map(o => ({value:o.id,label:displayBackOfficeObject(o).plural}))]}/>}
+            {polymorphic && creation && <DirectorySelect label={t("native.all_models")} value={targetType} onChange={setTargetType} options={[{value:"",label:t("native.all_models")},...creation.state.model.objects.filter(o => creatableRecordObject(creation.state,o.id) && linkTargetAllowed(field, o.id)).map(o => ({value:o.id,label:displayBackOfficeObject(o).plural}))]}/>}
             <div className="bo-choice-search">
               <Input
                 ref={focusEditorInput}
@@ -243,6 +320,7 @@ export function CellEditor({
                 }}
               />
             </div>
+            {localProjectChoices && <p className="bo-muted px-2 py-1 text-xs">{t("back_office.record_projects.local_link_hint")}</p>}
             <div className="bo-choices">
               {!field.required && !query && (
                 <ListItem
@@ -282,7 +360,7 @@ export function CellEditor({
                 ))}
               {!options.length && (
                 <p className="bo-muted">
-                  {t("back_office.create.empty")}
+                  {searching ? t("back_office.loading_more") : t("back_office.create.empty")}
                 </p>
               )}
             </div>

@@ -60,3 +60,16 @@ export function keepStorageFlushed(session, intervalMs, repeat = (callback, ms) 
   repeat(flush, intervalMs);
   return flush;
 }
+
+/**
+ * Older versions let the app windows' session keep the local server's answers (note text, history,
+ * file listings) in its HTTP cache on disk, so an erased note stayed readable there. The server now
+ * marks every answer no-store; this empties what is left, at every start: the app's own files load
+ * from disk, so this cache holds nothing worth keeping and emptying it is cheap. The built-in
+ * browser's sessions for websites are separate and stay untouched.
+ * @param {{ clearCache(): Promise<void> }} session the session of the app windows
+ * @returns {Promise<void>}
+ */
+export function clearAppHttpCache(session) {
+  return Promise.resolve().then(() => session.clearCache()).catch(() => { /* Best effort; the next start tries again. */ });
+}

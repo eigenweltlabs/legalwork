@@ -28,11 +28,11 @@ import {
   readTimeDocument,
   readTimesheet,
   timeError,
+  timesheetWindow,
   timeWorkspaces,
 } from "./timesheet-data.js";
 import { commandTimesheet, readTimesheetRequest } from "./timesheet.js";
 import { currencyScale } from "./timesheet-schema.js";
-import { DEFAULT_INTERNAL_PERSON_TYPES } from "./schema.js";
 
 type Access = Awaited<ReturnType<typeof backOfficeAccess>>;
 type Handler = (
@@ -99,27 +99,8 @@ export function registerTimesheetRoutes(
       store,
     );
     const workspaces = await timeWorkspaces(config.workspaces, directoryId);
-    const people = [
-      {
-        id: access.actor.userId,
-        name: access.scope === "local" ? "Local user" : access.actor.userId,
-      },
-      ...store
-        .records(access.scope, access.actor, "people")
-        .flatMap(({ id, values }) => {
-          const { active, name, personType } = values;
-          if (
-            id === access.actor.userId ||
-            active !== true ||
-            typeof name !== "string" ||
-            !name ||
-            typeof personType !== "string" ||
-            !DEFAULT_INTERNAL_PERSON_TYPES.includes(personType)
-          )
-            return [];
-          return [{ id, name, directoryOnly: true as const }];
-        }),
-    ];
+    // The timekeeper is this member (no read of all people: colleagues come from the firm's roster, /time-members).
+    const people = [{ id: access.actor.userId, name: access.scope === "local" ? "Local user" : access.actor.userId }];
     return { people, workspaces };
   }
   for (const method of ["GET", "POST"]) {
@@ -128,6 +109,8 @@ export function registerTimesheetRoutes(
         method === "POST"
           ? TimesheetCommandSchema.parse(await input(ctx))
           : undefined;
+      // A read may name a window; commands always check the whole timesheet.
+      const window = inputCommand ? undefined : timesheetWindow(ctx.url.searchParams);
       const draftRevision = ctx.url.searchParams.get("draftRevision");
       const expectedDraft = draftRevision === null ? undefined : privateBookingRevisionSchema.parse({
         date: ctx.url.searchParams.get("draftDate"), revision: z.coerce.number().parse(draftRevision),
@@ -217,7 +200,7 @@ export function registerTimesheetRoutes(
         let recordsOnly = false;
         if (access.scope !== "local" && !command) {
           try {
-            return await platformState(access, "GET");
+            return await readPlatformTimesheet(config, access, "GET", undefined, window);
           } catch (error) {
             // Only a missing capability selects the existing directory. Never mask
             // expired credentials, invalid responses, or a service outage as a mode change.
@@ -305,7 +288,7 @@ export function registerTimesheetRoutes(
         }
         return command
           ? commandTimesheet(store, access.scope, access.actor, people, command, workspaces)
-          : readTimesheet(store, access.scope, access.actor, people, workspaces);
+          : readTimesheet(store, access.scope, access.actor, people, workspaces, false, undefined, window);
       };
       const bookingIdentity = { user: access.actor.userId, scope: access.scope, principal: access.actor.principalKey ?? "",
         profileId: ctx.url.searchParams.get("profileId") };

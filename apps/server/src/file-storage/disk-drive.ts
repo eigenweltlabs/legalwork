@@ -5,12 +5,15 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { FolderLink, StorageEntry, StorageFolder, StoragePage } from "@legalwork/types/file-storage";
 import { folderLinkSchema } from "./schema.js";
+import { FOLDER_MARKER, writeRecordMarker } from "../shared-folders.js";
 import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import { ApiError } from "../errors.js";
+import { moveDeviceFolders } from "../back-office/folder-directory.js";
 import { projectReferenceDirectory } from "../back-office/project-references.js";
-import { cloudRoots } from "../cloud-folder.js";
+import { cloudRoots, isLegalStorageMount } from "../cloud-folder.js";
 import { networkMounts } from "../folder-location.js";
 import { workspaceContentPath } from "../project-storage.js";
+import { openSqlite, runtimeDbPath, type SqliteHandle } from "../runtime-db.js";
 import { isTimekeepingProject } from "../time-capture/profile.js";
 import type { ServerConfig } from "../types.js";
 import { conflict, ensureFileSize, pageEntries, receiveFile, type DownloadedFile, type FileData, type FileInfo, type StorageAdapter, type WriteCondition } from "./common.js";
@@ -24,10 +27,10 @@ import { conflict, ensureFileSize, pageEntries, receiveFile, type DownloadedFile
  */
 export const LEGALWORK_DRIVE_ID = "firm";
 const DISK_PREFIX = "disk:";
-const LINK_FILE = ".legalwork-folder.json";
+
 
 export type DiskLocation = { id: string; name: string; service: string; root: string };
-export type RecordDirectory = { directoryId: string; records: Map<string, BackOfficeRecord> } | null;
+export type RecordDirectory = { directoryId: string; records: Pick<Map<string, BackOfficeRecord>, "get"> } | null;
 
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 const ids = (value: unknown) => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : typeof value === "string" && value ? [value] : [];
@@ -47,6 +50,7 @@ const isFolder = (path: string) => stat(path).then((info) => info.isDirectory(),
  * link to its sync folder, wherever that is.
  */
 async function reachable(root: string, path: string, service: string | undefined): Promise<boolean> {
+  if (isLegalStorageMount(path)) return false;
   if (within(root, path)) return true;
   if (!service) return false;
   const folders = await Promise.all((await cloudRoots().catch(() => [])).filter((cloud) => cloud.service === service).map((cloud) => real(cloud.root)));
@@ -94,6 +98,7 @@ async function findDiskLocations(): Promise<DiskLocation[]> {
   const add = async (root: string, name: string, service: string) => {
     if (!(await isFolder(root))) return;
     const path = await real(root);
+    if (isLegalStorageMount(path)) return;
     if (!found.some((item) => item.root === path)) found.push({ id: `${DISK_PREFIX}${Buffer.from(path).toString("base64url")}`, name, service, root: path });
   };
   for (const mount of await networkMounts()) await add(mount.root, mount.service ?? mount.volume, mount.service ?? NETWORK_DRIVE);
@@ -117,7 +122,7 @@ const projectRoots = (config: ServerConfig) => Promise.all(localProjects(config)
 /** The firm's Back Office clients and matters, to name the records folders link to. */
 export async function recordDirectory(config: ServerConfig): Promise<RecordDirectory> {
   const found = await projectReferenceDirectory(config).catch(() => null);
-  return found ? { directoryId: found.directoryId, records: new Map(found.records.map((record) => [record.id, record])) } : null;
+  return found ? { directoryId: found.directoryId, records: { get: (id: string) => found.records([id])[0] } } : null;
 }
 
 const recordName = (records: RecordDirectory, id: string) => text(records?.records.get(id)?.values.name);
@@ -147,13 +152,59 @@ export function linkedRecord(records: RecordDirectory, link: FolderLink | null):
 const markerSchema = z.object({ version: z.literal(1), record: folderLinkSchema.optional() });
 
 async function readFolderLink(folder: string): Promise<FolderLink | null> {
-  const parsed = markerSchema.safeParse(await readFile(join(folder, LINK_FILE), "utf8").then(JSON.parse, () => null));
+  const parsed = markerSchema.safeParse(await readFile(join(folder, FOLDER_MARKER), "utf8").then(JSON.parse, () => null));
   return parsed.success ? parsed.data.record ?? null : null;
 }
 
-export async function writeFolderLink(folder: string, link: FolderLink | null): Promise<void> {
-  if (link) await writeFile(join(folder, LINK_FILE), `${JSON.stringify({ version: 1, record: link }, null, 2)}\n`);
-  else await rm(join(folder, LINK_FILE), { force: true });
+export async function writeFolderLink(config: ServerConfig, folder: string, link: FolderLink | null): Promise<void> {
+  await writeRecordMarker(folder, link);
+  await noteFolderLink(config, folder, link);
+}
+
+/**
+ * The folders on drives here that name a client or matter, as this computer
+ * linked them or saw them in a listing (runtime.sqlite): found again for a new
+ * project of that record without searching the drives.
+ */
+const linkIndexes = new Map<string, Promise<SqliteHandle>>();
+function linkIndex(config: ServerConfig): Promise<SqliteHandle> {
+  const path = runtimeDbPath(config);
+  let index = linkIndexes.get(path);
+  if (!index) {
+    index = mkdir(dirname(path), { recursive: true }).then(() => openSqlite(path)).then((db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS drive_folder_links (folder TEXT PRIMARY KEY, directory_id TEXT NOT NULL, object_id TEXT NOT NULL, record_id TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS drive_folder_links_record ON drive_folder_links (directory_id, object_id, record_id);`);
+      return db;
+    });
+    index.catch(() => linkIndexes.delete(path));
+    linkIndexes.set(path, index);
+  }
+  return index;
+}
+
+/** Kept in the index, or taken out of it; the folder's link file is what counts, so a failure here is no failure. */
+async function noteFolderLink(config: ServerConfig, folder: string, link: FolderLink | null): Promise<void> {
+  try {
+    const db = await linkIndex(config);
+    if (!link) db.run("DELETE FROM drive_folder_links WHERE folder = ?", [folder]);
+    else db.run(`INSERT INTO drive_folder_links VALUES (?, ?, ?, ?) ON CONFLICT(folder) DO UPDATE SET directory_id = excluded.directory_id, object_id = excluded.object_id, record_id = excluded.record_id
+      WHERE directory_id <> excluded.directory_id OR object_id <> excluded.object_id OR record_id <> excluded.record_id`, [folder, link.directoryId, link.objectId, link.recordId]);
+  } catch {
+    // The index is only a way to find folders again.
+  }
+}
+
+/** The folders here known to name the record whose link file still names it; the others leave the index. */
+export async function recordDriveFolders(config: ServerConfig, record: FolderLink): Promise<string[]> {
+  const rows = (await linkIndex(config)).all("SELECT folder FROM drive_folder_links WHERE directory_id = ? AND object_id = ? AND record_id = ? ORDER BY folder LIMIT 100",
+    [record.directoryId, record.objectId, record.recordId]);
+  const found: string[] = [];
+  for (const folder of rows.map((row) => String(row.folder))) {
+    const link = await readFolderLink(folder);
+    if (link?.directoryId === record.directoryId && link.objectId === record.objectId && link.recordId === record.recordId) found.push(folder);
+    else await noteFolderLink(config, folder, link);
+  }
+  return found;
 }
 
 /** The nearest matter and the nearest client the folder or the folders above it name: a project there gets both. */
@@ -225,6 +276,7 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
       .filter((item) => !item.name.startsWith(".") && !item.name.startsWith("~$") && !["desktop.ini", "icon\r"].includes(item.name.toLowerCase()) && (item.isFile() || item.isDirectory() || item.isSymbolicLink()))
       .map(async (item): Promise<StorageEntry | null> => {
         const local = join(directoryPath, item.name);
+        if (item.isDirectory() && /^legal/i.test(item.name) && isLegalStorageMount(join(here, item.name))) return null;
         // A link shows as what it leads to, when that is where the drive may go (a synced tresor in Tresorit Drive).
         const target = item.isSymbolicLink() ? await realpath(local).catch(() => null) : null;
         if (item.isSymbolicLink() && !(target && await reachable(root, target, service))) return null;
@@ -236,7 +288,9 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
         const localPath = target ?? join(here, item.name);
         if (info.isFile()) return { path: entryPath, name, kind: "file", size: info.size, modifiedAt: info.mtime.toISOString(), version: version(info), localPath };
         if (!info.isDirectory()) return null;
-        return { path: entryPath, name, kind: "folder", size: null, modifiedAt: info.mtime.toISOString(), localPath, ...linkedRecord(records, await readFolderLink(local)) };
+        const link = await readFolderLink(local);
+        if (link) await noteFolderLink(config, localPath, link);
+        return { path: entryPath, name, kind: "folder", size: null, modifiedAt: info.mtime.toISOString(), localPath, ...linkedRecord(records, link) };
       }))).filter((entry): entry is StorageEntry => entry !== null);
     const inherited = await folderRecords(here);
     const { link } = linkedRecord(records, await readFolderLink(here));
@@ -310,7 +364,8 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
     },
     async rename(path, destination) {
       const from = await onDisk(path), to = await onDisk(destination);
-      if ((await stat(from).catch(() => null))?.isDirectory()) await keepProjects(from);
+      const folder = (await stat(from).catch(() => null))?.isDirectory();
+      if (folder) await keepProjects(from);
       if (await stat(to).then(() => true, () => false)) conflict();
       await mkdir(dirname(to), { recursive: true });
       await rename(from, to).catch(async (error: NodeJS.ErrnoException) => {
@@ -319,6 +374,10 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
         await cp(from, to, { recursive: true, errorOnExist: true, force: false });
         await rm(from, { recursive: true });
       });
+      if (folder) {
+        const directory = await projectReferenceDirectory(config).catch(() => null);
+        if (directory) await moveDeviceFolders(directory.store, from, to);
+      }
     },
     async deleteFile(path, condition) {
       const { local, info } = await fileOnDisk(path);

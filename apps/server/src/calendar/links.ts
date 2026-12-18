@@ -16,6 +16,6 @@ export async function validateCalendarLinks(workspace: WorkspaceInfo, input: { a
   for (const id of input.sessionIds ?? []) {
     if (previous?.sessionIds.includes(id)) continue;
     const session = await getSession(workspace, id);
-    if (!session || resolve(session.directory) !== resolve(workspace.path)) throw new ApiError(400, "calendar_session", "Link a session from this project.");
+    if (!session || resolve(session.directory) !== resolve(workspace.path)) throw new ApiError(400, "calendar_session", "Link a chat from this project.");
   }
 }

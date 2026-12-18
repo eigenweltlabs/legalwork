@@ -6,6 +6,7 @@ import type { WorkspaceInfo } from "../types.js";
 import { CalendarCreateSchema, CalendarItemSchema } from "./schema.js";
 import { validateCalendarLinks } from "./links.js";
 import { CalendarStore } from "./store.js";
+import { FirmCopy } from "../task-records.test-support.js";
 import { exportCalendar, parseCalendar } from "./ical.js";
 import { scopeIncludes } from "../project-sync.js";
 import { fileKey } from "../project-file-sync.js";
@@ -45,12 +46,22 @@ test("attachments survive revision history and iCalendar round trips; sessions r
     const updated = store.patch("p", entry.id, { revision: entry.revision, attachmentPaths: [] });
     expect(updated.ical).not.toContain("ATTACH:"); expect(updated.sessionIds).toEqual(["ses_local"]);
     expect(store.history("p", entry.id)[1].attachmentPaths).toEqual(entry.attachmentPaths);
-    store.receive("p", { ...updated, sessionIds: ["ses_foreign"], revision: 10 }, updated.revision);
-    expect(store.get("p", entry.id).sessionIds).toEqual(["ses_local"]);
+    // In a firm's directory the sessions stay on this computer, also through a conflict.
+    const firm = new FirmCopy("org-links", "me");
+    firm.deliver(store);
+    const shared = store.create("p", { title: "Shared", start: "2026-10-02", sessionIds: ["ses_local"] });
+    firm.round(store);
+    expect(firm.records.get(shared.id)?.values).not.toHaveProperty("sessionIds");
+    firm.write(shared.id, "calendarEntries", { name: "From the firm" });
+    firm.round(store);
+    expect(store.get("p", shared.id).sessionIds).toEqual(["ses_local"]);
     // A received conflict must also keep this machine's session links.
-    const current = store.get("p", entry.id), local = store.patch("p", entry.id, { revision: current.revision, title: "Mine" });
-    store.receive("p", { ...updated, sessionIds: ["ses_foreign"], title: "Theirs", revision: 11 });
-    expect(store.resolve("p", entry.id, local.revision, "theirs").sessionIds).toEqual(["ses_local"]);
+    const current = store.get("p", shared.id);
+    store.patch("p", shared.id, { revision: current.revision, title: "Mine" });
+    firm.write(shared.id, "calendarEntries", { name: "Theirs" });
+    firm.round(store); store.noteRefusals();
+    const local = store.get("p", shared.id);
+    expect(store.resolve("p", shared.id, local.revision, "theirs").sessionIds).toEqual(["ses_local"]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

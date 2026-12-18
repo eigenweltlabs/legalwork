@@ -1,6 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import type { DrivePlace, StorageInput } from "@legalwork/types/file-storage";
 import { ApiError } from "../errors.js";
+import { assertExternalFolder, isLegalStorageDrive, isLegalStorageMount, nativeFolderError } from "../legal-storage/native/mount.js";
 import { folderLocation } from "../folder-location.js";
 import { findSharedFolder, networkAddress, sharedPlaces, type Places } from "../shared-folders.js";
 import type { ServerConfig } from "../types.js";
@@ -20,11 +21,13 @@ const isFolder = (path: string) => stat(path).then((info) => info.isDirectory(),
 
 /** Where a folder chosen on this computer is, as every computer names it; a folder on this computer only keeps its path. */
 export async function drivePlace(place: DrivePlace): Promise<DrivePlace> {
+  if (isLegalStorageDrive(place)) throw nativeFolderError();
   if (place.kind !== "local") return { ...place, path: segments(place.path).join("/") };
   const path = await realpath(place.path).catch(() => {
     throw new ApiError(400, "storage_drive_missing", "This folder is not available on this computer. Choose another folder.");
   });
   if (!(await isFolder(path))) throw new ApiError(400, "storage_drive_missing", "Choose a folder, not a file.");
+  assertExternalFolder(path);
   const location = await folderLocation(path);
   if (location.kind === "network") return { kind: "network", server: location.server, share: location.share, path: segments(location.path).join("/") };
   if (location.kind === "cloud" && location.service && location.path !== undefined) return { kind: "cloud", service: location.service, path: segments(location.path).join("/") };
@@ -57,15 +60,22 @@ const found = new Map<string, { at: number; value: Promise<string | undefined> }
 
 /** The folder on this computer, when its drive is connected or its sync app has it here now. */
 export function driveFolderHere(place: DrivePlace): Promise<string | undefined> {
+  if (isLegalStorageDrive(place)) return Promise.resolve(undefined);
   const key = JSON.stringify(place);
   const cached = found.get(key);
   if (cached && Date.now() - cached.at < 30_000) return cached.value;
-  const value = place.kind === "local"
+  const candidate = place.kind === "local"
     ? isFolder(place.path).then((folder) => folder ? place.path : undefined)
     : sharedPlaces().then((places) => findSharedFolder(place.kind === "network"
       ? { kind: "network", id: "", main: false, name: "", server: place.server, share: place.share, path: place.path }
-      : { kind: "cloud", id: "", main: false, name: "", service: place.service, path: place.path }, wholeService(place, places)))
-      .then((path) => path ? realpath(path).catch(() => path) : undefined);
+      : { kind: "cloud", id: "", main: false, name: "", service: place.service, path: place.path }, wholeService(place, places)));
+  // A previously saved connection or an alias may now resolve into our own mount.
+  const value = candidate.then(async path => {
+    if (!path) return undefined;
+    const target = await realpath(path).catch(() => path);
+    if (isLegalStorageMount(target)) return undefined;
+    return place.kind === "local" ? path : target;
+  });
   found.set(key, { at: Date.now(), value });
   return value;
 }

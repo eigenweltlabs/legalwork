@@ -16,8 +16,8 @@ import { db } from "../../db/client.ts";
 import { projectFileRemovals, projectFiles } from "../../db/schema.ts";
 import { enforceIntakeRateLimit, IntakeError, type IntakeErrorCode, intakeErrorResponse, intakeJson } from "../../http/errors.ts";
 import { parseOrThrow, readIntakeJson } from "../../http/request.ts";
-import { resolveIntakeCaller } from "../../host/index.ts";
-import type { ProjectCaller, SyncResourceKind } from "../access.ts";
+import { type DataCaller, resolveIntakeCaller } from "../../host/index.ts";
+import type { SyncResourceKind } from "../access.ts";
 import {
   type BlobRef,
   type ChunkUpload,
@@ -78,7 +78,7 @@ function checkPath(carrying: Carrying, raw: string): { path: string } | Rejected
   return { path };
 }
 
-async function batchCaller(req: Request): Promise<ProjectCaller> {
+async function batchCaller(req: Request): Promise<DataCaller> {
   const caller = await resolveIntakeCaller(req);
   enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "batch");
   return caller;

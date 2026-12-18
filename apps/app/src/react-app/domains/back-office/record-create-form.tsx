@@ -15,6 +15,7 @@ import { RecordFilesProvider } from "./record-files";
 import { DirectoryEditorPopup } from "./twenty-controls";
 import { quickCreateFieldIds, recordCreationValues } from "./record-creation-values";
 import { LocalCreationScope, useRecordCreation } from "./record-creation-context";
+import { provisionAfterCreate } from "./record-folders";
 import { RecordCreateRelation } from "./record-create-relation";
 
 function focusName(input: HTMLInputElement | null) { input?.focus({ preventScroll: true }); }
@@ -60,6 +61,8 @@ export function RecordCreateForm({ object, name, filters, persistenceNotice, ini
       saving.current = true;
       setBusy(true);
       const record = onSave ? await onSave(draft) : await creation.create(draft, filters, localSource);
+      // Project and nested pickers defer the hierarchy until the enclosing form is confirmed.
+      if (!persistenceNotice && !onSave) await provisionAfterCreate(creation.client,creation.state,record);
       if (mounted.current) await onCreated(record);
     } catch (error) { if (mounted.current) setError(error instanceof Error ? error.message : t("back_office.create.failed")); }
     finally { saving.current = false; if (mounted.current) setBusy(false); }
@@ -72,7 +75,7 @@ export function RecordCreateForm({ object, name, filters, persistenceNotice, ini
   fields.sort((a, b) => rank(a.id) - rank(b.id));
   const primary = (field: typeof fields[number]) => field.required || quickFields.includes(field.id) || initialValues?.[field.id] !== undefined || filters?.conditions.some(condition => condition.fieldId === field.id);
   const visible = fields.filter(field => more || primary(field));
-  return <RecordFilesProvider client={creation.client} records={[...creation.state.records, draft]} projects={projects.data?.projects ?? []}>
+  return <RecordFilesProvider client={creation.client} records={[...creation.state.records ?? [], draft]} projects={projects.data?.projects ?? []}>
     <div className="bo-create-record bo-cell-form" role="form" aria-label={t("back_office.create.title", { name: object.label })} onKeyDown={event => {
       event.stopPropagation();
       if (event.key === "Escape") { event.preventDefault(); if (!busy) onCancel(); }
@@ -94,7 +97,7 @@ export function RecordCreateForm({ object, name, filters, persistenceNotice, ini
             <span className="bo-create-value">{displayValue(draft.values[field.id], field)}</span>
           </Popover.Trigger>
           <Popover.Portal><Popover.Positioner align="start" sideOffset={4}><DirectoryEditorPopup style={{ width: field.type === "date" ? "max-content" : 260 }}>
-            <CellEditor key={draft.id + field.id} record={draft} field={editorField} records={creation.state.records} value={draft.values[field.id]} onCancel={() => setEdit(null)} onSave={async value => values({ [field.id]: value })} />
+            <CellEditor key={draft.id + field.id} record={draft} field={editorField} records={creation.state.records ?? []} value={draft.values[field.id]} onCancel={() => setEdit(null)} onSave={async value => values({ [field.id]: value })} />
           </DirectoryEditorPopup></Popover.Positioner></Popover.Portal>
         </Popover.Root>}
       </div>; })}</div>

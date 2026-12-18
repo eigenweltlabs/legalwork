@@ -2,7 +2,7 @@ import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import type { ProjectField } from "@legalwork/types/workspace";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { localizedProjectFields, projectFieldLabel } from "./project-defaults-store";
+import { localizedProjectFields, projectFieldLabel } from "./project-field-labels";
 
 export type FilterOperator = "contains" | "not_contains" | "is" | "is_not" | "starts_with" | "gt" | "gte" | "lt" | "lte" | "between" | "before" | "after" | "today" | "past_7" | "past_30" | "next_7" | "next_30" | "empty" | "not_empty";
 export type ProjectFilterField = {

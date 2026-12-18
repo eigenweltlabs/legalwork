@@ -11,14 +11,15 @@ import { Input } from "@/components/ui/input";
 import {
   type CaptureAction, type CaptureState, type PrivateDraftPatch, type CaptureProposal,
 } from "@legalwork/types/time-capture";
-import type { TimesheetState } from "@legalwork/types/timesheet";
+import type { TimesheetState, TimesheetWindow } from "@legalwork/types/timesheet";
 import { t } from "@/i18n";
 import { isLoopbackLegalworkServerUrl, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { calendarDay, occursOnDay, shiftDay } from "../calendar/calendar-format";
 import { useCalendarOccurrences, useVisibleConnectedCalendarEvents } from "../calendar/calendar-queries";
 import { calendarClientScope } from "../calendar/calendar-cache";
-import type { BackOfficeState } from "./api";
-import type { TimeCaptureSheet } from "./time-record-sheet";
+import type { BackOfficeDirectory } from "./api";
+import { timeMembersQuery, usePeriodTimeEntries, type TimeCaptureSheet } from "./time-record-sheet";
+import { useRecordsById } from "./record-pages";
 import { TimeSelect } from "./time-settings-controls";
 import { TimeHeaderContent, TimekeeperControlTarget, WorkspaceHeaderTarget } from "./time-workspace-header";
 import { TimeWorkspacePanels } from "./time-workspace-panels";
@@ -30,6 +31,7 @@ import { TimesheetPeriodSwitch } from "./timesheet-week-totals";
 import { adjacentPeriod, periodDates, type TimePeriod } from "./timesheet-row";
 import { workdayProposalDisplay, WorkdayCorrectionForm, WorkdayTimeline } from "./timesheet-workday-view";
 import { DirectProposalDecisionContext, type DirectProposalDecision, type ProposalDecision } from "./time-proposal-actions";
+import { bookingsCover, bookingsWindow, keepWithin, withBookings } from "./timesheet-window";
 import "./timesheet-workday.css";
 
 import type { SaveTimelineEntry, TimelineBooking } from "./timeline-time-entry";
@@ -71,10 +73,11 @@ function CommitProposalFocus({ apply }: { apply: () => void }) {
 }
 
 export function TimesheetWorkday({
-  client, directory, state, dateLocked = false, visible = true,
+  client, directory, state: periodState, periodReady = true, bookings, dateLocked = false, visible = true,
   initialDate, initialPeriod, onDateChange, children, invoices, review, requestedTab,
 }: {
-  children: (capture: TimeCaptureSheet, workspace: RenderTimeWorkspace) => ReactNode;
+  /** `state`: the timesheet of the visible period, with the entries of its bookings beyond it. */
+  children: (capture: TimeCaptureSheet, workspace: RenderTimeWorkspace, state: TimesheetState) => ReactNode;
   initialDate?: string;
   initialPeriod?: TimePeriod;
   onDateChange: (value: string, period?: TimePeriod) => void;
@@ -82,8 +85,12 @@ export function TimesheetWorkday({
   review?: ReactNode;
   requestedTab?: "entries" | "invoices" | "review";
   client: LegalworkServerClient;
-  directory: BackOfficeState;
+  directory: BackOfficeDirectory;
+  /** The timesheet of the visible period; `periodReady`: not an earlier period's while it loads. */
   state: TimesheetState;
+  periodReady?: boolean;
+  /** Where a booking beyond the period is read, and the bookings just made. Without: `state` holds them. */
+  bookings?: { key: readonly unknown[]; read: (window?: TimesheetWindow) => Promise<TimesheetState>; created: readonly string[] };
   dateLocked?: boolean;
   visible?: boolean;
 }) {
@@ -207,8 +214,38 @@ export function TimesheetWorkday({
   }, [visible, local, lastStoppedId, refetchWorkday]);
 
   const data = workday.data;
+  // Of the day's proposals, those already booked (a time entry of the proposal's id); the day's time entries
+  // a proposal may be linked to, and this member's own contact in People: by id and by date, never all of them.
+  const source = { client, directory };
+  const booked = useRecordsById(source, "timeEntries", data?.proposals.filter(p => p.date === date).map(p => p.key) ?? []).data?.records;
+  const day = usePeriodTimeEntries(source, [date]).data?.records ?? [];
+  const ownContactId = useQuery(timeMembersQuery(client, directory)).data?.members.find(member => member.userId === identity.user)?.contactId;
+  const ownContacts = useRecordsById(source, "people", ownContactId ? [ownContactId] : []).data?.records ?? [];
   const settings = data?.settings;
   const drafts = { ...overview.data, ...data?.drafts };
+  // Whether the day's proposals, the period's drafts and the bookings just made are booked, on any date:
+  // read once the period and its drafts are known, before the period's entries are shown.
+  const periodId = dates[0] + "/" + dates.at(-1);
+  const privateSettled = !local || !visible || (workday.isFetched && (!otherDays.length || overview.isFetched));
+  const bookingKeys = bookings ? bookingsWindow(data?.proposals.filter(p => p.date === date) ?? [], [...Object.keys(drafts), ...bookings.created]) : null;
+  const lookupKey = [...bookings?.key ?? [], periodId, bookingKeys === undefined ? "whole" : bookingKeys ?? {}];
+  const lookup = useQuery({
+    queryKey: lookupKey, enabled: Boolean(bookings) && periodReady && privateSettled && bookingKeys !== null,
+    queryFn: async () => {
+      const asked = bookingKeys ?? undefined, read = bookings ? await bookings.read(asked) : periodState;
+      // Without its window (refused, or an older firm): the whole timesheet, which covers every proposal. An answer
+      // for other bookings than asked is not trusted: the whole timesheet then.
+      const answered = !read.window || (JSON.stringify(read.window.groupIds) === JSON.stringify(asked?.groupIds) &&
+        JSON.stringify(read.window.proposalDigests) === JSON.stringify(asked?.proposalDigests));
+      const state = answered || !bookings ? read : await bookings.read();
+      return { period: periodId, window: state.window, state };
+    },
+    placeholderData: keepWithin(bookings?.key ?? []), retry: false, refetchInterval: 30000,
+  });
+  const ready = periodReady && (!bookings || (bookingKeys === null ? privateSettled : lookup.data?.period === periodId));
+  const state = withBookings(periodState, lookup.data?.state);
+  const readyDrafts = useRef(drafts);
+  if (ready) readyDrafts.current = drafts;
   const modelSelection = JSON.stringify(settings?.model);
   useEffect(() => {
     return () => { modelRequest.current?.abort(); };
@@ -304,8 +341,8 @@ export function TimesheetWorkday({
     }
   }
   const isVisibleProposal = (p: CaptureProposal) =>
-    p.date === date && !p.dismissed &&
-    !directory.records.some(record => record.objectId === "timeEntries" && record.id === p.key) &&
+    ready && (!bookings || Boolean(lookup.data && bookingsCover(lookup.data.window, p))) && p.date === date && !p.dismissed &&
+    !booked?.some(record => record.id === p.key) &&
     !state.entries.some(e => e.workerId === identity.user && (
       e.groupId === p.key || e.proposalDigest === p.digest ||
       (e.proposalDigest && p.versions?.includes(e.proposalDigest))
@@ -355,15 +392,15 @@ export function TimesheetWorkday({
     setSelection(undefined);
     setCorrection(undefined);
   }
-  const ownContactIds = new Set(directory.records.filter(person =>
+  const ownContactIds = new Set(ownContacts.filter(person =>
     person.objectId === "people" && !person.archivedAt && person.values.active !== false &&
     person.sourceId === "eigenwelt-member:" + identity.user,
   ).map(person => person.id));
   const confirmed = state.entries.filter(entry => entry.workerId === identity.user &&
     entry.status !== "pending" && entry.status !== "declined");
   const ownEntries = new Set(confirmed.map(entry => entry.id));
-  const ownRecords = directory.records.filter(record => {
-    if (record.objectId !== "timeEntries" || record.archivedAt) return false;
+  const ownRecords = day.filter(record => {
+    if (record.archivedAt) return false;
     if (state.service !== "records") return ownEntries.has(record.id);
     const timekeeper = record.values.timekeeper;
     if (!timekeeper) return record.ownerId === identity.user;
@@ -387,7 +424,7 @@ export function TimesheetWorkday({
     onDateChange(next, openDay ? "day" : period);
   }
   const capture: TimeCaptureSheet = {
-    proposals: shown, visible, guidelines: data?.guidelines, wording: data?.wording, privateAvailable: Boolean(data), drafts, date, dates,
+    proposals: shown, visible, guidelines: data?.guidelines, wording: data?.wording, privateAvailable: Boolean(data), drafts: readyDrafts.current, date, dates,
     linkableRecords: ownRecords, selectDate, act, writeDraft,
     openSource: (proposal, draftRevision) => {
       focusRequest.current = { target: "editor" };
@@ -402,8 +439,16 @@ export function TimesheetWorkday({
     // Reuse the booking form and keep its validation state if a calendar action opens it.
     const editors = selected ? [selected] : [];
     if (deciding && deciding.key !== selected?.key) editors.push(deciding);
+    // An earlier period stays mounted, hidden, while this one loads: its drafts and edits are kept.
+    const loading = (node: ReactNode) => <>
+      {!ready && (lookup.error && !lookup.isFetching ? <div className="bo-empty" role="alert">
+        {lookup.error.message}{" "}
+        <Button size="sm" variant="outline" onClick={() => void lookup.refetch()}>{t("timesheets.retry")}</Button>
+      </div> : <div className="bo-loading">{t("timesheets.loading")}</div>)}
+      <div className={ready ? "contents" : "hidden"}>{node}</div>
+    </>;
     return <TimeWorkspacePanels conversation={conversation} visible={visible} scope={JSON.stringify([client.baseUrl, directory.directoryId, identity])}
-      chatBusy={chatBusy} entries={entries} invoices={invoices} review={review} requestedTab={requestedTab}
+      chatBusy={chatBusy} entries={loading(entries)} invoices={invoices} review={review && loading(review)} requestedTab={requestedTab}
       chat={(shown, sessionId, active) => <TimeWorkspaceChat sessionId={sessionId} active={active} client={client} identity={identity} date={date} visible={shown && visible} data={data} />}
       timeline={(view, choose, expanded, toggleExpanded) => (
         <>
@@ -414,7 +459,7 @@ export function TimesheetWorkday({
           {!local && <p className="time-workspace-note">{t("timesheets.local_only")}</p>}
           {local && (
             <div ref={timelineBody} className="relative isolate min-h-0 flex-1 overflow-hidden">
-              <WorkdayTimeline key={date} date={date} bookings={timeline?.bookings ?? confirmed.filter(entry => entry.date === date).map(entry => ({ ...entry, key: entry.groupId ?? entry.id }))}
+              <WorkdayTimeline key={date} date={date} bookings={timeline?.bookings ?? (ready ? confirmed : []).filter(entry => entry.date === date).map(entry => ({ ...entry, key: entry.groupId ?? entry.id }))}
                 onCreateEntry={directory.permissions.edit ? timeline?.save : undefined} guidelines={capture.guidelines} appointments={appointments} proposals={proposals} drafts={drafts} state={state} view={view} selected={selected?.key}
                 headerActions={zoomControls => <div className="time-workspace-calendar-actions">
                   {settings && settings.enabled !== false && <Button size="sm" variant="outline"
@@ -522,12 +567,13 @@ export function TimesheetWorkday({
         <div ref={setTimekeeperTarget} className="time-workspace-timekeeper" />
         {local && profileId && <div className="ml-auto titlebar-no-drag"><TimeWorkspaceStopwatch key={profileId} stopwatch={stopwatch} matters={state.matters} /></div>}
       </div></TimeHeaderContent>}
-      {(error || workday.error || overview.error) && <p className="time-workspace-status" role="alert">
-        {error || workday.error?.message || overview.error?.message}
+      {(error || workday.error || overview.error || (ready && lookup.error)) && <p className="time-workspace-status" role="alert">
+        {error || workday.error?.message || overview.error?.message || lookup.error?.message}
         {workday.error && <Button variant="ghost" size="xs" onClick={() => void workday.refetch()}>{t("timesheets.retry")}</Button>}
         {overview.error && <Button variant="ghost" size="xs" onClick={() => void overview.refetch()}>{t("timesheets.retry")}</Button>}
+        {ready && lookup.error && <Button variant="ghost" size="xs" onClick={() => void lookup.refetch()}>{t("timesheets.retry")}</Button>}
       </p>}
-      <TimekeeperControlTarget.Provider value={timekeeperTarget}>{children(capture, renderWorkspace)}</TimekeeperControlTarget.Provider>
+      <TimekeeperControlTarget.Provider value={timekeeperTarget}>{children(capture, renderWorkspace, state)}</TimekeeperControlTarget.Provider>
     </section>
   );
 }

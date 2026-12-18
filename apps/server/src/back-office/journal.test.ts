@@ -13,6 +13,7 @@ import {
   memoryBackOfficeAuditStorage,
 } from "./audit-storage.js";
 import { defaultBackOfficeModel, type BackOfficeActor } from "./schema.js";
+import { everyRecord } from "./record-query.test-support.js";
 
 const owner: BackOfficeActor = {
   userId: "local",
@@ -96,7 +97,7 @@ test.each(["before", "after"])("an actual process exit %s a first database commi
   }
   const store = new BackOfficeStore(db, storage);
   stores.push(store);
-  expect(store.records("local", { ...owner, userId: "local" })[0].values.name).toBe("Survived first commit");
+  expect(everyRecord(store, "local", { ...owner, userId: "local" })[0].values.name).toBe("Survived first commit");
   expect(storage.heads()[0].sequence).toBeGreaterThan(0);
   expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
@@ -284,7 +285,7 @@ test("a rewritten verified tail entry fails the incremental extension", async ()
 
 test("an audit-write failure rolls back both business data and queued proposals", async () => {
   const { store } = await fixture();
-  const before = store.records("firm", owner);
+  const before = everyRecord(store, "firm", owner);
   const run = store.db.run;
   const failure = spyOn(store.db, "run").mockImplementation((sql, params) => {
     if (sql.startsWith("INSERT INTO bo_journal_entries"))
@@ -303,7 +304,7 @@ test("an audit-write failure rolls back both business data and queued proposals"
     failure.mockRestore();
   }
   expect(store.pending("firm")).toHaveLength(0);
-  expect(store.records("firm", owner)).toEqual(before);
+  expect(everyRecord(store, "firm", owner)).toEqual(before);
   expect(store.journal.verify().locallyVerified).toBe(true);
 });
 
@@ -405,7 +406,7 @@ test("nested rollback cannot retire an otherwise valid directory", async () => {
     }
   });
   expect(
-    store.records("firm", owner).map((record) => record.values.name),
+    everyRecord(store, "firm", owner).map((record) => record.values.name),
   ).toEqual(["Retained"]);
   expect(storage.heads()).toHaveLength(heads);
   expect(store.journal.verify().locallyVerified).toBe(true);
@@ -703,8 +704,7 @@ test("independent processes serialize the business commit and durable checkpoint
   );
   stores.push(final);
   expect(
-    final
-      .records("local", owner)
+    everyRecord(final, "local", owner)
       .map((record) => record.values.name)
       .sort(),
   ).toEqual(["First writer", "Second writer"]);

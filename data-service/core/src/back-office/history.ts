@@ -1,21 +1,29 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import {
   BackOfficeModelSchema,
   backOfficeProjectAllowed,
+  BackOfficeRecordVersionSchema,
   BackOfficeViewSchema,
   pageBackOfficeHistory,
   readableBackOfficeHistory,
+  readableBackOfficeVersions,
+  BackOfficeStoredRecordSchema,
+  type BackOfficeHistoryEntry,
+  type BackOfficeHistoryItem,
   type BackOfficeHistoryTarget,
 } from "../contract/index.ts";
 import {
   backOfficeModels,
   backOfficeRecords,
+  backOfficeRecordVersions,
   orgPolicies,
 } from "../db/schema.ts";
 import { directoryActor } from "./service.ts";
+import { accessRecords } from "./sync-page.ts";
 import { canReadDirectoryRecord, directoryProjectIds, parseDirectoryRecord } from "./permissions.ts";
+import { recordData } from "./timesheet-storage.ts";
 import { supportsLegacyField } from "./sync-compatibility.ts";
 import {
   platformAuditActor,
@@ -30,7 +38,8 @@ import { type DataCaller } from "../host/contract.ts";
 export async function platformBackOfficeHistory(
   caller: DataCaller,
   target: BackOfficeHistoryTarget,
-  options: { limit: number; cursor: string | null; export: boolean; orderedListFields?: boolean },
+  /** `plainVersions`: a record's plain versions too, and each item's `source` (BackOfficeVersionedHistoryPageSchema). */
+  options: { limit: number; cursor: string | null; export: boolean; orderedListFields?: boolean; plainVersions?: boolean },
 ) {
   await directoryActor(caller);
   return withBackOfficeRevisions(caller, "history.initialize", async (tx) => {
@@ -63,7 +72,7 @@ export async function platformBackOfficeHistory(
     const readRecords = async (ids?: string[]) =>
       (
         await tx
-          .select()
+          .select({ data: recordData() })
           .from(backOfficeRecords)
           .where(
             ids
@@ -75,14 +84,13 @@ export async function platformBackOfficeHistory(
     const projectIds = await directoryProjectIds(tx, caller);
     if (target.type === "record") {
       if (partial) {
-        const [own] = await readRecords([target.id]);
-        const matter = own?.values.matter;
-        records = typeof matter === "string" && matter !== own.id ? [own, ...(await readRecords([matter]))] : own ? [own] : [];
+        const own = await readRecords([target.id]);
+        records = [...own, ...(await accessRecords(tx, caller.orgId, model, own))];
       }
       const record = records.find((record) => record.id === target.id);
       if (
         !record ||
-        !canReadDirectoryRecord(record, records, actor) ||
+        !canReadDirectoryRecord(record, records, actor, model) ||
         !backOfficeProjectAllowed(record, projectIds)
       )
         throw new IntakeError(
@@ -112,6 +120,8 @@ export async function platformBackOfficeHistory(
     if (!evidence)
       throw new Error("Back Office revision history is unavailable.");
     if (part?.recordIds.length) records = await readRecords(part.recordIds);
+    // What the records follow (a task's project), for who reads them through it.
+    const reading = [...records, ...(await accessRecords(tx, caller.orgId, model, records))];
     const items = readableBackOfficeHistory({
       entries: evidence.entries,
       model,
@@ -121,6 +131,7 @@ export async function platformBackOfficeHistory(
       target,
       projectIds,
       supportsField: options.orderedListFields === false ? supportsLegacyField : undefined,
+      followedNow: (id) => reading.some((record) => record.id === id && canReadDirectoryRecord(record, reading, actor, model)),
     });
     const heads = [evidence.head];
     if (options.export)
@@ -139,9 +150,27 @@ export async function platformBackOfficeHistory(
           evidence.entries.length -
           items.filter((item) => item.payload !== null).length,
       });
+    // A released record's plain versions came after all its signed entries (migrations/0014).
+    const versions = options.plainVersions && target.type === "record"
+      ? (await tx.select().from(backOfficeRecordVersions).where(and(eq(backOfficeRecordVersions.orgId, caller.orgId), eq(backOfficeRecordVersions.recordId, target.id)))
+        .orderBy(asc(backOfficeRecordVersions.version))).map(row => BackOfficeRecordVersionSchema.parse({ ...row, recordedAt: row.recordedAt.toISOString() }))
+      : [];
+    // The records the versions' relations name, now.
+    const named = versions.flatMap(version => Object.values(BackOfficeStoredRecordSchema.safeParse(version.data).data?.values ?? {}).flat())
+      .flatMap(value => (typeof value === "string" && z.string().uuid().safeParse(value).success ? [value] : []));
+    const related = named.length ? await readRecords(named) : [];
+    const signed: BackOfficeHistoryEntry[] = items.map(item => ({ ...item, source: "signed" }));
+    const shown: readonly (BackOfficeHistoryItem | BackOfficeHistoryEntry)[] = options.plainVersions ? [
+      ...readableBackOfficeVersions({
+        versions, model, records: [...records, ...related], actor,
+        supportsField: options.orderedListFields === false ? supportsLegacyField : undefined,
+        followedNow: (id) => reading.some((record) => record.id === id && canReadDirectoryRecord(record, reading, actor, model)),
+      }),
+      ...signed,
+    ] : items;
     try {
       return {
-        ...pageBackOfficeHistory(items, options.limit, options.cursor),
+        ...pageBackOfficeHistory(shown, options.limit, options.cursor),
         heads,
         source: "platform",
         independentlyAcknowledged: false,

@@ -1,7 +1,6 @@
 import { mkdir, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { ApiError } from "./errors.js";
-import { parseProjectFieldDefaults } from "./project-store.js";
 import { createLocalProjectFolder, registerLocalProject } from "./routes/workspaces.js";
 import { openSqlite, type SqliteHandle } from "./runtime-db.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
@@ -49,7 +48,6 @@ export class MainAssistant {
     db.exec("CREATE TABLE IF NOT EXISTS assistant_onboarding (workspace_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL, icon TEXT)");
     if (!db.all("PRAGMA table_info(assistant_onboarding)").some(column => column.name === "agent_named")) db.exec("ALTER TABLE assistant_onboarding ADD COLUMN agent_named INTEGER NOT NULL DEFAULT 0");
     db.exec("CREATE TABLE IF NOT EXISTS assistant_greeting_views (workspace_id TEXT PRIMARY KEY)");
-    db.exec("CREATE TABLE IF NOT EXISTS assistant_project_defaults (id INTEGER PRIMARY KEY CHECK (id = 1), fields TEXT NOT NULL)");
     return new MainAssistant(config, db, engine, changed, now);
   }
 
@@ -95,17 +93,6 @@ export class MainAssistant {
 
   assertProjectAccess(id: string) {
     if (!this.canAccessProject(id)) throw new ApiError(403, "assistant_project_access_denied", "This project is outside the Assistant's allowed projects. Change its access in Settings → Assistant.");
-  }
-
-  projectDefaults() {
-    const row = this.db.get("SELECT fields FROM assistant_project_defaults WHERE id = 1");
-    return row ? parseProjectFieldDefaults(JSON.parse(String(row.fields))) : [];
-  }
-
-  updateProjectDefaults(input: unknown) {
-    if (this.config.readOnly) throw new ApiError(403, "read_only", "The main assistant requires a writable server.");
-    const fields = JSON.stringify(parseProjectFieldDefaults(input));
-    this.db.run("INSERT INTO assistant_project_defaults (id, fields) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET fields = excluded.fields WHERE fields != excluded.fields", [fields]);
   }
 
   async needsOnboarding() {

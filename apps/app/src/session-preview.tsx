@@ -1,3 +1,5 @@
+import { FirstProjectContext } from "@/components/chat/chat-workspace-context";
+import { previewFirstProjects } from "@/react-app/design-system/first-project-fixture";
 import { providerListQueryKey } from "@/react-app/infra/provider-list-query";
 import type { ProjectFolders, ProjectSyncStatus } from "@legalwork/types/workspace";
 import { ProjectFileImportContext } from "./react-app/domains/workspace/use-project-file-import";
@@ -63,6 +65,7 @@ import "./app/index.css";
 import { WorkflowsPreview } from "./workflows-preview";
 import { TasksPane } from "@/react-app/domains/tasks/tasks-pane";
 import { CalendarView } from "@/react-app/domains/calendar/calendar-view";
+import type { HomeDraftAttachment } from "@/react-app/domains/session/home/home-attachments";
 import { AppHome } from "@/react-app/domains/session/home/app-home";
 import { submitHomeMessage, type PendingHomeMessage } from "@/react-app/domains/session/home/home-submission";
 import { providerUsageLimitErrorText } from "@/app/lib/provider-usage-limit";
@@ -116,8 +119,11 @@ if (intentPreview === "personal" || intentPreview === "organization" || intentPr
   if (intentPreview === "organization") limitFixture.usage.orgExtraLimitCents = limitFixture.usage.orgExtraUsedCents;
   if (intentPreview === "enable") limitFixture.usage.extraEnabled = false;
 }
+const firstProjectIndex = Number(previewParams.get("first-project") ?? -1);
+const firstProject = previewFirstProjects[firstProjectIndex];
+const workspaceName = firstProject?.name ?? "Northstar Legal";
 const workspace: WorkspaceInfo = {
-  id: "visual-workspace", name: "Northstar Legal", displayName: "Northstar Legal",
+  id: firstProject ? `visual-onboarding-${firstProjectIndex}` : "visual-workspace", name: workspaceName, displayName: workspaceName,
   path: "/workspaces/northstar-legal", preset: "starter", workspaceType: "local",
 };
 const otherWorkspace: WorkspaceInfo = {
@@ -126,7 +132,7 @@ const otherWorkspace: WorkspaceInfo = {
 const fixtureWiki: WikiVault = { id: "visual-wiki", workspaceId: "visual-wiki-workspace", name: "Firm knowledge", root: "/synthetic/wiki", allowInProjects: true, sync: null, writable: true, pageCount: 0, totalBytes: 0, syncStatus: { state: "local", lastSyncedAt: null, error: null, conflicts: [] } };
 const wikiWorkspace: WorkspaceInfo = { ...workspace, id: fixtureWiki.workspaceId, name: fixtureWiki.name, displayName: fixtureWiki.name, path: fixtureWiki.root, preset: "wiki" };
 const fixtureWorkspaces = [workspace, otherWorkspace, ...(dashboardExplorer ? [wikiWorkspace] : []), ...(previewParams.has("many-destinations") ? Array.from({ length: 18 }, (_, index) => ({ ...otherWorkspace, id: `visual-destination-${index}`, name: `Project ${String(index + 1).padStart(2, "0")}`, displayName: `Project ${String(index + 1).padStart(2, "0")}`, path: `/synthetic/project-${index}` })) : [])];
-const welcomeId = "visual-welcome";
+const welcomeId = firstProject ? `visual-first-${firstProjectIndex}` : "visual-welcome";
 const reply = "I've reviewed the sample terms and organized the key points.\n\n### Review priorities\n\n1. **Liability:** confirm the agreed cap applies consistently.\n2. **Termination:** align the notice periods for both parties.\n3. **Data handling:** make the return and deletion process explicit.\n\nThe next step is to compare these points against your standard playbook. This is a simulated response for visual review.";
 const snapshots = new Map<string, LegalworkSessionSnapshot>();
 const queryClient = getReactQueryClient();
@@ -215,7 +221,7 @@ function saveSnapshot(item: LegalworkSessionSnapshot) {
   seedSessionState(projectId, item);
 }
 
-saveSnapshot(snapshot(welcomeId, "New task"));
+saveSnapshot(snapshot(welcomeId, firstProject ? "New chat" : "New task"));
 // Open the same untouched chat in two preview windows to exercise list visibility.
 const emptyChatId = previewParams.has("empty-chat") ? `visual-empty-${previewParams.get("empty-chat")}` : null;
 if (emptyChatId) { registerEmptySession(emptyChatId); saveSnapshot(snapshot(emptyChatId, "New chat visibility check")); }
@@ -658,7 +664,7 @@ const previewSyncStatus = (workspaceId: string): ProjectSyncStatus => ({
   workspaceId, connected: true, mode: "synced", role: "member", viewerUserId: "user_synthetic_ben", ownerUserId: "user_synthetic_anna",
   settings: { access: "members", memberIds: ["user_synthetic_ben"], scope: { documents: false, notes: false, tasks: true, recordings: false, metadata: true, reviews: true } },
   fileSharingDisabledReason: "cloud_folder", state: "synced", lastSyncAt: new Date(now).toISOString(), error: null,
-  pendingChanges: 0, conflicts: [], skipped: [], pausedDeletions: 0, ownFolder: false, offer: null,
+  pendingChanges: 0, conflicts: [], skipped: [], notesPaused: null, notesBlockedBy: null, pausedDeletions: 0, ownFolder: false, offer: null,
 });
 const fixtureClient: LegalworkServerClient = {
   ...createLegalworkServerClient({ baseUrl: "https://legalwork-preview.invalid", token: "visual-fixture" }),
@@ -706,6 +712,8 @@ const fixtureClient: LegalworkServerClient = {
   listTaskEndpoints: async () => ({ endpoints: [] }),
   taskSyncStatus: async () => ({ connected: false, orgId: null, accountUserId: null, pending: 0, lastSyncAt: null, error: null, signedOut: false }),
   getProjectDetails: async () => ({ version: 1, revision: 1, fields: [] }),
+  projectSetup: async () => ({ notesFolder: "Notes" }),
+  getEngineProjectStatus: async () => ({ state: "ready", required: false, directory: workspace.path, approvalScope: [], projection: {}, plugins: [] }),
   calendarOccurrences: async () => ({ occurrences: [] }),
   calendarItems: async () => ({ items: [], conflicts: [] }),
   calendarSubscription: async () => ({ available: false, url: null, lastSyncedAt: null }),
@@ -916,8 +924,10 @@ const fixtureClient: LegalworkServerClient = {
       folders: [...previewFolders.folders, { id: crypto.randomUUID(), path: chosen, name: folder.name, available: true, shared: { main: false }, location: { kind: "network", server: "fs01", share: "archive", path: "Expert Witnesses", volume: "Archive" } }] };
     return previewFolders;
   },
+  projectSyncStatus: async workspaceId => previewParams.has("sharedFolders") ? previewSyncStatus(workspaceId) : {
+    ...previewSyncStatus(workspaceId), mode: "local", state: "local", connected: false, role: null, viewerUserId: null, ownerUserId: null, lastSyncAt: null,
+  },
   ...(previewParams.has("sharedFolders") ? {
-    projectSyncStatus: async (workspaceId: string) => previewSyncStatus(workspaceId),
     listTaskMembers: async () => ({ members: [{ userId: "user_synthetic_anna", name: "Anna Example", email: "anna@example.test", role: "member" }, { userId: "user_synthetic_ben", name: "Ben Example", email: "ben@example.test", role: "member" }] }),
   } : {}),
   disconnectProjectFolder: async (_workspaceId, id) => { previewFolders.folders = previewFolders.folders.filter(folder => folder.id !== id); return previewFolders; },
@@ -992,8 +1002,36 @@ function SessionPreview() {
   const [homeProject, setHomeProject] = useState<string | null>(workspace.id);
   const pendingHome = useRef<PendingHomeMessage>({ sessionId: null, uploads: new Map() });
   const failHome = useRef(previewParams.has("home-fail"));
+  const homeComposer = {
+    disabled: false, providerConnectedCount: 1, onConnect: previewNotice,
+    selectedModel: model, modelLocked: true, onModelChange: () => {},
+    modelVariant: null, modelVariantLabel: "Standard", modelBehaviorOptions: [], onModelVariantChange: () => {},
+    onSend: async (text: string, attachments: HomeDraftAttachment[], onCreated?: (sessionId: string) => void) => {
+      const destination = showHome ? homeProject || workspace.id : activeWorkspace.id;
+      const files = attachments.flatMap(({ source }) => source instanceof File ? [source] : []);
+      const references = attachments.flatMap(({ source }) => source instanceof File ? [] : [source]);
+      const delay = () => new Promise<void>((resolve) => window.setTimeout(resolve, Number(previewParams.get("home-delay") ?? 1_500)));
+      const id = await submitHomeMessage({
+        workspaceId: destination, text, files, references, attachments, pending: pendingHome.current,
+        client: fixtureClient, referenceClient: fixtureClient,
+        createSession: async () => { await delay(); return { id: showHome ? "visual-home-chat" : `visual-new-${crypto.randomUUID()}` }; },
+        sendPrompt: async (id, prompt) => {
+          await delay();
+          if (failHome.current) { failHome.current = false; throw new Error("Simulated connection failure. Please try again."); }
+          const item = snapshot(id, text.slice(0, 44) || "File review", prompt);
+          const owner = fixtureWorkspaces.find(item => item.id === destination) ?? workspace;
+          saveSnapshot({ ...item, session: { ...item.session, directory: owner.path } });
+        },
+      });
+      pendingHome.current = { sessionId: null, uploads: new Map() };
+      onCreated?.(id);
+      if (!showHome) navigate(workspaceSessionRoute(destination, id));
+      setSelectedSessionId(id);
+      setShowHome(false);
+    },
+  };
   const groups: WorkspaceSessionGroup[] = [
-    { workspace, status: "ready", sessions: assistantPreview ? [] : Array.from(snapshots.values()).map((item) => item.session).filter(session => session.directory !== otherWorkspace.path) },
+    { workspace, status: "ready", sessions: assistantPreview || firstProject ? [] : Array.from(snapshots.values()).map((item) => item.session).filter(session => session.directory !== otherWorkspace.path) },
     { workspace: otherWorkspace, status: "ready", sessions: Array.from(snapshots.values()).map(item => item.session).filter(session => session.directory === otherWorkspace.path) },
   ];
   const newTask = (projectId = activeWorkspace.id) => {
@@ -1101,26 +1139,7 @@ function SessionPreview() {
           </div> : showHome ? <AppHome
             workspaces={[workspace, otherWorkspace]} projectId={homeProject}
             onProjectChange={(id) => { setHomeProject(id); pendingHome.current = { sessionId: null, uploads: new Map() }; }} onCreateProject={previewNotice}
-            disabled={false} providerConnectedCount={1} onConnect={previewNotice}
-            selectedModel={model} modelLocked onModelChange={() => {}}
-            modelVariant={null} modelVariantLabel="Standard" modelBehaviorOptions={[]} onModelVariantChange={() => {}}
-            onSend={async (text, attachments) => {
-              const files = attachments.flatMap(({ source }) => source instanceof File ? [source] : []);
-              const references = attachments.flatMap(({ source }) => source instanceof File ? [] : [source]);
-              const delay = () => new Promise<void>((resolve) => window.setTimeout(resolve, Number(previewParams.get("home-delay") ?? 1_500)));
-              const id = await submitHomeMessage({
-                workspaceId: homeProject || workspace.id, text, files, references, attachments, pending: pendingHome.current,
-                client: fixtureClient, referenceClient: fixtureClient,
-                createSession: async () => { await delay(); return { id: "visual-home-chat" }; },
-                sendPrompt: async (id, prompt) => {
-                  await delay();
-                  if (failHome.current) { failHome.current = false; throw new Error("Simulated connection failure. Please try again."); }
-                  saveSnapshot(snapshot(id, text.slice(0, 44) || "File review", prompt));
-                },
-              });
-              setSelectedSessionId(id);
-              setShowHome(false);
-            }}
+            {...homeComposer}
           /> : showWorkflows ? <WorkflowsPreview reviewClient={fixtureClient} /> : undefined}
           selectedSessionId={selectedSessionId} selectedWorkspaceId={activeWorkspace.id} selectedWorkspaceDisplay={{ ...activeWorkspace, displayName: activeWorkspace.displayName ?? activeWorkspace.name }}
           selectedWorkspaceRoot={activeWorkspace.path} runtimeWorkspaceId={activeWorkspace.id} workspaces={fixtureWorkspaces}
@@ -1130,7 +1149,6 @@ function SessionPreview() {
           legalworkServerToken="visual-fixture" opencodeBaseUrl="https://legalwork-preview.invalid/opencode"
           developerMode={false} headerStatus="Ready" busyHint={null} startupPhase="ready" providerConnectedIds={[model.providerID]}
           onOpenSettings={previewNotice} onStartProjectRecording={previewNotice} todos={[]} sessionLoadingById={() => false}
-          onCreateProjectSession={() => { newTask(); }}
           onArchiveSession={(id, archived) => {
             const item = snapshots.get(id);
             if (item) saveSnapshot({ ...item, session: { ...item.session, time: { ...item.session.time, archived: archived ? Date.now() : undefined } } });
@@ -1206,7 +1224,7 @@ previewRoot.render(
           <ShellConfigProvider>
             <ReloadCoordinatorProvider>
               <WorkspaceProvider client={null} selectedWorkspaceRoot={workspace.path} workspaces={fixtureWorkspaces.map(item => ({ ...item, displayNameResolved: item.displayName ?? item.name }))} baseUrl="https://legalwork-preview.invalid" token="visual-fixture" opencodeBaseUrl="https://legalwork-preview.invalid/opencode" onOpenSession={previewNotice}>
-                <PreviewRouter initialEntries={[window.location.hash.slice(1) || "/"]}>
+                <PreviewRouter initialEntries={[window.location.hash.slice(1) || (firstProject ? workspaceSessionRoute(workspace.id, welcomeId) : "/")]}>
                   <LegalworkControlProvider>
                     <ProjectFileImportContext value={async (_projectId, imported, folder) => { await previewCopyDelay(); return { files: await Promise.all(imported.map(async file => {
                       const path = folder ? `${folder}/${file.name}` : file.name;
@@ -1214,7 +1232,11 @@ previewRoot.render(
                       files = [...files, { name: file.name, path, kind: "file", size: file.size }];
                       localStorage.setItem(`legalwork:synthetic-file:${path}`, JSON.stringify({ content: await file.text(), updatedAt: Date.now() }));
                       return { name: file.name, path, status: "copied" };
-                    })) }; }}><SessionPreview /></ProjectFileImportContext>
+                    })) }; }}>
+                      <FirstProjectContext.Provider value={firstProject ? { workspaceId: workspace.id, sessionId: welcomeId, project: firstProject } : null}>
+                        <SessionPreview />
+                      </FirstProjectContext.Provider>
+                    </ProjectFileImportContext>
                     <PlansPreview />
                     <Toaster /><DocumentDiscardDialog />
                   </LegalworkControlProvider>

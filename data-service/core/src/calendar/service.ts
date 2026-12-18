@@ -1,4 +1,4 @@
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db/client.ts";
 import { calendarReminders, dataDirTaskSettings, dataDirTaskSources, intakeTasks, projectCalendars, projects } from "../db/schema.ts";
 import { CalendarItemSchema, type CalendarItem } from "./schema.ts";
@@ -8,19 +8,29 @@ import { addDays } from "./dates.ts";
 import { reminderInstant } from "./reminder-dates.ts";
 import { occurrences, exportCalendar, itemCalendar } from "./ical.ts";
 import { visibilityPredicate } from "../tasks/wire.ts";
+import { dueTaskRecords } from "../back-office/task-records.ts";
+import { CALENDAR_RECORD_FIRMS, reminderCalendarRecords, visibleCalendarRecords } from "../back-office/calendar-records.ts";
 
 export async function visibleCalendarItems(caller: ProjectCaller, projectId?: string) {
+  // Once the firm's calendar entries are records, those the caller reads (calendar-records.ts).
+  const records = await visibleCalendarRecords(caller, projectId);
+  if (records) return records;
   const rows = await db.select({ data: projectCalendars.data, name: projects.name }).from(projectCalendars).innerJoin(projects, eq(projects.id, projectCalendars.projectId))
     .where(and(projectVisible(caller), projectId ? eq(projects.id, projectId) : undefined, sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`));
   return rows.map(row => ({ item: CalendarItemSchema.parse(row.data), name: row.name }));
 }
 export async function visibleCalendarExportItems(caller: ProjectCaller, projectId?: string) {
   const items = (await visibleCalendarItems(caller, projectId)).map(entry => entry.item);
-  const tasks = await db.select({ task: intakeTasks, name: projects.name }).from(intakeTasks).leftJoin(projects, eq(projects.id, intakeTasks.projectId))
-    .leftJoin(dataDirTaskSources, eq(dataDirTaskSources.endpointId, intakeTasks.endpointId)).leftJoin(dataDirTaskSettings, eq(dataDirTaskSettings.orgId, intakeTasks.orgId))
-    .where(and(eq(intakeTasks.orgId, caller.orgId), visibilityPredicate({ ...caller, isAdmin: false }), projectId ? eq(projects.id, projectId) : undefined, isNull(intakeTasks.deletedAt),
-      or(isNull(intakeTasks.projectId), sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`)));
-  for (const { task } of tasks) {
+  // Once the firm's tasks are records, those the caller reads (task-records.ts); a project's own when it shares its calendar.
+  const records = await dueTaskRecords(caller, projectId);
+  const hidden = new Set(records?.some(task => task.projectId) ? (await db.select({ id: projects.id }).from(projects).where(and(eq(projects.orgId, caller.orgId),
+    inArray(projects.id, records.flatMap(task => task.projectId ?? [])), sql`NOT coalesce((${projects.scope}->>'calendar')::boolean, true)`))).map(row => row.id) : []);
+  const tasks = records?.filter(task => !task.projectId || !hidden.has(task.projectId)).map(task => ({ ...task, id: task.record.id, createdAt: new Date(task.record.createdAt) })) ??
+    (await db.select({ task: intakeTasks }).from(intakeTasks).leftJoin(projects, eq(projects.id, intakeTasks.projectId))
+      .leftJoin(dataDirTaskSources, eq(dataDirTaskSources.endpointId, intakeTasks.endpointId)).leftJoin(dataDirTaskSettings, eq(dataDirTaskSettings.orgId, intakeTasks.orgId))
+      .where(and(eq(intakeTasks.orgId, caller.orgId), visibilityPredicate({ ...caller, isAdmin: false }), projectId ? eq(projects.id, projectId) : undefined, isNull(intakeTasks.deletedAt),
+        or(isNull(intakeTasks.projectId), sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`)))).map(row => row.task);
+  for (const task of tasks) {
     const start = task.dueDateDay ?? task.dueDate?.toISOString(); if (!start || task.status === "cancelled") continue;
     const item: CalendarItem = { id: task.id, uid: `task-${task.id}@legalwork`, projectId: task.projectId ?? "inbox", title: task.title, description: task.description, start, end: null,
       kind: "deadline", status: task.status === "done" ? "completed" : "active", timeZone: "Europe/Berlin", assigneeUserId: task.assigneeUserId, taskIds: [], attachmentPaths: [], sessionIds: [], reminders: [],
@@ -43,11 +53,12 @@ let resumeAt = 0;
  * a member keeps changing cannot take the process's time, only delay reminders.
  */
 export async function collectCloudCalendarReminders(now = Date.now(), { budgetMs = 2000 }: { budgetMs?: number } = {}) {
-  const listed = await db.select({ data: projectCalendars.data, projectId: projectCalendars.projectId, itemId: projectCalendars.id,
+  // Firms whose calendar entries are records: from the records (calendar-records.ts); the others' from project_calendars.
+  const listed = [...(await db.select({ data: projectCalendars.data, projectId: projectCalendars.projectId, itemId: projectCalendars.id,
     revision: projectCalendars.revision, name: projects.name, orgId: projects.orgId }).from(projectCalendars)
     .innerJoin(projects, eq(projects.id, projectCalendars.projectId))
-    .where(and(isNull(projects.deletedAt), sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`))
-    .orderBy(projectCalendars.projectId, projectCalendars.id);
+    .where(and(isNull(projects.deletedAt), sql`coalesce((${projects.scope}->>'calendar')::boolean, true)`, sql`NOT ${CALENDAR_RECORD_FIRMS}`))),
+  ...await reminderCalendarRecords()].sort((a, b) => a.projectId.localeCompare(b.projectId) || a.itemId.localeCompare(b.itemId));
   const start = listed.length ? resumeAt % listed.length : 0;
   const rows = [...listed.slice(start), ...listed.slice(0, start)];
   const started = performance.now();

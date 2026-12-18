@@ -15,24 +15,19 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { defaultProjectTemplates } = await import("@legalwork/types/workspace");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
 const { ProjectStep } = await import("../../src/react-app/domains/onboarding/welcome-page");
-const { useProjectDefaultsStore } = await import("../../src/react-app/domains/workspace/project-defaults-store");
 const { t, setLocale } = await import("../../src/i18n");
 
-const catalog = { revision: 1, templates: defaultProjectTemplates(), defaultTemplateId: "legal_matter" };
 const base = createLegalworkServerClient({ baseUrl: "http://localhost" });
 const client = {
   ...base,
-  getProjectTemplates: async () => catalog,
   projectFolderSources: async () => ({ sources: [] }),
   listWorkspaces: async () => ({ items: [{ id: "earlier", name: "Earlier", path: "/Users/test/Earlier", workspaceType: "local" as const }] }),
   storageRoots: async () => ({ roots: [{ id: "firm", name: "Legal storage", kind: "firm" as const, writable: true },
     { id: "disk:nextcloud", name: "Nextcloud", kind: "disk" as const, service: "Nextcloud", writable: true, localPath: "/Users/test/Nextcloud" }] }),
   storageChildren: async (_workspaceId: string, id: string, path: string) => ({ entries: id === "disk:nextcloud" && !path ? [{ path: "Akten", name: "Akten", kind: "folder" as const, size: null, modifiedAt: null }] : [], folder: {} }),
 };
-useProjectDefaultsStore.setState({ ...catalog, migrated: true, hasLegacyDefaults: false, serverKey: client.baseUrl });
 
 const button = (text: string) => {
   const element = [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.trim() === text);
@@ -71,6 +66,7 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
   await act(async () => button(t("project_folders.add_drive_no")).click());
   assert.ok(host.textContent?.includes("Akten"), "The folder is chosen");
   await act(async () => button(t("welcome.project_create")).click());
+  assert.equal(created.at(-1)?.name, "Contract review");
   assert.deepEqual(created.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten" }]);
   await act(async () => root.unmount());
   cache.clear(); await window.happyDOM.close();

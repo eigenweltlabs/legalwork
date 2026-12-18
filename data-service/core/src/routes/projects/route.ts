@@ -5,9 +5,12 @@ import { z } from "zod";
 import { db } from "../../db/client.ts";
 import { projectMembers, projects } from "../../db/schema.ts";
 import { projectVisible } from "../../projects/access.ts";
+import { changeProjectSharing, recordFirst, withRecordSharing } from "../../projects/record-sharing.ts";
+import { shareProjectItems, shareProjectTasks } from "../../back-office/task-records.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, requestedMembers } from "../../projects/sharing.ts";
 import {
   assertProjectSharing,
+  assertProjectSync,
   checkedMemberIds,
   loadVisibleProject,
   MemberIdsSchema,
@@ -46,6 +49,7 @@ async function GETWithDatabase(req: Request) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    await assertProjectSync(caller);
     const params = new URL(req.url).searchParams;
     const query = parseOrThrow(
       QuerySchema,
@@ -116,11 +120,14 @@ const CreateSchema = z.object({
  * The owner turns on sync for a project that so far lived on their machine.
  * The same id again is the same project: answered as it stands (a retried
  * push), or — when its owner stopped syncing it before — started afresh.
+ * A project whose record came first (a matter's automatic project) may also be
+ * made by whoever may edit the record, for its owner (recordFirst).
  */
 async function POSTWithDatabase(req: Request) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await assertProjectSync(caller);
     const body = parseOrThrow(CreateSchema, await readIntakeJson(req), "project");
     const members = await requestedMembers(caller.orgId, caller.userId, body) ?? [];
 
@@ -159,24 +166,36 @@ async function POSTWithDatabase(req: Request) {
       deletedAt: null,
       updatedAt: now,
     };
-    await db.transaction(async (tx) => {
+    // A record of the project made first takes the sharing given here (projects/record-sharing.ts).
+    await db.transaction((tx) => changeProjectSharing(tx, caller, body.id, async () => {
       if (existing) {
         await tx.update(projects).set(values).where(eq(projects.id, existing.id));
         await tx.delete(projectMembers).where(eq(projectMembers.projectId, existing.id));
       } else {
-        const inserted = await tx.insert(projects).values({
+        // Its record first (a matter's automatic project): opened by a colleague, it is the record's owner's.
+        const first = await recordFirst(tx, caller, body.id);
+        // What its record shares, set there before it came here, wins over this computer's defaults.
+        const scope = first?.record.sharing?.scope;
+        const [inserted] = await tx.insert(projects).values({
           id: body.id,
           orgId: caller.orgId,
-          ownerUserId: caller.userId,
+          ownerUserId: first?.forOwner ? first.record.ownerId : caller.userId,
           createdAt: now,
           ...values,
-        }).onConflictDoNothing({ target: projects.id }).returning({ id: projects.id });
-        // A colliding ID can be hidden by RLS; do not read it with service privileges.
-        if (inserted.length === 0) throw new IntakeError(409, "duplicate", "that project id is taken");
+          ...(scope ? { scope } : {}),
+        }).onConflictDoNothing({ target: projects.id }).returning();
+        // Opened twice at once: the one made first. A colliding ID can be hidden by RLS; do not read it with service privileges.
+        if (!inserted && first) return;
+        if (!inserted) throw new IntakeError(409, "duplicate", "that project id is taken");
+        if (first?.forOwner) return withRecordSharing(tx, caller.orgId, inserted, first.record);
       }
       if (members.length > 0) await tx.insert(projectMembers).values(members.map((member) => ({ projectId: body.id, ...member })));
-    });
+    }));
 
+    // Task, calendar entry, note and review records naming it follow it now if it shares them (task-records.ts).
+    await shareProjectTasks(caller, body.id);
+    await shareProjectTasks(caller, body.id, "calendarEntries");
+    await shareProjectItems(caller, body.id);
     const created = await loadVisibleProject(caller, body.id);
     if (created === null) throw new IntakeError(404, "not_found", "no such project");
     return intakeJson({ project: (await serializeProjects([created], caller))[0] }, existing ? 200 : 201);

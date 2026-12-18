@@ -175,7 +175,7 @@ function Sidebar({
 }: React.ComponentProps<"div"> & {
   side?: "left" | "right"
   variant?: "sidebar" | "floating" | "inset"
-  collapsible?: "offcanvas" | "icon" | "none"
+  collapsible?: "offcanvas" | "icon" | "rail" | "none"
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
 
@@ -221,6 +221,7 @@ function Sidebar({
         className={cn(
           "relative w-(--sidebar-width) bg-transparent transition-[width] duration-250 ease-out motion-reduce:transition-none",
           "group-data-[collapsible=offcanvas]:w-0",
+          "group-data-[collapsible=rail]:w-(--sidebar-width-icon)",
           "group-data-[side=right]:rotate-180",
           variant === "floating" || variant === "inset"
             ? "group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))]"
@@ -232,6 +233,8 @@ function Sidebar({
         data-side={side}
         className={cn(
           "fixed inset-y-0 z-10 h-svh w-(--sidebar-width) transition-[left,right,width] duration-250 ease-out motion-reduce:transition-none data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex",
+          // A separate rail stays visible while the full-width content is clipped.
+          "group-data-[collapsible=rail]:w-(--sidebar-width-icon)",
           collapsible === "none" && "flex",
           // Adjust the padding for floating and inset variants.
           variant === "floating" || variant === "inset"

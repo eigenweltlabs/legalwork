@@ -13,7 +13,6 @@ import {
   LayoutSectionTitle,
   LayoutStack,
 } from "../settings-layout";
-import { ProjectDefaultsSection } from "./project-defaults-section";
 import { LanguageSection } from "../appearance/language-section";
 import { ThemeSection } from "../appearance/theme-section";
 import { useShellConfig } from "../../../shell/shell-config";
@@ -36,7 +35,6 @@ export function ShellCustomizationView({ client = null }: { client?: import("@/a
       <ThemeSection />
       {/* ---- Language ---- carries its own section header and card. */}
       <LanguageSection />
-      <ProjectDefaultsSection client={client} />
 
       <NewWindowPreference />
 

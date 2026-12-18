@@ -52,8 +52,9 @@ export function useAddDrive(client: LegalworkServerClient, workspaceId: string) 
 export type FolderCrumb = { path: string; name: string; id?: string };
 
 /** One page after another of a storage folder's listing; the browser and whoever reads the open folder share it. */
-export function useStorageFolder(client: LegalworkServerClient, workspaceId: string, storageId: string, path: string) {
+export function useStorageFolder(client: LegalworkServerClient, workspaceId: string, storageId: string, path: string, enabled = true) {
   return useInfiniteQuery({
+    enabled,
     queryKey: ["storage-children", workspaceId, storageId, path],
     queryFn: ({ pageParam }) => client.storageChildren(workspaceId, storageId, path, pageParam),
     initialPageParam: undefined as string | undefined,
@@ -83,12 +84,14 @@ export function StorageFolderPicker(props: {
   action?: ReactNode;
   /** Above the folders, such as the new folder's name. */
   children?: ReactNode;
+  /** A suggested parent folder that will be created on confirmation. */
+  pendingParent?: boolean;
   /** The path of the folder selected in the one open. */
   selected?: string;
   onSelect?: (folder: FolderCrumb) => void;
 }) {
   const { trail } = props;
-  const children = useStorageFolder(props.client, props.workspaceId, props.storageId, trail.at(-1)?.path ?? "");
+  const children = useStorageFolder(props.client, props.workspaceId, props.storageId, trail.at(-1)?.path ?? "", !props.pendingParent);
   const here = children.data?.pages[0]?.folder;
   const entries = (children.data?.pages ?? []).flatMap((page) => page.entries);
   const folders = entries.filter((entry) => entry.kind === "folder");
@@ -116,7 +119,8 @@ export function StorageFolderPicker(props: {
     </div>
     <div ref={list} tabIndex={-1} role="group" aria-label={label} className="h-60 overflow-y-auto p-1.5 outline-none">
       {props.children}
-      {children.isPending ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
+      {props.pendingParent ? <p className="p-3 text-sm text-muted-foreground">{t("filing.pending_parent")}</p>
+        : children.isPending ? <div className="flex justify-center p-6 text-muted-foreground"><Loader2 className="size-5 animate-spin" /></div>
         : children.error ? <p role="alert" className="p-3 text-sm text-destructive">{children.error instanceof Error ? children.error.message : t("storage.failed")}</p>
         : <>
           {here?.limited && <p className="flex items-center gap-2 p-2 text-xs text-muted-foreground"><Lock className="size-3.5 shrink-0" />{t("files.limited_here")}</p>}

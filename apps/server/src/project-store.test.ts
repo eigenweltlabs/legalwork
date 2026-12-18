@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, expect, test } from "bun:test";
 import {
   mkdtemp,
@@ -13,10 +14,14 @@ import type { ProjectDetails } from "@legalwork/types/workspace";
 import { basename, dirname, join } from "node:path";
 import {
   createDefaultProjectFolder,
+  ensureProjectId,
   projectLinkedFolders,
+  projectStorageMovedTo,
+  projectStorageMoving,
   readProjectDetails,
   updateProjectDetails,
   updateProjectFolders,
+  whileProjectStorageMoves,
 } from "./project-store.js";
 
 const roots: string[] = [];
@@ -52,6 +57,7 @@ test("metadata reads do not create files; typed fields survive reopening without
     version: 1,
     revision: 0,
     fields: [],
+    detailsMoved: true,
   });
   expect(await readdir(root)).toEqual(["contract.txt"]);
   const saved = await updateProjectDetails(root, {
@@ -136,15 +142,14 @@ test("default folders use portable names on Windows and macOS", async () => {
   }
 });
 
-test("new-project field defaults are optional and never replace a folder's existing metadata", async () => {
-  const { parseProjectFieldDefaults, initializeProjectFields } = await import("./project-store.js");
+test("a new project's fields never replace a folder's existing metadata", async () => {
+  const { parseProjectFields, initializeProjectFields } = await import("./project-store.js");
   const root = await folder();
-  const fields = parseProjectFieldDefaults([
-    { id: "client", label: "Client", type: "text", value: "must not become a default" },
+  const fields = parseProjectFields([
+    { id: "client", label: "Client", type: "text", value: null },
     { id: "status", label: "Status", type: "select", options: ["Open", "Closed"], value: null },
     { id: "opened", label: "Opened on", type: "date", value: null },
   ]);
-  expect(fields.every((field) => field.value === null)).toBe(true);
   const created = await initializeProjectFields(root, fields);
   expect(created.fields).toEqual(fields);
   const edited = await updateProjectDetails(root, {
@@ -153,16 +158,16 @@ test("new-project field defaults are optional and never replace a folder's exist
   expect(await initializeProjectFields(root, fields)).toEqual(edited);
   const cleared = await updateProjectDetails(root, { revision: edited.revision, fields: [] });
   expect(await initializeProjectFields(root, fields)).toEqual(cleared);
-  expect(() => parseProjectFieldDefaults([{ id: "x", label: "", type: "text", value: null }])).toThrow();
+  expect(() => parseProjectFields([{ id: "x", label: "", type: "text", value: null }])).toThrow();
 });
 
-test("an explicitly empty default schema is saved and stays empty when defaults change", async () => {
-  const { initializeProjectFields, parseProjectFieldDefaults } = await import("./project-store.js");
+test("an explicitly empty schema is saved and stays empty", async () => {
+  const { initializeProjectFields, parseProjectFields } = await import("./project-store.js");
   const root = await folder();
   const created = await initializeProjectFields(root, []);
-  expect(created).toEqual({ version: 1, revision: 1, fields: [] });
-  const laterDefaults = parseProjectFieldDefaults([{ id: "client", label: "Client", type: "text", value: null }]);
-  expect(await initializeProjectFields(root, laterDefaults)).toEqual(created);
+  expect(created).toEqual({ version: 1, revision: 1, fields: [], detailsMoved: true });
+  const later = parseProjectFields([{ id: "client", label: "Client", type: "text", value: null }]);
+  expect(await initializeProjectFields(root, later)).toEqual(created);
   expect(await readProjectDetails(root)).toEqual(created);
 });
 
@@ -215,3 +220,56 @@ test("a folder on a drive or in a sync app is a folder connection, never a stora
   expect(projectLinkedFolders(earlier).map((link) => link.id)).toEqual([online]);
 });
 
+
+test("a details write asked for while a project's storage moves is written after the move, which never waits for it", async () => {
+  const root = await folder(), firmProject = randomUUID();
+  await updateProjectDetails(root, { revision: 0, fields: [] });
+  const before = await readFile(join(root, ".legalwork", "project.json"), "utf8");
+  let identified: Promise<ProjectDetails> | undefined;
+  const listed = await whileProjectStorageMoves([root], async () => {
+    // The user accepts the firm's project meanwhile: its id must become the firm's.
+    identified = ensureProjectId(root, firmProject);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(await readFile(join(root, ".legalwork", "project.json"), "utf8")).toBe(before);
+    return readdir(join(root, ".legalwork"));
+  });
+  expect(listed).toEqual(["project.json"]);
+  expect((await identified)?.projectId).toBe(firmProject);
+  expect((await readProjectDetails(root)).projectId).toBe(firmProject);
+});
+
+test("a write asked for during the move goes to the project's new place", async () => {
+  const from = await folder(), to = await folder(), firmProject = randomUUID();
+  await updateProjectDetails(from, { revision: 0, fields: [] });
+  let identified: Promise<ProjectDetails> | undefined;
+  await whileProjectStorageMoves([from, to], async () => {
+    identified = ensureProjectId(from, firmProject);
+    await mkdir(join(to, ".legalwork"), { recursive: true });
+    await writeFile(join(to, ".legalwork", "project.json"), await readFile(join(from, ".legalwork", "project.json")));
+    projectStorageMovedTo(from, to);
+  });
+  await identified;
+  expect((await readProjectDetails(to)).projectId).toBe(firmProject);
+  expect((await readProjectDetails(from)).projectId).toBeUndefined();
+});
+
+test("moves of the same folder overlap: it is free when the last ends, and the passes that left it alone are asked again once each", async () => {
+  const root = await folder();
+  const asked: string[] = [];
+  let firstDone = () => {};
+  const first = whileProjectStorageMoves([root], () => new Promise<void>((done) => { firstDone = done; }));
+  let secondDone = () => {};
+  const second = whileProjectStorageMoves([root], () => new Promise<void>((done) => { secondDone = done; }));
+  await new Promise((done) => setTimeout(done, 10));
+  expect(projectStorageMoving(root, "notes", () => asked.push("notes"))).toBe(true);
+  expect(projectStorageMoving(root, "notes", () => asked.push("notes"))).toBe(true);
+  expect(projectStorageMoving(root, "record", () => asked.push("record"))).toBe(true);
+  firstDone();
+  await first;
+  expect(projectStorageMoving(root)).toBe(true);
+  expect(asked).toEqual([]);
+  secondDone();
+  await second;
+  expect(projectStorageMoving(root)).toBe(false);
+  expect(asked).toEqual(["notes", "record"]);
+});

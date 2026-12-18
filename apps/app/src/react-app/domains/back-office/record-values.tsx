@@ -8,12 +8,14 @@ import { memo } from "react";
 import { FileValue } from "./record-files";
 import {
   CalendarDays,
+  Folder,
   Paperclip,
   Check,
   Hash,
   Link2,
   ListOrdered,
   LockKeyhole,
+  CloudOff,
   Tag as TagIcon,
   Type,
 } from "lucide-react";
@@ -28,8 +30,10 @@ import {
 } from "@legalwork/types/back-office";
 import { selectColor } from "./select-colors";
 import { ObjectIcon } from "./object-icon";
+import { useRecordCreation } from "./record-creation-context";
 
-export const FieldIcon = memo(function FieldIcon({ field }: { field: { type: BackOfficeField["type"]; visibility?: BackOfficeField["visibility"]; target?: string } }) {
+export const FieldIcon = memo(function FieldIcon({ field }: { field: { type: BackOfficeField["type"] | "folder"; visibility?: BackOfficeField["visibility"] | "inherited"; target?: string } }) {
+  if (field.type === "folder") return <Folder size={13} aria-hidden="true" />;
   if (field.type === "relation" && field.target) return <ObjectIcon id={field.target} size={13} />;
   if (field.type === "textList") return <ListOrdered size={13} aria-hidden="true" />;
   if (field.type === "linkList") return <Link2 size={13} aria-hidden="true" />;
@@ -56,16 +60,17 @@ export const RecordChip = memo(function RecordChip({
   onOpen,
 }: {
   record: BackOfficeRecord;
-  onOpen: (record: BackOfficeRecord) => void;
+  onOpen?: (record: BackOfficeRecord) => void;
 }) {
   const name = String(record.values.name ?? "");
   const synthetic = record.objectId.startsWith("@");
+  const clickable = !synthetic && !!onOpen;
   return (
     <Chip
       className="bo-record-chip"
       size="sm"
       variant="soft"
-      clickable={!synthetic}
+      clickable={clickable}
       maxWidth={240}
       startElement={
         <Avatar
@@ -75,9 +80,9 @@ export const RecordChip = memo(function RecordChip({
           colorSeed={record.id}
         />
       }
-      onPointerDown={synthetic ? undefined : (event) => event.stopPropagation()}
-      onMouseDown={synthetic ? undefined : (event) => event.stopPropagation()}
-      onClick={synthetic ? undefined : (event) => {
+      onPointerDown={!clickable ? undefined : (event) => event.stopPropagation()}
+      onMouseDown={!clickable ? undefined : (event) => event.stopPropagation()}
+      onClick={!clickable ? undefined : (event) => {
         event.stopPropagation();
         onOpen(record);
       }}
@@ -86,6 +91,27 @@ export const RecordChip = memo(function RecordChip({
     </Chip>
   );
 });
+/** A link to a record this user cannot read: no name, no id, nothing to open. */
+export function RestrictedChip() {
+  return <Chip className="bo-record-chip" size="sm" variant="soft" maxWidth={240} startElement={<LockKeyhole size={12} aria-hidden="true" />}>{t("back_office.restricted")}</Chip>;
+}
+
+/** A link to a billing record not read because the firm could not be reached (billing read online). */
+export function UnavailableChip() {
+  return <Chip className="bo-record-chip" size="sm" variant="soft" maxWidth={240} startElement={<CloudOff size={12} aria-hidden="true" />}>{t("back_office.unavailable_offline")}</Chip>;
+}
+/** Of a relation value's ids, those not available offline, as the loaded pages say. */
+export function useUnavailableLinks() {
+  const unavailable = useRecordCreation()?.state.unavailable;
+  return (id: unknown) => typeof id === "string" && Boolean(unavailable?.includes(id));
+}
+
+/** Of a relation value's ids, those this user cannot read, as the directory says. */
+export function useRestrictedLinks() {
+  const restricted = useRecordCreation()?.state.restricted;
+  return (value: unknown) => (Array.isArray(value) ? value : [value]).filter((id): id is string => typeof id === "string" && Boolean(restricted?.includes(id)));
+}
+
 export function ValueDisplay({
   objectId,
   field,
@@ -99,11 +125,15 @@ export function ValueDisplay({
   value: BackOfficeValue | undefined;
   records: BackOfficeRecord[];
   recordById?: ReadonlyMap<string, BackOfficeRecord>;
-  onOpen: (record: BackOfficeRecord) => void;
+  onOpen?: (record: BackOfficeRecord) => void;
 }) {
   const format = useTimeDurationFormat();
+  const restricted = useRestrictedLinks(), unavailable = useUnavailableLinks();
   if (isTimeDurationField(objectId, field.id) && typeof value === "number") return <span>{formatTimeDuration(value, format)}</span>;
   if (value === null || value === undefined || value === "") return null;
+  // A calendar entry's start and end are text (a day, a time with its offset, or a floating local time): shown as a date, or a date and time.
+  if (objectId === "calendarEntries" && (field.id === "start" || field.id === "end") && typeof value === "string")
+    return <FieldValue field={{ ...field, type: value.length === 10 ? "date" : "datetime" }} value={value} />;
   if (field.type === "relation")
     return (
       <div className="bo-relation-values">
@@ -111,7 +141,8 @@ export function ValueDisplay({
           const record = recordById && typeof id === "string" ? recordById.get(id) : records.find(record => record.id === id);
           return record ? (
             <RecordChip key={record.id} record={record} onOpen={onOpen} />
-          ) : null;
+          ) : typeof id === "string" && unavailable(id) ? <UnavailableChip key={id} />
+            : typeof id === "string" && restricted(id).length ? <RestrictedChip key={id} /> : null;
         })}
       </div>
     );

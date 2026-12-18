@@ -134,7 +134,7 @@ function taskTraceSection(part: ToolPart, index: number): string {
         ? `Error: ${part.state.error}`
         : "(still running)";
   return `### Candidate ${index + 1} (${modelLabel})
-Status: ${status}${sessionID ? `\nSession: ${sessionID}` : ""}
+Status: ${status}${sessionID ? `\nChat: ${sessionID}` : ""}
 
 ${output}`;
 }

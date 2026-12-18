@@ -42,7 +42,7 @@ export async function dropboxAdapter(config: OAuthConfig, token: AccessToken): P
     // Dropbox paths are case-insensitive. Never return search matches outside the configured root.
     if (base && !full.toLowerCase().startsWith(`${base.toLowerCase()}/`)) return;
     const relative = full.slice(base.length + 1);
-    return { path: storagePath(relative, false), name: item.name, kind: item[".tag"] === "folder" ? "folder" : "file", size: item.size ?? null, modifiedAt: item.server_modified ?? null };
+    return { ...(item[".tag"] === "folder" && item.id ? {id:item.id} : {}), path: storagePath(relative, false), name: item.name, kind: item[".tag"] === "folder" ? "folder" : "file", size: item.size ?? null, modifiedAt: item.server_modified ?? null };
   };
   const entries = (items: z.infer<typeof metadata>[]) => items.flatMap((item) => { const entry = toEntry(item); return entry ? [entry] : []; });
   const info = (item: z.infer<typeof metadata>) => ({ size: item.size ?? 0, version: item.rev ?? "", contentType: "application/octet-stream" });

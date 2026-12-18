@@ -11,6 +11,7 @@ import {
   type OrgPolicyKey,
   type OrgPolicyScope,
   type OrgPolicySnapshot,
+  type RecordSyncState,
 } from "./org-policy-schema.js";
 import type { OrgPolicyState, OrgPolicyView } from "@legalwork/types/org-policy-view";
 
@@ -148,6 +149,15 @@ export async function readOrgPolicyState(config: ServerConfig): Promise<OrgPolic
 }
 
 /**
+ * The connected member's role at the firm, as its policy answer last gave it:
+ * null without one for the connected firm. The sign-in answer names no role.
+ */
+export async function orgPolicyRole(config: ServerConfig): Promise<OrgPolicySnapshot["role"] | null> {
+  const stored = await readStored(config);
+  return stored && stateOf(stored, await connectedOrg(config)) === "active" ? stored.snapshot.role : null;
+}
+
+/**
  * The firm's setting for `key` as it applies now: null when the firm does not
  * manage it or the member took it back.
  */
@@ -160,6 +170,17 @@ export async function appliedOrgPolicy<K extends OrgPolicyKey>(
   if (!stored || !entry || stored.released.has(key)) return null;
   const state = stateOf(stored, await connectedOrg(config));
   return { ...entry, locked: state === "active" && entry.mode === "enforced" };
+}
+
+/**
+ * Whether this computer's records sync with the firm, per area, as the firm
+ * last said (`records.sync`, and its subscription). A firm that says nothing
+ * (older) decides per request as before: `on`.
+ */
+export async function recordSyncState(config: ServerConfig, area: "backOffice" | "projects"): Promise<RecordSyncState> {
+  const stored = await readStored(config);
+  if (!stored?.snapshot.recordSync || stateOf(stored, await connectedOrg(config)) !== "active") return "on";
+  return stored.snapshot.recordSync[area];
 }
 
 /** Refuses a change to a setting the firm manages (the app takes it back first, where it may). */
@@ -209,7 +230,7 @@ export async function readOrgPolicyView(config: ServerConfig): Promise<OrgPolicy
   const connection = await readEigenweltConnection(config);
   const state = stateOf(stored, await connectedOrg(config));
   if (!stored) {
-    return { state, orgId: null, orgName: null, role: null, revision: 0, platformURL: connection.platformURL, entries: {}, restored: null };
+    return { state, orgId: null, orgName: null, role: null, revision: 0, platformURL: connection.platformURL, entries: {}, restored: null, recordSync: null };
   }
   const entries: Record<string, unknown> = {};
   for (const key of ORG_POLICY_KEYS) {
@@ -226,6 +247,7 @@ export async function readOrgPolicyView(config: ServerConfig): Promise<OrgPolicy
     platformURL: connection.platformURL,
     entries: viewEntries(entries),
     restored: stored.restored,
+    recordSync: state === "active" ? stored.snapshot.recordSync ?? null : null,
   };
 }
 
@@ -260,6 +282,8 @@ function changedScopes(before: Stored | null, beforeState: OrgPolicyState | null
     const lockChanged = (beforeState === "active") !== (afterState === "active") && (old?.mode === "enforced" || next?.mode === "enforced");
     if (lockChanged || JSON.stringify(old) !== JSON.stringify(next)) scopes.add(orgPolicyDefinitions[key].scope);
   }
+  // Whether records sync can change with the subscription alone.
+  if (JSON.stringify(before?.snapshot.recordSync) !== JSON.stringify(after?.snapshot.recordSync)) scopes.add("server").add("app");
   return scopes;
 }
 

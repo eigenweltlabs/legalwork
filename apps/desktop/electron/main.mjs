@@ -71,7 +71,7 @@ import { createOpenComputerUseIntegration } from "./open-computer-use.mjs";
 import { assistantRecorderLibrary } from "./audio/assistant-recorder.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
 import { windowAppearanceOptions, windowsTitleBarOverlay } from "./window-chrome.mjs";
-import { createStartupGate, keepStorageFlushed, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
+import { clearAppHttpCache, createStartupGate, keepStorageFlushed, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
 import { createHttpRequests } from "./http-requests.mjs";
 import { createEventStreams } from "./event-streams.mjs";
 import { BROWSER_PRELOAD_CHANNELS, createBrowserPanel } from "./browser-panel.mjs";
@@ -81,6 +81,7 @@ import { createAppUrlMatcher, guardIpcMain, guardPreviewNavigation } from "./app
 import { createSafeOpen } from "./safe-open.mjs";
 import { getApplicationsForFile } from "./file-applications.mjs";
 import { composeAppleMailDraft, composeOutlookDraft } from "./mail-draft.mjs";
+import { locateEmbeddedServerPath } from "./embedded-server-path.mjs";
 import { createWorkspaceStore } from "./workspace-store.mjs";
 import { copyFilesIntoProject, resolveProjectFolder, dashboardFileImporter } from "./project-file-copy.mjs";
 import { exportSkillFolder, readSkillArchive } from "./workspace-archive.mjs";
@@ -701,8 +702,20 @@ const browserPanel = createBrowserPanel({
   safeOpen,
 });
 
+// Use the same path rules as the server before importing an archive or
+// returning a folder to a form. Normal file and directory dialogs are unchanged.
+let folderConnectionModule;
+async function checkFolderConnection(folder) {
+  if (!folderConnectionModule) {
+    const directory = path.dirname(locateEmbeddedServerPath());
+    folderConnectionModule = await import(pathToFileURL(path.join(directory, "legal-storage/native/mount.js")).href);
+  }
+  await folderConnectionModule.checkFolderConnection(folder);
+}
+
 const workspaceStore = createWorkspaceStore({
   app,
+  checkFolderConnection,
   defaultDenBaseUrl: DEFAULT_DEN_BASE_URL,
   defaultRequireSignin: DEFAULT_DESKTOP_REQUIRE_SIGNIN,
   forceRequireSignin: FORCE_DESKTOP_REQUIRE_SIGNIN,
@@ -1761,7 +1774,7 @@ async function openDetachedSessionWindow(event, input = {}) {
   const workspaceId = String(input?.workspaceId ?? "").trim();
   const sessionId = String(input?.sessionId ?? "").trim();
   if (!workspaceId || !sessionId) {
-    throw new Error("A workspace and chat session are required to open a new window.");
+    throw new Error("A workspace and a chat are required to open a new window.");
   }
 
   return openAppWindow(event, sessionWindowRoute(workspaceId, sessionId), input.title);
@@ -2112,6 +2125,14 @@ const desktopCommandHandlers = {
         properties,
       });
       if (result.canceled) return null;
+      if (options.forConnection) {
+        try {
+          await Promise.all(result.filePaths.map(checkFolderConnection));
+        } catch (error) {
+          if (error?.code === "legal_storage_native_folder") return { kind: "legal-storage" };
+          throw error;
+        }
+      }
       return options.multiple ? result.filePaths : (result.filePaths[0] ?? null);
   },
   "pickFile": async (event, ...args) => {
@@ -3396,6 +3417,8 @@ if (!app.requestSingleInstanceLock()) {
     // On Windows the window is shown on creation, in the colour of its title bar,
     // instead of after the renderer's first frame; the renderer paints into it.
     // The saved start view (renderer localStorage) must survive an app that is ended from outside.
+    // The app windows use the default session; the built-in browser has its own.
+    void clearAppHttpCache(session.defaultSession);
     const flushStorage = keepStorageFlushed(session.defaultSession, 30_000);
     app.on("before-quit", flushStorage);
     const earlyWindow = startHiddenPending ? null : createMainWindow({ showAtOnce: process.platform === "win32" });

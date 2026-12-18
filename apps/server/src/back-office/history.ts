@@ -12,7 +12,9 @@ import {
   BackOfficeRecordSchema,
   pageBackOfficeHistory,
   readableBackOfficeHistory,
+  readableBackOfficeVersions,
   BackOfficeHistoryPageSchema,
+  BackOfficeVersionedHistoryPageSchema,
   BackOfficeHistoryExportSchema,
   type BackOfficeActor,
   type BackOfficeHistoryTarget,
@@ -88,6 +90,10 @@ function localHistory(
           ),
       );
       const evidence = store.journal.evidence(scope);
+      const followedNow = (id: string) => {
+        const record = store.raw(scope, id);
+        return Boolean(record && store.canRead(scope, record, actor, model));
+      };
       const items = readableBackOfficeHistory({
         entries: evidence.entries,
         model,
@@ -96,9 +102,13 @@ function localHistory(
         actor,
         target,
         projectIds,
+        followedNow,
       });
+      // A released record's plain versions follow its signed entries; of an erased one only they are shown.
+      const versions = target.type === "record" ? readableBackOfficeVersions({ versions: store.versions(scope, target.id), model, records, actor, followedNow }) : [];
+      const erased = evidence.entries.some(entry => entry.payload.entityType === "directory" && entry.payload.entityId === `erase:${target.id}`);
       store.db.exec("COMMIT");
-      return { ...evidence, items };
+      return { ...evidence, items, versions, erased };
     } catch (error) {
       store.db.exec("ROLLBACK");
       throw error;
@@ -117,9 +127,10 @@ export function localBackOfficeHistoryPage(
   cursor?: string | null,
 ) {
   const evidence = localHistory(store, scope, actor, target);
+  const signed = evidence.erased ? [] : evidence.items.map(item => ({ ...item, source: "signed" as const }));
   try {
     return {
-      ...pageBackOfficeHistory(evidence.items, limit, cursor),
+      ...pageBackOfficeHistory([...evidence.versions, ...signed], limit, cursor),
       heads: evidence.heads,
       source: "local",
       independentlyAcknowledged: false,
@@ -185,6 +196,8 @@ export async function platformBackOfficeHistory(
     export: String(options.export),
     orderedListFields: "true",
   });
+  // A released record's plain versions too (a firm before them leaves the flag out: signed entries only).
+  if (!options.export) query.set("plainVersions", "true");
   if (options.cursor) query.set("cursor", options.cursor);
   try {
     const result = await intakeRequest(
@@ -208,7 +221,10 @@ export async function platformBackOfficeHistory(
         );
       return exported;
     }
-    return BackOfficeHistoryPageSchema.parse(result);
+    const versioned = BackOfficeVersionedHistoryPageSchema.safeParse(result);
+    if (versioned.success) return versioned.data;
+    const page = BackOfficeHistoryPageSchema.parse(result);
+    return { ...page, items: page.items.map(item => ({ ...item, source: "signed" as const })) };
   } catch (error) {
     if (await connectedBackOfficePrincipal(config) !== principal) throw error;
     if (store.replicaId(scope) !== replicaId) throw error;

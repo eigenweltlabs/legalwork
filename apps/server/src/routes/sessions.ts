@@ -531,7 +531,7 @@ export function registerSessionRoutes(options: RegisterSessionRoutesOptions): vo
       const sessionId = ctx.params.sessionId;
       const opencode = await queueClient(workspace, sessionId);
       const message = await opencode.session.message.get({ sessionID: sessionId, messageID: messageId });
-      if (message.type !== "assistant") throw new ApiError(400, "invalid_message", "An assistant turn in this session is required");
+      if (message.type !== "assistant") throw new ApiError(400, "invalid_message", "An assistant reply in this chat is required");
       await recordSessionUsageLimit(
         config,
         workspace.id,

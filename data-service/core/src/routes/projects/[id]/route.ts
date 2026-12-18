@@ -5,13 +5,14 @@ import { z } from "zod";
 
 import { db } from "../../../db/client.ts";
 import { calendarReminders, projectCalendarHistory, projectCalendars, projectMembers, projects } from "../../../db/schema.ts";
-import { dropProjectFiles, nextFileSeq } from "../../../projects/storage.ts";
+import { dropProjectFiles } from "../../../projects/storage.ts";
 import { requireRole } from "../../../projects/access.ts";
+import { afterProjectScope, changeProjectSharing } from "../../../projects/record-sharing.ts";
+import { shareProjectItems, shareProjectTasks } from "../../../back-office/task-records.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, replaceMembers, requestedMembers } from "../../../projects/sharing.ts";
 import {
   assertProjectSharing,
-  dropUnreviewedDocuments,
-  fileCategory,
+  assertProjectSync,
   loadVisibleProject,
   MemberIdsSchema,
   PROJECT_FIELDS_MAX,
@@ -53,12 +54,11 @@ const PatchSchema = z
      * changed it meanwhile was later, and wins.
      */
     changedAt: z.iso.datetime().optional(),
-    // A manager's: who has access, with which role.
+    // A manager's: who has access, with which role, and what is shared.
     access: ProjectAccessSchema.optional(),
     orgRole: ProjectRoleSchema.optional(),
     memberIds: MemberIdsSchema.optional(),
     members: ProjectMembersSchema.optional(),
-    // The owner's alone.
     scope: ProjectScopeSchema.optional(),
   })
   .refine(
@@ -68,7 +68,8 @@ const PatchSchema = z
 
 /**
  * Change a project. Its editors may rename it and edit its details; who has
- * access is its managers' to change; what it syncs is its owner's. The answer
+ * access and what is shared are its managers' to change, or a firm admin's who
+ * can see it (as for every Back Office record), and its record says the same. The answer
  * names what was `applied`, so a machine whose offline edit lost reads the
  * project it gets back rather than assuming its value stuck.
  */
@@ -76,6 +77,7 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await assertProjectSync(caller);
     const id = parseOrThrow(UuidSchema, (await params).id, "project id");
     const rawBody = await readIntakeJson(req);
     const body = parseOrThrow(PatchSchema, rawBody, "project patch");
@@ -84,14 +86,11 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
     if (project === null) throw new IntakeError(404, "not_found", "no such project");
     const sharing = body.access !== undefined || body.orgRole !== undefined || body.memberIds !== undefined || body.members !== undefined;
     const settings = sharing || body.scope !== undefined;
-    if (body.scope !== undefined && project.ownerUserId !== caller.userId) {
-      throw new IntakeError(403, "forbidden", "only the project's owner changes what it syncs");
-    }
-    await requireRole(caller, project.id, sharing ? "manager" : "editor", "this project");
-    const members = await requestedMembers(caller.orgId, project.ownerUserId, body);
-    const current = members?.length
-      ? new Set((await db.select().from(projectMembers).where(eq(projectMembers.projectId, project.id))).map((row) => row.userId))
-      : new Set<string>();
+    const edits = !settings || [body.name, body.personalizationPrompt, body.remote, body.fieldChanges, body.fieldOrder].some((value) => value !== undefined);
+    if (settings && caller.orgRole !== "org:admin") await requireRole(caller, project.id, "manager", "this project");
+    if (edits) await requireRole(caller, project.id, "editor", "this project");
+    const current = new Map((await db.select().from(projectMembers).where(eq(projectMembers.projectId, project.id))).map((row) => [row.userId, row.role]));
+    const members = await requestedMembers(caller.orgId, project.ownerUserId, body, current);
     await assertProjectSharing(
       caller.orgId,
       (members?.some((member) => !current.has(member.userId)) ?? false) || (body.access === "org" && project.access !== "org"),
@@ -147,43 +146,36 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
     }
 
     await db.transaction(async (tx) => {
-      await tx
-        .update(projects)
-        .set({
-          name,
-          fields,
-          personalizationPrompt,
-          remoteConfig,
-          fieldTimes: scope.metadata ? fieldTimes : Object.fromEntries(Object.entries(fieldTimes).filter(([key]) => key === "name" || key === "remote")),
-          scope,
-          ...(body.access === undefined ? {} : { access: body.access }),
-          ...(body.orgRole === undefined ? {} : { orgRole: body.orgRole }),
-          updatedAt: now,
-        })
-        .where(eq(projects.id, project.id));
-      if (!scope.calendar) {
-        await tx.delete(projectCalendars).where(eq(projectCalendars.projectId, project.id));
-        await tx.delete(projectCalendarHistory).where(eq(projectCalendarHistory.projectId, project.id));
-        await tx.delete(calendarReminders).where(eq(calendarReminders.projectId, project.id));
-      }
-      if (members !== undefined) await replaceMembers(tx, project.id, members);
+      const write = async () => {
+        await tx
+          .update(projects)
+          .set({
+            name,
+            fields,
+            personalizationPrompt,
+            remoteConfig,
+            fieldTimes: scope.metadata ? fieldTimes : Object.fromEntries(Object.entries(fieldTimes).filter(([key]) => key === "name" || key === "remote")),
+            scope,
+            ...(body.access === undefined ? {} : { access: body.access }),
+            ...(body.orgRole === undefined ? {} : { orgRole: body.orgRole }),
+            updatedAt: now,
+          })
+          .where(eq(projects.id, project.id));
+        if (!scope.calendar) {
+          await tx.delete(projectCalendars).where(eq(projectCalendars.projectId, project.id));
+          await tx.delete(projectCalendarHistory).where(eq(projectCalendarHistory.projectId, project.id));
+          await tx.delete(calendarReminders).where(eq(calendarReminders.projectId, project.id));
+        }
+        if (members !== undefined) await replaceMembers(tx, project.id, members);
+      };
+      // Who has it or what is shared changes: its record says the same (projects/record-sharing.ts).
+      await (settings ? changeProjectSharing(tx, caller, project.id, write) : write());
     });
 
-    // What left the scope leaves the platform: the member machines keep their
-    // copies as they are, and nothing of it is held here any more. Documents
-    // the reviews still shared review stay, with them.
-    const dropped = (["notes", "recordings", "reviews"] as const).filter((kind) => before[kind] && !scope[kind]);
-    if (dropped.length > 0) {
-      await dropProjectFiles(project.id, (path) => dropped.some((kind) => kind === fileCategory(path)));
-    }
-    if (!scope.documents && (before.documents || (before.reviews && !scope.reviews))) {
-      await dropUnreviewedDocuments(project.id, scope);
-    }
-    // Files may have come into view unchanged: machines list everything again.
-    if (JSON.stringify(before) !== JSON.stringify(scope)) await nextFileSeq(db, project.id, 1, true);
-    if (before.tasks && !scope.tasks) await withdrawProjectTasks(project.id);
+    // What left the scope leaves the platform, and its content follows the switches (projects/record-sharing.ts).
+    const records = body.scope !== undefined && await afterProjectScope(caller, { projectId: project.id, before, scope });
     // Whoever gained or lost the project gets its tasks in their next pull.
-    if (settings) await touchProject(project.id, { withTasks: true });
+    if (settings) await touchProject(project.id, { withTasks: !records });
 
     const updated = await loadVisibleProject(caller, project.id);
     return intakeJson({
@@ -197,8 +189,8 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
 
 /**
  * The owner stops syncing the project. Its documents and tasks leave the
- * platform, and every other machine that kept a copy drops it on its next
- * pull (`hidden`). The owner's own machine keeps everything, as a local
+ * platform (task records stay, their owner's alone), and every other machine
+ * that kept a copy drops it on its next pull (`hidden`). The owner's own machine keeps everything, as a local
  * project. Already stopped is fine: a retried request must not fail.
  */
 async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
@@ -216,16 +208,18 @@ async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
     }
     if (project.deletedAt === null) {
       const now = new Date();
-      await db
-        .update(projects)
-        .set({ deletedAt: now, updatedAt: now, fields: [], fieldTimes: {} })
-        .where(eq(projects.id, project.id));
+      // Its record, if any, is its owner's alone again.
+      await db.transaction((tx) => changeProjectSharing(tx, caller, project.id, async () => {
+        await tx.update(projects).set({ deletedAt: now, updatedAt: now, fields: [], fieldTimes: {} }).where(eq(projects.id, project.id));
+        await tx.delete(projectMembers).where(eq(projectMembers.projectId, project.id));
+      }, true));
       await dropProjectFiles(project.id);
-      await withdrawProjectTasks(project.id);
+      if (!(await shareProjectTasks(caller, project.id))) await withdrawProjectTasks(project.id);
+      await shareProjectTasks(caller, project.id, "calendarEntries");
+      await shareProjectItems(caller, project.id);
       await db.delete(projectCalendars).where(eq(projectCalendars.projectId, project.id));
       await db.delete(projectCalendarHistory).where(eq(projectCalendarHistory.projectId, project.id));
       await db.delete(calendarReminders).where(eq(calendarReminders.projectId, project.id));
-      await db.delete(projectMembers).where(eq(projectMembers.projectId, project.id));
     }
     return intakeJson({ ok: true });
   } catch (err) {
@@ -238,6 +232,7 @@ async function GETWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    await assertProjectSync(caller);
     const project = await loadVisibleProject(caller, parseOrThrow(UuidSchema, (await params).id, "project id"));
     if (project === null) throw new IntakeError(404, "not_found", "no such project");
     return intakeJson({ project: (await serializeProjects([project], caller))[0] });

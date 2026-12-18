@@ -23,6 +23,7 @@ export function driveName(root: StorageRoot): string {
 
 export function driveHint(root: StorageRoot): string {
   if (root.kind === "firm") return t("files.legalwork_storage_hint");
+  if (onDisk(root) && (!root.service || root.service === "This computer")) return t("folders.on_computer");
   if (onDisk(root)) return root.service === "Network drive" ? t("files.network_drive_hint") : t("files.sync_folder_hint", { service: root.service ?? "" });
   return t("files.connected_storage");
 }

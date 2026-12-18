@@ -2,7 +2,8 @@ import { useTimeEntryRemoval } from "./time-entry-removal";
 import { TimeDurationOptions, useTimeDurationFormat } from "./time-duration-controls";
 import { formatTimeDuration } from "./time-duration";
 import { RecordSearchFilters, RecordFilterChips } from "./record-search-filters";
-import { BackOfficeFilesSchema, backOfficeMajorAmount, backOfficeViewFilters, compareBackOfficeMoney, compileBackOfficeFilters, sumBackOfficeMoney } from "@legalwork/types/back-office";
+import { backOfficeViewFilters, compileBackOfficeFilters, sumBackOfficeMoney } from "@legalwork/types/back-office";
+import { backOfficeCollator, backOfficeDisplay, backOfficeSearchMatches, backOfficeSearchTerm, compareBackOfficeDisplay } from "@legalwork/types/back-office-query";
 import { backOfficeViewLabel, backOfficeIconLabel } from "./labels";
 import { toast } from "@/components/ui/sonner";
 import { defaultRangeExtractor, type Range } from "@tanstack/react-virtual";
@@ -52,7 +53,8 @@ import { useRecordGridColumns, revealGridColumn } from "./record-grid-columns";
 import { ColumnResizeHandle } from "./column-resize-handle";
 import { FieldIcon } from "./record-values";
 import { RecordGridRow, type EditingCell } from "./record-grid-row";
-import { RecordKanban, RecordCalendar, RecordList } from "./record-views";
+import { RecordKanban, RecordCalendar, RecordList, RecordPageEnd } from "./record-views";
+import { useDebounced, useRecordPages, type RecordQueryInput, type RecordSource } from "./record-pages";
 import {
   DirectoryMenu,
   DirectorySelect,
@@ -76,6 +78,12 @@ const viewTypes: BackOfficeView["type"][] = [
   "list",
 ];
 const defaults: Record<string, string[]> = {
+  // As the former Tasks table, its Linked column now the four link fields.
+  tasks: ["name", "status", "priority", "dueDate", "assignee", "matters", "clients", "people", "companies", "tags"],
+  // As the former Deadlines table, with the entry's kind and project, its Linked column now the four link fields.
+  calendarEntries: ["name", "kind", "status", "day", "assignee", "project", "matters", "clients", "people", "companies"],
+  notes: ["name", "project"],
+  reviews: ["name", "status", "documentCount", "columnCount", "project"],
   matters: [
     "name",
     "fileNumber",
@@ -118,6 +126,8 @@ export type SaveBackOfficeView = (view: BackOfficeView, expected: BackOfficeView
 
 // Stable, so memoised rows are not re-rendered by a new handler on every scroll step.
 const showCellError = (message: string) => { if (message) toast.error(message); };
+/** The types a firm that reads billing online keeps there (the server's ONLINE_BILLING_OBJECTS). */
+const BILLING_TYPES = ["invoices", "billingItems", "feeAgreements", "timeEntries"];
 
 export function RecordGrid({
   object,
@@ -132,11 +142,14 @@ export function RecordGrid({
   onOpen,
   openOnRowClick = false,
   onCreate,
+  emptyHint,
   onSaveView,
   archived,
   sheet,
-  onArchivedChange, columnScope, lockedSchema = false, readOnlyFields, selectionActions, renderCell,
+  onArchivedChange, columnScope, lockedSchema = false, readOnlyFields, selectionActions, renderCell, source,
 }: {
+  /** Rows by query, a page at a time (the Back Office page); without it, `records` are the rows. */
+  source?: RecordSource;
   sheet?: {
     columns: string[];
     allowedRelationIds?: (record: BackOfficeRecord, field: string) => readonly string[] | undefined;
@@ -173,7 +186,10 @@ export function RecordGrid({
   ) => Promise<void>;
   onOpen: (record: BackOfficeRecord) => void;
   openOnRowClick?: boolean;
-  onCreate: (values?: Record<string, BackOfficeValue>) => void;
+  /** Without it, records of this object are neither created nor archived here: a project's record comes and goes with its project. */
+  onCreate?: (values?: Record<string, BackOfficeValue>) => void;
+  /** Where records of a type made elsewhere are added (Deadlines: the Calendar), for its empty table. */
+  emptyHint?: { text: string; action: string; onAction: () => void };
   onSaveView: SaveBackOfficeView;
   archived: boolean;
   onArchivedChange?: (archived: boolean) => void;
@@ -278,57 +294,53 @@ export function RecordGrid({
     const shared = new Set(records.map(record => record.id));
     return new Set(localRows.filter(record => !shared.has(record.id)).map(record => record.id));
   }, [localRows, records]);
+  const paging = Boolean(source) && !sheet;
   const own = useMemo(() => {
-    const own = records.filter(record => record.objectId === object.id && Boolean(record.archivedAt) === archived);
+    const own = paging ? [] : records.filter(record => record.objectId === object.id && Boolean(record.archivedAt) === archived);
     if (localRows?.length) own.push(...localRows.filter(row => row.objectId === object.id && Boolean(row.archivedAt) === archived && localIds.has(row.id)));
     if (draft && !archived && draft.objectId === object.id && !own.some(row => row.id === draft.id)) own.push(draft);
     return own;
-  }, [records, object.id, archived, localRows, localIds, draft]);
+  }, [records, object.id, archived, localRows, localIds, draft, paging]);
   const recordById = useMemo(() => new Map(records.map(record => [record.id, record])), [records]);
   const fieldById = useMemo(() => new Map(object.fields.map(field => [field.id, field])), [object]);
-  const display = useCallback((record: BackOfficeRecord, id: string) => {
-    const value = sheet?.fieldValue ? sheet.fieldValue(record, id) : record.values[id],
-      field = fieldById.get(id);
-    if (field?.type === "linkList" && Array.isArray(value))
-      return value.map(item => typeof item === "object" && "url" in item ? item.label + " " + item.url : "").join(" ");
-    if (field?.type === "file") {
-      const files = BackOfficeFilesSchema.safeParse(value);
-      return files.success ? files.data.map((file) => file.name).join(" ") : "";
-    }
-    if (field?.type === "relation")
-      return (Array.isArray(value) ? value : [value])
-        .map(
-          (id) => typeof id === "string" ? recordById.get(id)?.values.name ?? "" : "",
-        )
-        .join(" ");
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-      ? backOfficeMajorAmount(value)
-      : String(value ?? "");
-  }, [fieldById, recordById, sheet]);
+  const display = useCallback((record: BackOfficeRecord, id: string) =>
+    backOfficeDisplay(fieldById.get(id), sheet?.fieldValue ? sheet.fieldValue(record, id) : record.values[id], id => recordById.get(id)?.values.name),
+  [fieldById, recordById, sheet]);
   const searchRows = useMemo(() => {
-    const term = query.trim().toLocaleLowerCase();
+    const term = backOfficeSearchTerm(query);
     if (!term) return own;
-    return own.filter(record => record.id === sheet?.blankId || object.fields.some(field =>
-      String(display(record, field.id)).toLocaleLowerCase().includes(term)));
+    return own.filter(record => record.id === sheet?.blankId || backOfficeSearchMatches(object, term, id => display(record, id)));
   }, [own, query, object, display, sheet?.blankId]);
   const fieldValue = sheet?.fieldValue;
   const filterRecord = useMemo(() => fieldValue ? (record: BackOfficeRecord) => ({
     ...record, values: Object.fromEntries(object.fields.map(({ id }) => [id, fieldValue(record, id) ?? null])),
   }) : undefined, [fieldValue, object]);
-  const collator = useMemo(() => new Intl.Collator(undefined, { numeric: true }), []);
-  const rows = useMemo(() => {
+  const collator = useMemo(backOfficeCollator, []);
+  // By query: the server filters, searches, sorts and totals; here only this computer's own rows not at the firm yet (and a draft).
+  const searched = useDebounced(query);
+  const sortable = object.fields.some(field => field.id === sort.field && field.visibility !== "private" && (field.visibility !== "finance" || finance));
+  const request: RecordQueryInput = {
+    objectId: object.id, archived, query: searched, filterCriteria: filters.conditions.length ? filters : null,
+    sortField: sortable ? sort.field : "name", sortDirection: sort.direction === "desc" ? "desc" : "asc",
+  };
+  const sumFields = visibleFields.filter(field => field.type === "currency").map(field => field.id);
+  const paged = useRecordPages(paging ? source : undefined, { ...request, sumFields }, layout === "table" || layout === "list");
+  const localMatches = useMemo(() => {
     const matches = compileBackOfficeFilters(object, filters);
     return searchRows.filter(record => record.id === sheet?.blankId || !filters.conditions.length
       || matches(filterRecord ? filterRecord(record) : record)).sort((a, b) => {
       if (a.id === sheet?.blankId) return 1;
       if (b.id === sheet?.blankId) return -1;
-      const left = display(a, sort.field), right = display(b, sort.field);
-      const leftValue = a.values[sort.field], rightValue = b.values[sort.field];
-      const order = leftValue && typeof leftValue === "object" && !Array.isArray(leftValue) && rightValue && typeof rightValue === "object" && !Array.isArray(rightValue)
-        ? compareBackOfficeMoney(leftValue, rightValue) : collator.compare(String(left), String(right));
+      const order = compareBackOfficeDisplay(collator, display(a, sort.field), display(b, sort.field), a.values[sort.field], b.values[sort.field]);
       return sort.direction === "asc" ? order : -order;
     });
   }, [searchRows, object, filters, sort, collator, display, sheet, filterRecord]);
+  const rows = useMemo(() => {
+    if (!paging) return localMatches;
+    const loaded = new Set(paged.rows.map(row => row.id));
+    return [...paged.rows, ...localMatches.filter(row => !loaded.has(row.id))];
+  }, [paging, paged.rows, localMatches]);
+  const count = paging ? paged.total + rows.length - paged.rows.length : rows.filter(row => row.id !== sheet?.blankId).length + (sheet?.appendedRowCount ?? 0);
   const selectedIds = useMemo(() => new Set(selected), [selected]);
   const selectable = useMemo(() => rows.filter(record => record.revision > 0), [rows]);
   const selectedCount = useMemo(() => selectable.reduce((sum, row) => sum + Number(selectedIds.has(row.id)), 0), [selectable, selectedIds]);
@@ -373,6 +385,9 @@ export function RecordGrid({
     try {
       if (object.id === "timeEntries" && !archived &&
           !await removal.confirm(selectedRecords.map(record => String(record.values.billingNarrative || record.values.name)))) return;
+      // Billing read online: the selected billing records are fetched from the firm together first, not once per save.
+      if (source && source.directory.scope !== "local" && selectedRecords.length > 1 && BILLING_TYPES.includes(object.id))
+        await source.client.backOffice("/billing-holds", { method: "POST", team: true, body: { objectId: object.id, ids: selectedRecords.map(record => record.id) } });
       for (const record of selectedRecords) {
         try {
           await onSave(record, {}, !archived);
@@ -526,6 +541,11 @@ export function RecordGrid({
     }
   }, [rows, visibleFields, rowWindow, sheet, windowed, editCell]);
   const summaryCells = useMemo(() => layout !== "table" ? null : visibleFields.map((field) => {
+    const totals = paged.sums?.filter(sum => sum.fieldId === field.id);
+    if (paging) return <div key={field.id}>
+      {field.id === "name" ? <span className="bo-muted">{t("back_office.records_count", { count })}</span>
+        : totals?.length === 1 ? new Intl.NumberFormat(locale, { style: "currency", currency: totals[0].currency }).format(totals[0].amount) : null}
+    </div>;
     const amounts = field.type !== "currency" ? [] : rows.flatMap((record) => {
       const value = record.values[field.id];
       return value &&
@@ -553,7 +573,7 @@ export function RecordGrid({
         ) : null}
       </div>
     );
-  }), [layout, rows, visibleFields, locale, sheet?.sumFields, durationFormat]);
+  }), [layout, rows, visibleFields, locale, sheet?.sumFields, durationFormat, paging, paged.sums, count]);
   const renderRow = (record: BackOfficeRecord, index: number, top?: number) => (
     <RecordGridRow key={record.id} sheet={Boolean(sheet)} blank={record.id === sheet?.blankId} fieldValue={sheet?.fieldValue} onFocus={sheet?.onFocus ? () => sheet.onFocus?.(record) : undefined} trailing={sheet?.trailing?.(record)} leading={sheet?.leading?.(record)} details={sheet?.details?.(record, columns)} record={record} index={index} top={top}
       measure={windowed && index < rows.length ? rowWindow.measureElement : undefined} template={template}
@@ -567,7 +587,7 @@ export function RecordGrid({
   );
   const viewProps = {
     rows, records, localIds, localChoices, readOnlyFields, fields: visibleFields, editable: editable && !archived,
-    userId, onSave, onOpen, onCreate, canEditRecord,
+    userId, onSave, onOpen, onCreate, canEditRecord, source: paging ? source : undefined, request, paged,
   };
   return (
     <div className="bo-record-grid">
@@ -587,7 +607,7 @@ export function RecordGrid({
             >
               {archived && <span>{t("back_office.archive")} · </span>}{activeView?.name ||
                 t("back_office.all_records", { name: object.plural })}
-              <span className="bo-view-count">· {rows.filter(row => row.id !== sheet?.blankId).length + (sheet?.appendedRowCount ?? 0)}</span>
+              {(layout === "table" || layout === "list" || !paging) && <span className="bo-view-count">· {count}</span>}
             </Button>
           }
         >
@@ -653,7 +673,7 @@ export function RecordGrid({
         </DirectoryMenu>
         <div className="bo-view-actions">
           <RecordSearchFilters query={query} onQuery={setQuery} object={object} records={records} rows={searchRows.filter(row => row.id !== sheet?.blankId)} filterRecord={filterRecord}
-            finance={finance} filters={filters} onFilters={setFilters} />
+            finance={finance} filters={filters} onFilters={setFilters} counted={paging && source ? { source, request } : undefined} />
           <DirectoryMenu
             trigger={
               <Button size="sm" variant="ghost">
@@ -778,7 +798,7 @@ export function RecordGrid({
         <div className="bo-selection-bar">
           <span>{t("back_office.selected_count", { count: selectedCount })}</span>
           {selectionActions?.(selectable.filter(record => selectedIds.has(record.id)), () => setSelected([]))}
-          {editable && (
+          {editable && onCreate && (
             <Button
               size="sm"
               variant="ghost"
@@ -794,6 +814,7 @@ export function RecordGrid({
         </div>
       )}
       <RecordFilterChips object={object} records={records} filters={filters} onFilters={setFilters} />
+      {paging && paged.billingOffline && <p role="status" className="bo-page-end">{t(paged.billingUnavailable ? "back_office.billing_unavailable" : "back_office.billing_offline")}</p>}
       {layout === "kanban" && kanbanField ? (
         <RecordKanban {...viewProps} field={kanbanField} />
       ) : layout === "calendar" ? (
@@ -918,7 +939,8 @@ export function RecordGrid({
               : rows.map((record, index) => renderRow(record, index))}
           </div>
           {sheet?.afterRows?.((record, index) => renderRow(record, rows.length + index))}
-          {!sheet && !rows.length && (
+          {paging && <RecordPageEnd paged={paged} />}
+          {!sheet && !rows.length && !paged.pending && !paged.error && (
             <div className="bo-empty">
               <Columns3 size={26} />
               <strong>
@@ -929,9 +951,15 @@ export function RecordGrid({
               <span>
                 {query || filters.conditions.length > 0
                   ? t("back_office.adjust_search")
-                  : t("back_office.first_record", { name: object.plural })}
+                  : emptyHint?.text ?? (object.id === "projects" ? t("back_office.projects_empty") : object.id === "notes" ? t("back_office.notes_empty")
+                    : object.id === "reviews" ? t("back_office.reviews_empty") : t("back_office.first_record", { name: object.plural }))}
               </span>
-              {editable && !query && (
+              {emptyHint && !query && !filters.conditions.length && (
+                <Button size="sm" variant="solid" color="accent" startIcon={<CalendarDays size={14} />} onClick={emptyHint.onAction}>
+                  {emptyHint.action}
+                </Button>
+              )}
+              {editable && onCreate && !query && (
                 <Button
                   size="sm"
                   variant="solid"
@@ -944,7 +972,7 @@ export function RecordGrid({
               )}
             </div>
           )}
-          {editable && !archived && !sheet && (
+          {editable && onCreate && !archived && !sheet && (
             <button className="bo-add-row" onClick={() => onCreate()}>
               <Plus size={15} />
               {t("back_office.add_new")}

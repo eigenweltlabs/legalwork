@@ -14,7 +14,7 @@ import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { db } from "../db/client.ts";
 import { dmsFiles, dmsFolderMembers, dmsFolders, dmsRevisions } from "../db/schema.ts";
 import { IntakeError } from "../http/errors.ts";
-import { type DmsCrumb, type DmsFile, type DmsFolder, type DmsInherited, type DmsLimitedFolder, type DmsListing, type DmsMember, type DmsRole, type FolderRow, toFile } from "./wire.ts";
+import { type DmsCrumb, type DmsFile, type DmsFolder, type DmsInherited, type DmsLimitedFolder, type DmsListing, type DmsMember, type DmsRecord, type DmsRecordFolders, type DmsRole, type FolderRow, toFile } from "./wire.ts";
 
 export type DmsCaller = { orgId: string; userId: string };
 export type SharedFolder = FolderRow & { members: DmsMember[] };
@@ -203,4 +203,20 @@ export async function listFolder(caller: DmsCaller, parentId: string | null): Pr
     }),
     files: [],
   };
+}
+
+/**
+ * The folders that name a client or matter: live ones the caller may open
+ * (not those they see by name only), by path. At most 100.
+ */
+export async function recordFolders(caller: DmsCaller, record: DmsRecord): Promise<DmsRecordFolders> {
+  const rows = await db.select({ id: dmsFolders.id }).from(dmsFolders).where(and(eq(dmsFolders.orgId, caller.orgId),
+    eq(dmsFolders.recordKind, record.kind), eq(dmsFolders.recordId, record.id), isNull(dmsFolders.deletedAt)));
+  const chains = await loadChains(caller, rows.map((row) => row.id));
+  const folders = [...chains.values()].flatMap((chain) => {
+    const rank = rankIn(chain, caller.userId);
+    return rank === 0 || chain[0].deletedAt !== null ? [] : [{ folder: toFolder(chain, rank), path: crumbs(chain, caller.userId) }];
+  });
+  const key = (path: { name: string }[]) => path.map((crumb) => crumb.name).join("/");
+  return { record, folders: folders.sort((a, b) => key(a.path).localeCompare(key(b.path), undefined, { sensitivity: "base" })).slice(0, 100) };
 }

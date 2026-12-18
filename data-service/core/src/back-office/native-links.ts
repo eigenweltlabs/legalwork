@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { BackOfficeModelSchema, backOfficeProjectAllowed, isInternalBackOfficeObject } from "../contract/index.ts";
+import { BackOfficeModelSchema, backOfficeProjectAllowed, builtInBackOfficeObject, isInternalBackOfficeObject } from "../contract/index.ts";
+import { taskRecordModel } from "./task-records.ts";
 import { db } from "../db/client.ts";
 import {
   backOfficeModels,
@@ -15,6 +16,8 @@ import {
 import { projectVisible } from "../projects/access.ts";
 import { directoryActor } from "./service.ts";
 import { canReadDirectoryRecord, directoryProjectIds, parseDirectoryRecord } from "./permissions.ts";
+import { accessRecords } from "./sync-page.ts";
+import { recordData } from "./timesheet-storage.ts";
 import { taskQuery, visibilityPredicate } from "../tasks/wire.ts";
 import { type DataCaller } from "../host/contract.ts";
 
@@ -38,10 +41,21 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
   return db.transaction(async (tx) => {
     if (input.changes.length) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${"LegalWork.NativeLinks:" + caller.orgId},0))`);
     const actor = await directoryActor(caller);
+    const [definition] = await tx
+      .select()
+      .from(backOfficeModels)
+      .where(eq(backOfficeModels.orgId, caller.orgId));
+    const model = definition ? BackOfficeModelSchema.parse(definition.model) : { templateVersion: 0, objects: [] };
+    // Once the model has tasks a task's links are its record's fields: task rows are neither served nor taken (a change of them stays queued).
+    // A deadline's too, once calendar entries are records (the model has them and their backfill ran).
+    const entries = definition ? await taskRecordModel(tx, caller.orgId, "calendarEntries") : null;
+    const kinds = [...(builtInBackOfficeObject(model, "tasks") ? [] : ["task"]), ...(entries ? [] : ["deadline"])];
     const stored = z
       .array(state)
-      .parse(await tx.select().from(nativeRecordLinks).where(eq(nativeRecordLinks.orgId, caller.orgId)));
-    const candidates = [...stored, ...input.changes];
+      .parse(await tx.select().from(nativeRecordLinks).where(eq(nativeRecordLinks.orgId, caller.orgId)))
+      .filter((row) => kinds.includes(row.kind));
+    const changes = input.changes.filter((change) => kinds.includes(change.kind));
+    const candidates = [...stored, ...changes];
     if (!candidates.length) return input.generations ? { links: [], accepted: [], states: [] } : { links: [], accepted: [] };
     const sources = new Set<string>();
     const tasks = [...new Set(candidates.filter((e) => e.kind === "task").map((e) => e.sourceId))];
@@ -71,42 +85,24 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
         );
       for (const row of rows) sources.add("deadline:" + row.project + ":" + row.id);
     }
-    const [definition] = await tx
-      .select()
-      .from(backOfficeModels)
-      .where(eq(backOfficeModels.orgId, caller.orgId));
-    const objects = new Set(
-      definition
-        ? BackOfficeModelSchema.parse(definition.model)
-            .objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id))
-            .map((o) => o.id)
-        : [],
-    );
+    const objects = new Set(model.objects.filter((o) => !o.archived && !isInternalBackOfficeObject(o.id, model)).map((o) => o.id));
     const getRecords = async (ids: string[]) =>
       ids.length
         ? (
             await tx
-              .select({ data: backOfficeRecords.data })
+              .select({ data: recordData() })
               .from(backOfficeRecords)
               .where(and(eq(backOfficeRecords.orgId, caller.orgId), sql`${backOfficeRecords.id} = ANY(${sql.param(ids)}::uuid[])`))
           ).map((r) => parseDirectoryRecord(r.data))
         : [];
     const records = await getRecords([...new Set(candidates.map((e) => e.recordId))]);
-    const parents = await getRecords([
-      ...new Set(
-        records.flatMap((r) =>
-          typeof r.values.matter === "string" && z.uuid().safeParse(r.values.matter).success
-            ? [r.values.matter]
-            : [],
-        ),
-      ),
-    ]);
+    const parents = await accessRecords(tx, caller.orgId, model, records);
     const byId = new Map([...records, ...parents].map((r) => [r.id, r]));
     const projectIds = records.some(record => typeof record.values.projectId === "string")
       ? await directoryProjectIds(tx, caller) : new Set<string>();
     const targets = new Set(
       records
-        .filter((r) => !r.archivedAt && objects.has(r.objectId) && canReadDirectoryRecord(r, byId, actor) &&
+        .filter((r) => !r.archivedAt && objects.has(r.objectId) && canReadDirectoryRecord(r, byId, actor, model) &&
           backOfficeProjectAllowed(r, projectIds))
         .map((r) => r.id),
     );
@@ -115,7 +111,7 @@ export async function syncNativeLinks(caller: DataCaller, input: z.infer<typeof 
     const links = new Map(stored.filter(allowed).map((row) => [key(row), row]));
     const accepted: string[] = [];
     let changed = false;
-    for (const change of input.changes) {
+    for (const change of changes) {
       if (!actor.edit || !allowed(change)) continue;
       const row = edge.parse(change);
       const hash = createHash("sha256")

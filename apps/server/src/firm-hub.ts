@@ -1,4 +1,5 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { syncWork, syncWorkSignal } from "./sync-work.js";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -92,6 +93,8 @@ type Runtime = {
   vault: OcrVault;
   handlers: Set<(changes: Set<Change>) => void>;
   running: Promise<void> | null;
+  /** The server run the pull running belongs to (sync-work.ts). */
+  runningFor: AbortSignal | null;
   rerun: boolean;
   lastSyncAt: number;
 };
@@ -110,6 +113,7 @@ function runtimeFor(config: ServerConfig): Runtime {
       vault: new OcrVault(join(key, "keys.vault"), "connector"),
       handlers: new Set(),
       running: null,
+      runningFor: null,
       rerun: false,
       lastSyncAt: 0,
     };
@@ -249,15 +253,17 @@ async function fingerprint(config: ServerConfig): Promise<{ engine: string; app:
   };
 }
 
-async function syncOnce(config: ServerConfig): Promise<void> {
+async function syncOnce(config: ServerConfig, stopping: AbortSignal): Promise<void> {
   const runtime = runtimeFor(config);
   const before = await fingerprint(config);
   const orgId = await connectedOrgId(config);
   if (!orgId) {
     await clear(config);
   } else {
-    await pull(config, runtime, orgId);
+    await pull(config, runtime, orgId, stopping);
   }
+  // The server's run ended: the apps follow at its next start.
+  if (stopping.aborted) return;
   // The firm's apps follow the same rounds; they have their own module and state (apps/firm.ts).
   await followFirmApps(config).catch((error) => {
     console.warn(`[firm-hub] apps not followed: ${error instanceof Error ? error.message : String(error)}`);
@@ -271,7 +277,7 @@ async function syncOnce(config: ServerConfig): Promise<void> {
   for (const handler of runtime.handlers) handler(changes);
 }
 
-async function pull(config: ServerConfig, runtime: Runtime, orgId: string): Promise<void> {
+async function pull(config: ServerConfig, runtime: Runtime, orgId: string, stopping: AbortSignal): Promise<void> {
   const token = await ensureFreshPlatformToken(config).catch(() => null);
   const connection = await readEigenweltConnection(config);
   if (!token || !connection.platformToken) return;
@@ -309,6 +315,8 @@ async function pull(config: ServerConfig, runtime: Runtime, orgId: string): Prom
   const want = wantedItems(items, await addedIds(config, orgId));
 
   for (const item of want) {
+    // The server's run ended: the rest come at the next pull; each item is written whole (writeJson).
+    if (stopping.aborted) return;
     try {
       const marker = item.kind === "skill" || item.kind === "workflow"
         ? await readJson(join(skillsDir(config), item.name, MARKER), MarkerSchema)
@@ -350,8 +358,13 @@ async function pull(config: ServerConfig, runtime: Runtime, orgId: string): Prom
  * than SYNC_THROTTLE_MS are skipped. Also called after a sign-in or sign-out.
  */
 export function scheduleFirmHubSync(config: ServerConfig, options: { force?: boolean } = {}): Promise<void> {
+  const stopping = syncWorkSignal(config);
+  // The server's run ended: nothing starts (a pull of the next run is that run's).
+  if (stopping.aborted) return Promise.resolve();
   const runtime = runtimeFor(config);
   if (!options.force && Date.now() - runtime.lastSyncAt < SYNC_THROTTLE_MS) return runtime.running ?? Promise.resolve();
+  // A pull of a run that ended (the server restarted) does not go on for this one: this one's comes after it.
+  if (runtime.running && runtime.runningFor !== stopping) return runtime.running.then(() => scheduleFirmHubSync(config, options));
   if (runtime.running) {
     runtime.rerun = true;
     return runtime.running;
@@ -361,15 +374,17 @@ export function scheduleFirmHubSync(config: ServerConfig, options: { force?: boo
     try {
       do {
         runtime.rerun = false;
-        await syncOnce(config).catch((error) => {
+        await syncOnce(config, stopping).catch((error) => {
           console.warn(`[firm-hub] sync failed: ${error instanceof Error ? error.message : String(error)}`);
         });
-      } while (runtime.rerun);
+      } while (runtime.rerun && !stopping.aborted);
     } finally {
       runtime.running = null;
+      runtime.runningFor = null;
     }
   })();
-  return runtime.running;
+  runtime.runningFor = stopping;
+  return syncWork(config, "firm hub", runtime.running);
 }
 
 /** Hear what changed (`engine`: the engine config needs a rebuild); returns the unsubscribe. */

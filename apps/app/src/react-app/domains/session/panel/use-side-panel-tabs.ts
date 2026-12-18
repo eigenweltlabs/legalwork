@@ -5,9 +5,11 @@ import type { BrowserStatePayload } from "@/app/lib/desktop";
 
 import {
   type PanelTab,
+  placeNextBrowserTab,
   usePanelTabStore,
 } from "./panel-tab-store";
 import { getElectronBrowser } from "./utils";
+import type { DocumentDropEdge } from "./document-layout";
 import { confirmDiscardSessionDocuments } from "../artifacts/docx-document-state";
 
 export function useSidePanelTabs(sessionId: string, active = true) {
@@ -53,11 +55,16 @@ export function useSidePanelTabs(sessionId: string, active = true) {
   const reorderTabs = useReorderTabs();
 
   return {
-    createTab: async (url?: string, pane?: string) => {
-      const result = await createTab(url);
-      const state = await getElectronBrowser()?.getState?.();
-      if (state) applyBrowserState(state);
-      if (result && pane) usePanelTabStore.getState().moveTab(sessionId, result.tabId, pane);
+    createTab: async (url?: string, pane?: string, edge?: DocumentDropEdge) => {
+      // The native state event can add the tab before createTab resolves: it opens at its place right away.
+      placeNextBrowserTab(sessionId, pane ? { pane, edge } : undefined);
+      try {
+        await createTab(url);
+        const state = await getElectronBrowser()?.getState?.();
+        if (state) applyBrowserState(state);
+      } finally {
+        placeNextBrowserTab(sessionId);
+      }
     },
     closeTab: (tab: PanelTab) => closeTab(sessionId, tab),
     selectTab: (tabId: string) => selectTab(sessionId, tabId),

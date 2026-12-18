@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CornerDownLeft, FileText, LayoutGrid, ListTodo, Loader2, MessageSquare, Search, X } from "lucide-react";
 import { matchesSearch, searchTerms, type ContentSearchKind, type ContentSearchResponse, type ContentSearchResult } from "@legalwork/types/search";
 import { t } from "@/i18n";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { isMacPlatform } from "@/app/utils";
 import { Command, CommandDialog, CommandDialogPopup, CommandDialogTitle, CommandEmpty, CommandFooter, CommandHeader, CommandInput, CommandItem, CommandList, CommandPanel } from "@/components/ui/command";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -13,7 +14,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import type { ProjectDetails } from "@legalwork/types/workspace";
 import { matchesProjectFilters, useProjectFilterStore } from "../domains/workspace/project-filters";
 import { useProjectSyncStore } from "../domains/workspace/project-sync-store";
-import { defaultProjectFields, useProjectDefaultsStore, withInitialProjectFields } from "../domains/workspace/project-defaults-store";
 import "./command-palette.css";
 
 export type SessionOption = {
@@ -50,7 +50,6 @@ export function CommandPalette(props: {
   const [unprepared, setUnprepared] = useState(0);
   const filterState = useProjectFilterStore();
   const syncStates = useProjectSyncStore(state => state.states);
-  const savedDefaults = useProjectDefaultsStore(defaultProjectFields);
   const details = useQueries({ queries: props.workspaces.map(workspace => ({
     queryKey: ["search-project", workspace.id], queryFn: () => props.project(workspace.id),
     enabled: props.open && scope === "__filtered__" && filterState.filters.length > 0 && (!filterState.teamOnly || syncStates[workspace.id] !== undefined), staleTime: 0, retry: 1,
@@ -61,7 +60,7 @@ export function CommandPalette(props: {
     if (filterState.teamOnly && syncStates[workspace.id] === undefined) return false;
     if (!filterState.filters.length) return true;
     const detail = details[index].data;
-    return detail && matchesProjectFilters(withInitialProjectFields(detail, savedDefaults).fields, filterState.filters, filterState.mode);
+    return detail && matchesProjectFilters(detail.fields, filterState.filters, filterState.mode);
   }).map(workspace => workspace.id).join("\n");
   const scopedWorkspaces = useMemo(() => { const ids = new Set(eligibleIds.split("\n")); return props.workspaces.filter(workspace => ids.has(workspace.id)); }, [eligibleIds, props.workspaces]);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -180,7 +179,7 @@ export function CommandPalette(props: {
             return <CommandItem key={`${item.kind}:${item.workspaceId}:${item.id}`} value={`${item.kind}:${item.workspaceId}:${item.id}`} className="search-result" onClick={() => { props.onClose(); props.onOpenResult(item, trimmed); }}>
               <span className="search-result-icon" aria-hidden="true"><Icon /></span>
               <div className="min-w-0 flex-1">
-                <div className="search-result-title"><Highlight text={item.title} query={trimmed} /></div>
+                <div className="search-result-title"><Highlight text={item.kind === "sessions" ? getDisplaySessionTitle(item.title) : item.title} query={trimmed} /></div>
                 <div className="search-result-meta">{names[item.kind]}{item.completed ? ` · ${t("tasks.status_done")}` : ""}{project && item.kind !== "projects" ? ` · ${project}` : ""}{item.path && item.excerpt !== item.path ? ` · ${item.path}` : ""}</div>
                 {item.incomplete && <div className="search-result-meta">{t("content_search.partial")}</div>}
                 {item.sources?.some(source => source.page) && <div className="search-result-meta">{t("content_search.pages", { pages: [...new Set(item.sources.flatMap(source => source.page ? [source.page] : []))].join(", ") })}</div>}

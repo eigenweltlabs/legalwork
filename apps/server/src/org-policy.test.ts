@@ -12,6 +12,7 @@ import {
   onOrgPolicyChange,
   orgPolicySecret,
   readOrgPolicyView,
+  recordSyncState,
   releaseOrgPolicyKey,
   requireOrgPolicyAllows,
   requireOrgPolicyUnmanaged,
@@ -29,7 +30,8 @@ afterEach(async () => {
 
 const kanzlei = { userId: "user_anna", userName: "Anna", userEmail: "anna@kanzlei.test", orgId: "org_kanzlei", orgName: "Kanzlei" };
 
-type Platform = { revision: number; entries: Record<string, unknown>; secrets?: Record<string, string>; orgId?: string };
+type RecordSync = { backOffice: "on" | "off" | "unsubscribed"; projects: "on" | "off" | "unsubscribed" };
+type Platform = { revision: number; entries: Record<string, unknown>; secrets?: Record<string, string>; orgId?: string; recordSync?: RecordSync };
 
 async function setup() {
   const dir = await mkdtemp(join(tmpdir(), "legalwork-org-policy-"));
@@ -50,7 +52,8 @@ async function setup() {
       }
       if (url.endsWith("/api/desktop/policy")) {
         expect(headers.get("x-legalwork-policy-tools")).toBe("webfetch");
-        if (headers.get("if-none-match") === `"${platform.revision}"`) return new Response(null, { status: 304 });
+        // A firm that says whether records sync tags its answer by content: the subscription alone can change it.
+        if (!platform.recordSync && headers.get("if-none-match") === `"${platform.revision}"`) return new Response(null, { status: 304 });
         return Response.json({
           schemaVersion: 1,
           orgId: platform.orgId ?? kanzlei.orgId,
@@ -59,6 +62,7 @@ async function setup() {
           role: "member",
           updatedAt: null,
           entries: platform.entries,
+          ...(platform.recordSync ? { recordSync: platform.recordSync } : {}),
         });
       }
       return new Response(null, { status: 404 });
@@ -173,6 +177,53 @@ describe("the firm's policy", () => {
     await signOut();
     await scheduleOrgPolicySync(config, { force: true });
     expect(await orgPolicySecret(config, "chat:org-anthropic-1")).toBeNull();
+  });
+
+  test("whether records sync is what the firm says, per area; a firm that says nothing leaves it to each request", async () => {
+    const { config, platform, signIn, signOut } = await setup();
+    const heard: Array<Set<OrgPolicyScope>> = [];
+    cleanups.push(onOrgPolicyChange(config, (scopes) => heard.push(scopes)));
+    await signIn();
+    const backOffice = (enabled: boolean) => ({ mode: "enforced", value: { enabled, modelEditors: [], directoryEditors: enabled ? [kanzlei.userId] : [], billingMembers: [] } });
+    // An older firm: only the old keys.
+    platform.revision = 1;
+    platform.entries = { "backOffice.sync": backOffice(true), "sharing.projects": { mode: "enforced", value: { allow: false } } };
+    await scheduleOrgPolicySync(config, { force: true });
+    expect(await recordSyncState(config, "projects")).toBe("on");
+    expect(await recordSyncState(config, "backOffice")).toBe("on");
+    expect((await readOrgPolicyView(config)).recordSync).toBeNull();
+
+    // records.sync off: the firm says so per area, and answers the old keys to match.
+    platform.revision = 2;
+    platform.entries = { "records.sync": { mode: "enforced", value: { enabled: false } }, "backOffice.sync": backOffice(false), "sharing.projects": { mode: "enforced", value: { allow: false } } };
+    platform.recordSync = { backOffice: "off", projects: "off" };
+    await scheduleOrgPolicySync(config, { force: true });
+    expect(await recordSyncState(config, "projects")).toBe("off");
+    expect(await recordSyncState(config, "backOffice")).toBe("off");
+    expect(await readOrgPolicyView(config)).toMatchObject({ recordSync: platform.recordSync, entries: { "records.sync": { value: { enabled: false }, locked: true } } });
+    // What a desktop from before records.sync reads.
+    expect((await appliedOrgPolicy(config, "backOffice.sync"))?.value.enabled).toBe(false);
+    expect((await appliedOrgPolicy(config, "sharing.projects"))?.value.allow).toBe(false);
+
+    // On, then the subscription lapses with the policy unchanged: announced all the same.
+    platform.revision = 3;
+    platform.entries = { "records.sync": { mode: "enforced", value: { enabled: true } }, "backOffice.sync": backOffice(true) };
+    platform.recordSync = { backOffice: "on", projects: "on" };
+    await scheduleOrgPolicySync(config, { force: true });
+    expect(await recordSyncState(config, "projects")).toBe("on");
+    expect((await appliedOrgPolicy(config, "sharing.projects"))).toBeNull();
+    heard.length = 0;
+    platform.entries = { "records.sync": { mode: "enforced", value: { enabled: true } }, "backOffice.sync": backOffice(false), "sharing.projects": { mode: "enforced", value: { allow: false } } };
+    platform.recordSync = { backOffice: "unsubscribed", projects: "unsubscribed" };
+    await scheduleOrgPolicySync(config, { force: true });
+    expect(await recordSyncState(config, "projects")).toBe("unsubscribed");
+    expect(heard.at(-1)).toEqual(new Set(["server", "app"]));
+
+    // Signed out, nothing syncs anyway; the firm's word applies only while signed in to it.
+    await signOut();
+    await scheduleOrgPolicySync(config, { force: true });
+    expect(await recordSyncState(config, "projects")).toBe("on");
+    expect((await readOrgPolicyView(config)).recordSync).toBeNull();
   });
 
   test("a policy from another firm replaces the previous one", async () => {

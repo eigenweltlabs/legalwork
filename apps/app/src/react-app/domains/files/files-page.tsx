@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { Activity, AppWindow, Building2, ChevronRight, FolderPlus, History, Loader2, Lock, Plus, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
+import { Link as RouterLink, useNavigate, useSearchParams } from "react-router-dom";
+import { Activity, AppWindow, Building2, ChevronRight, FolderKanban, FolderPlus, History, Loader2, Lock, Plus, Search, Trash2, Upload, UserRound, Users } from "lucide-react";
 import type { FolderLink, StorageEntry, StorageRoot } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { storageDisplayPath } from "@/app/lib/storage-display-path";
 import { readStorageDrop, storageUploadFiles, uploadStorageBatch, type StorageUploadBatch } from "@/app/lib/storage-upload";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { FolderBrowser } from "./folder-browser";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/sonner";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
@@ -35,7 +36,7 @@ import { FileVersionsDialog } from "./file-versions-dialog";
 import { FolderActivityDialog } from "./folder-activity-dialog";
 import { FolderLinkDialog } from "./folder-link-dialog";
 import { FolderShareDialog } from "./folder-share-dialog";
-import { canEdit, canManage } from "./legal-storage-labels";
+import { canEdit } from "./legal-storage-labels";
 import { LegalStorageTrash } from "./legal-storage-trash";
 import { openStorageFileInApp } from "./open-in-app";
 import { StorageLocations } from "./storage-locations";
@@ -62,12 +63,11 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const [checkingStorage, setCheckingStorage] = useState(false);
   const [suggestions, setSuggestions] = useState<StorageRoot[]>([]);
   const [creating, setCreating] = useState(false);
-  const [folderName, setFolderName] = useState("");
+  const [folderName, setFolderName] = useState<string | null>("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [uploading, setUploading] = useState("");
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [linking, setLinking] = useState<{ path: string; name: string; kind: FolderLink["objectId"] } | null>(null);
+  const [linking, setLinking] = useState<{ path: string; name: string; kind: FolderLink["objectId"] | "any" } | null>(null);
   const [sharing, setSharing] = useState<{ path: string; name: string } | null>(null);
   const [versions, setVersions] = useState<{ path: string; name: string; editable: boolean } | null>(null);
   const [activity, setActivity] = useState<{ path: string; name: string } | null>(null);
@@ -118,7 +118,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
     setSuggestions(drives);
   };
   // What is installed: Legal storage and connections. A project's folders show in the project; a drive found here once added as a connection.
-  const locations = useMemo(() => (roots.data?.roots ?? []).filter((root) => root.kind !== "linked" && root.kind !== "disk"), [roots.data]);
+  const locations = useMemo(() => (roots.data?.roots ?? []).filter((root) => root.kind !== "linked" && (root.kind !== "disk" || root.id === rootId)), [roots.data,rootId]);
   const root = locations.find((item) => item.id === rootId);
   const trash = root?.kind === "firm" && params.get("view") === "trash";
   useEffect(() => { setQuery(""); setSearch(""); }, [rootId, path, trash]);
@@ -150,6 +150,8 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   const refresh = () => {
     void queries.invalidateQueries({ queryKey: ["storage-children", workspaceId, root?.id] });
     void queries.invalidateQueries({ queryKey: ["storage-filename-search", workspaceId, root?.id] });
+    void queries.invalidateQueries({ queryKey: ["back-office", client?.baseUrl, "folder-fields"] });
+    void queries.invalidateQueries({ queryKey: ["record-folders"] });
   };
   const open = (entry: StorageEntry) => {
     if (!root || !client || !workspaceId) return;
@@ -180,21 +182,6 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       refresh();
     }
   };
-  const createFolder = async () => {
-    const name = folderName.trim();
-    if (!root || !client || !workspaceId) return;
-    if (!name || /[/\\\x00-\x1f\x7f]/.test(name) || name === "." || name === "..") { setError(t("storage.invalid_name")); return; }
-    setBusy(true); setError("");
-    try {
-      await client.createStorageFolder(workspaceId, root.id, path ? `${path}/${name}` : name);
-      setCreating(false);
-      refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : t("storage.failed"));
-    } finally {
-      setBusy(false);
-    }
-  };
   const dropFiles = async (event: DragEvent, destination?: string) => {
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
@@ -213,13 +200,14 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
   }
   const loading = roots.isPending || (root && (search ? results.isFetching && !results.data : children.isPending));
   const failed = roots.error ?? (search ? results.error : children.error);
-  const linkable = (entry: StorageEntry) => Boolean(root && root.writable && (root.kind === "firm" || root.kind === "disk" || root.kind === "drive") && entry.kind === "folder" && !entry.limited && canManage(entry));
+  const linkable = (entry: StorageEntry) => Boolean(root && root.kind !== "linked" && entry.kind === "folder" && !entry.limited);
 
   return <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"><ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
    <ResizablePanel id="files-browser" minSize={mobile ? "0px" : "360px"} className={cn("flex min-h-0 min-w-0 flex-col", mobile && viewing && "hidden")}>
     <header className="flex flex-wrap items-center gap-3 px-8 pb-2 pt-7">
       <div className="mr-auto min-w-0">
         <h1 className="text-2xl font-semibold tracking-tight">{t("files.title")}</h1>
+        {here && !trash && <FolderTags item={here}/>}
       </div>
       {!root && <Button disabled={checkingStorage} aria-busy={checkingStorage} onClick={() => void addStorage()}>
         {checkingStorage ? <Loader2 className="animate-spin" /> : <Plus />}{t("common.add")}
@@ -232,7 +220,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
       </label>
       {root.kind === "firm" && <Button variant="ghost" className="shrink-0" onClick={() => go(root, "", "trash")}><Trash2 />{t("files.trash.title")}</Button>}
       <Tooltip><TooltipTrigger render={<Button variant="outline" size="icon" aria-label={t("files.upload")} disabled={!filesHere || Boolean(uploading)} onClick={() => uploadInput.current?.click()} />}><Upload /></TooltipTrigger><TooltipContent>{t("files.upload")}</TooltipContent></Tooltip>
-      <Tooltip><TooltipTrigger render={<Button size="icon" aria-label={t("files.new_folder")} disabled={!filesHere} onClick={() => { setFolderName(""); setError(""); setCreating(true); }} />}><FolderPlus /></TooltipTrigger><TooltipContent>{t("files.new_folder")}</TooltipContent></Tooltip>
+      <Tooltip><TooltipTrigger render={<Button size="icon" aria-label={t("files.new_folder")} disabled={!filesHere} onClick={() => { setFolderName(""); setCreating(true); }} />}><FolderPlus /></TooltipTrigger><TooltipContent>{t("files.new_folder")}</TooltipContent></Tooltip>
       </div>}
       <input ref={uploadInput} type="file" multiple hidden onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void upload(storageUploadFiles(files)); }} />
     </header>
@@ -265,6 +253,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
                   ...(entry.kind === "file" ? [{ label: t("files.open_in_app"), icon: <AppWindow />, onClick: () => void openStorageFileInApp(client!, workspaceId!, root, entry) }] : []),
                   ...(root.kind === "firm" && entry.kind === "file" ? [{ label: t("files.versions.action"), icon: <History />, onClick: () => setVersions({ path: entry.path, name: entry.name, editable: canEdit(entry) }) }] : []),
                   ...(linkable(entry) ? [
+                    { label: t("filing.record"), icon: <Building2/>, onClick: () => setLinking({path:entry.path,name:entry.name,kind:"any"}) },
                     { label: t("files.link_client_action"), icon: <UserRound />, onClick: () => setLinking({ path: entry.path, name: entry.name, kind: "clients" }) },
                     { label: t("files.link_matter_action"), icon: <Building2 />, onClick: () => setLinking({ path: entry.path, name: entry.name, kind: "matters" }) },
                   ] : []),
@@ -291,10 +280,7 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
                     {search ? <span className="block truncate text-[11px] text-muted-foreground">{storageDisplayPath(root, entry.path).split("/").slice(0, -1).join(" › ")}</span>
                       : entry.limited && <span className="flex items-center gap-1 truncate text-[11px] text-muted-foreground"><Lock className="size-3 shrink-0" />{t("files.limited")}</span>}
                   </span>
-                  {/* Linked to a Back Office client or matter. */}
-                  {entry.link && <Badge variant="secondary" className="min-w-0 max-w-56 shrink gap-1 font-normal" title={entry.link.name}>
-                    {entry.link.objectId === "matters" ? <Building2 className="size-3 shrink-0" /> : <UserRound className="size-3 shrink-0" />}<span className="truncate">{entry.link.name}</span>
-                  </Badge>}
+                  <FolderTags item={entry}/>
                 </div>
               </StorageEntryMenu>)}
           {!search && children.hasNextPage && <div className="p-2 text-center"><Button variant="ghost" size="sm" disabled={children.isFetchingNextPage} onClick={() => void children.fetchNextPage()}>{children.isFetchingNextPage && <Loader2 className="animate-spin" />}{t("files.load_more")}</Button></div>}
@@ -304,22 +290,19 @@ export function FilesPage({ client, workspaceId }: { client: LegalworkServerClie
     </div>
     {suggestions.length > 0 && !root && client && workspaceId && <AddStorageDialog client={client} workspaceId={workspaceId} drives={suggestions}
       onClose={() => setSuggestions([])} onContinue={openIntegrations} onConnected={id => setSuggestions(items => items.filter(item => item.id !== id))} />}
-    <Dialog open={creating} onOpenChange={(next) => { if (!busy) setCreating(next); }}>
-      <DialogContent className="gap-6 rounded-3xl p-7 sm:max-w-lg sm:p-8">
+    {creating && root && client && workspaceId && <Dialog open onOpenChange={next => { if (!busy) setCreating(next); }}>
+      <DialogContent className="max-h-[calc(100dvh-3rem)] gap-5 overflow-y-auto rounded-3xl p-7 sm:max-w-lg sm:p-8" showCloseButton={!busy}>
         <DialogHeader>
           <DialogTitle className="text-2xl font-semibold tracking-tight">{t("files.new_folder")}</DialogTitle>
+          <DialogDescription>{t("filing.files_destination")}</DialogDescription>
         </DialogHeader>
-        <form id="files-new-folder" onSubmit={(event) => { event.preventDefault(); void createFolder(); }}>
-          <Input autoFocus value={folderName} maxLength={120} aria-label={t("files.column_name")} disabled={busy} onChange={(event) => setFolderName(event.target.value)} />
-          {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
-        </form>
-        <DialogFooter className="mx-0 mb-0 gap-3 border-0 bg-transparent p-0">
-          <Button variant="ghost" disabled={busy} onClick={() => setCreating(false)}>{t("common.cancel")}</Button>
-          <Button type="submit" form="files-new-folder" disabled={busy || !folderName.trim()}>{busy && <Loader2 className="animate-spin" />}{t("files.create")}</Button>
-        </DialogFooter>
+        <FolderBrowser client={client} workspaceId={workspaceId} storageId={root.id} rootName={root.name} writable={root.writable}
+          startPath={path} name={folderName} onName={setFolderName} onBusy={setBusy} onClose={() => setCreating(false)}
+          onPick={({ folder }) => { setCreating(false); refresh(); go(root, folder.path); }} />
       </DialogContent>
-    </Dialog>
+    </Dialog>}
     {linking && root && client && workspaceId && <FolderLinkDialog client={client} workspaceId={workspaceId} root={root} path={linking.path} name={linking.name} kind={linking.kind}
+      tags={entries.find(entry => entry.path === linking.path)?.tags}
       current={entries.find((entry) => entry.path === linking.path)?.link}
       onClose={() => setLinking(null)} onSaved={() => { setLinking(null); refresh(); }} />}
     {sharing && root && client && workspaceId && <FolderShareDialog client={client} workspaceId={workspaceId} storageId={root.id} path={sharing.path} name={sharing.name} onClose={() => setSharing(null)} />}
@@ -362,4 +345,16 @@ function Loading() {
 
 function Message({ children }: { children: ReactNode }) {
   return <p className="px-4 py-10 text-center text-sm text-muted-foreground">{children}</p>;
+}
+function FolderTags({item}:{item:Pick<StorageEntry,"tags"|"link">}) {
+  const tags = [...item.tags ?? []];
+  if (item.link && !tags.some(tag=>tag.recordId===item.link?.recordId)) tags.push({...item.link,private:false});
+  return <>{tags.map(tag=><RouterLink key={tag.recordId} to={"/back-office/"+encodeURIComponent(tag.objectId)+"?record="+encodeURIComponent(tag.recordId)}
+    onClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()} className="min-w-0 max-w-56 shrink">
+    <Badge variant="secondary" className="max-w-full gap-1 font-normal hover:underline" title={tag.objectId === "projects" ? t("back_office.projects.singular") + " · " + tag.name : tag.name}>
+      {tag.private && <Lock size={12}/>}
+      {tag.objectId === "projects" ? <FolderKanban size={12}/> : tag.objectId === "clients" ? <UserRound size={12}/> : <Building2 size={12}/>}
+      <span className="truncate">{tag.name}</span>
+    </Badge>
+  </RouterLink>)}</>;
 }

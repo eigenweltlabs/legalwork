@@ -1,5 +1,8 @@
-import { changeNativeLinks, nativeSources, syncNativeLinks, visibleNativeLinks } from "./native-links.js";
 import { assignLocalRecords, firstSyncStatus, firstSyncBatch, editLocalCopy, createLocalRelated, pendingLocalRows, stageFirstSync } from "./first-sync.js";
+import { applyConfirmedProjectLinks, changeLocalProjectLink, localProjectLinks, ownedLocalProjects } from "./local-project-links.js";
+import { FolderDirectory } from "./folder-directory.js";
+import { provision } from "./folder-provision.js";
+import { pendingFolderDirectory, RecordFolders } from "../file-storage/record-folders.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -15,6 +18,7 @@ import { backOfficeAccess } from "./access.js";
 import { backOfficePlatform, cancelScheduledBackOfficeSync, signOutBackOffice, syncBackOffice } from "./sync.js";
 import { backOfficePrincipalKey } from "./principal.js";
 import { platformBackOfficeHistory } from "./history.js";
+import { everyRecord } from "./record-query.test-support.js";
 
 const fixtures: { root: string; config: ServerConfig }[] = [];
 const fetchSpies: ReturnType<typeof spyOn<typeof globalThis, "fetch">>[] = [];
@@ -31,6 +35,12 @@ afterEach(async () => {
   else process.env.EIGENWELT_PLATFORM_URL = originalURL;
 });
 
+/** The firm took the create of record `id`: what a sync round's receipt does. */
+function reachFirm(store: BackOfficeStore, actor: BackOfficeActor, id: string) {
+  store.acknowledgeUploads("firm", actor, store.pending("firm", 100, actor)
+    .filter(entry => entry.change.kind === "record" && BackOfficeRecordSchema.parse(entry.change.data).id === id).map(entry => entry.change.id));
+}
+
 async function fixture(platformURL = "http://127.0.0.1:55499") {
   const root = await mkdtemp(join(tmpdir(), "legalwork-bo-accounts-"));
   const config = backOfficeTestConfig(root, { hostToken: "fixture-host" });
@@ -46,6 +56,8 @@ async function fixture(platformURL = "http://127.0.0.1:55499") {
     requests.push({ url, authorization: new Headers(init?.headers).get("authorization") });
     if (url.endsWith("/api/desktop/policy")) return Response.json({ schemaVersion: 1, orgId: "firm", orgName: "Fixture firm", revision: backend.revision, role: "member", updatedAt: null, entries: { "backOffice.sync": { mode: "enforced", value: { enabled: backend.enabled, modelEditors: ["alice"], directoryEditors: ["alice", "bob"], billingMembers: backend.finance } } } });
     if (url.endsWith("/api/desktop/policy/secrets")) return Response.json({ schemaVersion: 1, revision: backend.revision, secrets: {} });
+    // A firm from before protocol 2 (container-sync.test.ts has one with it).
+    if (url.endsWith("/api/back-office") && String(init?.body).includes('"protocol":2')) return Response.json({ code: "invalid_request", message: "Check the directory operation and model revision." }, { status: 400 });
     if (backend.respond && url.includes("/api/back-office")) return backend.respond(init);
     if (url.endsWith("/api/back-office")) return Response.json(snapshot());
     return new Response(null, { status: 404 });
@@ -60,7 +72,7 @@ async function fixture(platformURL = "http://127.0.0.1:55499") {
   const original = store.saveRecord("firm", access.actor, { objectId: "companies", revision: 0, values: { name: "Copied confidential client", vatId: "Private financial value" } });
   store.receive("firm", snapshot([original], [store.pending("firm", 100, access.actor)[0].change.id]), access.actor);
   const oldHead = store.journal.storage.heads().at(-1)!;
-  return { config, store, alice: access.actor, original, snapshot, signIn, backend, requests, oldHead, platformURL };
+  return { config, root, store, alice: access.actor, original, snapshot, signIn, backend, requests, oldHead, platformURL };
 }
 
 test("a shared-to-regional route upgrade preserves the replica, queued drafts and their author", async () => {
@@ -132,7 +144,7 @@ test("sign-out prunes managed data without requiring another sync or touching lo
   expect(store.raw("firm", original.id)).toBeNull();
   expect(store.journal.storage.key(oldHead.streamId)).toBeNull();
   expect((await backOfficeAccess(config)).scope).toBe("local");
-  expect(store.records("local", { userId: "local", model: true, edit: true, finance: true })[0].values.name).toBe("Local work");
+  expect(everyRecord(store, "local", { userId: "local", model: true, edit: true, finance: true })[0].values.name).toBe("Local work");
   expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
 
@@ -256,7 +268,7 @@ test("a late sync response from the previous principal cannot restore records or
   expect(pending.some(entry => entry.change.id === operation)).toBe(true);
   const current = await backOfficeAccess(config, true);
   expect(store.pending("firm", 100, current.actor)).toHaveLength(1);
-  expect(store.records("firm", current.actor)[0].values.name).toBe("Bob draft");
+  expect(everyRecord(store, "firm", current.actor)[0].values.name).toBe("Bob draft");
   expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
 
@@ -285,7 +297,7 @@ test("a late response cannot restore a cache after the same principal reconnects
   await syncBackOffice(config);
   const current = (await backOfficeAccess(config, true)).actor;
   expect(store.raw("firm", original.id)).toBeNull();
-  expect(store.records("firm", current).map(record => record.values.name)).toEqual(["New connection draft"]);
+  expect(everyRecord(store, "firm", current).map(record => record.values.name)).toEqual(["New connection draft"]);
   const pending = store.pending("firm", 100, current);
   expect(pending).toHaveLength(1);
   expect(pending[0].error).toBeNull();
@@ -366,7 +378,7 @@ test("a late unauthorized history response does not erase a newly connected acco
   };
   await expect(platformBackOfficeHistory(config, store, "firm", { type: "model", id: "model" }, { limit: 10, cursor: null, export: false }, alice.principalKey)).rejects.toBeDefined();
   const bob = (await backOfficeAccess(config, true)).actor;
-  expect(store.records("firm", bob)[0].values.name).toBe("Bob retained");
+  expect(everyRecord(store, "firm", bob)[0].values.name).toBe("Bob retained");
   expect(store.pending("firm", 100, bob)).toHaveLength(1);
 });
 
@@ -382,7 +394,7 @@ test("the Back Office sign-out step cannot clear a new principal after waiting f
   };
   expect(await signOutBackOffice(config, { force: true, apply: true })).toBe(0);
   const bob = (await backOfficeAccess(config, true)).actor;
-  expect(store.records("firm", bob)[0].values.name).toBe("Bob retained");
+  expect(everyRecord(store, "firm", bob)[0].values.name).toBe("Bob retained");
   expect(store.pending("firm", 100, bob)).toHaveLength(1);
 });
 
@@ -420,6 +432,92 @@ test("first sync keeps account ownership across sign-ins and queues independent 
   expect(alice.principalKey).not.toBe(bob.principalKey);
 });
 
+test("a local matter keeps its links, ownership, order and device bindings across consent and first sync", async () => {
+  const { config, root, store, signIn } = await fixture();
+  await writeEigenweltConnection(config, { account: null, platformToken: null });
+  const local = new FolderDirectory(store, "local", { userId: "local", model: true, edit: true, finance: true });
+  const matter = store.saveRecord("local", local.actor, { objectId: "matters", revision: 0, values: { name: "Local case" } });
+  const first = local.attach(matter, local.field(matter), { kind: "legal-storage", folderId: crypto.randomUUID() }, "private");
+  const second = local.attach(matter, local.field(matter), local.bind(root), "private");
+  const gone = local.attach(matter, local.field(matter), { kind: "legal-storage", folderId: crypto.randomUUID() }, "inherited");
+  local.change(matter.id, gone.id, "remove", gone.revision);
+  await signIn("bob");
+  await scheduleOrgPolicySync(config, { force: true });
+  const bob = (await backOfficeAccess(config, true)).actor;
+  const team = new FolderDirectory(store, "firm", bob);
+  const draft = pendingFolderDirectory(team);
+  const parent = draft.parent(matter.id);
+  const shared = draft.attach(parent, draft.field(parent), { kind: "legal-storage", folderId: crypto.randomUUID() }, "inherited");
+  const service = new RecordFolders(config, draft, async () => { throw new Error("offline"); }, async () => { throw new Error("offline"); });
+  const input = { action: "list" as const, localCopy: true, directoryId: "firm", recordId: matter.id, expectedUserId: bob.userId };
+  expect((await service.execute(input)).entries).toHaveLength(3);
+  await expect(service.execute({ ...input, expectedUserId: "local" })).rejects.toThrow("changed");
+  await expect(service.execute({ ...input, localCopy: false })).rejects.toThrow("changed");
+  expect(firstSyncStatus(store, bob)).toMatchObject({ unassigned: 1, waiting: 0 });
+  stageFirstSync(store, "firm", bob, new Set());
+  expect(store.raw("firm", shared.id)).toBeNull();
+  expect(store.raw("firm", String(shared.values.folder))).toBeNull();
+  assignLocalRecords(store, "firm", bob, firstSyncStatus(store, bob).selection!);
+  expect(stageFirstSync(store, "firm", bob, new Set())).toBe(true);
+  await expect(service.execute(input)).rejects.toThrow("unavailable");
+  const rows = team.list(matter.id);
+  expect(rows).toHaveLength(3);
+  for (const original of [first, second, shared]) {
+    const row = rows.find(item => item.link.id === original.id)!;
+    expect(row.link.ownerId).toBe(bob.userId);
+    expect(row.link.values).toEqual(original.values);
+    if (row.locator.kind === "device") expect(team.path(row.locator)).toBe(root);
+  }
+  expect(store.raw("firm", gone.id)).toBeNull();
+  expect(store.raw("firm", String(gone.values.folder))).toBeNull();
+  const changes = firstSyncBatch(store, "firm", bob);
+  expect(JSON.stringify(changes)).not.toContain(root);
+  const records = changes.filter(change => change.kind === "record").map(change => BackOfficeRecordSchema.parse(change.data));
+  expect(records.filter(row => row.objectId === "folderLinks")).toHaveLength(3);
+  for (const [index, row] of records.entries()) if (row.objectId === "folderLinks") {
+    expect(records.slice(0, index).some(r => r.id === row.values.record)).toBe(true);
+    expect(records.slice(0, index).some(r => r.id === row.values.folder)).toBe(true);
+  }
+  const other = { userId: "colleague", model: true, edit: true, finance: true };
+  expect(new FolderDirectory(store, "firm", other).list(matter.id).map(item => item.link.id)).toEqual([shared.id]);
+  expect(stageFirstSync(store, "firm", bob, new Set())).toBe(false);
+  expect(firstSyncBatch(store, "firm", bob)).toEqual(changes);
+
+  // The source can still change while its first batch is in flight. Its next edit must follow the receipt.
+  local.change(matter.id, shared.id, "private", shared.revision);
+  for (const row of records) reachFirm(store, bob, row.id);
+  expect(stageFirstSync(store, "firm", bob, new Set())).toBe(true);
+  expect(team.list(matter.id).find(item => item.link.id === shared.id)?.link.values.visibility).toBe("private");
+  expect(new FolderDirectory(store, "firm", other).list(matter.id)).toHaveLength(0);
+});
+
+test("a folder linked before consent cannot travel to another account that assigns the local matter", async () => {
+  const { config, root, store, signIn } = await fixture();
+  await writeEigenweltConnection(config, { account: null, platformToken: null });
+  const matter = store.saveRecord("local", { userId: "local", model: true, edit: true, finance: true }, {
+    objectId: "matters", revision: 0, values: { name: "Unassigned matter" },
+  });
+  const open = async (id: string) => {
+    await signIn(id);
+    await scheduleOrgPolicySync(config, { force: true });
+    const { actor } = await backOfficeAccess(config, true);
+    return new FolderDirectory(store, "firm", actor);
+  };
+  const alice = await open("alice");
+  const pending = pendingFolderDirectory(alice);
+  const service = new RecordFolders(config, pending, async () => { throw new Error("offline"); }, async () => { throw new Error("offline"); });
+  const target = { localCopy: true, expectedUserId: "alice", directoryId: "firm", recordId: matter.id };
+  const { entries } = await service.execute({ ...target, action: "attach", selection: { localPath: root } });
+  expect(entries[0]).toMatchObject({ visibility: "private", deviceOnly: true, owned: true });
+  const bob = await open("bob");
+  await expect(service.execute({ ...target, action: "list" })).rejects.toThrow("account changed");
+  expect(pendingFolderDirectory(bob).list(matter.id)).toHaveLength(0);
+  assignLocalRecords(store, "firm", bob.actor, firstSyncStatus(store, bob.actor).selection!);
+  stageFirstSync(store, "firm", bob.actor, new Set());
+  expect(bob.list(matter.id)).toHaveLength(0);
+  expect(store.raw("firm", entries[0].linkId)).toBeNull();
+});
+
 test("unassigned rows can be edited and linked on their source device without publishing them", async () => {
   const { config, store, signIn } = await fixture();
   await writeEigenweltConnection(config, { account: null, platformToken: null });
@@ -436,77 +534,152 @@ test("unassigned rows can be edited and linked on their source device without pu
     values: { fileNumber: "DEV-1", clients: [client.id] }, expectedValues: { fileNumber: null, clients: null } });
   expect(change.record.values.clients).toEqual([client.id]);
   expect(store.raw("local", matter.id)?.values.fileNumber).toBe("DEV-1");
+  const pending = pendingFolderDirectory(new FolderDirectory(store, "firm", bob));
+  const parent = pending.parent(matter.id);
+  const created: string[] = [];
+  await provision(pending, {
+    locate: async () => undefined,
+    async create(base, name) {
+      const path = [base.path, name].filter(Boolean).join("/");
+      created.push(path);
+      return { ...base, path, locator: { kind: "legal-storage", folderId: crypto.randomUUID() } };
+    },
+  }, parent, pending.field(parent), {});
+  expect(created).toEqual(["Device client", "Device client/DEV-1 - Device matter"]);
+  expect(pending.list(client.id)).toHaveLength(1);
+  expect(pending.list(matter.id)).toHaveLength(1);
+  expect(stageFirstSync(store, "firm", bob, new Set())).toBe(false);
   expect(store.raw("firm", matter.id)).toBeNull();
   expect(store.raw("firm", client.id)).toBeNull();
   expect(firstSyncStatus(store, bob).unassigned).toBe(2);
   expect(() => editLocalCopy(store, "firm", bob, { id: matter.id, objectId: "matters", revision: change.record.revision, values: { clients: [crypto.randomUUID()] } })).toThrow("available record");
 });
 
-test("native links survive an unavailable platform, wait for both shared endpoints and ignore a late response after account switch", async () => {
-  const { config, store, alice, original, backend, signIn } = await fixture();
-  const access = { scope: "firm", actor: alice };
-  const sources = await nativeSources(config);
-  const task = sources.tasks.createTask({ title: "Locally drafted work" }, { userId: "alice", name: null, email: null });
-  const source = { kind: "task" as const, sourceId: task.id, projectKey: "" };
-  const edge = { ...source, recordId: original.id };
-  changeNativeLinks(store, access, sources, source, [original.id], []);
-  const pending = () => store.db.get("SELECT stamp FROM native_directory_links WHERE account=? AND sourceId=?", [alice.principalKey!, task.id])?.stamp;
-  const stamp = pending();
-  const read = () => visibleNativeLinks(store, access, sources);
-  expect(read()).toEqual([edge]);
-  // Old platforms do not implement this endpoint. Preserve the local intent.
-  expect(await syncNativeLinks(config, store, "firm", alice)).toBe(false);
-  expect(pending()).toBe(stamp);
-  const sent: { stamp: string; recordId: string }[][] = [];
-  backend.respond = async init => {
-    const body = JSON.parse(String(init?.body));
-    sent.push(body.changes);
-    return Response.json({ links: body.changes.length ? [edge] : [], states: body.changes.length ? [{...edge, present:true, generation:null}] : [], accepted: body.changes.map((c:{stamp:string})=>c.stamp) });
+async function pendingProjectFixture() {
+  const data = await fixture();
+  const { config, store, signIn } = data;
+  await writeEigenweltConnection(config, { account: null, platformToken: null });
+  const local = { userId: "local", edit: true, model: true, finance: true };
+  const matter = store.saveRecord("local", local, { objectId: "matters", revision: 0, values: { name: "On this computer" } });
+  const client = store.saveRecord("local", local, { objectId: "clients", revision: 0, values: { name: "Local client" } });
+  const project = store.saveRecord("local", local, {
+    id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Earlier project" },
+    sharing: { entries: [], follows: false },
+  });
+  await signIn("alice");
+  await scheduleOrgPolicySync(config, { force: true });
+  const { actor: alice } = await backOfficeAccess(config, true);
+  return { ...data, alice, matter, client, project };
+}
+
+test("a verified owner can link and unlink a pre-login project from local matters and clients without assigning them", async () => {
+  const { store, alice, matter, client, project } = await pendingProjectFixture();
+  const owner: Parameters<typeof ownedLocalProjects>[0][number] = {
+    projectId: project.id, orgId: "firm", ownerUserId: alice.userId, role: "owner", confirmed: true, state: "active",
   };
-  await syncNativeLinks(config, store, "firm", alice);
-  expect(sent.at(-1)).toEqual([]);
-  sources.tasks.markSynced(task.id, "firm", new Date().toISOString());
-  await syncNativeLinks(config, store, "firm", alice);
-  expect(sent.at(-1)?.map(c=>c.stamp)).toEqual([String(stamp)]);
-  expect(pending()).toBeNull();
-  expect(read()).toEqual([edge]);
-  backend.respond = async () => {
-    backend.respond = null;
-    await signIn("bob");
-    return Response.json({ links:[edge], accepted:[] });
-  };
-  await expect(syncNativeLinks(config, store, "firm", alice)).rejects.toMatchObject({code:"back_office_account_changed"});
-  const bob = (await backOfficeAccess(config, true)).actor;
-  expect(visibleNativeLinks(store,{scope:"firm",actor:bob},await nativeSources(config))).toEqual([]);
-  expect(store.db.get("SELECT 1 FROM native_directory_links WHERE account=? AND stamp IS NULL",[alice.principalKey!])).toBeUndefined();
+  const unverified = ownedLocalProjects([{ ...owner, confirmed: false }, { ...owner, orgId: "other" },
+    { ...owner, state: "revoked" }, { ...owner, ownerUserId: "bob" }, { ...owner, role: "member" }], "firm", alice);
+  const owned = ownedLocalProjects([owner], "firm", alice);
+  const input = { recordId: matter.id, projectId: project.id, add: true, localProject: true, confirmedFollow: false };
+  expect(localProjectLinks(store, "firm", alice, matter.id, unverified).localProjects).toEqual([]);
+  expect(() => changeLocalProjectLink(store, "firm", alice, unverified, input)).toThrow("changed");
+  const option = { id: project.id, name: "Earlier project" };
+  expect(localProjectLinks(store, "firm", alice, matter.id, owned).localProjects).toEqual([option]);
+  for (const record of [matter, client]) {
+    changeLocalProjectLink(store, "firm", alice, owned, { ...input, recordId: record.id });
+    expect(localProjectLinks(store, "firm", alice, record.id, owned).projects).toEqual([option]);
+    expect(store.raw("firm", record.id)).toBeNull();
+  }
+  changeLocalProjectLink(store, "firm", alice, owned, { ...input, add: false });
+  expect(localProjectLinks(store, "firm", alice, matter.id, owned).projects).toEqual([]);
+  expect(store.raw("local", project.id)?.values.clients).toEqual([client.id]);
+  expect(stageFirstSync(store, "firm", alice, new Set())).toBe(false);
+  expect(store.raw("firm", project.id)).toBeNull();
+  expect(store.pending("firm", 100, alice)).toHaveLength(0);
 });
 
-test.each(["source first", "directory first"])("a local link publishes once both endpoints are shared, %s", async order => {
-  const { config, store, alice, snapshot, original, backend } = await fixture();
-  const local = {scope:"local", actor:{userId:"local",edit:true,model:true,finance:true}};
-  const sources = await nativeSources(config);
-  const task = sources.tasks.createTask({title:"Initially local task"}, {userId:"alice",name:null,email:null});
-  const source = {kind:"task" as const, projectKey:"", sourceId:task.id};
-  const record = store.saveRecord("local",local.actor,{objectId:"people",revision:0,values:{name:"Initially local contact"}});
-  const edge = {...source,recordId:record.id};
-  changeNativeLinks(store,local,sources,source,[record.id],[]);
-  const sent: string[] = [];
-  backend.respond = async init => {
-    const changes = JSON.parse(String(init?.body)).changes as {stamp:string}[];
-    sent.push(...changes.map(c=>c.stamp));
-    return Response.json({links:sent.length ? [edge] : [],accepted:changes.map(c=>c.stamp)});
-  };
-  const shareDirectory = () => {
-    store.receive("firm",snapshot([original,{...record,ownerId:"alice",revision:1}]),alice);
-    store.db.run("UPDATE bo_first_sync SET confirmed=1 WHERE id=? AND principal=?", [record.id,alice.principalKey!]);
-  };
-  const shareTask = () => sources.tasks.markSynced(task.id,"firm",new Date().toISOString());
-  if(order==="source first") shareTask(); else shareDirectory();
-  await syncNativeLinks(config,store,"firm",alice);
-  expect(sent).toEqual([]);
-  if(order==="source first") shareDirectory(); else shareTask();
-  await syncNativeLinks(config,store,"firm",alice);
-  await syncNativeLinks(config,store,"firm",alice);
-  expect(sent).toHaveLength(1);
-  expect(visibleNativeLinks(store,{scope:"firm",actor:alice},sources)).toEqual([edge]);
+test("firm project selections on a local matter are cancellable and only merged into the latest project after acknowledgement", async () => {
+  const { store, alice, matter, client } = await pendingProjectFixture();
+  const owned = new Set<string>();
+  const other = store.saveRecord("firm", alice, { objectId: "matters", revision: 0, values: { name: "Other" } });
+  const project = store.saveRecord("firm", alice, {
+    id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Firm project" },
+    sharing: { entries: [], follows: true },
+  });
+  reachFirm(store, alice, other.id);
+  reachFirm(store, alice, project.id);
+  const input = { recordId: matter.id, projectId: project.id, add: true, localProject: false, confirmedFollow: false };
+  const links = () => localProjectLinks(store, "firm", alice, matter.id, owned).projects;
+  expect(changeLocalProjectLink(store, "firm", alice, owned, input)).toEqual({ confirmFollow: true });
+  expect(links()).toEqual([]);
+  const select = () => changeLocalProjectLink(store, "firm", alice, owned, { ...input, confirmedFollow: true });
+  select();
+  expect(links()).toEqual([{ id: project.id, name: "Firm project" }]);
+  changeLocalProjectLink(store, "firm", alice, owned, { ...input, add: false });
+  expect(links()).toEqual([]);
+  select();
+  changeLocalProjectLink(store, "firm", alice, owned, { ...input, recordId: client.id });
+  changeLocalProjectLink(store, "firm", alice, owned, { ...input, recordId: client.id, add: false });
+  expect(stageFirstSync(store, "firm", alice, new Set())).toBe(false);
+  expect(store.raw("firm", matter.id)).toBeNull();
+  expect(store.pending("firm", 100, alice)).toHaveLength(0);
+  store.saveRecord("firm", alice, { id: project.id, objectId: "projects", revision: project.revision, values: { matters: [other.id] } });
+  assignLocalRecords(store, "firm", alice, firstSyncStatus(store, alice).selection!);
+  stageFirstSync(store, "firm", alice, new Set());
+  expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(false);
+  expect(store.raw("firm", project.id)?.values.matters).toEqual([other.id]);
+  reachFirm(store, alice, matter.id);
+  reachFirm(store, alice, client.id);
+  expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(true);
+  expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(false);
+  expect(store.raw("firm", project.id)?.values.matters).toEqual([other.id, matter.id]);
+  expect(store.raw("firm", project.id)?.values.clients ?? []).toEqual([]);
+});
+
+test("another signed-in user cannot see, change or release someone's pending firm project selection", async () => {
+  const { store, alice, matter, config, signIn } = await pendingProjectFixture();
+  const project = store.saveRecord("firm", alice, {
+    id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Private project" },
+  });
+  const owned = new Set<string>();
+  const input = { recordId: matter.id, projectId: project.id, add: true, localProject: false, confirmedFollow: true };
+  changeLocalProjectLink(store, "firm", alice, owned, input);
+  await signIn("bob");
+  await scheduleOrgPolicySync(config, { force: true });
+  const { actor: bob } = await backOfficeAccess(config, true);
+  expect(() => changeLocalProjectLink(store, "firm", alice, owned, input)).toThrow();
+  expect(localProjectLinks(store, "firm", bob, matter.id, owned).projects).toEqual([]);
+  expect(() => changeLocalProjectLink(store, "firm", bob, owned, input)).toThrow();
+  assignLocalRecords(store, "firm", bob, firstSyncStatus(store, bob).selection!);
+  stageFirstSync(store, "firm", bob, new Set());
+  reachFirm(store, bob, matter.id);
+  expect(applyConfirmedProjectLinks(store, "firm", bob)).toBe(false);
+  expect(store.raw("firm", project.id)?.values.matters ?? []).toEqual([]);
+});
+
+test("a new sharing rule or a discarded upload cancels the link instead of granting unconfirmed access", async () => {
+  const { store, alice, matter, client } = await pendingProjectFixture();
+  const project = store.saveRecord("firm", alice, {
+    id: crypto.randomUUID(), create: true, objectId: "projects", revision: 0, values: { name: "Firm project" },
+    sharing: { entries: [], follows: false },
+  });
+  for (const record of [matter, client]) {
+    const input = { recordId: record.id, projectId: project.id, add: true, localProject: false, confirmedFollow: false };
+    expect(changeLocalProjectLink(store, "firm", alice, new Set(), input)).toEqual({ confirmFollow: false });
+  }
+  const changed = store.saveRecord("firm", alice, { id: project.id, objectId: "projects", revision: project.revision,
+    values: {}, sharing: { entries: [], follows: true } });
+  assignLocalRecords(store, "firm", alice, firstSyncStatus(store, alice).selection!);
+  stageFirstSync(store, "firm", alice, new Set());
+  const draft = store.pending("firm", 100, alice).find(entry => entry.change.kind === "record" &&
+    BackOfficeRecordSchema.parse(entry.change.data).id === client.id);
+  expect(draft).toBeDefined();
+  store.discardQueued("firm", draft!.change.id, alice);
+  expect(store.db.get("SELECT 1 FROM bo_first_sync_project_links WHERE record_id=?", [client.id])).toBeFalsy();
+  reachFirm(store, alice, matter.id);
+  expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(false);
+  store.saveRecord("firm", alice, { id: project.id, objectId: "projects", revision: changed.revision,
+    values: {}, sharing: { entries: [], follows: false } });
+  expect(applyConfirmedProjectLinks(store, "firm", alice)).toBe(false);
+  expect(store.raw("firm", project.id)?.values.matters ?? []).toEqual([]);
 });

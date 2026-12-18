@@ -330,8 +330,8 @@ export const TOY_UI_HTML = `<!doctype html>
       <div class="grid">
         <div class="card chat">
           <h2>
-            <span>Session</span>
-            <span class="small mono" id="session-id">session: -</span>
+            <span>Chat</span>
+            <span class="small mono" id="session-id">Chat ID: -</span>
           </h2>
           <div class="timeline">
             <div class="row">
@@ -343,9 +343,9 @@ export const TOY_UI_HTML = `<!doctype html>
           <div class="chatlog" id="chatlog"></div>
           <div class="composer">
             <div class="row">
-              <button class="btn" id="btn-new">New session</button>
+              <button class="btn" id="btn-new">New Chat</button>
               <button class="btn" id="btn-refresh">Refresh messages</button>
-              <button class="btn" id="btn-delete-session">Delete session</button>
+              <button class="btn" id="btn-delete-session">Delete chat</button>
               <span class="small" id="hint">Tip: open this page as /w/&lt;id&gt;/ui#token=&lt;token&gt;</span>
             </div>
             <textarea id="prompt" placeholder="Write a prompt..." spellcheck="false"></textarea>
@@ -785,7 +785,7 @@ async function refreshHost(workspaceId) {
 
 async function refreshMessages(workspaceId) {
   const sessionId = readSessionId(workspaceId);
-  sessionIdEl.textContent = sessionId ? ("session: " + sessionId) : "session: -";
+  sessionIdEl.textContent = sessionId ? ("Chat ID: " + sessionId) : "Chat ID: -";
   if (!sessionId) {
     renderMessages([]);
     return;
@@ -1313,7 +1313,7 @@ async function main() {
   }
 
   await refreshHost(workspaceId);
-  sessionIdEl.textContent = readSessionId(workspaceId) ? ("session: " + readSessionId(workspaceId)) : "session: -";
+  sessionIdEl.textContent = readSessionId(workspaceId) ? ("Chat ID: " + readSessionId(workspaceId)) : "Chat ID: -";
   await refreshMessages(workspaceId).catch(() => undefined);
 
   setTab(activeTab);
@@ -1338,10 +1338,10 @@ async function main() {
     try {
       writeSessionId(workspaceId, "");
       const id = await ensureSession(workspaceId);
-      sessionIdEl.textContent = "session: " + id;
+      sessionIdEl.textContent = "Chat ID: " + id;
       await refreshMessages(workspaceId);
     } catch (e) {
-      setStatus(e && e.message ? e.message : "Failed to create session", "bad");
+      setStatus(e && e.message ? e.message : "Failed to create chat", "bad");
     }
   };
 
@@ -1352,21 +1352,21 @@ async function main() {
   qs("#btn-delete-session").onclick = async () => {
     const sessionId = readSessionId(workspaceId);
     if (!sessionId) {
-      setStatus("No session selected", "bad");
+      setStatus("No chat selected", "bad");
       return;
     }
-    if (!confirm("Delete this session? This cannot be undone.")) return;
+    if (!confirm("Delete this chat? This cannot be undone.")) return;
     try {
       await apiFetch(
         "/workspace/" + encodeURIComponent(workspaceId) + "/sessions/" + encodeURIComponent(sessionId),
         { method: "DELETE" },
       );
       writeSessionId(workspaceId, "");
-      sessionIdEl.textContent = "session: -";
+      sessionIdEl.textContent = "Chat ID: -";
       chatlog.innerHTML = "";
       clearTimeline();
       setRun("idle");
-      setStatus("Session deleted", "ok");
+      setStatus("Chat deleted", "ok");
     } catch (e) {
       setStatus(e && e.message ? e.message : "delete failed", "bad");
     }
@@ -1383,7 +1383,7 @@ async function main() {
     promptEl.value = "";
     try {
       const sessionId = await ensureSession(workspaceId);
-      sessionIdEl.textContent = "session: " + sessionId;
+      sessionIdEl.textContent = "Chat ID: " + sessionId;
       const model = await resolveDefaultModel(workspaceId);
       const body = { parts: [{ type: "text", text: text }] };
       if (model) body.model = model;

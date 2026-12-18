@@ -1,9 +1,11 @@
 import { syncDesktopProfile } from "./time-capture/desktop-activity.js";
+import { endSyncRun, openSyncRun, stopSyncWork } from "./sync-work.js";
 import { workspaceContentPath, workspaceFileRoot } from "./project-storage.js";
 import { signOutBackOffice } from "./back-office/sync.js";
 import { withSignOutSync } from "./signout-sync.js";
-import { scheduleBackOfficeSync, cancelScheduledBackOfficeSync } from "./back-office/sync.js";
-import { prepareFormLinks } from "./back-office/native-links.js";
+import { scheduleBackOfficeSync } from "./back-office/sync.js";
+import { followObjectMoves, syncProjectRecords } from "./back-office/project-records.js";
+import { taskFormLinks } from "./back-office/task-links.js";
 import { registerBackOfficeRoutes } from "./back-office/routes.js";
 import { registerAppRoutes } from "./apps/routes.js";
 import { registerAppDataRoutes } from "./apps/data-routes.js";
@@ -167,6 +169,8 @@ import { registerOfficeToolRoutes } from "./routes/office-tools.js";
 import { BenchmarkRunner, type BenchmarkOpencodeClient } from "./benchmarks/runner.js";
 import { openBenchmarkStore } from "./benchmarks/store.js";
 import { registerBenchmarkRoutes } from "./routes/benchmarks.js";
+import { assertExternalFolder, checkFolderConnection } from "./legal-storage/native/mount.js";
+import { startNativeLocation } from "./legal-storage/native/location.js";
 import { registerStorageRoutes } from "./routes/file-storage.js";
 import { DocumentPreparation } from "./document-preparation/service.js";
 import { ReviewService } from "./reviews/service.js";
@@ -325,15 +329,15 @@ import { isOrgPolicyKey } from "./org-policy-schema.js";
 import {
   EIGENWELT_INTAKE_MAX_UPLOAD_BYTES,
   EIGENWELT_INTAKE_MAX_UPLOAD_FILES,
-  intakeDownloadAttachment,
   intakeListMembers,
   onAccessOutdated,
+  recordDownloadAttachment,
   requireIntakeClient,
 } from "./eigenwelt-intake.js";
 import { parseTaskConflictChoice, taskStore } from "./task-store.js";
 import { startTaskReminderTimer } from "./task-notifications.js";
 import { watchCalendarReminders } from "./calendar/reminder-watch.js";
-import { runTaskSync, scheduleTaskSync, signOutOfFirmTasks, startTaskSyncTimer } from "./task-sync.js";
+import { firmTaskIds, forgetFirmTasks, refreshTaskParts, runTaskSync, scheduleTaskSync, taskSyncStatus, uploadTaskParts } from "./task-records.js";
 import {
   configureProjectSync,
   noteProjectDetailsSaved,
@@ -355,6 +359,7 @@ import {
   stopProjectSync,
 } from "./project-sync.js";
 import { projectSyncSettingsSchema } from "./project-sync-store.js";
+import { syncProjectItemRecords } from "./project-item-records.js";
 import {
   connectedTaskOrgId,
   parseTaskCreate,
@@ -883,6 +888,9 @@ function startOriginalImageCleanup(config: ServerConfig) {
 }
 
 export async function startServer(config: ServerConfig, runtimeOptions: ServerRuntimeOptions = {}): Promise<StartedServer> {
+  // Sync work started from here on is this run's: the stop ends it (sync-work.ts).
+  openSyncRun(config);
+  let stopping = false;
   // Also cover callers embedding the HTTP server directly. These preflights
   // validate completed stores without reopening their retired sources.
   await bootstrapRuntimeOpencodeConfig(config);
@@ -914,7 +922,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     async (workspaceId, reasons) => { await watcherHandle?.refreshWorkspace(workspaceId, reasons); },
   );
   const restartReloadWatchers = () => {
-    if (!backgroundStarted) return;
+    if (!backgroundStarted || stopping) return;
     if (watcherHandle) watcherHandle.syncWorkspaces();
     else watcherHandle = startReloadWatchers({ config, reloadEvents, logger });
   };
@@ -944,7 +952,11 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   });
   const stopOrgPolicy = onOrgPolicyChange(config, (scopes) => {
     if (scopes.has("engine")) applyOrgPolicyToEngines(config);
-    if (scopes.has("server")) scheduleBackOfficeSync(config);
+    if (scopes.has("server")) {
+      scheduleBackOfficeSync(config);
+      // Record sync may have turned on or off.
+      scheduleProjectSync(config);
+    }
   });
   // The firm's Knowledge Hub likewise: what it installs for everyone, and what
   // the member added, follows the platform; connectors and skills reload the engines.
@@ -1099,6 +1111,8 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     hostname: config.host,
     port: config.port,
     fetch: async (request: Request) => {
+      // Stopping: nothing new comes in; requests under way end as the listener closes.
+      if (stopping) return jsonResponse(formatError(new ApiError(503, "server_stopping", "LegalWork is stopping.")), 503);
       const url = new URL(request.url);
       const startedAt = Date.now();
       // One authorization snapshot per request, without retaining permissions across requests.
@@ -1110,7 +1124,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       let errorMessage: string | undefined;
 
       const finalize = (response: Response) => {
-        const wrapped = withCors(response, request, config);
+        const wrapped = withCors(withNoStore(response, proxyService !== undefined), request, config);
         if (config.logRequests) {
             logRequest({
               logger,
@@ -1177,7 +1191,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
               authMode: "none",
             });
           }
-          return addinResponse;
+          return withNoStore(addinResponse, false);
         }
       }
 
@@ -1310,6 +1324,7 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
   });
 
   config.port = server.port;
+  const stopNativeLocation = startNativeLocation(config);
 
   if (config.autoDownloadOcr && !config.readOnly) void ocr.downloadDefaultIfNeeded();
 
@@ -1387,7 +1402,19 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     setWordAddin,
     invalidateRawHttpTrust: () => rawHttpTransport?.rotate(),
     stop: async () => {
+      // First nothing new comes in: no request, no watcher event, and no sync work starts (its run ended).
+      stopping = true;
+      endSyncRun(config);
+      watcherHandle?.close();
+      watcherHandle = undefined;
       for (const stop of backgroundStops.splice(0).reverse()) stop();
+      stopOrgPolicy();
+      stopFollowingFirmData();
+      stopReconnected();
+      stopFirmHub();
+      // Then sync work running is waited for, at most 2 s, before anything it uses closes (sync-work.ts).
+      await stopSyncWork(config);
+      await stopNativeLocation?.();
       await originalImageCleanup?.close();
       await agentSandbox.stop();
       await rawHttpTransport?.close();
@@ -1400,16 +1427,10 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
       reviews.stop();
       preparation.stop();
       ocr.stop();
-      stopOrgPolicy();
-      stopFollowingFirmData();
-      stopReconnected();
-      cancelScheduledBackOfficeSync(config);
-      stopFirmHub();
       await wikiSync.stop();
       await wikiStore.close();
       stopWatchingEngineSessions(config);
       benchmarkRunner.dispose();
-      watcherHandle?.close();
       workspaceBootstrapPromises.delete(config);
       reloadBaselineRefreshers.delete(config);
       await wordAddinServer?.stop();
@@ -1428,10 +1449,12 @@ export async function startServer(config: ServerConfig, runtimeOptions: ServerRu
     if (!config.readOnly) await Promise.all(config.workspaces.filter(workspace => !config.projectsDirectory || workspace.contentPath).map(workspace => keepProjectStateDownloaded(workspace.path)));
     backgroundStarted = true;
     restartReloadWatchers();
-    for (const start of [() => startTaskSyncTimer(config), () => startProjectSyncTimer(config), () => startSyncEvents(config),
+    for (const start of [() => startProjectSyncTimer(config), () => startSyncEvents(config),
       () => startSandboxSettingsSync(config), () => startTaskReminderTimer(config), () => watchCalendarReminders(config)]) backgroundStops.push(start());
     void scheduleOrgPolicySync(config, { force: true });
     void scheduleFirmHubSync(config, { force: true });
+    // Each project becomes (or meets) its Back Office record once this version runs.
+    if (!config.readOnly) void followObjectMoves(config).catch(() => undefined).then(() => syncProjectRecords(config)).catch(() => undefined);
     wikiSync.start();
     await assistantRuntime.start();
     if (!config.readOnly) backgroundStops.push(scheduledRunner.start(signal => checkScheduledWorkday(config, { signal, startChat: assistantRuntime.startTimeReview })));
@@ -1761,6 +1784,24 @@ function jsonResponse(data: unknown, status = 200) {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+/**
+ * The app's browser never stores an answer of this server on disk: every answer is `no-store`
+ * unless its route set its own Cache-Control on purpose. An engine's answer passed through
+ * (`proxied`) is always `no-store`, whatever the engine said.
+ */
+function withNoStore(response: Response, proxied: boolean) {
+  if (!proxied && response.headers.has("Cache-Control")) return response;
+  try {
+    response.headers.set("Cache-Control", "no-store");
+    return response;
+  } catch {
+    // Some answers (e.g. from fetch) have read-only headers.
+    const headers = new Headers(response.headers);
+    headers.set("Cache-Control", "no-store");
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  }
 }
 
 function withCors(response: Response, request: Request, config: ServerConfig) {
@@ -2925,6 +2966,7 @@ function createRoutes(
     const reserved = await Promise.all([workspaceContentPath(workspace), workspace.path].map(path => canonicalFilePath(path)));
     const added = await Promise.all(paths.map(async (input) => {
       const path = await canonicalFilePath(input.trim()).catch(() => "");
+      assertExternalFolder(path);
       if (!isAbsolute(path) || !(await stat(path).then(info => info.isDirectory(), () => false)))
         throw new ApiError(400, "project_folder_unavailable", "Choose an existing folder on this computer.");
       if ((await Promise.all(reserved.map(async root => await pathWithin(root, path) || await pathWithin(path, root)))).some(Boolean))
@@ -3041,6 +3083,7 @@ function createRoutes(
     const address = sharedAddress(shared);
     const path = body.path ?? await findSharedFolder(shared);
     if (!path) throw new ApiError(409, "project_shared_folder_missing", "This folder is not on this computer yet. Connect the drive or sync it, or choose the folder.", { address });
+    await checkFolderConnection(path);
     if (!sameSharedFolder(shared, await folderLocation(path)))
       throw new ApiError(400, "project_shared_folder_mismatch", `This is another folder. Choose ${address} on this computer.`, { address });
     if (details.removedSharedFolders?.includes(shared.id)) await updateProjectRemovedSharedFolders(workspace.path, ids => ids.filter(id => id !== shared.id));
@@ -3437,12 +3480,14 @@ function createRoutes(
     if (body.disconnect === true) {
       return withSignOutSync(config, async () => {
         const force = body.force === true;
+        // A layout 2 project's notes and reviews changed here go into the firm's records first: the queue then goes up with the rest.
+        if (!force) await syncProjectItemRecords(config, { beforeSignOut: true }); lap("notes and reviews");
         // Every check first, then anything leaves: synced project copies go
         // only once the tasks may go too.
         const directoryPending = await signOutBackOffice(config, { force, apply: false }); lap("back office check");
+        const partsPending = force ? 0 : await uploadTaskParts(config); lap("task parts");
         const projects = await signOutOfFirmProjects(config, { force, apply: false }); lap("projects check");
-        const tasks = await signOutOfFirmTasks(config, { force }); lap("tasks");
-        const pending = directoryPending + (projects.ok ? 0 : projects.pending) + (tasks.ok ? 0 : tasks.pending);
+        const pending = directoryPending + partsPending + (projects.ok ? 0 : projects.pending);
         if (pending > 0) {
           throw new ApiError(
             409,
@@ -3451,7 +3496,11 @@ function createRoutes(
             { pending },
           );
         }
+        const firmOrg = (await readEigenweltConnection(config)).account?.orgId ?? null;
+        const firmTasks = firmOrg ? await firmTaskIds(config, firmOrg) : [];
         await signOutBackOffice(config, { force: true, apply: true, skipSync: true }); lap("back office");
+        // The firm's tasks went with its records: their notes, files and notification state go too.
+        if (firmOrg) await forgetFirmTasks(config, firmOrg, firmTasks);
         await signOutOfFirmProjects(config, { force: true, skipSync: true, lap }); lap("projects");
         await revokeEigenweltConnection(config); lap("revoke");
         await refreshFirmMcp();
@@ -4424,11 +4473,10 @@ function createRoutes(
     // An agent filing from a session names it; that link stays on this machine.
     const input = parseTaskCreate(body, workspace.id);
     if (input.projectId) await resolveWorkspace(config, input.projectId);
-    const links = await prepareFormLinks(config, body.backOfficeLinks, "task", input.projectId ?? "");
+    const links = await taskFormLinks(config, body.backOfficeLinks, store.scope);
     const capture = input.id && store.getTask(input.id) ? undefined : await beginTaskObservation(config, ctx, actor.userId);
-    const task = store.createTask(input, actor, undefined, links?.write);
+    const task = store.createTask(input, actor, undefined, links);
     await capture?.(task, "Created task");
-    links?.committed();
     tasksChanged();
     return jsonResponse({ ok: true, task }, 201);
   });
@@ -4436,7 +4484,9 @@ function createRoutes(
   addRoute(routes, "GET", "/workspace/:id/tasks/:taskId", "client", async (ctx) => {
     await resolveWorkspace(config, ctx.params.id);
     const store = await taskStore(config);
-    return jsonResponse(store.getDetail(ctx.params.taskId));
+    const detail = store.getDetail(ctx.params.taskId);
+    void refreshTaskParts(config, ctx.params.taskId);
+    return jsonResponse(detail);
   });
 
   addRoute(routes, "PATCH", "/workspace/:id/tasks/:taskId", "client", async (ctx) => {
@@ -4591,8 +4641,7 @@ function createRoutes(
             "This file is still on the platform. Sign in with Eigenwelt to fetch it.",
           );
         }
-        const download = await intakeDownloadAttachment(requireIntakeClient(connection), taskId, attachmentId);
-        bytes = new Uint8Array(download.bytes);
+        bytes = await recordDownloadAttachment(requireIntakeClient(connection), taskId, attachmentId);
         await store.cacheAttachment(taskId, attachmentId, bytes);
       }
       const headers = new Headers();
@@ -4625,25 +4674,6 @@ function createRoutes(
     return jsonResponse({ members: store.listMembers(orgId) });
   });
 
-  // Where the local store stands against the platform (task-sync.ts); POST
-  // runs a round now (the pane's refresh button) and answers with the result.
-  const taskSyncStatus = async () => {
-    const store = await taskStore(config);
-    const { connection, orgId } = await localTaskConnection();
-    const state = orgId ? store.getSyncState(orgId) : null;
-    return {
-      connected: orgId !== null,
-      orgId,
-      accountUserId: connection.account?.userId ?? null,
-      pending: store.outboxSize(),
-      lastSyncAt: state?.lastPullAt ?? null,
-      error: state?.lastError ?? null,
-      // Signed out after a sign-out took the firm's tasks: the pane says so
-      // rather than showing a bare empty list. Nothing about the firm is kept.
-      signedOut: orgId === null && store.signedOutBefore(),
-    };
-  };
-
   // What the app announces about the tasks (task-notifications.ts): every
   // notification noted since the last claim, read against its task as it
   // stands. A claim marks them delivered, so each is shown once, by one
@@ -4658,14 +4688,15 @@ function createRoutes(
 
   addRoute(routes, "GET", "/workspace/:id/task-sync", "client", async (ctx) => {
     await resolveWorkspace(config, ctx.params.id);
-    return jsonResponse(await taskSyncStatus());
+    return jsonResponse(await taskSyncStatus(config));
   });
 
+  // Where the tasks stand against the firm (task-records.ts); POST syncs now (the pane's refresh button).
   addRoute(routes, "POST", "/workspace/:id/task-sync", "client", async (ctx) => {
     ensureWritable(config);
     await resolveWorkspace(config, ctx.params.id);
-    const round = await runTaskSync(config);
-    return jsonResponse({ ...(await taskSyncStatus()), round });
+    await runTaskSync(config);
+    return jsonResponse(await taskSyncStatus(config));
   });
 
   // Synced projects (project-sync.ts). The status reads without the folder,

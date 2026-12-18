@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, CheckCircle2, ChevronDown, Folder, Loader2, Mail, RefreshCw } from "lucide-react";
-import { connectorDefinitions, connectorIsConnected, connectorStatusSchema, type ConnectorStatus, type ConnectorOAuthClient } from "@legalwork/types/connectors";
+import { connectorDefinitions, connectorIsConnected, connectorStatusSchema, type ConnectorConnection, type ConnectorStatus, type ConnectorOAuthClient } from "@legalwork/types/connectors";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -15,7 +15,11 @@ import type { ExtensionConfigContext } from "./extension-registry";
 import { CONNECTOR_SETTINGS_CHANGED, ConnectorWriteSettings } from "./connector-write-settings";
 import { resolveBrandIconSrc } from "../../design-system/extension-icon-src";
 
-export function ConnectorConfig({ id, legalworkServerClient: client, onExtensionConnectionChange, presentation = "panel" }: Pick<ExtensionConfigContext, "legalworkServerClient" | "onExtensionConnectionChange"> & { id: string; presentation?: "panel" | "dialog" }) {
+export function ConnectorConfig({ id, legalworkServerClient: client, onExtensionConnectionChange, onConnected, presentation = "panel" }: Pick<ExtensionConfigContext, "legalworkServerClient" | "onExtensionConnectionChange"> & {
+  id: string;
+  presentation?: "panel" | "dialog";
+  onConnected?: (account: ConnectorConnection | null, reconnect: boolean) => void;
+}) {
   const platform = usePlatform();
   const cache = useQueryClient();
   const definition = connectorDefinitions.find((item) => item.id === id);
@@ -30,6 +34,8 @@ export function ConnectorConfig({ id, legalworkServerClient: client, onExtension
   const [tenantId, setTenantId] = useState("");
   const active = useRef<{ cancelled: boolean; flowId?: string } | null>(null);
   const mounted = useRef(false);
+  const connected = useRef(onConnected);
+  useEffect(() => { connected.current = onConnected; }, [onConnected]);
   const connectionChange = useRef(onExtensionConnectionChange);
   useEffect(() => { connectionChange.current = onExtensionConnectionChange; }, [onExtensionConnectionChange]);
 
@@ -102,7 +108,17 @@ export function ConnectorConfig({ id, legalworkServerClient: client, onExtension
       while (!pending.cancelled && Date.now() < flow.expiresAt) {
         const result = await client.connectorFlowStatus(flow.flowId);
         if (pending.cancelled) return;
-        if (result.status === "connected") { await refresh(); if (mounted.current) setNotice(t("connectors.connected")); return; }
+        if (result.status === "connected") {
+          // A completed sign-in can dismiss onboarding. Loading a saved account never does.
+          if (connected.current) {
+            active.current = null;
+            connected.current(result.connection, Boolean(connectionId));
+          } else {
+            await refresh();
+            if (mounted.current) setNotice(t("connectors.connected"));
+          }
+          return;
+        }
         if (result.status === "expired") break;
         await new Promise((resolve) => setTimeout(resolve, 2000));
       }

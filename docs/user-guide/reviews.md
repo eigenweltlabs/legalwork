@@ -6,7 +6,7 @@ A Tabular Review applies the same questions to a collection of documents. Docume
 
 ## Create and run a review
 
-1. Open the project's **Tabular Review** page and create a review, or ask the assistant to start a review of specific documents.
+1. In the project, open **Project details** (the icon at the top of the project's right edge) and choose **⋯ > New Tabular Review**, enter a name and choose **Create review**. The review opens in a new tab. You can also choose **New review** on the project's **Tabular Review** page or ask the assistant to start a review of specific documents.
 2. Add the source files. Check that they are the intended versions and belong to the right project.
 3. Add questions as columns, or select a saved prompt set. Choose the expected answer type and clear instructions. For example, a yes/no question can ask whether an agreement permits assignment without consent; a text question can ask for the relevant wording.
 4. Open review settings and check its mode and models. New reviews inherit **Settings > Tabular Review** defaults; an existing review keeps its own saved settings.
@@ -40,5 +40,9 @@ In a shared project, a review running on a colleague's computer is watched rathe
 ## Reuse questions
 
 In **Workflows**, open **Tabular Review Prompts**, then **Sets** or **All prompts**. Create questions, combine them into a set, or copy a built-in entry before customizing it. Editing a saved prompt creates a new version; existing reviews keep their copied questions. **Team** lists shared prompt sets; **Add to my prompts** installs a personal copy and **Update** refreshes that copy. Sharing a set does not share the reviewed matter documents.
+
+## Reviews in Back Office
+
+In a project with folders, every Tabular Review is also listed in **Back Office > More > Tabular Reviews**, with its name, status, number of documents and questions, and its project. There you can find the reviews of all your projects in one table, filter them by status or project, and fill in fields your firm added to reviews. The review itself is changed here, in its project: choose **Open review** in its Back Office panel to open it. Who sees a review follows the project's **Tabular Reviews** switch in **Share** (see [Share with colleagues](projects-sharing.md#share-with-colleagues)); with the switch off, a review is yours alone, on all your computers.
 
 Related: [Workflows](skills-workflows.md), [Models and OCR](models-fusion.md), [Files](files-documents.md).

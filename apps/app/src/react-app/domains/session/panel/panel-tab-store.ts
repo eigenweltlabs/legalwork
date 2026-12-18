@@ -5,8 +5,8 @@ import { useViewGenerationStore, replaceGenerationTab, type ViewDraftTab } from 
 import { parseViewReference, viewPanelTab, type ViewPanelTab } from "../../views/view-reference";
 import { projectFileSourceSchema, type ProjectFileSource } from "@legalwork/types/project-files";
 import { projectFileTab } from "../../workspace/project-file-tab";
-import { isProjectView, type ProjectView } from "./project-view";
-import { isBackOfficePath } from "../../back-office/back-office-navigation";
+import { isProjectView, projectViewLabel, type ProjectView } from "./project-view";
+import { backOfficeRecordPath, isBackOfficePath } from "../../back-office/back-office-navigation";
 export type { ProjectView } from "./project-view";
 import type { SearchSourceReference } from "@legalwork/types/search";
 import type { AssistantFileSource } from "@legalwork/types/main-assistant";
@@ -27,6 +27,14 @@ import { automaticTabDestination, DEFAULT_WORKSPACE_OPENING, MIN_AUTO_SPLIT_WIDT
 // Measurements are per window and must not trigger persisted layout writes during resize.
 const workspaceWidths = new Map<string, number>();
 const latestBrowserStates = new Map<string, { tabs: BrowserPanelTab[]; activeId: string | null }>();
+// Where the next new browser tab of a session goes, so it appears there at once instead of moving after it opened.
+const browserTabPlacements = new Map<string, { pane: string; edge?: DocumentDropEdge }>();
+
+/** Places the session's next new browser tab in this pane, split at the edge when given; undefined clears it. */
+export function placeNextBrowserTab(sessionId: string, destination?: { pane: string; edge?: DocumentDropEdge }) {
+  if (destination) browserTabPlacements.set(sessionId, destination);
+  else browserTabPlacements.delete(sessionId);
+}
 
 export const PERSISTED_PANEL_TAB_STORE_KEY = "legalwork:panel-tabs:v1";
 
@@ -47,9 +55,14 @@ export function projectViewTab(view: ProjectView, label: string, backOfficePath?
   return { id: `project-view:${view}`, type: "project-view", view, label,
     ...(view === "back-office" && backOfficePath && isBackOfficePath(backOfficePath) ? { backOfficePath } : {}) };
 }
-export function newBackOfficeTab(label: string): ProjectViewTab {
-  const tab = projectViewTab("back-office", label);
+export function newBackOfficeTab(label: string, path?: string): ProjectViewTab {
+  const tab = projectViewTab("back-office", label, path);
   return { ...tab, id: `${tab.id}:${crypto.randomUUID()}` };
+}
+/** A Back Office record on its own page, titled with its name: one tab per record. */
+export function backOfficeRecordTab(objectId: string, recordId: string, name: string): ProjectViewTab {
+  const tab = projectViewTab("back-office", name, backOfficeRecordPath(objectId, recordId));
+  return { ...tab, id: `${tab.id}:record:${recordId}` };
 }
 export type ChatPanelTab = { id: string; type: "chat"; sessionId: string; label: string; parentID?: string };
 export type ReviewPanelTab = { id: string; type: "review"; reviewId: string; label: string };
@@ -168,6 +181,8 @@ function restoredTab(value: unknown): PanelTab | null {
     if (value.type === "app" && typeof value.appId === "string" && value.appId) return appPanelTab(value.appId, value.label);
     if (value.type === "project-view" && isProjectView(value.view)) {
       const tab = projectViewTab(value.view, value.label, typeof value.backOfficePath === "string" ? value.backOfficePath : undefined);
+      // Project Home is no longer a tab: its details are in the right-hand sidebar.
+      if (tab.view === "home") return null;
       return tab.view === "back-office" && value.id.startsWith(`${tab.id}:`) ? { ...tab, id: value.id } : tab;
     }
     if (value.type === "chat" && typeof value.sessionId === "string") return chatPanelTab(value.sessionId, value.label, typeof value.parentID === "string" ? value.parentID : undefined);
@@ -193,7 +208,7 @@ export type PanelTabStore = {
   openTab: (sessionId: string, tab: PanelTab, pane?: string, edge?: DocumentDropEdge, options?: { preview?: boolean; besideChat?: boolean }) => void;
   setBackOfficePath: (sessionId: string, tabId: string, path: string) => void;
   resolveViewTab: (draftId: string, saved: ViewPanelTab) => void;
-  replaceTab: (tabId: string, replacement: PanelTab) => void;
+  replaceTab: (tabId: string, replacement: PanelTab, onlyScope?: string) => void;
   finishFileImport: (id: string, file: { path: string; size?: number; updatedAt?: number }) => void;
   setStorageWorkingPath: (sessionId: string, tabId: string, path: string) => void;
   updateWikiPaths: (serverUrl: string, wikiId: string, path: string, destination: string | null) => void;
@@ -638,10 +653,11 @@ export const createPanelTabStore = (storage?: () => StateStorage) => create<Pane
         }));
         return [scope, normalizeSession({ ...session, tabs: replaceGenerationTab(session.tabs, draftId, saved), panes })];
       })) })),
-      replaceTab: (tabId, replacement) => set(state => {
+      replaceTab: (tabId, replacement, onlyScope) => set(state => {
         const sessions = { ...state.sessions };
         let changed = false;
         for (const [scope, session] of Object.entries(sessions)) {
+          if (onlyScope !== undefined && scope !== onlyScope) continue;
           if (!session.tabs.some(tab => tab.id === tabId)) continue;
           changed = true;
           const panes = session.panes.map(pane => ({ ...pane,
@@ -767,7 +783,10 @@ export const createPanelTabStore = (storage?: () => StateStorage) => create<Pane
         const added = browserTabs.filter(tab => !assigned.has(tab.id));
         let nextSession = normalizeSession({ ...session, tabs: mergedTabs.filter(tab => !added.some(item => item.id === tab.id)) });
         for (const tab of added) {
-          nextSession = openInSession(sessionId, nextSession, tab, state.opening[sessionId] ?? DEFAULT_WORKSPACE_OPENING, workspaceWidths.get(sessionId) ?? 0, undefined, undefined, false, () => {
+          const placement = browserTabPlacements.get(sessionId);
+          browserTabPlacements.delete(sessionId);
+          const pane = placement && nextSession.panes.some(item => item.id === placement.pane) ? placement : undefined;
+          nextSession = openInSession(sessionId, nextSession, tab, state.opening[sessionId] ?? DEFAULT_WORKSPACE_OPENING, workspaceWidths.get(sessionId) ?? 0, pane?.pane, pane?.edge, false, () => {
             const latest = latestBrowserStates.get(sessionId);
             if (latest) get().syncBrowserTabs(sessionId, latest.tabs, latest.activeId);
           });

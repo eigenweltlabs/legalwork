@@ -68,6 +68,7 @@ something visible that the caller cannot see come back as **name only**
 | Route | Does |
 | --- | --- |
 | `GET /folders?parent=<id>` (no parent = top) | `{ folder?: DmsFolder, path: DmsCrumb[], folders: DmsFolder[], files: DmsFile[] }`. Top also returns name-only folders that lead to shared items. A name-only folder lists only its children that lead on. |
+| `GET /folders?recordKind=client\|matter&recordId=<id>` | `DmsRecordFolders`: `{ record, folders: { folder, path }[] }`, the live folders naming that record that the caller may open (never a name-only one), sorted by path, at most 100. An older service answers the top listing; the local server reads that as none. |
 | `GET /folders/:id` | `{ folder, path, inherited: DmsInherited[] }` |
 | `POST /folders` `{ id?, parentId, name }` | create (editor on parent; top: anyone) |
 | `PATCH /folders/:id` `{ name?, parentId?, access?, orgRole?, members?, record? }` | rename/move (editor; move needs editor on both), sharing and record (manager) |
@@ -102,7 +103,10 @@ project scoped again, `access` org|members with `memberIds`, exactly as on
   name, folder_id uuid null, remote jsonb null, added_by, updated_at, deleted_at)`:
   the connections the owner shares with the project. Folders on someone's
   computer never go to the firm. `GET/PUT /api/projects/:id/folders`
-  (PUT replaces the list; editor).
+  (PUT replaces the list; editor). From template 13 the firm keeps them as
+  Back Office records (`folderConnections`, docs/back-office.md, "Folder
+  connections") once a project has its record; these routes then answer from
+  the records.
 - `project_items(project_id, kind 'note'|'review', key text, body text, seq bigint,
   updated_by, updated_at, deleted_at)`, pk `(project_id, kind, key)`. Notes are
   Markdown, keyed by their file name (`<title>-<8hex>.md`); reviews keyed by
@@ -110,6 +114,9 @@ project scoped again, `access` org|members with `memberIds`, exactly as on
   `GET /api/projects/:id/items?since=<seq>` → `{ items, seq }` (deleted ones as
   tombstones). `PUT /api/projects/:id/items` `{ kind, key, body, ifSeq? }` →
   409 `{ item }` when `ifSeq` is stale. `DELETE ...items?kind&key&ifSeq`.
+  Replaced from template 12: notes and reviews are Back Office records, and
+  these routes answer `409 update_required` ("Update LegalWork to keep syncing
+  notes and Tabular Reviews."); the firm moved their rows once (`projectItems`).
 
 Project file sync (`project_files`) stays only for projects made before this
 change (legacy layout).
@@ -135,9 +142,10 @@ type ProjectFolder = {
 
 Layout 2 projects have **no content folder** (`contentPath` unset). The home
 `<Projects>/<ws_id>` is only the engine's folder: `.opencode/`, `.legalwork/`,
-and `Notes/` (notes live here now, synced to the firm as `project_items`).
-Tabular Reviews stay in `.opencode/legalwork/reviews/` and sync as
-`project_items`. Projects without `layout: 2` keep working as before (legacy):
+and `Notes/` (notes live here now). Tabular Reviews stay in
+`.opencode/legalwork/reviews/`. Both sync as Back Office records (`notes`,
+`reviews`, `reviewRuns`; docs/back-office.md, "Notes and Tabular Reviews"),
+no longer as `project_items`. Projects without `layout: 2` keep working as before (legacy):
 their content folder shows as their main folder, read-only in shape. They
 move to layout 2 as §9 describes.
 
@@ -284,6 +292,7 @@ New:
 
 | Route | Does |
 | --- | --- |
+| `GET /workspace/:id/storage/record-folders?directoryId=&objectId=&recordId=` | `{ folders: RecordFolder[] }`: the folders naming a client or matter, for the Create project dialog. Legal storage's (only for a record of the firm's directory; none when the firm is unreachable or older), then folders on drives here from `drive_folder_links` in runtime.sqlite (written by `folder-link`, noted when a drive listing shows a folder's `.legalwork-folder.json`; each row checked against that file before answering, stale rows dropped). Drives are never searched. |
 | `GET /workspace/:id/storage/firm/versions?path=` | `{ fileId, revisions: DmsRevision[] }` |
 | `POST /workspace/:id/storage/firm/versions/restore` `{ path, revision }` | `{ revision: DmsRevision }` |
 | `POST /workspace/:id/storage/firm/versions/open` `{ path, revision }` | saves that revision to a temp copy and returns `{ localPath }` for the app to open read-only |

@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { folderMatch, folderNameError } from "../src/react-app/domains/files/folder-plan";
+import { createLegalworkServerClient } from "../src/app/lib/legalwork-server";
+import { t } from "../src/i18n";
 import { computerFolder, folderDrive, onlyHere, validFolderName } from "../src/react-app/domains/workspace/project-folder-picker";
 import { folderPlace, heldDeletions, syncError } from "../src/react-app/domains/workspace/project-folder-connections";
 
@@ -9,6 +12,9 @@ test("a folder on this computer is named by its last part and placed in its pare
 });
 
 test("a new folder takes only names every file system takes", () => {
+  expect(folderNameError("Two  spaces")).toBe(t("filing.invalid_spaces"));
+  expect(folderNameError("Claim.")).toBe(t("filing.invalid_period"));
+  expect(folderNameError("A:B")).toBe(t("filing.invalid_characters"));
   expect(["Claim 2026", "Müller .-. Schmidt"].map(validFolderName)).toEqual([true, true]);
   expect(["", "..", "Claim.", "A:B", "Müller ./. Schmidt"].map(validFolderName)).toEqual([false, false, false, false, false]);
 });
@@ -54,4 +60,15 @@ test("a folder in a tresor synced to a folder of its choice reads from Tresorit,
   expect(folderPlace(synced, tresorit)).toBe("Tresorit › Mandate");
   expect(folderPlace(synced)).toBe("Tresorit › Mandate");
   expect(onlyHere([tresorit], synced)).toBe(false);
+});
+
+test("folder lookup checks later pages for existing folders and file collisions", async () => {
+  const client = createLegalworkServerClient({ baseUrl: "http://fixture.invalid" });
+  client.storageChildren = async (_workspace, _storage, path, cursor) => cursor ? { entries: [
+    { name: "Echo", kind: "folder", id: "original", path: path + "/Echo", size: null, modifiedAt: null },
+    { name: "Taken", kind: "file", path: path + "/Taken", size: 12, modifiedAt: null },
+  ] } : { entries: [], nextCursor: "second" };
+  expect(await folderMatch(client, "ws", "firm", "Cases", "echo")).toMatchObject({ id: "original", path: "Cases/Echo" });
+  expect(await folderMatch(client, "ws", "firm", "Cases", "Taken")).toMatchObject({ kind: "file" });
+  expect(await folderMatch(client, "ws", "firm", "Cases", "New")).toBeNull();
 });

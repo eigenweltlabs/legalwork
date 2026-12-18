@@ -47,7 +47,7 @@ const StreamSchema = z.object({
 const PendingSchema = z.object({
   id: z.coerce.number().int().positive().safe(),
   org_id: z.string(),
-  entity_type: z.enum(["record", "model", "file", "proposal", "policy"]),
+  entity_type: z.enum(["record", "model", "file", "proposal", "policy", "timesheet", "directory"]),
   entity_id: z.string(),
   previous_data: z.json().nullable(),
   next_data: z.json().nullable(),
@@ -148,6 +148,14 @@ const root = (stream: Stream): BackOfficeAuditHead => ({
   hash: BACK_OFFICE_AUDIT_GENESIS,
 });
 
+/**
+ * Rows still in the signed history: a record (or a record's file) without a release row (migrations/0014).
+ * A release row exists only beside the signed release entry that ended the record's signed states, or for
+ * a record never signed; so a release row forged for a record still signed leaves its signed state without
+ * a row, and the projection fails.
+ */
+const signed = (row: "r" | "f", recordId: "id" | "record_id") =>
+  sql.raw(`NOT EXISTS (SELECT 1 FROM back_office_history_releases h WHERE h.org_id = ${row}.org_id AND h.record_id = ${row}.${recordId})`);
 async function current(tx: Tx, orgId: string, only?: Map<string, string[]>) {
   const ids = (kind: string) =>
     only
@@ -156,10 +164,11 @@ async function current(tx: Tx, orgId: string, only?: Map<string, string[]>) {
   const include = (kind: string) => !only || only.has(kind);
   const result = await tx.execute(sql`
     SELECT 'model' AS kind,'model' AS target,to_jsonb(m)-'org_id' AS data FROM back_office_models m WHERE org_id=${orgId} AND ${include("model")}
-    UNION ALL SELECT 'record',id::text,to_jsonb(r)-'org_id' FROM back_office_records r WHERE org_id=${orgId} ${ids("record")}
-    UNION ALL SELECT 'file',id::text,to_jsonb(f)-'org_id' FROM back_office_files f WHERE org_id=${orgId} ${ids("file")}
+    UNION ALL SELECT 'record',id::text,to_jsonb(r)-'org_id' FROM back_office_records r WHERE org_id=${orgId} AND ${signed("r", "id")} ${ids("record")}
+    UNION ALL SELECT 'file',id::text,to_jsonb(f)-'org_id' FROM back_office_files f WHERE org_id=${orgId} AND ${signed("f", "record_id")} ${ids("file")}
     UNION ALL SELECT 'proposal',id::text,to_jsonb(o)-'org_id' FROM back_office_operations o WHERE org_id=${orgId} ${ids("proposal")}
-    UNION ALL SELECT 'policy','permissions',COALESCE((SELECT jsonb_object_agg(entry.key,entry.value) FROM org_policies p CROSS JOIN LATERAL jsonb_each(p.entries) entry WHERE p.org_id=${orgId} AND entry.key LIKE 'backOffice.%'),'{}'::jsonb) WHERE ${include("policy")}`);
+    UNION ALL SELECT 'timesheet',id::text,to_jsonb(s)-'org_id' FROM back_office_time_states s WHERE org_id=${orgId} ${ids("timesheet")}
+    UNION ALL SELECT 'policy','permissions',COALESCE((SELECT jsonb_object_agg(entry.key,entry.value) FROM org_policies p CROSS JOIN LATERAL jsonb_each(p.entries) entry WHERE p.org_id=${orgId} AND (entry.key LIKE 'backOffice.%' OR entry.key = 'records.sync')),'{}'::jsonb) WHERE ${include("policy")}`);
   return result.rows.map((row) =>
     z
       .object({
@@ -225,9 +234,10 @@ async function assertProjection(
   const versions = (
     await tx.execute(sql`
     SELECT 'model' AS kind,'model' AS target,xmin::text||':'||ctid::text AS version FROM back_office_models WHERE org_id=${org}
-    UNION ALL SELECT 'record',id::text,xmin::text||':'||ctid::text FROM back_office_records WHERE org_id=${org}
-    UNION ALL SELECT 'file',id::text,xmin::text||':'||ctid::text FROM back_office_files WHERE org_id=${org}
+    UNION ALL SELECT 'record',id::text,xmin::text||':'||ctid::text FROM back_office_records r WHERE org_id=${org} AND ${signed("r", "id")}
+    UNION ALL SELECT 'file',id::text,xmin::text||':'||ctid::text FROM back_office_files f WHERE org_id=${org} AND ${signed("f", "record_id")}
     UNION ALL SELECT 'proposal',id::text,xmin::text||':'||ctid::text FROM back_office_operations WHERE org_id=${org}
+    UNION ALL SELECT 'timesheet',id::text,xmin::text||':'||ctid::text FROM back_office_time_states WHERE org_id=${org}
     UNION ALL SELECT 'policy','permissions',COALESCE((SELECT xmin::text||':'||ctid::text FROM org_policies WHERE org_id=${org}),'absent')`)
   ).rows;
   const mismatch = () =>
@@ -471,6 +481,8 @@ export async function withBackOfficeRevisions<T>(
     await tx.execute(
       sql`SELECT set_config('app.back_office_org',${caller.orgId},true), set_config('app.back_office_actor',${JSON.stringify(actor)},true), set_config('app.back_office_action',${action},true), set_config('app.back_office_finalize','1',true)`,
     );
+    // The firm's record index from before its version (migrations/0006) is rebuilt under this lock.
+    await tx.execute(sql`SELECT back_office_index_ensure(${caller.orgId})`);
     const result = await tx.execute(
       sql`SELECT *,${instance} AS database_instance FROM back_office_revision_streams WHERE org_id=${caller.orgId}`,
     );
@@ -647,8 +659,11 @@ export async function withBackOfficeRevisions<T>(
     }
     await assertProjection(tx, stream, history.expected, key);
     const value = await run(tx);
+    // The model's revisions first: a request that changes the model and writes records stamped with its new
+    // revision (a sync with a model change, a backfill) saves the model last, but every record entry names a
+    // model revision that is signed before it. Otherwise in the order written.
     const pending = await tx.execute(
-      sql`SELECT * FROM back_office_revision_pending WHERE org_id=${caller.orgId} AND transaction_id=txid_current() ORDER BY id`,
+      sql`SELECT * FROM back_office_revision_pending WHERE org_id=${caller.orgId} AND transaction_id=txid_current() ORDER BY entity_type <> 'model', id`,
     );
     for (const raw of pending.rows) {
       const row = PendingSchema.parse(raw);
@@ -794,14 +809,15 @@ export async function readBackOfficeEntityRevisions(
   const { stream, key } = opened;
   const history = await verifiedHistory(tx, stream, key);
   const entries = new Map<number, BackOfficeAuditEntry>();
-  const recordKey = (id: string) => backOfficeAuditEntityKey(orgId, "record", id);
+  // A record's entries with its time state's (migrations/0015): a time entry's project at each version.
+  const recordKeys = (id: string) => [backOfficeAuditEntityKey(orgId, "record", id), backOfficeAuditEntityKey(orgId, "timesheet", id)];
   const complete = new Set([backOfficeAuditEntityKey(orgId, "model", "model")]);
   const ids = new Set<string>(), shown = new Set<string>();
   const linked = new Set(target.type === "record" ? history.links.get(target.id) : []);
   if (target.type === "record") {
     ids.add(target.id);
     shown.add(target.id);
-    complete.add(recordKey(target.id));
+    for (const key of recordKeys(target.id)) complete.add(key);
   }
   let keys = [...complete], sequences = [...linked];
   while (keys.length || sequences.length) {
@@ -834,8 +850,10 @@ export async function readBackOfficeEntityRevisions(
     for (const id of next)
       if (uuid.test(id) && !ids.has(id)) {
         ids.add(id);
-        complete.add(recordKey(id));
-        keys.push(recordKey(id));
+        for (const key of recordKeys(id)) {
+          complete.add(key);
+          keys.push(key);
+        }
       }
   }
   if ((await prefixStamp(tx, orgId, history.head.sequence)) !== history.stamp)

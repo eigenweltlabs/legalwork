@@ -31,7 +31,7 @@ test("native list fields round-trip as ordered record values and conflict as one
     const id = crypto.randomUUID(), values = { name: "Sample", items, links, choices: ["Blue", "Red"] };
     const identity = { id, objectId: object.id };
     expect((await request("/records/batch", "POST", { directoryId, records: [{ ...identity, values }] })).status).toBe(200);
-    const read = async () => z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await (await request("/records/matters")).json()).records[0];
+    const read = async () => z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await (await request("/query", "POST", { objectId: "matters" })).json()).records[0];
     expect(await read()).toMatchObject({ id, revision: 1, values });
     const query = await request("/dashboard-query", "POST", { source: "backOffice", objectId: object.id, directoryId, fields: ["items", "links"] });
     expect(await query.json()).toMatchObject({ rows: [{ items, links }] });

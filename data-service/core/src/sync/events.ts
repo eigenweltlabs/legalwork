@@ -5,7 +5,9 @@ import { databaseTls } from "../db/tls.ts";
 // only); each platform instance listens on one connection of its own and
 // passes the signal to the machines of that firm connected to it. A poke
 // names no project or task: each machine pulls, through the routes that check
-// what it may see, and nothing leaks through the poke.
+// what it may see, and nothing leaks through the poke. A Back Office poke may
+// name the containers that changed: `core`, any other only as a digest of its
+// name, which a machine matches against those it holds.
 //
 // Postgres, not Redis: one connection per instance, no other service. It
 // needs a direct connection (Cloud SQL's socket), never a transaction pooler.
@@ -19,10 +21,13 @@ import { z } from "zod";
  * org_storage_connections (migrations/0002). */
 const KINDS = ["backOffice", "projects", "wikis", "tasks", "policy", "hub", "models", "entitlements", "settings", "storage"] as const;
 export type PokeKind = (typeof KINDS)[number] | "resync";
-type Subscriber = { orgId: string; poke: (kind: PokeKind) => void };
+/** With `backOffice`: the containers that changed (sync-containers.ts), as the record index's
+ * trigger names them (`core`, else a digest of the name, migrations/0009); null or absent: any. */
+type Poke = (kind: PokeKind, containers?: string[] | null) => void;
+type Subscriber = { orgId: string; poke: Poke };
 
 const subscribers = new Set<Subscriber>();
-const PayloadSchema = z.object({ org: z.string(), kind: z.enum(KINDS) });
+const PayloadSchema = z.object({ org: z.string(), kind: z.enum(KINDS), containers: z.array(z.string()).nullable().optional() });
 /** Back off this long before listening again after the connection dropped. */
 const RELISTEN_MS = 2_000;
 
@@ -50,7 +55,7 @@ function deliver(message: Notification): void {
   const parsed = PayloadSchema.safeParse(payloadOf(message));
   if (!parsed.success) return;
   for (const subscriber of subscribers) {
-    if (subscriber.orgId === parsed.data.org) subscriber.poke(parsed.data.kind);
+    if (subscriber.orgId === parsed.data.org) subscriber.poke(parsed.data.kind, parsed.data.containers);
   }
 }
 
@@ -84,7 +89,7 @@ async function listen(): Promise<void> {
  * first poke is a resync, once this instance listens: pulling then misses
  * nothing from before, nor from while it was not listening yet.
  */
-export function subscribeToSyncPokes(orgId: string, poke: (kind: PokeKind) => void): () => void {
+export function subscribeToSyncPokes(orgId: string, poke: Poke): () => void {
   listening ??= listen();
   const subscriber = { orgId, poke };
   subscribers.add(subscriber);

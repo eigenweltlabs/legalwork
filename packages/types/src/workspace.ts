@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { projectFieldsSchema, type ProjectField } from "./project-templates.js";
-export type { ProjectField, ProjectRecordReference } from "./project-templates.js";
+import { projectFieldsSchema, type ProjectField } from "./project-fields.js";
+export type { ProjectField, ProjectRecordReference } from "./project-fields.js";
 
 /**
  * Shared wire contract for workspace records.
@@ -16,6 +16,23 @@ export type { ProjectField, ProjectRecordReference } from "./project-templates.j
  * surfacing as runtime undefined-field bugs.
  */
 export type WorkspaceKind = "local";
+
+/** Luna writes both strings in full. The icon is a presentation hint only. */
+export type FirstProjectStarter = {
+  title: string;
+  prompt: string;
+  icon?: "mail" | "document" | "list" | "chat";
+};
+
+export type FirstProjectDetails = {
+  name: string;
+  client: string | null;
+  matter: string | null;
+};
+
+export type FirstProjectSuggestion = FirstProjectDetails & {
+  starters?: FirstProjectStarter[];
+};
 
 /** Read-only discriminator for archived records from versions with remote agent workspaces. */
 export function isRetiredRemoteWorkspace(value: unknown): boolean {
@@ -79,6 +96,9 @@ export type ProjectLocalFolder = z.infer<typeof projectLocalFolderSchema>;
 /** The connection a folder on a network drive or in a sync app is shared by: where it is, never its files. */
 export const SHARED_FOLDER_CONNECTION = "legalwork:shared-folder";
 
+/** Personal account and saved connection IDs only resolve for the person who added them. */
+export const portableFolderConnection = (id: string) => id === SHARED_FOLDER_CONNECTION || id.startsWith("team:");
+
 /**
  * A project folder that something other than LegalWork syncs (a network
  * drive, or a cloud service's sync app), shared with a synced project as a
@@ -137,16 +157,19 @@ export const projectFolderSchema = z.object({
 }).strict();
 export type ProjectFolder = z.infer<typeof projectFolderSchema>;
 
+/** An explicit private choice survives a suggestion from another record. Otherwise the server checks the location. */
 export const projectFolderInputSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("legal-storage"), folderId: z.string().uuid() }).strict(),
-  z.object({ kind: z.literal("legal-storage-new"), parentId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(255) }).strict(),
-  z.object({ kind: z.literal("local"), path: z.string().min(1).max(4096) }).strict(),
+  z.object({ private: z.literal(true).optional(), kind: z.literal("legal-storage"), folderId: z.string().uuid() }).strict(),
+  z.object({ private: z.literal(true).optional(), kind: z.literal("legal-storage-new"), parentId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(255) }).strict(),
+  z.object({ private: z.literal(true).optional(), kind: z.literal("local"), path: z.string().min(1).max(4096) }).strict(),
   /** A folder of a connected cloud storage; the server builds the reference. */
-  z.object({ kind: z.literal("cloud"), connectionId: z.string().min(1).max(200), path: z.string().max(4096) }).strict(),
+  z.object({ private: z.literal(true).optional(), kind: z.literal("cloud"), connectionId: z.string().min(1).max(200), path: z.string().max(4096) }).strict(),
 ]);
 export type ProjectFolderInput = z.infer<typeof projectFolderInputSchema>;
 
 export type ProjectFolderStatus = ProjectFolder & {
+  /** A local folder without a network or sync address. Older servers leave this to the picker. */
+  deviceOnly?: boolean;
   /** Where the agent reads it on this computer (local path or mirror); none for connected storage. */
   localPath?: string;
   /**
@@ -206,11 +229,19 @@ export type ProjectDetails = {
    * same project rather than becoming a second copy of it.
    */
   syncProjectId?: string;
+  /**
+   * The project's one id: its Back Office record's id and, once the firm keeps
+   * it, the firm's id for it (`syncProjectId`). Given when the project is made,
+   * or the first time this version opens it.
+   */
+  projectId?: string;
+  /** The details from before records (templates, own fields) moved to the matter and Back Office once (docs/back-office.md, "Earlier project details"). */
+  detailsMoved?: true;
 };
 
 /**
  * What a synced project carries to the firm. Chats are never part of it:
- * each chat is shared on its own, through its own sharing.
+ * they stay on the computer where they were written.
  */
 export type ProjectSyncScope = {
   calendar?: boolean;
@@ -224,13 +255,19 @@ export type ProjectSyncScope = {
 };
 
 export type ProjectSyncAccess = "org" | "members";
+/** A role on a project at the firm: viewers read, editors write, managers also share. */
+export type ProjectSyncRole = "viewer" | "editor" | "manager";
 
-/** What the owner chooses when turning sync on, or changing it later. */
+/** What the owner chooses when turning sync on, or changing it later (who has it: also its managers). */
 export type ProjectSyncSettings = {
   access: ProjectSyncAccess;
   /** Colleagues who see a `members` project besides its owner. */
   memberIds: string[];
   scope: ProjectSyncScope;
+  /** The firm's role on an `org` project; editor when absent (and from firms that send no roles). */
+  orgRole?: ProjectSyncRole;
+  /** Each member's role; editor for one not named. */
+  roles?: Record<string, ProjectSyncRole>;
 };
 
 /**
@@ -264,7 +301,13 @@ export type ProjectSyncConflict = {
 
 export type ProjectSyncSkipped = {
   path: string;
-  reason: "too_large" | "name_clash" | "failed";
+  /**
+   * A layout 2 project's notes and reviews: `item_too_large` (over 10 MB), `not_shared` (not shared with this user any more), `name_taken` (a colleague's note has the name),
+   * `erased_renamed` (an erased note had this name: the note is `newPath` now), `erase_waiting` (an erased item's file could not
+   * be removed yet), `rename_waiting` (a note under an erased note's name could not be renamed yet); both are tried again.
+   */
+  reason: "too_large" | "name_clash" | "failed" | "item_too_large" | "not_shared" | "name_taken" | "erased_renamed" | "erase_waiting" | "rename_waiting";
+  newPath?: string;
 };
 
 export type ProjectSyncStatus = {
@@ -287,6 +330,14 @@ export type ProjectSyncStatus = {
   pendingChanges: number;
   conflicts: ProjectSyncConflict[];
   skipped: ProjectSyncSkipped[];
+  /**
+   * A layout 2 project's notes, Tabular Reviews and folder connections stay on
+   * this computer while signed in: the firm's server has no folder connections
+   * yet (`server_update`), or a type of the firm's own holds them back
+   * (`blocked`, by `notesBlockedBy`).
+   */
+  notesPaused: "server_update" | "blocked" | null;
+  notesBlockedBy: string | null;
   /** Files deleted here that sync holds back until the user decides. */
   pausedDeletions: number;
   /** A member's copy that is a folder they brought themselves: leaving keeps it as their own project. */
@@ -360,7 +411,7 @@ export type ProjectContentItem = z.infer<typeof item>;
 export type ProjectContentSection = z.infer<typeof projectContentsSchema>["sections"][number];
 export type ProjectContents = z.infer<typeof projectContentsSchema>;
 
-export * from "./project-templates.js";
+export * from "./project-fields.js";
 
 /** Document root; legacy records used one directory for documents and support data. */
 export function workspaceContentPath(workspace: { path: string; contentPath?: string | null }): string {

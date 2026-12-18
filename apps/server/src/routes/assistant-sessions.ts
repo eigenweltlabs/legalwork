@@ -64,7 +64,7 @@ export function registerAssistantSessionRoutes(options: Parameters<typeof regist
     await options.resolveWorkspace(config, source.id);
     const sourceSession = await options.client(source).session.get({ sessionID: input.sourceSessionId }, { throwOnError: true, signal: AbortSignal.timeout(10000) });
     if (!sourceSession.data || sourceSession.data.time.archived || resolve(sourceSession.data.directory) !== resolve(source.path))
-      throw new ApiError(404, "assistant_session_source", "Use session controls from an available Assistant chat.");
+      throw new ApiError(404, "assistant_session_source", "Open an available Assistant chat to use these controls.");
     const { session, workspace } = await target(input);
     assertAssistantDispatchAuthority(authority, workspace.id);
     await options.sessionAccess.checkDirectory(session.directory, authority);

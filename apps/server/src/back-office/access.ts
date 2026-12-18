@@ -1,5 +1,5 @@
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
-import { appliedOrgPolicy, readOrgPolicyState } from "../org-policy.js";
+import { appliedOrgPolicy, orgPolicyRole, readOrgPolicyState } from "../org-policy.js";
 import { ApiError } from "../errors.js";
 import type { ServerConfig } from "../types.js";
 import type { BackOfficeActor } from "./schema.js";
@@ -29,12 +29,14 @@ export async function backOfficeAccess(
   if (team === undefined) team = allowed;
   let actor: BackOfficeActor | null = null;
   if (account && principalKey && policy?.locked && policy.value.enabled) {
-    const value = policy.value, admin = account.orgRole === "org:admin";
+    // The firm names the member's role in its policy answer; the sign-in answer carries it only at some firms.
+    const value = policy.value, admin = account.orgRole === "org:admin" || await orgPolicyRole(config) === "admin";
     actor = {
       userId: account.userId, principalKey,
       model: admin || value.modelEditors.includes(account.userId),
       edit: admin || value.directoryEditors.includes(account.userId),
       finance: value.billingMembers.includes(account.userId),
+      admin,
     };
     const store = team ? await backOfficeStore(config) : await existingBackOfficeStore(config);
     if (store) {
@@ -47,7 +49,7 @@ export async function backOfficeAccess(
     }
   }
   if (!team)
-    return { scope: "local", actor: { userId: "local", model: true, edit: true, finance: true }, sharingAllowed: false };
+    return { scope: "local", actor: { userId: "local", model: true, edit: true, finance: true, admin: true }, sharingAllowed: false };
   if (!account || !active || !principalKey)
     throw new ApiError(403, "back_office_firm", "Sign in to your firm to open team records.");
   if (!actor)

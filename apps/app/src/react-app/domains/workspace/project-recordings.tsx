@@ -11,10 +11,18 @@ import type { AudioRecordingMeta } from "@legalwork/types/audio";
 import { currentLocale, t } from "@/i18n";
 import { RecordingRow } from "../recorder/recorder-pane";
 import { recordingTranscriptTab } from "../recorder/recording-transcript-tabs";
-import { useProjectItemDrag } from "../session/panel/panel-tab-destination";
+import { useProjectItemDrag, useRequestPanelTab } from "../session/panel/panel-tab-destination";
 import { useRecorderStore } from "../recorder/recorder-store";
 import { ConfirmModal } from "@/react-app/design-system/modals/confirm-modal";
 import { useProjectSyncStore } from "./project-sync-store";
+
+export function ProjectRecordingsPage(props: { projectId: string; onStartRecording: () => void }) {
+  const request = useRequestPanelTab({ kind: "workspace", workspaceId: props.projectId });
+  const open = (recording: AudioRecordingMeta, preview = false) => request(recordingTranscriptTab(recording), { preview, besideChat: true });
+  return <div className="lw-project-page-content lw-project-page-top h-full min-h-0 overflow-y-auto pb-8">
+    <ProjectRecordings {...props} onOpenRecording={recording => open(recording, true)} onKeepRecordingOpen={recording => open(recording)} />
+  </div>;
+}
 
 export function ProjectRecordings(props: {
   projectId: string;

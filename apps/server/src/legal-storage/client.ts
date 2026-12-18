@@ -1,6 +1,6 @@
 import { open } from "node:fs/promises";
 import type {
-  DmsAccess, DmsAuditEntry, DmsFile, DmsFileInfo, DmsFolder, DmsFolderInfo, DmsInherited, DmsLimitedFolder, DmsListing, DmsRecord, DmsRevision, DmsSharingInput, DmsTrashItem, DmsTree,
+  DmsAccess, DmsAuditEntry, DmsFile, DmsFileInfo, DmsFolder, DmsFolderInfo, DmsInherited, DmsLimitedFolder, DmsListing, DmsRecord, DmsRecordFolders, DmsRevision, DmsSharingInput, DmsTrashItem, DmsTree,
 } from "@legalwork/types/legal-storage";
 import { z } from "zod";
 
@@ -22,6 +22,8 @@ import type { ServerConfig } from "../types.js";
 export type LegalStorage = {
   list(parentId: string | null): Promise<DmsListing>;
   folder(id: string): Promise<DmsFolderInfo>;
+  /** The live folders that name a client or matter, of those the caller may open. Stand-ins in tests may leave it out. */
+  recordFolders?(record: DmsRecord): Promise<DmsRecordFolders>;
   /** `unique`: on a name conflict try "Name (2)", "Name (3)"… */
   createFolder(input: { parentId: string | null; name: string; unique?: boolean }): Promise<DmsFolder>;
   patchFolder(id: string, patch: { name?: string; parentId?: string | null; record?: DmsRecord | null }): Promise<DmsFolder>;
@@ -169,6 +171,9 @@ export function dmsClient(client: IntakeClient): LegalStorage {
   const storage: LegalStorage = {
     list: (parentId) => call(z.object({ folder: anyFolder.optional(), path: crumbs, folders: z.array(anyFolder), files: z.array(fileSchema) }), "GET", `/folders${parentId ? `?parent=${id(parentId)}` : ""}`),
     folder: (folderId) => call(z.object({ folder: folderSchema, path: crumbs, inherited: z.array(inheritedSchema) }), "GET", `/folders/${id(folderId)}`),
+    // A service that does not know the query answers its top listing, without `record`: refused here as a wrong answer.
+    recordFolders: (record) => call(z.object({ record: z.object({ kind: z.enum(["client", "matter"]), id: z.string() }), folders: z.array(z.object({ folder: folderSchema, path: crumbs })) }),
+      "GET", `/folders?${new URLSearchParams({ recordKind: record.kind, recordId: record.id })}`),
     async createFolder({ parentId, name, unique }) {
       for (let index = 1; ; index++) {
         try {

@@ -13,6 +13,7 @@ import { displayBackOfficeObject } from "./labels";
 import { ObjectIcon } from "./object-icon";
 import { RecordCreateForm } from "./record-create-form";
 import { BackOfficeTheme } from "./twenty-controls";
+import { useDebounced, useRecordPages, useRecordsById, useRecordSource } from "./record-pages";
 
 export function RecordCreateRelation({ field, value, disabled, onChange, onSubmit }: {
   field: BackOfficeField; value: BackOfficeValue | undefined; disabled: boolean;
@@ -22,13 +23,18 @@ export function RecordCreateRelation({ field, value, disabled, onChange, onSubmi
   const source = useContext(LocalCreationScope);
   const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [creating, setCreating] = useState(false);
   const object = creation?.state.model.objects.find(object => object.id === field.target);
-  const pool = source ? creation?.state.localChoices : creation?.state.records;
-  const records = pool?.filter(record => record.objectId === object?.id && !record.archivedAt) ?? [];
   const target = creatableRecordObject(creation?.state, field.target);
   const selected = Array.isArray(value) ? value.filter(item => typeof item === "string") : typeof value === "string" ? [value] : [];
+  // By query where Back Office reads so (the first page, searched as you type, the chosen ones by id); else the loaded directory.
+  const recordSource = useRecordSource(), queried = source ? undefined : recordSource;
+  const searched = useDebounced(query.trim());
+  const found = useRecordPages(queried, { objectId: field.target ?? "", query: searched, limit: 50 }, open && Boolean(field.target));
+  const chosen = useRecordsById(queried, field.target, selected);
+  const pool = queried ? [...new Map([...chosen.data?.records ?? [], ...found.rows].map(record => [record.id, record])).values()] : source ? creation?.state.localChoices : creation?.state.records;
+  const records = pool?.filter(record => record.objectId === object?.id && !record.archivedAt) ?? [];
   const setSelection = (ids: string[]) => onChange(field.multiple ? ids : ids[0] ?? null);
   const scope = JSON.stringify([creation?.client.baseUrl, creation?.state.directoryId, creation?.state.permissions.userId, creation?.state.permissions.principalKey, creation?.state.permissions.replicaId]);
-  const options = relationPickerOptions(records, query, field.target === "matters" ? scope : undefined, creation?.state.records);
+  const options = relationPickerOptions(queried && searched ? found.rows : records, queried ? "" : query, field.target === "matters" ? scope : undefined, creation?.state.records);
   const content =
     <div className="w-full" onKeyDownCapture={event => {
           if (!creating && event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {

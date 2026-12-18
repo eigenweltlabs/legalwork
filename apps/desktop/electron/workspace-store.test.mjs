@@ -195,3 +195,15 @@ test("concurrent window mutations cannot resurrect a forgotten project or lose a
   assert.deepEqual(final.workspaces.map(item => item.id), [second.selectedId]);
   assert.equal(final.workspaces[0].displayName, "Renamed");
 });
+
+test("desktop creation and import check the chosen folder before writing anything", async t => {
+  const { root, options } = await isolatedStore(t);
+  const targetDir = path.join(root, "native");
+  const store = createWorkspaceStore({ ...options, async checkFolderConnection(folder) {
+    assert.equal(folder, targetDir);
+    throw new Error("Already in LegalStorage");
+  } });
+  await assert.rejects(store.createWorkspace({ folderPath: targetDir }), /Already in LegalStorage/);
+  await assert.rejects(store.importConfig({ targetDir, archivePath: path.join(root, "unused.zip") }), /Already in LegalStorage/);
+  await assert.rejects(realpath(targetDir), { code: "ENOENT" });
+});

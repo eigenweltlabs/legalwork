@@ -29,7 +29,7 @@ test("checks regenerate the ignored bundle and verify the tracked screen invento
       "docs/user-guide", "apps/app/package.json", "apps/app/src/i18n",
       "apps/app/src/react-app/shell/app-root.tsx",
       "apps/app/src/react-app/domains/settings/shell/settings-page.tsx",
-      "packages/types/src/project-template-strings.ts",
+      "packages/types/src/project-field-strings.ts",
     ]) {
       const destination = join(root, path);
       mkdirSync(dirname(destination), { recursive: true });

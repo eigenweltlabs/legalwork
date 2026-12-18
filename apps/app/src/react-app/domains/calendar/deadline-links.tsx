@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, ArrowUpRight, Download, FolderOpen, Loader2, MessageSquare, Paperclip, Plus, X } from "lucide-react";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { readWorkspaceFileDrag, hasWorkspaceFileDrag } from "@/app/lib/workspace-file-drag";
 import { Button } from "@/components/ui/button";
@@ -28,7 +29,7 @@ export function DeadlineLinks(props: {
   const [sessionPicker, setSessionPicker] = useState(false);
   const [picker, setPicker] = useState(false), [over, setOver] = useState(false), [busy, setBusy] = useState(false), [search, setSearch] = useState("");
   const links = useQuery({ queryKey: ["calendar-links", props.client.baseUrl, props.workspaceId, search], queryFn: () => props.client.calendarLinks(props.workspaceId, search) });
-  const sessionOptions = (links.data?.sessions ?? []).filter(session => !props.sessionIds.includes(session.id)).map(session => ({ value: session.id, label: session.title }));
+  const sessionOptions = (links.data?.sessions ?? []).filter(session => !props.sessionIds.includes(session.id)).map(session => ({ value: session.id, label: getDisplaySessionTitle(session.title) }));
   const append = (paths: string[]) => {
     const next = [...new Set([...props.attachmentPaths, ...paths])];
     if (next.length > 50) { toast.error(t("calendar.attachment_limit")); return; }
@@ -94,7 +95,7 @@ export function DeadlineLinks(props: {
       <input ref={input} type="file" multiple className="hidden" onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
       {over && <p className="px-2 pb-3 text-xs text-muted-foreground">{t("calendar.attachments_hint")}</p>}
       {props.sessionIds.length > 0 && <ul className="space-y-1" aria-label={t("calendar.linked_sessions")}>{props.sessionIds.map(id => <li key={id} className="flex min-w-0 items-center gap-2 rounded-lg bg-muted/30 px-2">
-        <Button type="button" variant="ghost" className="h-auto min-w-0 flex-1 justify-start px-0 py-2 text-xs font-normal" disabled={props.disabled || busy} onClick={() => { props.onClose(); navigate(workspaceSessionRoute(props.projectId, id)); }}><MessageSquare className="size-3.5 shrink-0 text-muted-foreground" /><span className="truncate">{links.data?.sessions.find(session => session.id === id)?.title ?? t("calendar.linked_session")}</span><ArrowUpRight className="ml-auto size-3 shrink-0 text-muted-foreground" /></Button>
+        <Button type="button" variant="ghost" className="h-auto min-w-0 flex-1 justify-start px-0 py-2 text-xs font-normal" disabled={props.disabled || busy} onClick={() => { props.onClose(); navigate(workspaceSessionRoute(props.projectId, id)); }}><MessageSquare className="size-3.5 shrink-0 text-muted-foreground" /><span className="truncate">{getDisplaySessionTitle(links.data?.sessions.find(session => session.id === id)?.title, t("calendar.linked_session"))}</span><ArrowUpRight className="ml-auto size-3 shrink-0 text-muted-foreground" /></Button>
         <Button type="button" variant="ghost" size="icon-xs" aria-label={t("calendar.unlink_session")} disabled={props.disabled} onClick={() => props.onSessions(props.sessionIds.filter(value => value !== id))}><X /></Button>
       </li>)}</ul>}
       {props.attachmentPaths.length > 0 && <ul className="space-y-1" aria-label={t("calendar.attachments")}>{props.attachmentPaths.map(path => <li key={path} className="flex min-w-0 items-center gap-2 rounded-lg bg-muted/30 px-2 py-1.5">

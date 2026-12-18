@@ -6,8 +6,7 @@ import { SidebarMenuSubButton } from "../src/components/ui/sidebar";
 import { FolderIcon } from "../src/react-app/design-system/folder-icon";
 
 import type { WorkspaceSessionGroup } from "../src/app/types";
-import { allProjectSessions } from "../src/react-app/domains/session/sidebar/session-project-hover";
-import { getRecentProjectSessions, orderRootSessions, type SessionListItem } from "../src/react-app/domains/session/sidebar/utils";
+import { allProjectSessions, getRecentProjectSessions, orderRootSessions, type SessionListItem } from "../src/react-app/domains/session/sidebar/utils";
 
 describe("sidebar accessibility", () => {
   test("session actions are native buttons and expose the current page", () => {

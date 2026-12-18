@@ -6,7 +6,6 @@ import { z } from "zod";
 import type { FileBase, FileBaseStore } from "./project-file-sync.js";
 import type { ReviewBase, ReviewBaseStore } from "./project-review-sync.js";
 import type { RemoteFileIndex } from "./eigenwelt-project-storage.js";
-import type { ProjectItemsIndex } from "./project-items-storage.js";
 import { remoteProjectSchema, type RemoteProject, type RemoteProjectFile } from "./eigenwelt-projects.js";
 import { openSqlite, runtimeDbPath, type Row, type SqliteHandle } from "./runtime-db.js";
 import type { ServerConfig } from "./types.js";
@@ -96,12 +95,8 @@ export const PROJECT_SYNC_SCHEMA = [
     project_id TEXT PRIMARY KEY NOT NULL,
     seq INTEGER NOT NULL
   )`,
-  // A layout 2 project's notes and reviews at the firm as last listed (without their bodies), and their change number.
-  `CREATE TABLE IF NOT EXISTS project_items_index (
-    project_id TEXT PRIMARY KEY NOT NULL,
-    seq INTEGER NOT NULL,
-    items_json TEXT NOT NULL
-  )`,
+  // The old item sync's listing of a layout 2 project's notes and reviews: they are Back Office records now (project-item-records.ts).
+  "DROP TABLE IF EXISTS project_items_index",
   // Copies kept when both sides changed a file, until the user dismisses them.
   `CREATE TABLE IF NOT EXISTS project_conflicts (
     project_id TEXT NOT NULL,
@@ -188,10 +183,13 @@ const scopeSchema = z.object({
   calendar: z.boolean().default(true),
 });
 
+const roleSchema = z.enum(["viewer", "editor", "manager"]);
 export const projectSyncSettingsSchema = z.object({
   access: z.enum(["org", "members"]),
   memberIds: z.array(z.string().min(1).max(255)).max(500),
   scope: scopeSchema,
+  orgRole: roleSchema.optional(),
+  roles: z.record(z.string(), roleSchema).optional(),
 });
 
 const fieldSchema = projectFieldSchema;
@@ -210,11 +208,10 @@ const opSchema = z.discriminatedUnion("kind", [
     order: z.array(z.string()).nullable(),
     changedAt: z.string(),
   }),
-  z.object({ kind: z.literal("settings"), settings: projectSyncSettingsSchema }),
+  // `sharing: false`: who has the project did not change, so only what it syncs goes.
+  z.object({ kind: z.literal("settings"), settings: projectSyncSettingsSchema, sharing: z.boolean().optional() }),
   z.object({ kind: z.literal("stop") }),
-  // A layout 2 project's shared folder connection, as it is when it goes out, or taken off the project.
-  z.object({ kind: z.literal("connection"), id: z.string().uuid() }),
-  z.object({ kind: z.literal("connection-removed"), id: z.string().uuid() }),
+  // `connection` and `connection-removed` of earlier versions become folder connection records (project-connection-records.ts).
 ]);
 
 /** A local write to a project record, waiting to be pushed. */
@@ -414,9 +411,11 @@ export class ProjectSyncStore {
       this.db.run("DELETE FROM project_file_base_text WHERE project_id = ?", [id]);
     }
     this.db.run("DELETE FROM project_review_base WHERE project_id = ?", [link.projectId]);
+    // A layout 2 project's notes and reviews against each directory's records (project-item-records.ts): the copy is gone, or another project now.
+    for (const table of ["project_file_base", "project_file_base_text", "project_review_base"]) this.db.run(`DELETE FROM ${table} WHERE project_id LIKE ?`, [`items:%:${link.projectId}`]);
+    if (this.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_item_records'")) this.db.run("DELETE FROM project_item_records WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_remote_files WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_remote_seq WHERE project_id = ?", [link.projectId]);
-    this.db.run("DELETE FROM project_items_index WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_conflicts WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_recording_exports WHERE project_id = ?", [link.projectId]);
     this.db.run("DELETE FROM project_links WHERE workspace_id = ?", [workspaceId]);
@@ -509,22 +508,6 @@ export class ProjectSyncStore {
   }
 
   /** Forget what both sides last agreed on: the next round treats every file as new on both sides. */
-  itemsIndex(projectId: string): ProjectItemsIndex {
-    const itemSchema = z.object({ path: z.string(), kind: z.enum(["note", "review"]), key: z.string(), sha256: z.string(), version: z.string(), size: z.number() });
-    return {
-      read: () => {
-        const row = this.db.get("SELECT seq, items_json FROM project_items_index WHERE project_id = ?", [projectId]);
-        const items = row ? z.array(itemSchema).safeParse(jsonOf(text(row.items_json))) : null;
-        return row && items?.success ? { seq: nullableNumber(row.seq) ?? 0, items: items.data } : null;
-      },
-      save: (seq, items) => this.db.run(
-        "INSERT INTO project_items_index (project_id, seq, items_json) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET seq = excluded.seq, items_json = excluded.items_json",
-        [projectId, seq, JSON.stringify(items)],
-      ),
-      clear: () => this.db.run("DELETE FROM project_items_index WHERE project_id = ?", [projectId]),
-    };
-  }
-
   clearFileBase(projectId: string): void {
     this.db.run("DELETE FROM project_file_base WHERE project_id = ?", [projectId]);
     this.db.run("DELETE FROM project_file_base_text WHERE project_id = ?", [projectId]);

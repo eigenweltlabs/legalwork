@@ -8,11 +8,11 @@
 // partner's inbox backwards.
 
 import { alias, type AnyPgColumn } from "drizzle-orm/pg-core";
-import { and, type AnyColumn, asc, eq, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
+import { and, type AnyColumn, asc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "../db/client.ts";
-import { dataDirTaskSettings, dataDirTaskSources, dataDirUsers, intakeTaskNotes, intakeTasks } from "../db/schema.ts";
+import { dataDirSubmissions, dataDirTaskSettings, dataDirTaskSources, dataDirUsers, intakeTaskNotes, intakeTasks } from "../db/schema.ts";
 import { listAttachments } from "./attachment-storage.ts";
 import { taskProjectVisible } from "../projects/access.ts";
 import { taskDueDateWire } from "./dates.ts";
@@ -71,6 +71,25 @@ export async function loadTaskNotes(orgId: string, taskId: string): Promise<Inta
     .where(and(eq(intakeTaskNotes.orgId, orgId), eq(intakeTaskNotes.taskId, taskId)))
     .orderBy(asc(intakeTaskNotes.createdAt), asc(intakeTaskNotes.id));
   return rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
+}
+
+/** The submission half of `GET /tasks/:id`, for every task of a page at once. */
+export async function loadSubmissions(orgId: string, ids: string[]) {
+  if (ids.length === 0) return new Map<string, unknown>();
+  const rows = await db
+    .select({
+      id: dataDirSubmissions.id,
+      channel: dataDirSubmissions.channel,
+      senderEmail: dataDirSubmissions.senderEmail,
+      authResults: dataDirSubmissions.authResults,
+      rawPayload: dataDirSubmissions.rawPayload,
+      decision: dataDirSubmissions.permissionDecision,
+      reason: dataDirSubmissions.permissionReason,
+      receivedAt: dataDirSubmissions.receivedAt,
+    })
+    .from(dataDirSubmissions)
+    .where(and(eq(dataDirSubmissions.orgId, orgId), inArray(dataDirSubmissions.id, ids)));
+  return new Map(rows.map((row) => [row.id, { ...row, receivedAt: row.receivedAt.toISOString() }]));
 }
 
 // --- Tasks ------------------------------------------------------------------

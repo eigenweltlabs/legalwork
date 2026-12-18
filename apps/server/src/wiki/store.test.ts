@@ -538,6 +538,23 @@ test("forgetting and reattaching a default local wiki retains its engine workspa
 });
 
 describe("A wiki's folders", () => {
+  test.skipIf(process.platform !== "darwin" && process.platform !== "win32")("a wiki can link LegalStorage directly but cannot reuse its OS mirror", async () => {
+    const { root, store } = await fixture();
+    const mount = process.platform === "win32"
+      ? join(root, "legalstorage-explorer", "a".repeat(64), "LegalStorage")
+      : join(root, "Library", "CloudStorage", "LegalWork-LegalStorage");
+    await mkdir(mount, { recursive: true });
+    const alias = join(root, "Shortcut");
+    await symlink(mount, alias, process.platform === "win32" ? "junction" : "dir");
+    const error = { code: "legal_storage_native_folder" };
+    await expect(store.create({ name: "Test", root: join(alias, "Missing"), template: "blank" })).rejects.toMatchObject(error);
+    await expect(realpath(join(mount, "Missing"))).rejects.toMatchObject({ code: "ENOENT" });
+    const wiki = await store.create({ name: "Allowed", template: "blank" });
+    await expect(store.update(wiki.id, { folders: [{ kind: "local", name: "Client", path: alias }] })).rejects.toMatchObject(error);
+    const saved = await store.update(wiki.id, { folders: [{ kind: "storage", rootId: "firm", name: "Client", path: "Client" }] });
+    expect(saved.folders).toMatchObject([{ kind: "storage", rootId: "firm", path: "Client" }]);
+  });
+
   test("are kept as chosen, each once, by their real path here; a folder in the wiki is refused; the agent's file tools may use them", async () => {
     const { root, config, store } = await fixture();
     const wiki = await store.create({ name: "Research", root: join(root, "content"), template: "blank" });

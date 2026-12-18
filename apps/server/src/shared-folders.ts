@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, posix, win32 } from "node:path";
 import { z } from "zod";
+import type { FolderLink } from "@legalwork/types/file-storage";
+import { folderLinkSchema } from "./file-storage/schema.js";
 import type { ProjectFolderLocation, ProjectRemote, ProjectRemoteFolder, ProjectSharedFolder } from "@legalwork/types/workspace";
-import { cloudPlace, cloudRoots, type CloudRoot } from "./cloud-folder.js";
+import { cloudPlace, cloudRoots, isLegalStorageMount, type CloudRoot } from "./cloud-folder.js";
 import { folderLocation, networkMounts, type Share } from "./folder-location.js";
 import { windowsNative } from "./windows-native/index.js";
 import { projectSharedFolderSchema, SHARED_FOLDER_CONNECTION } from "./project-schema.js";
@@ -30,7 +32,17 @@ export type Places = { mounts: { share: Share; root: string }[]; clouds: CloudRo
 const segments = (path: string) => path.split(/[\\/]+/).filter(Boolean);
 const folded = (path: string) => segments(path).join("/").toLowerCase();
 const isAddress = (server: string) => /^[\d.]+$/.test(server) || server.includes(":");
-const isDirectory = (path: string) => stat(path).then((info) => info.isDirectory(), () => false);
+// Shared folders can also be found by a shortcut or a marker. Exclude our
+// own mount before offering a match, probing a marker or connecting it.
+async function isSharedDirectory(path: string) {
+  if (isLegalStorageMount(path)) return false;
+  const info = await stat(path).catch(() => null);
+  if (!info?.isDirectory()) return false;
+  if (process.platform !== "darwin" && process.platform !== "win32") return true;
+  // Resolve only actual matches. A parent anywhere in the path can be a link.
+  const target = await realpath(path).catch(() => null);
+  return target !== null && !isLegalStorageMount(target);
+}
 
 /** OneDrive and SharePoint are one service here: Windows names a synced SharePoint library OneDrive's. */
 const serviceFamily = (service: string) => /^(onedrive|sharepoint)$/i.test(service) ? "microsoft" : service.toLowerCase();
@@ -239,7 +251,7 @@ async function candidatesOf(folder: ProjectSharedFolder, places: Places): Promis
 /** The folder on this computer, when its drive is connected or its sync app has it here now. */
 export async function findSharedFolder(folder: ProjectSharedFolder, places?: Places): Promise<string | undefined> {
   for (const candidate of await candidatesOf(folder, places ?? await sharedPlaces())) {
-    if (await isDirectory(candidate)) return candidate;
+    if (await isSharedDirectory(candidate)) return candidate;
   }
   return undefined;
 }
@@ -252,12 +264,24 @@ export async function findSharedFolder(folder: ProjectSharedFolder, places?: Pla
  * called. Not a document: never synced as one (hidden), never read as one.
  */
 export const FOLDER_MARKER = ".legalwork-folder.json";
-const markerSchema = z.object({ connections: z.array(z.string().max(100)).max(200) });
+// Both legacy record badges and portable connections use this file. Updating either must preserve the other.
+const markerSchema = z.object({
+  version: z.literal(1).optional(),
+  record: folderLinkSchema.optional(),
+  connections: z.array(z.string().max(100)).max(200).optional(),
+});
+
+async function readMarker(path: string) {
+  const data = await readFile(join(path, FOLDER_MARKER), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  return markerSchema.parse(data === undefined ? {} : JSON.parse(data));
+}
 
 /** The connections a folder's marker names; none without a (readable) marker. */
 export async function folderMarker(path: string): Promise<string[]> {
   try {
-    return markerSchema.parse(JSON.parse(await readFile(join(path, FOLDER_MARKER), "utf8"))).connections;
+    return (await readMarker(path)).connections ?? [];
   } catch {
     return [];
   }
@@ -274,11 +298,24 @@ export function hideFolderMarker(path: string): void {
 
 /** Marks a folder shared from this computer as the connection's. Best effort: a folder that takes no marker is still found by where it is. */
 export async function markSharedFolder(path: string, connectionId: string): Promise<void> {
-  const known = await folderMarker(path);
-  if (known.includes(connectionId)) return hideFolderMarker(path);
+  const { record, connections = [] } = await readMarker(path);
+  if (connections.includes(connectionId)) return hideFolderMarker(path);
+  await writeMarker(path, record, [...connections, connectionId].slice(-50));
+}
+
+export async function writeRecordMarker(path: string, record: FolderLink | null) {
+  const { connections = [] } = await readMarker(path);
+  await writeMarker(path, record ?? undefined, connections);
+}
+
+async function writeMarker(path: string, record: FolderLink | undefined, connections: string[]) {
+  if (!record && !connections.length) return rm(join(path, FOLDER_MARKER), { force: true });
+  const marker = {
+    ...(record && { version: 1, record }),
+    ...(connections.length && { about: "LegalWork recognizes this shared folder on colleagues' computers by this file. Leave it in place.", connections }),
+  };
   const temporary = join(path, `${FOLDER_MARKER}.${randomUUID()}.tmp`);
   try {
-    const marker = { about: "LegalWork recognizes this shared folder on colleagues' computers by this file. Leave it in place.", connections: [...known, connectionId].slice(-50) };
     await writeFile(temporary, `${JSON.stringify(marker, null, 2)}\n`, { flag: "wx" });
     // The new file replaces a hidden one but comes visible.
     await rename(temporary, join(path, FOLDER_MARKER));
@@ -306,11 +343,18 @@ function certainHere(folder: ProjectSharedFolder, candidate: string, places: Pla
  * folder (its marker names the connection, or it is at a place that is the
  * same for everyone), else `maybe`, a folder to offer that may be it.
  */
-export async function locateSharedFolder(folder: ProjectSharedFolder, places?: Places): Promise<{ at?: string; maybe?: string }> {
+export async function locateSharedFolder(
+  folder: ProjectSharedFolder,
+  places?: Places,
+  page?: ReadonlySet<string>,
+): Promise<{ at?: string; maybe?: string }> {
   const known = places ?? await sharedPlaces();
   const found: string[] = [];
-  for (const candidate of await candidatesOf(folder, known)) if (await isDirectory(candidate)) found.push(candidate);
-  const likely = await likelySharedFolders(folder, known);
+  // Files already knows which paths are present. Avoid probing unrelated drives for every visible record.
+  for (const candidate of await candidatesOf(folder, known)) {
+    if ((!page || page.has(candidate)) && await isSharedDirectory(candidate)) found.push(candidate);
+  }
+  const likely = await likelySharedFolders(folder, known, page);
   for (const candidate of [...found, ...likely]) {
     if ((await folderMarker(candidate)).includes(folder.id)) return { at: candidate };
   }
@@ -329,7 +373,7 @@ export async function likelySharedFolder(folder: ProjectSharedFolder, places?: P
   return (await likelySharedFolders(folder, places))[0];
 }
 
-async function likelySharedFolders(folder: ProjectSharedFolder, places?: Places): Promise<string[]> {
+async function likelySharedFolders(folder: ProjectSharedFolder, places?: Places, page?: ReadonlySet<string>): Promise<string[]> {
   if (folder.kind !== "cloud") return [];
   const wanted = segments(folder.path);
   const roots = (places ?? await sharedPlaces()).clouds.filter((cloud) => sameService(cloud.service, folder.service));
@@ -337,7 +381,7 @@ async function likelySharedFolders(folder: ProjectSharedFolder, places?: Places)
   for (let start = 1; start < wanted.length; start++) {
     for (const { root } of roots) {
       const candidate = join(root, ...wanted.slice(start));
-      if (await isDirectory(candidate)) found.push(candidate);
+      if ((!page || page.has(candidate)) && await isSharedDirectory(candidate)) found.push(candidate);
     }
   }
   return found;

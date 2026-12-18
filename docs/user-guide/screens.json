@@ -67,9 +67,39 @@
       "id": "manage-saved-login",
       "guide": "integrations.md",
       "source": "apps/app/src/react-app/domains/settings/pages/research-connection-dialog.tsx"
+    },
+    {
+      "id": "record-folder-fields",
+      "guide": "back-office.md",
+      "source": "apps/app/src/react-app/domains/back-office/record-folders.tsx"
+    },
+    {
+      "id": "link-folder-to-record",
+      "guide": "files-documents.md",
+      "source": "apps/app/src/react-app/domains/files/folder-link-dialog.tsx"
+    },
+    {
+      "id": "back-office-record-sharing",
+      "guide": "back-office.md",
+      "source": "apps/app/src/react-app/domains/back-office/record-sharing.tsx"
+    },
+    {
+      "id": "back-office-matter-addition",
+      "guide": "back-office.md",
+      "source": "apps/app/src/react-app/domains/back-office/matter-addition.tsx"
     }
   ],
   "panels": [
+    {
+      "id": "customize-chat-sidebar",
+      "guide": "apps.md",
+      "source": "apps/app/src/react-app/domains/session/sidebar/sidebar-customization.tsx"
+    },
+    {
+      "id": "first-project-suggestions",
+      "guide": "getting-started.md",
+      "source": "apps/app/src/react-app/domains/onboarding/first-projects.tsx"
+    },
     {
       "id": "session-costs",
       "guide": "settings-privacy.md",
@@ -136,6 +166,36 @@
       "source": "apps/app/src/react-app/domains/back-office/billing-preferences.tsx"
     },
     {
+      "id": "billing-members",
+      "guide": "time-tracking.md",
+      "source": "apps/app/src/react-app/domains/back-office/billing-members-setting.tsx"
+    },
+    {
+      "id": "project-creation-suggestions",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/domains/workspace/project-creation-suggestions.tsx"
+    },
+    {
+      "id": "project-creation-records",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/domains/workspace/project-creation-record-picker.tsx"
+    },
+    {
+      "id": "project-creation-folders",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/domains/workspace/project-creation-folders.tsx"
+    },
+    {
+      "id": "project-edit",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/domains/workspace/project-home.tsx"
+    },
+    {
+      "id": "project-sync-issues",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/domains/workspace/project-sync.tsx"
+    },
+    {
       "id": "project-field-editor",
       "guide": "projects-sharing.md",
       "source": "apps/app/src/react-app/domains/workspace/project-field-editor.tsx"
@@ -159,6 +219,16 @@
       "id": "back-office-model-settings",
       "guide": "back-office.md",
       "source": "apps/app/src/react-app/domains/back-office/model-editor.tsx"
+    },
+    {
+      "id": "back-office-access-rule",
+      "guide": "back-office.md",
+      "source": "apps/app/src/react-app/domains/back-office/access-rule-settings.tsx"
+    },
+    {
+      "id": "back-office-record-projects",
+      "guide": "back-office.md",
+      "source": "apps/app/src/react-app/domains/back-office/record-projects.tsx"
     },
     {
       "id": "project-record-links",
@@ -308,7 +378,17 @@
       "source": "apps/app/src/react-app/shell/app-root.tsx"
     },
     {
+      "path": "/workspace/:workspaceId/notes",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/shell/app-root.tsx"
+    },
+    {
       "path": "/workspace/:workspaceId/project",
+      "guide": "projects-sharing.md",
+      "source": "apps/app/src/react-app/shell/app-root.tsx"
+    },
+    {
+      "path": "/workspace/:workspaceId/recordings",
       "guide": "projects-sharing.md",
       "source": "apps/app/src/react-app/shell/app-root.tsx"
     },

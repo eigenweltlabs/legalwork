@@ -16,7 +16,7 @@ available, and you can still stop delegated work. Reconnect an eligible account
 to continue; ordinary project chats with your own model remain available.
 
 Click the Assistant avatar in the navigation rail to coordinate work across your
-projects. It appears below **Home** by default. The conversation uses the space beside the rail
+projects. It appears at the top of the rail by default. The conversation uses the space beside the rail
 and hides the chat sidebar. On first use, choose a name and appearance. Each
 calendar day has its own chat. Scroll up to load earlier conversations.
 
@@ -30,15 +30,14 @@ signed-in LegalWork account when available. It updates this context when you
 switch accounts or sign out. Your account profile is separate from the name
 and appearance you choose for the Assistant.
 
-Open **Customize navigation** using the gear at the top of the chat sidebar. Under **Main actions**, you can reorder every entry, and show or hide **Time tracking** and the other apps in the sidebar ([Apps](apps.md)). **Back Office** is always in the sidebar.
-Under **Chat sidebar**, tick **Sort projects by name** to list your projects and shared projects A–Z. New projects then take their place by name. Untick it to return to the order you dragged them into; dragging projects is off while sorting by name.
-Under **Main actions**, toggle **Your assistant** to show or hide it, or drag
-its handle to move it in the rail. Choose **Done** when finished.
-To change its name or avatar, click the assistant at the top of its conversation, or open
+The Assistant starts second on the mini sidebar. Drag its icon to move it, or right-click and choose **Unpin** to hide it. Open **More apps** to [pin it again](apps.md).
+
+Use the gear beside the chat sidebar name to open **Customize chat sidebar**. Choose **Sort projects by name** to list your projects and shared projects alphabetically. Turn it off to restore your manual order and drag projects again.
+
+To change the Assistant’s name or avatar, click the assistant at the top of its conversation, or open
 **Settings > Assistant**. You can also ask in chat, for example, “Call yourself Maya.”
 During first setup, saving the name shows the appearance picker in the conversation.
-The selected avatar appears in the navigation rail, Customize navigation, and
-Settings. Renaming later keeps the current appearance.
+The selected avatar appears in the mini sidebar and in Settings. Renaming later keeps the current appearance.
 
 To choose the Assistant's model, click its name or avatar at the top of the
 conversation, expand **Advanced**, and change **Model** or **Thinking effort**.
@@ -102,7 +101,7 @@ work to a worker. These notes are separate from its follow-up conditions.
 
 Ask the Assistant to find a project, check tasks or calendar entries, or delegate
 work to a project chat. Delegated research and scheduled work run in separate
-sessions and return their results to the Assistant. Permission requests remain
+chats and return their results to the Assistant. Permission requests remain
 yours to answer; delegation does not grant additional project access.
 
 Once a final result returns, the Assistant stops watching that delegated chat

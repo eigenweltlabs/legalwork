@@ -19,7 +19,7 @@ test("picker creation pins the directory and reserved identity, leaving no recor
     const id = crypto.randomUUID(), body = { id, create: true, objectId: "clients", revision: 0, values: { name: "New client" } };
     expect((await request("/records", { ...body, directoryId: "local:wrong-directory" })).status).toBe(409);
     expect((await request("/records", { ...body, directoryId, values: { name: "" } })).status).toBe(400);
-    expect(z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await (await request("/records/clients")).json()).records).toEqual([]);
+    expect(z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await (await request("/query", { objectId: "clients" })).json()).records).toEqual([]);
     const created = await request("/records", { ...body, directoryId });
     expect(created.status).toBe(200);
     expect(z.object({ record: BackOfficeRecordSchema }).parse(await created.json()).record.id).toBe(id);
@@ -27,7 +27,7 @@ test("picker creation pins the directory and reserved identity, leaving no recor
     expect(replay.status).toBe(200);
     expect(z.object({ record: BackOfficeRecordSchema }).parse(await replay.json()).record).toMatchObject({ id, revision: 1 });
     expect((await request("/records", { ...body, directoryId, values: { name: "Different client" } })).status).toBe(409);
-    expect(z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await (await request("/records/clients")).json()).records).toHaveLength(1);
+    expect(z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await (await request("/query", { objectId: "clients" })).json()).records).toHaveLength(1);
   } finally {
     await server.stop();
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }

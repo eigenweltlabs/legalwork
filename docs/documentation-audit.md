@@ -36,7 +36,7 @@ Paths below are repository-relative implementation references for maintainers. T
 
 ## Localization and packaging
 
-The generated reference includes every runtime-exported key/value in all 11 locale files, including shared project-template strings. English and German are selectable; nine archived tables are marked unshipped. Missing translations remain missing. The full reference and its runtime module are generated during builds and ignored by Git. The lookup script runs from the seeded workspace without the source repository or network.
+The generated reference includes every runtime-exported key/value in all 11 locale files, including shared project field strings. English and German are selectable; nine archived tables are marked unshipped. Missing translations remain missing. The full reference and its runtime module are generated during builds and ignored by Git. The lookup script runs from the seeded workspace without the source repository or network.
 
 The `legalwork-help` skill is embedded in `CORE_OPENCODE_FILES`, seeded/refreshed through `ensureWorkspaceFiles`, and named by the fixed capabilities prompt. It loads only the relevant manual topic and uses exact localized labels. Existing skills and shared workflow resources remain included. Builds regenerate the bundle; CI checks freshness before building.
 

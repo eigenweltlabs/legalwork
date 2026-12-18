@@ -1,3 +1,4 @@
+import { folderDirectory, pendingFolderDirectory, RecordFolders, tagPage } from "../file-storage/record-folders.js";
 import { beginFileAction } from "../time-capture/routes.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { eigenweltConnectionPlatformUrl } from "../eigenwelt-endpoints.js";
@@ -10,7 +11,7 @@ import { bindDriveConnection, driveFolderHere, drivePlace, driveService } from "
 import { nativeFilename } from "../file-storage/native-drive.js";
 import { registerProjectFolderRoutes } from "./project-folders.js";
 import { driveIcon } from "../file-storage/drive-icons.js";
-import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveLocation, folderInside, writeFolderLink } from "../file-storage/disk-drive.js";
+import { LEGALWORK_DRIVE_ID, diskDriveAdapter, diskLocations, driveFolder, driveLocation, folderInside, recordDirectory, recordDriveFolders, writeFolderLink } from "../file-storage/disk-drive.js";
 import { legalStorage, type LegalStorage } from "../legal-storage/client.js";
 import { legalStorageFiles, type LegalStorageAdapter } from "../legal-storage/adapter.js";
 import { registerCloudConnections } from "../file-storage/cloud-connections.js";
@@ -19,13 +20,13 @@ import { adapterBindings } from "../file-storage/service.js";
 import { projectLinkedFolders, readProjectDetails } from "../project-store.js";
 import { connectionFingerprint, projectFolderScopes } from "../file-storage/project-folders.js";
 import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
 import { workingCopy, snapshotWorkspaceFile, keepWorkspaceCopy } from "../file-storage/working-copy.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { StorageTransferEvent, StorageTransferProgress } from "@legalwork/types/file-storage";
+import type { FolderLink, RecordFolder, StorageTransferEvent, StorageTransferProgress } from "@legalwork/types/file-storage";
 import {
   storageInputSchema,
   storageSearchSchema,
@@ -33,6 +34,7 @@ import {
   storageTransferSchema,
   STORAGE_MAX_FILE_BYTES,
   folderLinkSchema,
+  folderFieldRequest,
 } from "../file-storage/schema.js";
 import { searchFilenames } from "../file-storage/filename-search.js";
 import { transferDestination, transferEntry } from "../file-storage/transfer.js";
@@ -303,6 +305,68 @@ export function registerStorageRoutes({
       team: shared.status,
     });
   });
+  // The folders that name a client or matter, for a new project of it: in Legal storage (the firm's records only), and on drives here
+  // as this computer linked or listed them. A firm that cannot be reached or does not know the question answers none.
+  const legalStorageFoldersOf = async (record: FolderLink): Promise<RecordFolder[]> => {
+    if (record.directoryId.startsWith("local:") || (await recordDirectory(config))?.directoryId !== record.directoryId) return [];
+    const firm = await legalStorageFiles(config).catch(() => null);
+    const found = await firm?.storage.recordFolders?.({ kind: record.objectId === "matters" ? "matter" : "client", id: record.recordId }).catch(() => null);
+    if (!firm || !found) return [];
+    return Promise.all(found.folders.map(async ({ folder, path: crumbs }): Promise<RecordFolder> => {
+      const path = await firm.adapter.pathOf(crumbs);
+      const records = await firm.adapter.list(path).then((page) => page.folder?.records, () => undefined);
+      return { kind: "legal-storage", folderId: folder.id, name: folder.name, path, ...(folder.permission === "viewer" ? { readOnly: true } : {}), ...(records ? { records } : {}) };
+    }));
+  };
+  const filing = async (ctx: RequestContext, directoryId: string, localCopy = false) => {
+    if (ctx.agentAccess || !personalOwner(ctx)) throw new ApiError(403, "folder_owner", "Open folder fields in LegalWork.");
+    const {dir} = await folderDirectory(config,directoryId);
+    return new RecordFolders(config,localCopy ? pendingFolderDirectory(dir) : dir,(id,write) => selected(ctx,write,id),legalStorageHere);
+  };
+  addRoute(routes, "POST", `${base}/folder-fields`, "client", async ctx => {
+    await workspace(ctx);
+    const parsed = folderFieldRequest.safeParse(await readJsonBodyLimited(ctx.request,16*1024));
+    if (!parsed.success) throw new ApiError(400,"folder_field","Choose a record and a folder.");
+    const input = parsed.data;
+    const run = async () => {
+      const service = await filing(ctx,input.directoryId,input.localCopy);
+      const data = await service.execute(input);
+      if (input.action === "preview" && input.draftMatter) return data;
+      const parent = service.dir.parent(input.recordId);
+      const result = {...data, canShare:service.dir.canShare(parent)};
+      if (input.action === "preview") return result;
+      const {objectId} = parent;
+      if ((input.fieldId && input.fieldId!=="folders") || (objectId!=="matters" && objectId!=="clients")) return result;
+      // Legacy pointers are live at the provider. Keep them there until someone explicitly unlinks them.
+      const source:FolderLink = {directoryId:input.localCopy ? "local:" + service.dir.device : input.directoryId,recordId:input.recordId,objectId};
+      const paths = await recordDriveFolders(config,source).catch(()=>[]);
+      const legacy = [...await legalStorageFoldersOf(source),...paths.map((path):RecordFolder=>({kind:"local",path,name:basename(path)}))]
+        .filter(folder=>!result.entries.some(({folder:current})=>folder.kind==="legal-storage" && current?.kind==="legal-storage"
+          ? folder.folderId===current.folderId : folder.kind==="local" && current?.kind==="local" && folder.path===current.path));
+      service.dir.parent(input.recordId);
+      return legacy.length ? {...result,legacy} : result;
+    };
+    if (input.action === "list" || input.action === "preview") return jsonResponse(await run());
+    requireClientScope(ctx,"collaborator");
+    ensureWritable(config);
+    return jsonResponse(await serializeWrite("record-folders:"+input.directoryId,run));
+  });
+  addRoute(routes, "GET", `${base}/record-folders`, "client", async (ctx) => {
+    await workspace(ctx);
+    const record = folderLinkSchema.safeParse(Object.fromEntries(ctx.url.searchParams));
+    if (!record.success) throw new ApiError(400, "invalid_record", "Choose a client or matter.");
+    // Agents reach only the drives added as connections: no folders found on this computer's drives.
+    const here = ctx.agentAccess ? [] : await recordDriveFolders(config, record.data).catch(() => []);
+    const folders: RecordFolder[] = [...await legalStorageFoldersOf(record.data), ...here.map((path): RecordFolder => ({ kind: "local", path, name: basename(path) }))];
+    if (personalOwner(ctx) && !ctx.agentAccess) {
+      const current = await filing(ctx,record.data.directoryId).then(service=>service.list(record.data.recordId)).catch(()=>[]);
+      const known = current.flatMap(item=>item.folder ? [item.folder] : []);
+      const key = (item: RecordFolder) => item.kind === "legal-storage" ? item.folderId : item.kind === "cloud" ? item.connectionId+":"+item.path : item.path;
+      const seen = new Set(known.map(key));
+      return jsonResponse({folders:[...known,...folders.filter(item=>!seen.has(key(item)))]});
+    }
+    return jsonResponse({ folders });
+  });
   addRoute(routes, "GET", `${base}/roots`, "client", async (ctx) => {
     const workspaceId = await workspace(ctx);
     const shared = await team.list(workspaceId);
@@ -504,8 +568,8 @@ export function registerStorageRoutes({
     if (firm) {
       const { storage, adapter } = await legalStorageHere();
       await storage.patchFolder(await legalStorageFolder(adapter, path), { record: record ? { kind: record.objectId === "matters" ? "matter" : "client", id: record.recordId } : null });
-    } else if (connection?.config.kind === "drive") await writeFolderLink(await folderInside(await driveFolderHere(connection.config.place), storagePath(path), driveService(connection.config.place)), record);
-    else await writeFolderLink(await driveFolder(ctx.params.storageId, storagePath(path)), record);
+    } else if (connection?.config.kind === "drive") await writeFolderLink(config, await folderInside(await driveFolderHere(connection.config.place), storagePath(path), driveService(connection.config.place)), record);
+    else await writeFolderLink(config, await driveFolder(ctx.params.storageId, storagePath(path)), record);
     return jsonResponse({ ok: true });
   });
   // Who has access to a folder of Legal storage, with which role, and what the folders above pass down.
@@ -618,7 +682,11 @@ export function registerStorageRoutes({
     const path = storagePath(ctx.url.searchParams.get("path") ?? "");
     const cursor = ctx.url.searchParams.get("cursor") ?? undefined;
     if (cursor && cursor.length > 16_384) throw new ApiError(400, "invalid_storage_cursor", "Invalid folder page.");
-    return jsonResponse(await withStorage(connection, (adapter) => adapter.list(path, cursor)));
+    return jsonResponse(await withStorage(connection, async adapter=>{
+      const page = await adapter.list(path,cursor);
+      if (!ctx.agentAccess && personalOwner(ctx)) await tagPage(config,connection,page,path,adapter).catch(()=>undefined);
+      return page;
+    }));
   });
   addRoute(routes, "POST", `${base}/:storageId/filename-search`, "client", async (ctx) => {
     const connection = await selected(ctx);
@@ -934,7 +1002,7 @@ export function registerStorageRoutes({
       },
       cancel() { closed = true; clearInterval(heartbeat); },
     });
-    return new Response(body, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" } });
+    return new Response(body, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" } });
   });
   addRoute(routes, "DELETE", `${base}/:storageId/file`, "client", async (ctx) => {
     const connection = await selected(ctx, true);

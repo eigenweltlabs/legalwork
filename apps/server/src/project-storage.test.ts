@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { completeProjectMigrationProgress, finishLocalProject, localProjectMigrationPending, markLocalProjectPublished, prepareLocalProject, prepareLocalProjects, projectFilePermissionRules, workspaceFileRoot } from "./project-storage.js";
+import { completeProjectMigrationProgress, finishLocalProject, localProjectMigrationPending, markLocalProjectPublished, moveLocalProjects, prepareLocalProject, prepareLocalProjects, projectFilePermissionRules, workspaceFileRoot } from "./project-storage.js";
 import { engineProjectStatus, writeNativeProjectProjection } from "./engine-project.js";
 import { readLegalworkWorkspaceConfig } from "./legalwork-workspace-config-store.js";
 import { listSkills } from "./skills.js";
@@ -11,6 +11,8 @@ import { saveEmailDraft } from "./email-drafts/store.js";
 import { createLocalProjectFolder, registerLocalProject, unregisterWorkspace } from "./routes/workspaces.js";
 import { startServer } from "./server.js";
 import type { ServerConfig } from "./types.js";
+import { randomUUID } from "node:crypto";
+import { ensureProjectId, projectStorageMoving, readProjectDetails } from "./project-store.js";
 import type { MigrationProgress } from "@legalwork/types/migration-progress";
 import { closeRuntimeOpencodeConfig } from "./runtime-opencode-config-store.js";
 
@@ -396,4 +398,21 @@ test("file APIs read and write connected documents and local attachments, includ
   await rm(f.source, { recursive: true });
   const retained = await fetch(`${base}/files/content?path=.legalwork%2Fattachments%2Fmail.txt`, { headers });
   expect(retained.status).toBe(200);
+});
+
+test("the startup move holds its projects from the first copy until the registry points at their new place, and a details write then goes there", async () => {
+  const f = await fixture();
+  const held: boolean[] = [];
+  let asked: Promise<unknown> | undefined;
+  await moveLocalProjects(f.config, async () => {
+    // Published (the registry cutover): the project is still held, under its old and its new folder.
+    held.push(projectStorageMoving(f.source), projectStorageMoving(f.config.workspaces[0]!.path));
+    asked = ensureProjectId(f.source, randomUUID());
+  });
+  expect(held).toEqual([true, true]);
+  await asked;
+  const moved = f.config.workspaces[0]!;
+  expect(moved.path).not.toBe(f.source);
+  expect((await readProjectDetails(moved.path)).projectId).toBeString();
+  expect(projectStorageMoving(moved.path)).toBe(false);
 });

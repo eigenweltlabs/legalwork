@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, AlertTriangle, CloudOff, Eye, FolderPlus, Info, Loader2, Plug, Trash2, X } from "lucide-react";
 import type { StorageRoot } from "@legalwork/types/file-storage";
 import { SHARED_FOLDER_CONNECTION, type ProjectFolderStatus } from "@legalwork/types/workspace";
-import { pickDirectory } from "@/app/lib/desktop";
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +57,7 @@ export function useChangeProjectFolders(client: LegalworkServerClient | null | u
     try {
       queries.setQueryData(connectionsKey(client, workspaceId), { layout: 2, folders: (await operation()).folders });
       void queries.invalidateQueries({ predicate: (query) => Boolean(workspaceId) && query.queryKey.includes(workspaceId) && query.queryKey[0] !== "project-folder-connections" });
+      void queries.invalidateQueries({ queryKey: ["back-office", client?.baseUrl, "folder-fields"] });
       if (done) toast.success(done);
       return true;
     } catch (error) {
@@ -130,7 +131,7 @@ export function MissingDriveFolder(props: { client: LegalworkServerClient; works
   if (folder.state !== "missing" || !(folder.kind === "local" || (folder.kind === "cloud" && folder.remote?.connectionId === SHARED_FOLDER_CONNECTION))) return null;
   const use = (path: string) => void change(() => props.client.chooseProjectFolderHere(props.workspaceId, folder.id, path), t("project_folders.here_connected", { name: folder.name }));
   const choose = async () => {
-    const picked = await pickDirectory({ title: t("project_folders.here_choose_title", { name: folder.name }) });
+    const picked = await pickConnectionFolder(t("project_folders.here_choose_title", { name: folder.name }));
     if (typeof picked === "string" && picked) use(picked);
   };
   return <div className={cn("flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-muted-foreground", props.className)}>

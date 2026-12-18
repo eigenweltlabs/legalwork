@@ -10,10 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import type { CreateProjectInput } from "../workspace/create-project-modal";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { FolderKindIcon, driveOf, useFolderPicker, type PickedFolder } from "../workspace/project-folder-picker";
-import { useProjectTemplateCatalog } from "../workspace/project-template-catalog";
-import { ProjectTemplateSelect } from "../workspace/project-template-select";
-import { useProjectDefaultsStore } from "../workspace/project-defaults-store";
-import { CoverBackButton, StepDots } from "./onboarding-cover";
+import { CoverBackButton, CoverSkipButton, StepDots } from "./onboarding-cover";
 import type { OnboardingProgress } from "./onboarding-steps";
 
 export type ProjectCreatePhase = "project" | "engine";
@@ -38,7 +35,7 @@ export function WelcomePage(props: {
             <StepDots step={props.progress.step} total={props.progress.total} />
             <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.04em]">{t("welcome.title")}</h1>
             <p className="mt-3 text-[14px] leading-[1.6] text-dls-secondary">{t("welcome.intro")}</p>
-            {props.error ? <p role="alert" className="mt-6 text-sm leading-relaxed text-destructive">{props.error}{!props.connected && props.onRetryConnection ? <Button type="button" variant="link" onClick={props.onRetryConnection}>{t("projects.templates.reload")}</Button> : null}</p> : null}
+            {props.error ? <p role="alert" className="mt-6 text-sm leading-relaxed text-destructive">{props.error}{!props.connected && props.onRetryConnection ? <Button type="button" variant="link" onClick={props.onRetryConnection}>{t("onboarding.retry")}</Button> : null}</p> : null}
             <div className="mt-8">
               <Button type="button" size="lg" className="h-11 w-full justify-center rounded-lg" disabled={props.busy} onClick={() => void props.onStart()}>
                 {props.busy ? <><Loader2 className="animate-spin" />{t("welcome.preparing")}</> : t("welcome.get_started")}
@@ -67,16 +64,13 @@ type ProjectStepProps = {
   busy?: boolean;
   busyPhase?: ProjectCreatePhase | null;
   error?: string | null;
-  progress: OnboardingProgress;
+  progress?: OnboardingProgress;
+  onSkip?: () => void;
 };
 
-/** The last step: the member's first project, where LegalWork then opens. */
+/** First visit to an empty Projects page. */
 export function ProjectStep(props: ProjectStepProps) {
   const id = useId();
-  const catalog = useProjectTemplateCatalog(props.client ?? null);
-  const defaultTemplateId = useProjectDefaultsStore((state) => state.defaultTemplateId);
-  const [selection, setTemplateId] = useState<string | null | undefined>();
-  const templateId = selection === undefined ? defaultTemplateId : selection;
   const [name, setName] = useState("");
   // As in Create project: Legal storage, drives and sync folders, connected storage or this computer. A new pick replaces the folder.
   const [folder, setFolder] = useState<PickedFolder | null>(null);
@@ -95,16 +89,15 @@ export function ProjectStep(props: ProjectStepProps) {
       <div className="mx-auto flex min-h-full w-full max-w-[448px] flex-col px-6 pb-6 pt-12 sm:pb-8">
         <main className="flex w-full flex-1 items-center py-12">
           <div className="w-full">
-            <StepDots step={props.progress.step} total={props.progress.total} />
+            {props.progress && <StepDots {...props.progress} />}
             <h1 className="text-[32px] font-medium leading-[1.15] tracking-[-0.04em]">{t("welcome.project_title")}</h1>
             <p className="mt-3 text-[14px] leading-[1.6] text-dls-secondary">{t("welcome.project_description")}</p>
             <form className="mt-8 space-y-6" aria-busy={props.busy} onSubmit={(event) => {
               event.preventDefault();
-              if (disabled || !catalog.ready || !name.trim()) return;
+              if (disabled || !name.trim()) return;
               setPickError(null);
               void props.onCreateProject({
                 name: name.trim(),
-                templateId,
                 templateLanguage: currentLocale(),
                 // A project with folder connections: the folder picked, or the default new folder.
                 ...(folder ? { folders: [folder.input] } : { folderMode: "default" }),
@@ -113,10 +106,6 @@ export function ProjectStep(props: ProjectStepProps) {
               <div className="space-y-2">
                 <label htmlFor={`${id}-name`} className="text-[13px] font-medium">{t("projects.name")}</label>
                 <Input id={`${id}-name`} name="projectName" autoFocus required maxLength={120} autoComplete="off" placeholder={t("welcome.project_name_placeholder")} value={name} disabled={disabled} onChange={(event) => setName(event.target.value)} className="h-11 rounded-lg bg-background px-3 text-sm" />
-              </div>
-              <div className="space-y-2">
-                <div className="text-[13px] font-medium">{t("projects.templates.template")}</div>
-                <ProjectTemplateSelect value={templateId} onChange={setTemplateId} disabled={disabled || !catalog.ready} />
               </div>
               <fieldset disabled={disabled}>
                 <legend className="mb-2 text-[13px] font-medium">{t("welcome.project_folders")} <span className="ml-1 font-normal text-muted-foreground">{t("welcome.project_optional")}</span></legend>
@@ -133,10 +122,9 @@ export function ProjectStep(props: ProjectStepProps) {
                 ) : null}
               </fieldset>
               {props.client && picker.dialog}
-              {catalog.isError ? <p role="alert" className="text-sm text-destructive">{t("projects.templates.load_failed")} <Button type="button" variant="link" onClick={() => void catalog.refetch()}>{t("projects.templates.reload")}</Button></p> : null}
               {error ? <p role="alert" className="text-sm leading-relaxed text-destructive">{error}</p> : null}
               <div className="pt-2">
-                <Button type="submit" size="lg" className="h-11 w-full justify-center rounded-lg" disabled={disabled || !catalog.ready || !name.trim()}>
+                <Button type="submit" size="lg" className="h-11 w-full justify-center rounded-lg" disabled={disabled || !name.trim()}>
                   {props.busy ? <><Loader2 className="animate-spin" />{t("projects.creating")}</> : t("welcome.project_create")}
                 </Button>
                 <p role="status" aria-live="polite" className={props.busy ? "mt-3 text-center text-xs leading-5 text-muted-foreground" : "sr-only"}>
@@ -146,6 +134,7 @@ export function ProjectStep(props: ProjectStepProps) {
             </form>
           </div>
         </main>
+        {props.onSkip && <footer className="flex min-h-9 items-center justify-end"><CoverSkipButton label={t("onboarding.skip")} disabled={disabled} onClick={props.onSkip} /></footer>}
         {props.onBack ? (
           <footer className="flex min-h-9 items-center">
             <CoverBackButton label={t("onboarding.back")} disabled={disabled} onClick={props.onBack} />

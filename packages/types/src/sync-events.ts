@@ -32,6 +32,8 @@ const SyncPokeSchema = z.object({
   wikis: z.boolean().optional(),
   projectNotes: z.boolean().optional(),
   backOffice: z.boolean().optional(),
+  /** With `backOffice`, from the firm: the containers that changed (`core`, any other by digest); absent or null: any. */
+  backOfficeContainers: z.array(z.string()).nullable().optional(),
   tasks: z.boolean().optional(),
   policy: z.boolean().optional(),
   hub: z.boolean().optional(),

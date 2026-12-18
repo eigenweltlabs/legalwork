@@ -1,19 +1,11 @@
 import { describe, expect, test, afterEach, spyOn } from "bun:test";
 
 import {
-  intakeCreateTask,
-  intakeDownloadAttachment,
-  intakeGetTask,
   intakeListMembers,
-  intakeListTasks,
-  intakePatchTask,
   intakeRequest,
-  intakeUploadAttachments,
   requireIntakeClient,
-  EIGENWELT_INTAKE_MAX_UPLOAD_FILES,
   type IntakeClient,
 } from "./eigenwelt-intake.js";
-import { ApiError } from "./errors.js";
 
 const client: IntakeClient = { platformURL: "https://platform.test", platformToken: "tok_secret" };
 
@@ -58,28 +50,6 @@ function headerOf(call: FetchCall, name: string): string | undefined {
   return headers[name];
 }
 
-const TASK = {
-  id: "task_1",
-  endpointId: "ep_1",
-  endpointName: "Intake",
-  submissionId: "sub_1",
-  title: "Review NDA",
-  description: "Counterparty sent an NDA",
-  status: "in_progress",
-  priority: 2,
-  dueDate: "2026-09-30T00:00:00.000Z",
-  assigneeUserId: "user_1",
-  assigneeName: "Ada",
-  assignmentNote: null,
-  workflowHubItemId: null,
-  workflowVersion: null,
-  cloudRunId: null,
-  lastLocalRunAt: null,
-  attachments: [{ id: "att_1", filename: "nda.pdf", contentType: "application/pdf", size: 1024 }],
-  createdAt: "2026-09-01T00:00:00.000Z",
-  updatedAt: "2026-09-02T00:00:00.000Z",
-};
-
 describe("requireIntakeClient", () => {
   test("rejects a stored URL outside the trusted deployment allowlist", () => {
     process.env.EIGENWELT_PLATFORM_URL = "https://platform.test";
@@ -100,66 +70,6 @@ describe("requireIntakeClient", () => {
     } catch (error) {
       expect(error).toMatchObject({ status: 403, code: "intake_not_connected" });
     }
-  });
-});
-
-describe("intakeListTasks", () => {
-  test("uses date-only deadlines from a new platform and retains old-platform timestamps", async () => {
-    stubFetch(() => jsonResponse({ tasks: [{ ...TASK, dueDate: "2026-10-07T00:00:00", dueDateDay: "2026-10-07" }], nextCursor: null }));
-    expect((await intakeListTasks(client)).tasks[0].dueDate).toBe("2026-10-07");
-    stubFetch(() => jsonResponse({ tasks: [{ ...TASK, dueDate: "2026-10-07T14:30:00.000Z" }], nextCursor: null }));
-    expect((await intakeListTasks(client)).tasks[0].dueDate).toBe("2026-10-07T14:30:00.000Z");
-  });
-  test("shapes the filter/sort/paging query and carries the bearer token", async () => {
-    stubFetch(() => jsonResponse({ tasks: [TASK], nextCursor: "cur_2" }));
-    const page = await intakeListTasks(client, {
-      assignee: "user_1",
-      status: "open",
-      endpointId: "ep_1",
-      sort: "priority",
-      order: "asc",
-      limit: 25,
-      cursor: "cur_1",
-    });
-
-    expect(calls).toHaveLength(1);
-    const url = new URL(calls[0].url);
-    expect(url.origin + url.pathname).toBe("https://platform.test/api/intake/tasks");
-    expect(Object.fromEntries(url.searchParams)).toEqual({
-      assignee: "user_1",
-      status: "open",
-      endpointId: "ep_1",
-      sort: "priority",
-      order: "asc",
-      limit: "25",
-      cursor: "cur_1",
-    });
-    expect(calls[0].init.method).toBe("GET");
-    expect(headerOf(calls[0], "Authorization")).toBe("Bearer tok_secret");
-    expect(calls[0].init.body).toBeUndefined();
-
-    expect(page.nextCursor).toBe("cur_2");
-    expect(page.tasks).toHaveLength(1);
-    expect(page.tasks[0]).toMatchObject({ id: "task_1", status: "in_progress", priority: 2 });
-    expect(page.tasks[0].attachments[0]).toEqual({
-      id: "att_1",
-      filename: "nda.pdf",
-      contentType: "application/pdf",
-      size: 1024,
-    });
-  });
-
-  test("omits absent params and normalizes a page with no cursor", async () => {
-    stubFetch(() => jsonResponse({ tasks: [] }));
-    const page = await intakeListTasks(client);
-    expect(calls[0].url).toBe("https://platform.test/api/intake/tasks");
-    expect(page).toEqual({ tasks: [], nextCursor: null });
-  });
-
-  test("drops tasks the platform returned without an id", async () => {
-    stubFetch(() => jsonResponse({ tasks: [TASK, { title: "no id" }, null], nextCursor: null }));
-    const page = await intakeListTasks(client);
-    expect(page.tasks.map((task) => task.id)).toEqual(["task_1"]);
   });
 });
 
@@ -185,9 +95,17 @@ describe("platform answers that are not intake answers", () => {
     }
   });
 
+  test("a firm's refusal of a timesheet read stays a refusal, with or without a window", async () => {
+    stubFetch(() => Response.json({ message: "Check the window." }, { status: 422 }));
+    for (const path of ["/api/back-office/timesheet", "/api/back-office/timesheet?from=2026-03-01&to=2026-03-31"])
+      await expect(intakeRequest(client, "GET", path)).rejects.toMatchObject({
+        status: 422, code: "intake_invalid_request", message: "Check the window.",
+      });
+  });
+
   test("refuses a redirect instead of following it to the sign-in page", async () => {
     stubFetch(() => new Response(null, { status: 307, headers: { Location: "/sign-in" } }));
-    await expect(intakeListTasks(client)).rejects.toMatchObject({
+    await expect(intakeListMembers(client)).rejects.toMatchObject({
       status: 502,
       code: "intake_redirected",
     });
@@ -202,143 +120,10 @@ describe("platform answers that are not intake answers", () => {
           headers: { "Content-Type": "text/html" },
         }),
     );
-    await expect(intakeListTasks(client)).rejects.toMatchObject({
+    await expect(intakeListMembers(client)).rejects.toMatchObject({
       status: 502,
       code: "intake_bad_response",
     });
-  });
-});
-
-describe("intakeGetTask", () => {
-  test("requests one task and relays the submission untouched", async () => {
-    stubFetch(() => jsonResponse({ task: TASK, submission: { rawPayload: "…" } }));
-    const detail = await intakeGetTask(client, "task 1/2");
-    // The id is encoded, so a task id can never inject a path segment.
-    expect(calls[0].url).toBe("https://platform.test/api/intake/tasks/task%201%2F2");
-    expect(detail.task.id).toBe("task_1");
-    expect(detail.submission).toEqual({ rawPayload: "…" });
-    expect(detail.notes).toEqual([]);
-  });
-
-  test("relays the task's history, dropping entries it cannot show", async () => {
-    stubFetch(() =>
-      jsonResponse({
-        task: TASK,
-        submission: null,
-        notes: [
-          { id: "n1", body: "Prüfvermerk erstellt.", source: "agent", authorUserId: "u1", authorName: "Ada", authorEmail: "ada@kanzlei.de", createdAt: "2026-09-15T09:20:42.000Z" },
-          { id: "n2", body: "", source: "member", authorUserId: "u2" },
-          { body: "no id" },
-          { id: "n3", body: "Gegengelesen.", source: "robot", authorUserId: "u2", createdAt: "2026-09-15T10:00:00.000Z" },
-        ],
-      }),
-    );
-    const detail = await intakeGetTask(client, "task_1");
-    expect(detail.notes).toEqual([
-      { id: "n1", body: "Prüfvermerk erstellt.", source: "agent", authorUserId: "u1", authorName: "Ada", authorEmail: "ada@kanzlei.de", createdAt: "2026-09-15T09:20:42.000Z" },
-      // An unknown source is shown as a member's, never promoted to an agent's.
-      { id: "n3", body: "Gegengelesen.", source: "member", authorUserId: "u2", authorName: null, authorEmail: null, createdAt: "2026-09-15T10:00:00.000Z" },
-    ]);
-  });
-
-  test("fails loudly when the platform returns no usable task", async () => {
-    stubFetch(() => jsonResponse({ task: { title: "no id" } }));
-    await expect(intakeGetTask(client, "task_1")).rejects.toMatchObject({
-      status: 502,
-      code: "intake_request_failed",
-    });
-  });
-});
-
-describe("intakePatchTask", () => {
-  test("sends only the fields the caller set, as JSON", async () => {
-    stubFetch(() => jsonResponse({ ...TASK, status: "done" }));
-    const { task } = await intakePatchTask(client, "task_1", { status: "done", assigneeUserId: null });
-
-    expect(calls[0].url).toBe("https://platform.test/api/intake/tasks/task_1");
-    expect(calls[0].init.method).toBe("PATCH");
-    expect(headerOf(calls[0], "Content-Type")).toBe("application/json");
-    expect(JSON.parse(String(calls[0].init.body))).toEqual({ status: "done", assigneeUserId: null });
-    expect(task?.status).toBe("done");
-  });
-
-  test("accepts a `{ task }` envelope and answers null when neither shape comes back", async () => {
-    stubFetch(() => jsonResponse({ task: TASK }));
-    expect((await intakePatchTask(client, "task_1", { priority: 4 })).task?.id).toBe("task_1");
-    stubFetch(() => jsonResponse({ ok: true }));
-    expect((await intakePatchTask(client, "task_1", { priority: 4 })).task).toBeNull();
-  });
-
-  test("hands back a title or description a colleague changed in the same words", async () => {
-    stubFetch(() => jsonResponse({ task: TASK, conflicts: [{ field: "title", mine: "Frist Schmidt", theirs: "Frist Müller" }, { field: "status", mine: "x", theirs: "y" }] }));
-    const result = await intakePatchTask(client, "task_1", { title: "Frist Schmidt", bases: { title: "Frist" } });
-    expect(JSON.parse(String(calls[0].init.body))).toMatchObject({ bases: { title: "Frist" } });
-    expect(result.conflicts).toEqual([{ field: "title", mine: "Frist Schmidt", theirs: "Frist Müller" }]);
-  });
-});
-
-describe("intakeCreateTask", () => {
-  test("posts the create body", async () => {
-    stubFetch(() => jsonResponse(TASK));
-    const task = await intakeCreateTask(client, { endpointId: "ep_1", title: "New", description: "d" });
-    expect(calls[0].url).toBe("https://platform.test/api/intake/tasks");
-    expect(calls[0].init.method).toBe("POST");
-    expect(JSON.parse(String(calls[0].init.body))).toEqual({
-      endpointId: "ep_1",
-      title: "New",
-      description: "d",
-    });
-    expect(task?.id).toBe("task_1");
-  });
-});
-
-describe("intake attachments", () => {
-  test("uploads as multipart files[] without a hand-set content type", async () => {
-    stubFetch(() => jsonResponse({ task: TASK }));
-    const file = new File(["hello"], "note.txt", { type: "text/plain" });
-    await intakeUploadAttachments(client, "task_1", [file]);
-
-    expect(calls[0].url).toBe("https://platform.test/api/intake/tasks/task_1/attachments");
-    expect(calls[0].init.method).toBe("POST");
-    // fetch must own the multipart boundary, so no Content-Type is set here.
-    expect(headerOf(calls[0], "Content-Type")).toBeUndefined();
-    const body = calls[0].init.body;
-    expect(body).toBeInstanceOf(FormData);
-    if (body instanceof FormData) {
-      expect(body.getAll("files[]")).toHaveLength(1);
-      expect(body.getAll("files")).toHaveLength(0);
-    }
-  });
-
-  test("refuses an empty or oversized upload before any request", async () => {
-    stubFetch(() => jsonResponse({}));
-    await expect(intakeUploadAttachments(client, "task_1", [])).rejects.toMatchObject({ status: 400 });
-    const many = Array.from(
-      { length: EIGENWELT_INTAKE_MAX_UPLOAD_FILES + 1 },
-      (_, index) => new File(["x"], `f${index}.txt`),
-    );
-    await expect(intakeUploadAttachments(client, "task_1", many)).rejects.toMatchObject({
-      status: 413,
-      code: "intake_too_large",
-    });
-    expect(calls).toHaveLength(0);
-  });
-
-  test("downloads bytes with the platform's own name and type", async () => {
-    stubFetch(() =>
-      new Response("PDF", {
-        status: 200,
-        headers: {
-          "Content-Type": "application/pdf",
-          "Content-Disposition": 'attachment; filename="nda review.pdf"',
-        },
-      }),
-    );
-    const attachment = await intakeDownloadAttachment(client, "task_1", "att_1");
-    expect(calls[0].url).toBe("https://platform.test/api/intake/tasks/task_1/attachments/att_1");
-    expect(new TextDecoder().decode(attachment.bytes)).toBe("PDF");
-    expect(attachment.contentType).toBe("application/pdf");
-    expect(attachment.filename).toBe("nda review.pdf");
   });
 });
 
@@ -363,7 +148,7 @@ describe("error mapping", () => {
     stubFetch(() =>
       jsonResponse({ code: "not_entitled", message: "Your plan does not include Intake." }, 403),
     );
-    await expect(intakeListTasks(client)).rejects.toMatchObject({
+    await expect(intakeListMembers(client)).rejects.toMatchObject({
       status: 403,
       code: "intake_not_entitled",
       message: "Your plan does not include Intake.",
@@ -372,7 +157,7 @@ describe("error mapping", () => {
 
   test("keeps a plain 403 distinct from the plan gate", async () => {
     stubFetch(() => jsonResponse({ code: "forbidden", message: "Not your task." }, 403));
-    await expect(intakeGetTask(client, "task_1")).rejects.toMatchObject({
+    await expect(intakeListMembers(client)).rejects.toMatchObject({
       status: 403,
       code: "intake_forbidden",
     });
@@ -389,13 +174,13 @@ describe("error mapping", () => {
     ];
     for (const [status, platformCode, expected] of cases) {
       stubFetch(() => jsonResponse({ code: platformCode, message: "nope" }, status));
-      await expect(intakeListTasks(client)).rejects.toMatchObject({ status, code: expected });
+      await expect(intakeListMembers(client)).rejects.toMatchObject({ status, code: expected });
     }
   });
 
   test("turns an unexpected status or a non-JSON body into a 502", async () => {
     stubFetch(() => new Response("<html>gateway</html>", { status: 500 }));
-    await expect(intakeListTasks(client)).rejects.toMatchObject({
+    await expect(intakeListMembers(client)).rejects.toMatchObject({
       status: 502,
       code: "intake_request_failed",
       message: "<html>gateway</html>",
@@ -406,7 +191,7 @@ describe("error mapping", () => {
     stubFetch(() => {
       throw new Error("ECONNREFUSED");
     });
-    await expect(intakeListTasks(client)).rejects.toMatchObject({
+    await expect(intakeListMembers(client)).rejects.toMatchObject({
       status: 502,
       code: "intake_unreachable",
     });

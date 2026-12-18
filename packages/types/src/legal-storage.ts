@@ -84,6 +84,8 @@ export type DmsAuditEntry = {
 export type DmsActivityEntry = DmsAuditEntry & { item: string | null };
 
 export type DmsListing = { folder?: DmsFolder | DmsLimitedFolder; path: DmsCrumb[]; folders: (DmsFolder | DmsLimitedFolder)[]; files: DmsFile[] };
+/** `GET /api/dms/folders?recordKind=&recordId=`: the live folders that name a client or matter and that the caller may open, each with its path from the top. */
+export type DmsRecordFolders = { record: DmsRecord; folders: { folder: DmsFolder; path: DmsCrumb[] }[] };
 export type DmsFolderInfo = { folder: DmsFolder; path: DmsCrumb[]; inherited: DmsInherited[] };
 export type DmsFileInfo = { file: DmsFile; revisions: DmsRevision[]; path: DmsCrumb[] };
 export type DmsTree = {

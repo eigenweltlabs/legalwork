@@ -6,7 +6,7 @@ import { t } from "@/i18n";
 import { BackOfficeFieldSchema, backOfficeMoneyFromMinor, type BackOfficeRecord } from "@legalwork/types/back-office";
 import { currencyScale, timeFeeMinor } from "@legalwork/types/invoice-template";
 import { hasTimeEntryPrice, type TimeEntry } from "@legalwork/types/timesheet";
-import type { BackOfficeState } from "./api";
+import type { BackOfficeDirectory } from "./api";
 import { displayBackOfficeObject } from "./labels";
 import { RecordGrid, type SaveBackOfficeView } from "./record-grid";
 import { timeEntryReviewPath, timeRoutes } from "./time-routes";
@@ -25,7 +25,7 @@ type BillingRow = {
 };
 
 export function UnbilledTimeGrid({ directory, rows, columnScope, onInvoice, onHistory, onSaveView, onAssignClient, pending, selectionActions }: {
-  directory: BackOfficeState;
+  directory: BackOfficeDirectory;
   rows: BillingRow[];
   columnScope: string;
   onInvoice: (entry: TimeEntry) => void;
@@ -54,9 +54,7 @@ export function UnbilledTimeGrid({ directory, rows, columnScope, onInvoice, onHi
     ],
   };
   const byId = new Map(rows.map(row => [row.entry.id, row]));
-  const cached = new Map(directory.records.filter(record => record.objectId === model.id).map(record => [record.id, record]));
   const records: BackOfficeRecord[] = rows.map(({ entry, priced, invoiceable, fixed, status, matter, timekeeper }) => {
-    const original = cached.get(entry.id);
     let fees = null;
     if (invoiceable && !fixed && hasTimeEntryPrice(priced)) {
       const scale = currencyScale(priced.currency);
@@ -64,9 +62,8 @@ export function UnbilledTimeGrid({ directory, rows, columnScope, onInvoice, onHi
     }
     return {
       id: entry.id, objectId: model.id, ownerId: entry.workerId, revision: entry.revision,
-      schemaRevision: directory.model.revision, access: "members", members: [], sourceId: original?.sourceId,
-      createdAt: original?.createdAt ?? entry.date + "T00:00:00Z",
-      updatedAt: original?.updatedAt ?? entry.date + "T00:00:00Z", archivedAt: null,
+      schemaRevision: directory.model.revision, access: "members", members: [], sourceId: undefined,
+      createdAt: entry.date + "T00:00:00Z", updatedAt: entry.date + "T00:00:00Z", archivedAt: null,
       values: {
         name: entry.narrative, startedAt: entry.date, matter, timekeeper, status, billableMinutes: priced.billableMinutes, fees,
       },

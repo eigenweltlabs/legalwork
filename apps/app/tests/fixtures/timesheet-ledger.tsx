@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import type { TimesheetCommand, TimesheetState, TimeEntry, TimePolicy } from "@legalwork/types/timesheet";
 import type { LegalworkExtensionActionCall, LegalworkExtensionActionResult } from "../../src/app/lib/legalwork-server";
-import type { BackOfficeState } from "../../src/react-app/domains/back-office/api";
+import type { BackOfficeDirectory } from "../../src/react-app/domains/back-office/api";
 import type { CaptureAction, CaptureProposal, CaptureSettings, CaptureState, StopwatchAction, StopwatchState } from "@legalwork/types/time-capture";
+import { answerFromRecords } from "./back-office-query";
 
 const window = new Window({ url: "http://localhost" });
 let workspaceWidth = 1100;
@@ -1229,13 +1230,13 @@ try {
     endAt: at(base.date, "09:10:01"), workedMinutes: 10 };
   const unedited: CaptureProposal = { ...exact, key: crypto.randomUUID(), digest: "7".repeat(64),
     startAt: null, endAt: null, narrative: "Untimed item", projectId: null, matterId: undefined };
-  const workdayDirectory: BackOfficeState = {
+  const workdayRecords = [{
+    id: booked.id, objectId: "timeEntries", ownerId: state.userId, revision: 7, schemaRevision: 1,
+    access: "org" as const, members: [], sourceId: undefined, createdAt: booked.startAt, updatedAt: booked.startAt, archivedAt: null,
+    values: { name: booked.narrative, matter: booked.matterId, serviceDate: booked.date, recordedMinutes: booked.workedMinutes },
+  }];
+  const workdayDirectory: BackOfficeDirectory = {
     scope: "local", directoryId: "second-synthetic-directory", model: defaultBackOfficeModel(), views: [],
-    records: [{
-      id: booked.id, objectId: "timeEntries", ownerId: state.userId, revision: 7, schemaRevision: 1,
-      access: "org", members: [], sourceId: undefined, createdAt: booked.startAt, updatedAt: booked.startAt, archivedAt: null,
-      values: { name: booked.narrative, matter: booked.matterId, serviceDate: booked.date, recordedMinutes: booked.workedMinutes },
-    }],
     permissions: { userId: state.userId, edit: true, model: false, finance: false },
     sync: { enabled: false, cursor: 0, pending: 0, error: null },
   };
@@ -1253,6 +1254,11 @@ try {
   const guidelines: CaptureState["guidelines"] = [];
   const privateDrafts: CaptureState["drafts"] = {};
   const workdayClient = { ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
+    // The workday reads the day's time entries by query.
+    backOffice: async (path: string, options?: { body?: unknown }) => {
+      if (path === "/query") return answerFromRecords(workdayRecords, options?.body);
+      throw Error("Unavailable: " + path);
+    },
     calendarOccurrences: async () => ({ occurrences: [] }),
     connectorSavedStatus: async (provider?: string) => ({ configured: true, requiresSignIn: false, connectors: provider ? [{
       id: provider, name: provider, configured: true, active: true, connections: [{ id: "me", createdAt: null, needsReconnect: false }],
@@ -1506,7 +1512,7 @@ try {
 
   {
     const { Routes, Route } = await import("react-router-dom");
-    const clientRecord = { ...workdayDirectory.records[0], id: crypto.randomUUID(), objectId: "clients",
+    const clientRecord = { ...workdayRecords[0], id: crypto.randomUUID(), objectId: "clients",
       values: { name: "Review client" } };
     const matterRecord = { ...clientRecord, id: crypto.randomUUID(), objectId: "matters",
       values: { name: "Review matter", clients: [clientRecord.id] } };
@@ -1514,8 +1520,10 @@ try {
     const targets = { ...weeklyState,
       clients: [...weeklyState.clients, { id: clientRecord.id, name: clientRecord.values.name }],
       matters: [...weeklyState.matters, { id: matterRecord.id, name: matterRecord.values.name, clientIds: [clientRecord.id], reference: "" }] };
-    const linkedClient = { ...settingsClient, backOffice: async (path: string) => {
+    const linkedClient = { ...settingsClient, backOffice: async (path: string, options?: { body?: unknown }) => {
       if (path.startsWith("/timesheet?")) return targets;
+      if (path === "/query") return answerFromRecords(directory.records, options?.body);
+      if (path.startsWith("/record-page?ids=")) return { rows: directory.records.filter(record => path.includes(record.id)).map(record => ({ record, digest: "0".repeat(64) })) };
       if (path === "/projects") return { projects: [] };
       if (path.startsWith("/native-linked/")) return { links: [] };
       assert.ok(path.startsWith("?manifest="), path);

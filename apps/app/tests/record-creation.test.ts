@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { BackOfficeRecordSchema, defaultBackOfficeModel } from "@legalwork/types/back-office";
 import { internalPeopleFilters, matchesProjectReferenceFilters } from "@legalwork/types/workspace";
-import { BackOfficeStateSchema } from "../src/react-app/domains/back-office/api";
+import { BackOfficeDirectorySchema } from "../src/react-app/domains/back-office/api";
 import { creatableRecordObject, recordCreationValues } from "../src/react-app/domains/back-office/record-creation-values";
 
 test("filtered creation supplies unambiguous defaults without guessing an internal person's type", () => {
@@ -18,7 +18,7 @@ test("filtered creation supplies unambiguous defaults without guessing an intern
 
 test("entity creation is unavailable for read-only, hidden, archived and unauthorized financial targets", () => {
   const model = defaultBackOfficeModel();
-  const state = BackOfficeStateSchema.parse({ directoryId: "local:fixture", model, records: [], views: [], permissions: { userId: "local", edit: true, model: false, finance: false }, sync: { enabled: false, cursor: 0, pending: 0, error: null } });
+  const state = BackOfficeDirectorySchema.parse({ directoryId: "local:fixture", model, views: [], permissions: { userId: "local", edit: true, model: false, finance: false }, sync: { enabled: false, cursor: 0, pending: 0, error: null } });
   expect(creatableRecordObject(state, "clients")?.id).toBe("clients");
   expect(creatableRecordObject(state, "projectLinks")).toBeUndefined();
   expect(creatableRecordObject(state, "invoices")).toBeUndefined();

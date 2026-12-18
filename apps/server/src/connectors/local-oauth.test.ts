@@ -221,7 +221,11 @@ test("all Microsoft connectors sign in with the LegalWork app, refresh and read 
     expect(details.clientId).toBe("d3a9a5d6-889f-4ee2-a0f0-781ddf14d0b7");
     expect(details.builtIn).toBe(true);
     expect(details.hasClientSecret).toBe(false);
-    expect(details.scopes.join(" ")).not.toMatch(/ReadWrite|Mail.Send/);
+    if (id === "onedrive" || id === "onedrive-personal") {
+      expect(details.scopes).toContain("https://graph.microsoft.com/Files.ReadWrite.All");
+    } else {
+      expect(details.scopes.join(" ")).not.toMatch(/ReadWrite|Mail.Send/);
+    }
     const flows = createConnectorFlows(config);
     const flow = await flows.start(id);
     cancellations.push(async () => flows.cancel(flow.flowId));
@@ -531,7 +535,23 @@ async function privateState(id: string) {
   return saved;
 }
 
-test("every connector defaults to blocked writes before credentials; preferences persist independently and legacy global flags grant nothing", async () => {
+test("fresh OneDrive defaults apply independently and never override read-only mode or saved choices", async () => {
+  const initial = (await connectorSettings(config)).writeAccess;
+  expect(Object.entries(initial).filter(([, enabled]) => enabled).map(([id]) => id)).toEqual(["onedrive", "onedrive-personal"]);
+  for (const id of ["onedrive", "onedrive-personal"]) {
+    const readOnly = await localOAuthClient({ ...config, readOnly: true }, id);
+    expect(readOnly.scopes).toContain("https://graph.microsoft.com/Files.Read.All");
+    expect(readOnly.scopes).not.toContain("https://graph.microsoft.com/Files.ReadWrite.All");
+  }
+  await saveConnectorWriteSetting(config, "onedrive", { writeAccess: false });
+  await prepareConnectorStorage(config);
+  expect((await localOAuthClient(config, "onedrive")).scopes).toContain("https://graph.microsoft.com/Files.Read.All");
+  expect((await localOAuthClient(config, "onedrive-personal")).scopes).toContain("https://graph.microsoft.com/Files.ReadWrite.All");
+});
+
+test("disabled connectors block writes before credentials, preferences persist independently and legacy global flags grant nothing", async () => {
+  await saveConnectorWriteSetting(config, "onedrive", { writeAccess: false });
+  await saveConnectorWriteSetting(config, "onedrive-personal", { writeAccess: false });
   const writes = CONNECTOR_EXTENSION_ACTIONS.filter((item) => item.writes);
   expect(writes).toContainEqual(expect.objectContaining({ extensionId: "google-calendar", action: "update_event" }));
   for (const action of writes) await expect(callConnectorExtensionAction(config, action.extensionId, action.action, {}, {})).rejects.toMatchObject({ code: "connector_writes_disabled" });
@@ -547,6 +567,8 @@ test("every connector defaults to blocked writes before credentials; preferences
   await writeFile(connectorSettingsPath(config), JSON.stringify({ writeAccess: { outlook: true, "google-drive": true } }));
   await saveConnectorWriteSetting(config, "gmail", { writeAccess: true });
   expect((await connectorSettings(config)).writeAccess["google-drive"]).toBe(true);
+  expect((await connectorSettings(config)).writeAccess.onedrive).toBe(false);
+  expect((await connectorSettings(config)).writeAccess["onedrive-personal"]).toBe(false);
   await expect(saveConnectorWriteSetting(config, "unknown", { writeAccess: true })).rejects.toMatchObject({ code: "connector_not_found" });
   await expect(saveConnectorWriteSetting(config, "gmail", { writeAccess: "true" })).rejects.toMatchObject({ code: "invalid_payload" });
   await writeFile(connectorSettingsPath(config), "broken");

@@ -116,32 +116,29 @@ function issue(
     baseAmountMinor,
     originalNarrative,
   }));
-  // The sequence spans the entire directory, including matters the issuer cannot open.
-  const numbers = new Set<number>(
-    store.db
-      .all(
-        "SELECT json_extract(data,'$.value.number') AS number FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.kind')='invoice'",
-        [scope],
-      )
-      .map((r) => Number(r.number)),
+  // The sequence spans the entire directory, including matters the issuer cannot open: the highest issued
+  // number (from its index) and the invoice records without an issued invoice (from before Timesheets).
+  const issued = (number?: number) => store.db.get(
+    `SELECT json_extract(data,'$.value.number') AS number FROM bo_timesheets WHERE scope=? AND json_extract(data,'$.kind')='invoice'
+      ${number === undefined ? "ORDER BY json_extract(data,'$.value.number') DESC LIMIT 1" : "AND json_extract(data,'$.value.number')=?"}`,
+    number === undefined ? [scope] : [scope, number],
   );
-  const legacy = store.db.all("SELECT data FROM bo_records WHERE scope=? AND object_id='invoices'", [
-    scope,
-  ]);
+  const legacy = store.db.all(`SELECT data FROM bo_records r WHERE r.scope=? AND r.object_id='invoices'
+    AND NOT EXISTS (SELECT 1 FROM bo_timesheets t WHERE t.scope=r.scope AND t.id=r.id AND json_extract(t.data,'$.kind')='invoice')`, [scope]);
+  const numbers = new Set<number>();
   for (const row of legacy) {
     const r = BackOfficeRecordSchema.parse(JSON.parse(String(row.data)));
-    if (readTimeDocument(store, scope, r.id)?.kind === "invoice") continue;
     if (r.values.status === "Draft" && !r.values.invoiceNumber) continue;
     const raw = String(r.values.invoiceNumber || "").trim(),
       n = Number(raw);
-    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n <= 0 || numbers.has(n))
+    if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n <= 0 || numbers.has(n) || issued(n))
       timeError(
         "Reconcile missing, duplicate or ambiguous existing invoice numbers before issuing.",
         409,
       );
     numbers.add(n);
   }
-  let number = 1;
+  let number = Math.max(1, Number(issued()?.number ?? 0) + 1);
   for (const n of numbers) number = Math.max(number, n + 1);
   if (!Number.isSafeInteger(number)) timeError("The invoice sequence is exhausted.", 409);
   const scale = currencyScale(currency),

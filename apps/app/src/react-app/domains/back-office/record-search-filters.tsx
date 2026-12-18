@@ -5,7 +5,7 @@ import { SearchInput } from "twenty-ui/components/input";
 import type { BackOfficeFilterCriteria, BackOfficeObject, BackOfficeRecord } from "@legalwork/types/back-office";
 import { t } from "@/i18n";
 import { DirectoryMenu } from "./twenty-controls";
-import { RecordFilterEditor, recordFilterOperatorLabel, recordFilterValueLabel } from "./record-filter-editor";
+import { RecordFilterEditor, recordFilterOperatorLabel, recordFilterValueLabel, type CountedFilters } from "./record-filter-editor";
 
 type FilterProps = {
   object: BackOfficeObject;
@@ -14,7 +14,9 @@ type FilterProps = {
   onFilters: (filters: BackOfficeFilterCriteria) => void;
 };
 
-export function RecordSearchFilters({ query, onQuery, filters, onFilters, object, records, rows, finance, filterRecord }: FilterProps & {
+export function RecordSearchFilters({ query, onQuery, filters, onFilters, object, records, rows, finance, filterRecord, counted }: FilterProps & {
+  /** By query: the editor counts matches with the server, not over loaded rows. */
+  counted?: CountedFilters;
   query: string;
   onQuery: (query: string) => void;
   rows: BackOfficeRecord[];
@@ -38,7 +40,7 @@ export function RecordSearchFilters({ query, onQuery, filters, onFilters, object
     <DirectoryMenu type="panel" className="bo-record-filter-popup" open={filterOpen} onOpenChange={setFilterOpen} trigger={
       <Button size="sm" variant="ghost" color="neutral">{t("back_office.filters.button")}{filters.conditions.length > 0 && <span className="bo-filter-count">{filters.conditions.length}</span>}</Button>
     }>
-      <RecordFilterEditor key={String(filterOpen)} object={object} records={records} rows={filterOpen && filterRecord ? rows.map(filterRecord) : rows} finance={finance} value={filters} onCancel={() => setFilterOpen(false)} onApply={next => { onFilters(next); setFilterOpen(false); }} />
+      <RecordFilterEditor key={String(filterOpen)} object={object} records={records} rows={filterOpen && filterRecord ? rows.map(filterRecord) : rows} counted={counted} finance={finance} value={filters} onCancel={() => setFilterOpen(false)} onApply={next => { onFilters(next); setFilterOpen(false); }} />
     </DirectoryMenu>
   </>;
 }

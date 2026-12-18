@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
-import type { ProjectField } from "@legalwork/types/workspace";
 import { createLegalworkServerClient } from "../src/app/lib/legalwork-server";
 
-test("resolving the daily Assistant sends valid JSON with or without project defaults", async () => {
+test("resolving the daily Assistant sends valid JSON", async () => {
   const received: unknown[] = [];
   const current = { workspace: { id: "assistant" }, day: { date: "2026-10-07", sessionId: "today" }, profile: { name: "Johann", icon: "bird" } };
   const server = Bun.serve({
@@ -21,11 +20,8 @@ test("resolving the daily Assistant sends valid JSON with or without project def
   });
   try {
     const client = createLegalworkServerClient({ baseUrl: server.url.origin, token: "fixture" });
-    const fields: ProjectField[] = [{ id: "our_client", label: "Our client", type: "text", value: null }];
     expect(await client.mainAssistantCurrent()).toEqual(current);
-    expect(await client.mainAssistantCurrent(fields)).toEqual(current);
-    expect(await client.mainAssistantCurrent([])).toEqual(current);
-    expect(received).toEqual([{}, { projectFields: fields }, { projectFields: [] }]);
+    expect(received).toEqual([{}]);
   } finally {
     await server.stop(true);
   }
