@@ -8,6 +8,7 @@ import { toast } from "@/components/ui/sonner";
 import { currentLocale, t } from "@/i18n";
 import { workspaceProjectRoute } from "../../shell/workspace-routes";
 import { useProjectSyncStore } from "../workspace/project-sync-store";
+import { ProjectOwnFields } from "../workspace/project-own-fields";
 import { useBackOfficeNavigate } from "./back-office-navigation";
 import type { BackOfficeDirectory } from "./api";
 import { linkRecord, queryRecords } from "./record-pages";
@@ -62,12 +63,13 @@ export function RecordProjects({ client, state, record, localCopy, saveProject, 
   if (record.objectId === "projects") {
     const [project] = projects;
     if (!query.isSuccess) return null;
-    return <div className="bo-native-links">
+    return <>{project?.workspaceId && <ProjectOwnFields client={client} workspaceId={project.workspaceId} projectName={project.name}
+      typeFields={builtInBackOfficeObject(state.model, "projects")?.fields ?? []} />}<div className="bo-native-links">
       {project?.workspaceId
         ? <Button size="sm" variant="ghost" startIcon={<ArrowUpRight size={14} />} onClick={() => navigate(workspaceProjectRoute(project.workspaceId ?? ""))}>{t("projects.open_project")}</Button>
         : project?.canOpen ? <OpenProject client={client} projectId={project.id} />
         : <span className="bo-muted">{t("back_office.record_projects.not_here")}</span>}
-    </div>;
+    </div></>;
   }
   const source = builtInBackOfficeObject(state.model, "projects");
   const field = source?.fields.find(f => f.type === "relation" && f.multiple && f.id === record.objectId && f.target === record.objectId);

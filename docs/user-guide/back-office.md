@@ -65,7 +65,7 @@ Projects made with an earlier project template (Legal matter, Contracts, Researc
 - Everything else goes to a table for its template, such as **Contract details** or **Legal matter details**, with one row per project and only the fields that were filled in. The project's record links its row, and whoever can see the project can see the row.
 - **Project type** is set from the template.
 
-In a firm, this happens on the computer of the project's owner and needs the right to edit records. Until then the details stay with the project.
+In a firm, this happens on the computer of the project's owner and needs the right to edit records. Until then the details stay with the project. Details that stay with the project, such as a link to a record of another Back Office, appear in **Edit project** under **This project's own fields**, where you change them as before. On a colleague's computer, a shared project whose owner has not updated LegalWork yet has no record: **Edit project** then shows its details directly.
 
 A table loads its records as you scroll: more rows load when you near the end, and **Show more** loads them by hand. The count beside the view name is the number of all matching records, and search, filters, sorting and column totals cover all of them, not only the loaded rows. **Select all rows** selects the rows loaded so far. To act on more records, scroll further first, then check the selected count before choosing **Archive** or **Restore**. If records cannot be loaded, the table says so; choose **Try again**.
 

@@ -1,4 +1,4 @@
-import { projectFieldsSchema, type ProjectDetails, type ProjectField } from "@legalwork/types/workspace";
+import type { ProjectDetails } from "@legalwork/types/workspace";
 import { ProjectRemoteFolders } from "./project-remote-folders";
 import { ProjectScheduledTasks } from "./project-scheduled-tasks";
 import { ProjectPersonalisationSection } from "../settings/pages/project-personalisation-section";
@@ -6,13 +6,17 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarClock, Ellipsis, Mic, Pencil, Pin, Settings2, Square, SquareArrowOutUpRight, SquareCheck, StickyNote, TableProperties, WandSparkles } from "lucide-react";
-import { LegalworkServerError, type LegalworkServerClient, type LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
+import type { LegalworkServerClient, LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { ProjectProperties } from "./project-properties";
+import { saveProjectField } from "./project-field-save";
+import { useProjectBackOffice } from "./project-record-field";
+import { useProjectSyncStore } from "./project-sync-store";
+import { useRecord } from "../back-office/record-pages";
 import { ProjectMatterClients } from "./project-matter-clients";
 import { DetailsPage, DetailsPages, DetailsRow, DetailsSection } from "./details-row";
 import { ObjectIcon } from "../back-office/object-icon";
@@ -35,39 +39,6 @@ import { ProjectPermissions, ProjectSyncNotice } from "./project-sync";
 import { announceAppDataChanged } from "../apps/app-bridge";
 import { PanelHeader } from "@/react-app/design-system/panel-chrome";
 import { ClosePanelButton } from "./project-folders-panel";
-
-async function saveProjectField(client: LegalworkServerClient, workspaceId: string, original: ProjectDetails, id: string,
-  value: ProjectField["value"], previousSelection?: string[]) {
-  const originalField = original.fields.find(field => field.id === id);
-  let current = original;
-  for (let attempt = 0; ; attempt++) {
-    const field = current.fields.find(item => item.id === id);
-    if (!field || !originalField || JSON.stringify({ ...field, value: null }) !== JSON.stringify({ ...originalField, value: null }))
-      throw new LegalworkServerError(409, "project_changed", "This field definition changed.");
-    let next = value;
-    if (field.type === "backoffice" && field.multiple && previousSelection && (value === null || typeof value === "object")) {
-      const directoryId = value?.directoryId ?? (originalField.type === "backoffice" ? originalField.value?.directoryId : undefined);
-      if (field.value && field.value.directoryId !== directoryId)
-        throw new LegalworkServerError(409, "project_reference_directory_changed", "The linked directory changed.");
-      const currentIds = field.value?.recordIds ?? [], desired = value?.recordIds ?? [];
-      const ids = [...new Set([...desired.filter(id => !previousSelection.includes(id) || currentIds.includes(id)), ...currentIds.filter(id => !previousSelection.includes(id))])];
-      next = ids.length && directoryId ? { directoryId, recordIds: ids } : null;
-    } else if (JSON.stringify(field.value) !== JSON.stringify(originalField.value) && JSON.stringify(field.value) !== JSON.stringify(value)) {
-      throw new LegalworkServerError(409, "project_changed", "This field was edited by someone else.");
-    }
-    if (JSON.stringify(next) === JSON.stringify(field.value)) return current;
-    try {
-      const saved = await client.updateProjectDetails(workspaceId, { revision: current.revision,
-        fields: projectFieldsSchema.parse(current.fields.map(item => item.id === id ? { ...item, value: next } : item)) });
-      // An app open in the project shows its fields.
-      announceAppDataChanged("project");
-      return saved;
-    } catch (error) {
-      if (!(error instanceof LegalworkServerError) || error.code !== "project_changed" || attempt >= 3) throw error;
-      current = await client.getProjectDetails(workspaceId);
-    }
-  }
-}
 
 /**
  * The project's details in the right-hand sidebar: its name, sharing,
@@ -116,8 +87,12 @@ export function ProjectDetails(props: {
   });
   const notesFolder = useProjectNotesFolder(client, workspaceId);
   const refreshNotes = useRefreshProjectNotes(workspaceId);
-  /** The project's own record in Back Office. */
-  const projectRecordId = details.data?.projectId;
+  /** The project's own record in Back Office, once it is there: a colleague's copy waits for the one its owner's computer makes. */
+  const backOffice = useProjectBackOffice(client);
+  const recordPage = useRecord(backOffice.source, details.data?.projectId ?? null, "projects");
+  const projectRecordId = recordPage.data?.records.some(record => record.id === details.data?.projectId && record.objectId === "projects") ? details.data?.projectId : undefined;
+  const syncRole = useProjectSyncStore(state => state.roles[workspaceId]);
+  const waitsForOwner = Boolean(details.data?.projectId && !projectRecordId && recordPage.isSuccess && syncRole === "member");
   const empty = (text: string, icon?: ReactNode) => <DetailsRow muted icon={icon} label={text} />;
   const paged = page !== null || section !== null || editMetadata !== null || creatingReview || (noteOpen && Boolean(notesFolder)) || taskOpen;
 
@@ -156,6 +131,7 @@ export function ProjectDetails(props: {
         <DialogContent className="@container/project-page max-h-[85vh] overflow-y-auto sm:max-w-2xl">
           <DialogTitle>{t(section === "scheduled" ? "projects.scheduled_tasks" : "projects.edit_project")}</DialogTitle>
           {section === "edit" && <>
+            {waitsForOwner && <Notice>{t("projects.record_waits_for_owner")}</Notice>}
             <ProjectName name={props.name} onRename={props.onRename} />
             <ProjectRemoteFolders client={client} workspaceId={workspaceId} />
             <div>
