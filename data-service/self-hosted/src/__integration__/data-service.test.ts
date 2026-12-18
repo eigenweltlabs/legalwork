@@ -5438,6 +5438,7 @@ describe("Back Office access at the firm", () => {
             await stored(muller, `.legalwork/reviews/${review}.json`, Buffer.from(reviewJson(review, "Prüfung", "needs_review")));
             await stored(muller, `.legalwork/reviews/${run}`, Buffer.from(reviewJson(review, "Prüfung", "complete")));
             await stored(muller, ".legalwork/state.json", Buffer.from("{}"));
+            shas.set("AGENTS.md", await stored(muller, "AGENTS.md", Buffer.from("Antworte immer auf Deutsch.\n")));
             await stored(meier, "Brief.docx", Buffer.from("PDF Vertrag"));
             await stored(meier, "Notes/Plan.md", Buffer.from("Plan"));
             await stored(twin, "Notes/Telefonat.md", Buffer.from("Anderes Telefonat"));
@@ -5453,6 +5454,11 @@ describe("Back Office access at the firm", () => {
 
             // Each project in Projects/<name> at its owner's top; a name taken gets "(2)", a slash goes.
             for (const id of [muller, meier, twin]) expect(await project(id)).toEqual({ layout: 2, scope: expect.objectContaining({ documents: false }), files: 0 });
+            // Its AGENTS.md is its instructions now (and a document still); its record's switches are the project's.
+            expect((await owner<{ personalization_prompt: string | null }>("SELECT personalization_prompt FROM projects WHERE id = $1", [muller]))[0].personalization_prompt).toBe("Antworte immer auf Deutsch.");
+            expect((await records("projects")).get(muller)?.sharing?.scope).toMatchObject({ documents: false, notes: true });
+            const history = await json<{ items: { action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${muller}&plainVersions=true`, memberToken));
+            expect(history.items.map((entry) => entry.action)).toContain("project.layout-move");
             expect(await project(current)).toMatchObject({ layout: 2 });
             expect(await project(broken)).toMatchObject({ layout: null, files: 2 });
             expect(await top(member, "Projects")).toBeUndefined();

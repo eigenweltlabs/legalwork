@@ -23,14 +23,17 @@ import {
   BACK_OFFICE_PROTOCOL,
   BackOfficeModelSchema,
   ProjectLayoutMoveSchema,
+  backOfficeSharing,
   builtInBackOfficeObject,
+  withBackOfficeSharing,
   type BackOfficeRecord,
 } from "../contract/index.ts";
 import { db, type Tx } from "../db/client.ts";
-import { backOfficeModels, projectFiles, projectFolders, projectItems, projectMembers, projects } from "../db/schema.ts";
+import { backOfficeModels, backOfficeRecords, projectFiles, projectFolders, projectItems, projectMembers, projects } from "../db/schema.ts";
 import { type DataCaller, loadOrgMembers } from "../host/index.ts";
 import { IntakeError } from "../http/errors.ts";
 import { objectStore } from "../storage/object-store.ts";
+import { parseDirectoryRecord } from "../back-office/permissions.ts";
 import { applyDirectory } from "../back-office/service.ts";
 import { backfillFolderConnections } from "../back-office/folder-connections.ts";
 import { backfillProjectItems } from "../back-office/project-item-records.ts";
@@ -55,6 +58,8 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** A Tabular Review's or earlier run's key as a record takes it. */
 const REVIEW_KEY = new RegExp(`^(?:${UUID}|history/${UUID}-${UUID})\\.json$`);
 const REVIEWS = ".legalwork/reviews/";
+/** A project's own instructions, at most (ProjectPersonalizationSchema). */
+const PERSONALIZATION_LIMIT = 12_000;
 
 type ProjectRow = typeof projects.$inferSelect;
 type FileRow = typeof projectFiles.$inferSelect;
@@ -208,7 +213,7 @@ async function copyDocuments(owner: DmsCaller, projectId: string, root: string, 
  * Step 2, in one Back Office transaction under the project's lock: false when its files changed
  * since `seen` (they are copied again first). True when it is layout 2 now, or was already.
  */
-async function switchProject(tx: Tx, caller: DataCaller, project: ProjectRow, seen: number, folder: { id: string; name: string }, items: Item[]): Promise<boolean> {
+async function switchProject(tx: Tx, caller: DataCaller, project: ProjectRow, seen: number, folder: { id: string; name: string }, items: Item[], instructions: string | null): Promise<boolean> {
   const [root] = await tx.select().from(backOfficeModels).where(eq(backOfficeModels.orgId, caller.orgId)).for("update");
   const [row] = await tx.select().from(projects).where(eq(projects.id, project.id)).for("update");
   if (!row || row.layout === 2 || row.deletedAt !== null) return true;
@@ -238,9 +243,25 @@ async function switchProject(tx: Tx, caller: DataCaller, project: ProjectRow, se
     ...(await backfillProjectItems(tx, caller.orgId, model, seq, caller.userId, { projectId: project.id })).records,
     ...(await backfillFolderConnections(tx, caller.orgId, model, seq, { projectId: project.id })).records,
   ];
-  if (written.length > 0) await tx.update(backOfficeModels).set({ cursor: seq }).where(eq(backOfficeModels.orgId, caller.orgId));
+  // Its record's switches stay the project's (projects/record-sharing.ts): documents are its folders' now.
+  const [stored] = await tx.select({ data: backOfficeRecords.data }).from(backOfficeRecords)
+    .where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, project.id), eq(backOfficeRecords.objectId, "projects")));
+  const record = stored && parseDirectoryRecord(stored.data), sharing = record && backOfficeSharing(record);
+  if (record && sharing?.scope?.documents) {
+    const next = { ...sharing, scope: { ...sharing.scope, documents: false } }, revision = record.revision + 1;
+    const { access, members } = withBackOfficeSharing(record, next);
+    await tx.update(backOfficeRecords).set({ revision, seq,
+      data: sql`${backOfficeRecords.data} || ${JSON.stringify({ sharing: next, access, members, revision, updatedAt: new Date().toISOString() })}::jsonb` })
+      .where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.id, project.id)));
+  }
+  if (written.length > 0 || record && sharing?.scope?.documents) await tx.update(backOfficeModels).set({ cursor: seq }).where(eq(backOfficeModels.orgId, caller.orgId));
   await clearProjectFiles(tx, project.id);
-  await tx.update(projects).set({ layout: 2, scope: { ...toScope(row.scope), documents: false }, updatedAt: new Date() }).where(eq(projects.id, project.id));
+  // Its AGENTS.md was its instructions, which a layout 2 project's folders never are: they go into its own, where they fit.
+  const scope = toScope(row.scope), now = new Date();
+  const prompt = scope.metadata && instructions ? [row.personalizationPrompt?.trim(), instructions].filter(Boolean).join("\n\n") : null;
+  const instructed = prompt !== null && prompt.length <= PERSONALIZATION_LIMIT && !row.personalizationPrompt?.includes(instructions ?? "")
+    ? { personalizationPrompt: prompt, fieldTimes: { ...row.fieldTimes, personalization: now.toISOString() } } : {};
+  await tx.update(projects).set({ layout: 2, scope: { ...scope, documents: false }, ...instructed, updatedAt: now }).where(eq(projects.id, project.id));
   return true;
 }
 
@@ -263,9 +284,11 @@ async function moveProject(caller: DataCaller, id: string): Promise<void> {
       else documents.push(file);
     }
     const failed = await copyDocuments(owner, id, folder.id, documents);
+    const agents = files.find((file) => file.pathKey === "agents.md");
+    const instructions = agents && agents.size <= PERSONALIZATION_LIMIT * 4 ? (await bytesOf(agents))?.toString("utf8").trim() || null : null;
     // Nothing leaves the project that is not in Legal storage.
     if (failed.length > 0) throw new IntakeError(409, "conflict", `${failed.length} file(s) could not be copied to Legal storage: ${failed.slice(0, 3).join(", ")}${failed.length > 3 ? "…" : ""}`);
-    const switched = await withBackOfficeRevisions(caller, "project.layout-move", (tx) => switchProject(tx, caller, project, project.fileSeq, folder, items));
+    const switched = await withBackOfficeRevisions(caller, "project.layout-move", (tx) => switchProject(tx, caller, project, project.fileSeq, folder, items, instructions));
     if (switched) {
       // Every computer with it reads it again, and turns its copy into layout 2.
       await touchProject(id, { withTasks: true });
