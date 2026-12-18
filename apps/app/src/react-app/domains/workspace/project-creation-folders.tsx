@@ -24,7 +24,6 @@ export type ProjectMatter = RecordChoice & {
   client?: RecordChoice;
   filingClientId?: string;
   filing: Filing;
-  omitFiling?: boolean;
   filed?: PickedFolder;
   legacyFolder?: PlannedProjectFolder;
   useMatterProject?: boolean;

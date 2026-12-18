@@ -1,6 +1,6 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useRef, type MouseEvent, type ReactNode } from "react";
 import { useQueries, useQueryClient, type InfiniteData } from "@tanstack/react-query";
-import { Folder, Loader2, Plus, Users, X } from "lucide-react";
+import { Folder, Loader2, Plus, TextCursorInput, Users, X } from "lucide-react";
 import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import type { StoragePage } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -18,9 +18,15 @@ import { browserPlace, folderPlaces, pickedAt, type PickedFolder, type useFolder
 
 export type SearchField = "title" | "matters" | "clients";
 type Places = ReturnType<typeof useFolderPlaces>;
-type Option = { id: string; label: string; detail?: string; icon: ReactNode; iconLabel: string; create?: boolean; pick: () => void };
+type Option = { id: string; label: string; detail?: string; icon: ReactNode; iconLabel: string; action?: string; pick: () => void };
 const norm = (value: string) => value.trim().normalize("NFC").toLocaleLowerCase();
 const byName = (query: string, name: string) => norm(name) === norm(query) ? 0 : norm(name).startsWith(norm(query)) ? 1 : 2;
+
+/** A field of the project form: a soft surface at rest, white with a hairline ring while in use. Its list opens right below it. */
+export const fieldSurface = "rounded-[var(--lw-radius-lg)] bg-foreground/[0.03] transition-[background-color,box-shadow] duration-150 hover:bg-foreground/[0.05] focus-within:bg-background focus-within:shadow-[0_0_0_1px_var(--lw-border-strong),0_1px_2px_rgb(0_0_0/0.04)] focus-within:hover:bg-background";
+export const fieldActive = "bg-background shadow-[0_0_0_1px_var(--lw-border-strong),0_1px_2px_rgb(0_0_0/0.04)] hover:bg-background";
+export const fieldPopup = "w-(--anchor-width) max-w-(--available-width) rounded-[var(--lw-radius-lg)] border border-border bg-popover shadow-[0_6px_20px_rgb(16_24_40/0.08)]";
+const fieldOf = (input: HTMLElement | null) => input?.closest<HTMLElement>("[data-project-field]") ?? null;
 
 // Index the configured roots and folders already browsed. A new search term never starts a drive walk.
 function useFolderMatches(client: LegalworkServerClient | null, scope: string, places: Places, query: string, roots: { storageId: string; root: string }[]) {
@@ -94,7 +100,7 @@ export function useProjectSuggestions(props: {
     for (const { record, clientNames, reference } of rows.slice(0, limit)) {
       options.push({ id: record.id, label: recordName(record), icon: <ObjectIcon id="matters" />,
         iconLabel: t("back_office.matters.singular"), detail: [...clientNames, reference].filter(Boolean).join(" · "),
-        pick: () => props.onMatter(record) });
+        action: t("folders.connect_found"), pick: () => props.onMatter(record) });
     }
   }
   if (clientSource && !clients.placeholder) {
@@ -103,18 +109,23 @@ export function useProjectSuggestions(props: {
     rows.sort((a, b) => byName(query, recordName(a)) - byName(query, recordName(b)));
     for (const record of rows.slice(0, limit)) {
       options.push({ id: record.id, label: recordName(record), iconLabel: t("back_office.clients.singular"), icon: <Users />,
-        pick: () => props.onClient(record) });
+        action: t("folders.connect_found"), pick: () => props.onClient(record) });
     }
   }
   for (const folder of folders.matches.filter(item => !props.folderKeys.includes(folderKey(item))).slice(0, limit)) {
     options.push({ id: folderKey(folder), label: folder.name, detail: folder.location, icon: <Folder />,
-      iconLabel: t("back_office.field_type.folder"), pick: () => props.onFolder(folder) });
+      iconLabel: t("back_office.field_type.folder"), action: t("folders.connect_found"), pick: () => props.onFolder(folder) });
   }
   const loading = Boolean(active && (!ready || matterSource && (matters.pending || matters.placeholder) || clientSource && (clients.pending || clients.placeholder) || folders.loading));
   const failed = Boolean(matterSource && matters.error || clientSource && clients.error);
-  if (create && query && !loading && !failed && !options.some(item => norm(item.label) === norm(query))) {
-    options.unshift({ id: "create", icon: <Plus />, label: query, create: true,
+  const exact = options.findIndex(item => norm(item.label) === norm(query));
+  if (create && query && !loading && !failed && exact < 0) {
+    options.unshift({ id: "create", icon: <Plus />, label: query, action: t("files.create"),
       iconLabel: t(active === "matters" ? "projects.new.matter" : "projects.new.client"), pick: () => create(query) });
+  } else if (global && options.length) {
+    // The name as typed comes first, unless a suggestion has exactly that name.
+    if (exact < 0) options.unshift({ id: "typed", icon: <TextCursorInput />, label: query, iconLabel: t("projects.name"), pick: () => undefined });
+    else options.unshift(...options.splice(exact, 1));
   }
   return { options, loading, failed };
 }
@@ -125,6 +136,7 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, onCha
   id?: string;
 }) {
   const title = field === "title";
+  const input = useRef<HTMLInputElement>(null);
   const { options, loading, failed } = results;
   const show = active === field && (options.length > 0 || !title && (loading || failed || !!value.trim()));
   return <div className="min-w-0 flex-1">
@@ -134,29 +146,28 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, onCha
         if (details.reason === "item-press") return;
         onChange(next); onActive(field);
       }}>
-      <AutocompleteInput id={id} autoFocus={title} aria-label={label} placeholder={placeholder} autoComplete="off"
-        onFocus={() => onActive(field)} onClick={() => onActive(field)}
-        onBlur={() => { if (active === field) onActive(); }}
+      <AutocompleteInput ref={input} id={id} autoFocus={title} aria-label={label} placeholder={placeholder} autoComplete="off"
+        // Focus coming back from the list after a choice keeps it closed.
+        onFocus={event => { if (!(event.relatedTarget instanceof Element && event.relatedTarget.closest("[data-slot=autocomplete-popup]"))) onActive(field); }}
+        onClick={() => onActive(field)} onBlur={() => { if (active === field) onActive(); }}
         maxLength={120}
         className={cn(
-          "w-full truncate rounded-md border-0 bg-transparent px-0 shadow-none focus-visible:ring-0",
-          title
-            ? "h-11 text-2xl font-semibold tracking-tight placeholder:text-muted-foreground/65 md:text-2xl"
-            : "h-9 text-sm placeholder:text-muted-foreground/80 focus:placeholder:text-muted-foreground/60",
+          "w-full truncate rounded-none border-0 bg-transparent px-2 shadow-none hover:enabled:border-transparent focus-visible:ring-0 placeholder:text-muted-foreground",
+          title ? "h-10 text-lg font-semibold tracking-tight md:text-lg" : "h-7 text-sm",
         )} />
-      <AutocompletePopup className="w-[max(var(--anchor-width),20rem)] overflow-hidden rounded-xl border-border shadow-lg">
+      <AutocompletePopup anchor={() => fieldOf(input.current)} sideOffset={6} className={fieldPopup}>
         <AutocompleteList className="max-h-64 overflow-y-auto">
-          {options.map(item => <AutocompleteItem key={item.id} value={item.id} className="min-w-0 cursor-pointer gap-2.5 rounded-lg px-2.5 py-1.5"
+          {options.map(item => <AutocompleteItem key={item.id} value={item.id} className="min-w-0 cursor-pointer gap-2.5 rounded-md px-2 py-1.5"
             onClick={() => { onActive(); item.pick(); }}>
-            <span role="img" aria-label={item.iconLabel} className="grid size-6 shrink-0 place-items-center text-muted-foreground [&_svg]:size-4">{item.icon}</span>
+            <span role="img" aria-label={item.iconLabel} className="grid size-5 shrink-0 place-items-center text-muted-foreground [&_svg]:size-4">{item.icon}</span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate font-medium">{item.label}</span>
+              <span className="block truncate">{item.label}</span>
               {item.detail && <span className="block truncate text-xs text-muted-foreground">{item.detail}</span>}
             </span>
-            <span className="shrink-0 text-xs font-medium text-muted-foreground">{t(item.create ? "files.create" : "folders.connect_found")}</span>
+            {item.action && <span className="shrink-0 text-xs text-muted-foreground">{item.action}</span>}
           </AutocompleteItem>)}
           {loading && <div role="status" className="flex justify-center p-2"><Loader2 className="size-4 animate-spin text-muted-foreground" /></div>}
-          {!options.length && !loading && <div className="p-3 text-sm text-muted-foreground">
+          {!options.length && !loading && <div className="px-2 py-1.5 text-sm text-muted-foreground">
             {t(failed ? "projects.connections.unavailable" : "back_office.no_matches")}
           </div>}
         </AutocompleteList>
@@ -165,11 +176,17 @@ export function ProjectSearchInput({ id, field, label, value, placeholder, onCha
   </div>;
 }
 
+/** Clicking the field's free space types into it, as in any text field. */
+export function focusField(event: MouseEvent<HTMLElement>) {
+  if (event.target === event.currentTarget) event.currentTarget.querySelector("input")?.focus();
+}
+
 export function ProjectRecordInput({ choices, loading, onRemove, children }: {
   choices: RecordChoice[]; loading?: boolean; onRemove: (id: string) => void; children: ReactNode;
 }) {
-  return <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1">
-    {loading && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+  return <div data-project-field="" onClick={focusField}
+    className={cn(fieldSurface, "flex min-h-9 min-w-0 cursor-text flex-wrap items-center gap-1 p-1")}>
+    {loading && <Loader2 className="mx-1.5 size-4 animate-spin text-muted-foreground" />}
     {choices.map(({ record, fresh }) => <ConnectedRecord key={record.id} record={record} fresh={fresh}
       onRemove={() => onRemove(record.id)} />)}
     <div className="min-w-0 flex-[1_1_10rem]">{children}</div>
@@ -178,10 +195,10 @@ export function ProjectRecordInput({ choices, loading, onRemove, children }: {
 
 function ConnectedRecord({ record, fresh, onRemove }: { record: BackOfficeRecord; fresh?: boolean; onRemove: () => void }) {
   const name = recordName(record);
-  return <span className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md bg-foreground/5 ps-1.5 pe-0.5 text-sm">
+  return <span className="inline-flex h-7 min-w-0 max-w-full cursor-default items-center gap-1.5 rounded-md bg-background ps-1.5 pe-0.5 text-sm shadow-[0_0_0_1px_var(--lw-border),0_1px_1px_rgb(0_0_0/0.03)]">
     <RecordAvatar size="xs" shape="square" name={name} colorSeed={record.id} />
     <span className="truncate" title={name}>{name}</span>
     {fresh && <span className="text-xs text-muted-foreground">{t("review.column_new")}</span>}
-    <Button type="button" variant="ghost" size="icon-xs" aria-label={t("project_folders.remove_named", { name })} onClick={onRemove}><X /></Button>
+    <Button type="button" variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={t("project_folders.remove_named", { name })} onClick={onRemove}><X /></Button>
   </span>;
 }

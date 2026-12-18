@@ -45,7 +45,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Back Office > a matter or client > Projects | See and open the projects linked to that matter or client | [Back Office](back-office.md#projects-in-back-office) |
 | Create a project > Project name | Create by name alone or connect suggested matters, clients and folders | [Projects](projects-sharing.md#create-and-set-up-a-project) |
 | Create a project > Matter and Client rows | Connect or create multiple matters and clients, or remove a selection with × | [Projects](projects-sharing.md#create-a-matter-or-client-along-the-way) |
-| Create a project > Folders | Review new folder paths, search or browse inline with +, edit or remove a folder, and choose the main folder | [Projects](projects-sharing.md#choose-project-folders) |
+| Create a project > Folders | Add a suggested matter folder with New, search or browse inline, edit or remove a folder, and choose the main folder | [Projects](projects-sharing.md#choose-project-folders) |
 | Project Home > ⋯ > Edit project | Rename the project, edit its records and see linked matters and clients | [Projects](projects-sharing.md) |
 | Project Home > ⋯ > Customize fields | Edit field names, types, quick actions and record selection rules | [Projects](projects-sharing.md) |
 | Project Files | Local files and linked storage, with import and document panels | [Files](files-documents.md), [Storage](connected-storage.md) |

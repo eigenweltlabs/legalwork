@@ -17,7 +17,9 @@ import { BackOfficeTheme } from "../back-office/twenty-controls";
 import { folderError } from "../files/folder-plan";
 import { rememberMatter } from "./matter-picker-options";
 import { RequiredFields, draftRecord, recordName, type RecordChoice } from "./project-creation-record-picker";
-import { ProjectRecordInput, ProjectSearchInput, useProjectSuggestions, type SearchField } from "./project-creation-suggestions";
+import {
+  fieldSurface, focusField, ProjectRecordInput, ProjectSearchInput, useProjectSuggestions, type SearchField,
+} from "./project-creation-suggestions";
 import {
   clientIds, destinationOf, filingLocation, filingRow, folderKey, matchesFiling, pickedFolder, projectFolderRow, useProjectFilings,
   type Filing, type ProjectFolderChoice, type ProjectMatter,
@@ -54,10 +56,10 @@ export function CreateProjectModal(props: Props) {
 function ProjectProperty({ icon, label, inputId, children }: {
   icon: ReactNode; label: string; inputId?: string; children: ReactNode;
 }) {
-  return <div className="group/property grid min-w-0 items-start rounded-lg px-2 transition-colors hover:bg-foreground/[0.03] focus-within:bg-foreground/[0.045] @min-[360px]:grid-cols-[7rem_minmax(0,1fr)]">
+  return <div className="group/property grid min-w-0 items-start gap-x-2 px-2 @min-[360px]:grid-cols-[6.5rem_minmax(0,1fr)]">
     <label htmlFor={inputId} className={cn(
-      "flex h-7 items-center gap-2 text-sm text-muted-foreground group-focus-within/property:text-foreground @min-[360px]:h-9",
-      inputId && "cursor-text",
+      "flex h-7 items-center gap-2 text-sm text-muted-foreground transition-colors group-focus-within/property:text-foreground @min-[360px]:h-9",
+      inputId && "cursor-pointer",
     )}>{icon}{label}</label>
     <div className="min-w-0 space-y-1.5 empty:hidden">{children}</div>
   </div>;
@@ -133,7 +135,7 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
     setError("");
   };
   const clearFiling = (id: string) => {
-    updateMatter(id, { filing: { mode: "none" }, omitFiling: true });
+    updateMatter(id, { filing: { mode: "none" } });
     if (main === `filing:${id}`) setMain("");
   };
   const vacant = linked.filter(item => !clientIds(item).length);
@@ -221,16 +223,13 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
     return { id, key: `filing:${id}`, matter, ids, candidate, pending, offer };
   });
   const previews = useProjectFilings(client, state, field, places, plans.map(item => item.candidate), projectName);
+  // A suggested folder is only planned once chosen. Nothing is created before the project is.
   const filings = plans.map((item, index) => {
     const preview = previews[index];
-    // A matching existing folder always needs an explicit choice, even with automatic filing.
-    const automatic = item.offer && field?.automatic && !item.matter.omitFiling;
-    const autoCreate = automatic && preview.ready && preview.plan?.status === "new";
-    const filing = autoCreate ? item.candidate.filing : item.matter.filing;
-    const pending = item.pending || Boolean(autoCreate);
+    const filing = item.matter.filing;
     const location = filingLocation(filing, preview);
-    const row = pending && filingRow(filing, preview, places, item.key);
-    return { ...item, preview, filing, pending, location, row, checking: automatic && preview.checking };
+    const row = item.pending && filingRow(filing, preview, places, item.key);
+    return { ...item, preview, filing, location, row };
   });
   const inherited = [...inheritedByKey.values()];
   const includes = inherited.filter(item => !omitted.includes(folderKey(item)));
@@ -263,7 +262,7 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
     if (duplicate) { setError(t("filing.duplicate")); return false; }
     if ("mode" in choice) {
       if (!owner) return false;
-      updateMatter(owner.id, { filing: choice, omitFiling: false });
+      updateMatter(owner.id, { filing: choice });
     } else {
       const key = folderKey(choice);
       const legacyId = owner?.id ?? linked.find(item => item.legacyFolder && folderKey(item.legacyFolder) === replace)?.record.id;
@@ -323,7 +322,7 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
   };
   const disabled = busy || !client || !projectName || directory.isLoading || (requireMatter && !first) ||
     (!!lookup && customName === undefined && projects.isLoading) || waiting || folderLoadFailed ||
-    filings.some(item => item.checking || (item.pending && !item.preview.ready)) || rows.length > 30 || loadingClients || clientLoadFailed;
+    filings.some(item => item.pending && !item.preview.ready) || rows.length > 30 || loadingClients || clientLoadFailed;
   const submit = async () => {
     if (!client || disabled || lock.current) return;
     lock.current = true; setSaving(true); setError(""); setActive(undefined);
@@ -414,16 +413,18 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
           event.preventDefault();
           void submit();
         }}>
-          <div className="shrink-0 pe-9 pb-3" inert={busy}>
-            <ProjectSearchInput {...searchProps} field="title" label={t("projects.name")} placeholder={t("projects.name")}
-              value={name} onChange={value => { setCustomName(value); setError(""); }} />
+          <div className="shrink-0 pe-9 pb-4" inert={busy}>
+            <div data-project-field="" onClick={focusField} className={cn(fieldSurface, "flex cursor-text p-1")}>
+              <ProjectSearchInput {...searchProps} field="title" label={t("projects.name")} placeholder={t("projects.name")}
+                value={name} onChange={value => { setCustomName(value); setError(""); }} />
+            </div>
           </div>
-          <div className="@container -mx-2 min-w-0 space-y-1 overflow-y-auto pb-5" inert={busy}>
+          <div className="@container -mx-2 flex min-w-0 flex-col gap-2 overflow-y-auto pt-px pb-5" inert={busy}>
             {connectionError ? <div className="flex items-center justify-between gap-2 px-2 text-sm text-muted-foreground">
               <p role="status">{t("projects.matters.unavailable")}</p>
               <Button type="button" variant="outline" size="sm" onClick={() => void directory.refetch()}>{t("back_office.history.retry")}</Button>
             </div> : <BackOfficeTheme>
-              <div className="space-y-1">
+              <div className="space-y-2">
                 <ProjectProperty icon={<ObjectIcon id="matters" />} inputId={matterInput}
                   label={t("back_office.matters.singular") + (requireMatter ? " *" : "")}>
                   <ProjectRecordInput choices={linked} onRemove={removeMatter}>
@@ -462,9 +463,14 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
               {client && <ProjectFolderInputRow client={client} scope={scope} places={places} roots={roots} inputId={folderInput}
                 rows={rows} onRemove={remove} onMain={setMain} onChoose={chooseFolder}
                 suggestions={[...suggestedFolders.values()]} legacyStorage={legacyStorage}
-                offers={filings.flatMap(item => item.offer && !item.pending && (canFileLegacy || canFile) ? [{
-                  key: item.key, name: recordName(item.matter.record), preview: canFileLegacy ? undefined : item.preview,
-                }] : [])}
+                offers={filings.flatMap(({ key, matter, ids, offer, preview }) => {
+                  // With several clients, the filing client is chosen first.
+                  if (!offer || places.loading || canFile && ids.length > 1 && !matter.filingClientId) return [];
+                  const name = recordName(matter.record);
+                  if (canFileLegacy) return [{ key, name }];
+                  if (!canFile) return [{ key, name, hint: t("projects.new.no_folder_suggestion", { name }) }];
+                  return [{ key, name, preview, hint: preview.missingClient ? t("projects.new.folder_needs_client", { name }) : undefined }];
+                })}
                 onOpen={() => { setActive(undefined); setError(""); }} />}
               {(skipFolders || !!omitted.length) && <Button type="button" size="xs" variant="ghost"
                 onClick={() => { setSkipFolders(false); setOmitted([]); }}><Undo2 />{t("projects.new.restore")}</Button>}
@@ -475,20 +481,16 @@ function ProjectFormFields({ client, workspaceId, directory, scope, ...props }: 
                 </>}
                 <Button type="button" size="sm" variant="ghost" onClick={() => setSkipFolders(true)}>{t("projects.new.skip_folders")}</Button>
               </div> : null}
-              {filings.map(({ id, matter, ids, offer, pending, preview, checking }) => {
-                if (checking) return <div key={id} role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="size-3 animate-spin" />{t("filing.checking")}
-                  <Button type="button" size="xs" variant="ghost" onClick={() => clearFiling(id)}>{t("common.remove")}</Button>
-                </div>;
-                if (offer && canFile && ids.length > 1 && !matter.filingClientId && !matter.omitFiling) return (
-                  <select key={id} className="w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm"
+              {filings.map(({ id, matter, ids, offer, pending, preview }) => {
+                if (offer && canFile && ids.length > 1 && !matter.filingClientId) return (
+                  <select key={id} className={cn(fieldSurface, "h-9 w-full px-2.5 text-sm outline-none")}
                     aria-label={t("filing.choose_client")} value="" onChange={event => updateMatter(id, { filingClientId: event.target.value })}>
                     <option value="">{t("filing.choose_client")} · {recordName(matter.record)}</option>
                     {relatedClients.filter(record => ids.includes(record.id)).map(record =>
                       <option key={record.id} value={record.id}>{recordName(record)}</option>)}
                   </select>);
-                if (!(pending && !preview.ready) && !(offer && !matter.omitFiling && preview.error)) return null;
-                return <div key={id} className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                if (!pending || preview.ready) return null;
+                return <div key={id} className="flex flex-wrap items-center gap-2 px-2 text-xs text-muted-foreground">
                   <span className="mr-auto" role="status">{preview.checking ? t("filing.checking") : preview.error || t("filing.path_changed")}</span>
                   <Button type="button" variant="ghost" size="xs" onClick={() => clearFiling(id)}>{t("common.remove")}</Button>
                   {preview.target && <Button type="button" variant="ghost" size="xs" onClick={() => void preview.retry()}>{t("back_office.history.retry")}</Button>}

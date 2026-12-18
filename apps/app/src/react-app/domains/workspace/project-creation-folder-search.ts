@@ -2,7 +2,6 @@ import { useInfiniteQuery, useQueryClient, type InfiniteData } from "@tanstack/r
 import type { StorageEntry, StoragePage } from "@legalwork/types/file-storage";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { useDebounced } from "../back-office/record-pages";
-import { folderCrumbs } from "../files/folder-plan";
 import { folderKey } from "./project-creation-folders";
 import { browserPlace, pickedAt, type PickedFolder, type Place, type useFolderPlaces } from "./project-folder-picker";
 
@@ -72,24 +71,15 @@ export function useInlineFolderSearch(client: LegalworkServerClient, scope: stri
   });
   const matches = new Map<string, PickedFolder>();
   const filter = foldFolder(text);
-  // Previously visited folders are scoped to this workspace and storage. No local
-  // history of confidential paths is written to the renderer's persistent storage.
-  const recent: { folder: PickedFolder; time: number }[] = [];
-  for (const source of sources) {
+  // Folders already browsed in this workspace and storage match at once.
+  if (text) for (const source of sources) {
     const queries = cache.getQueryCache().findAll({ queryKey: ["storage-children", source.workspaceId, source.storageId] });
     for (const query of queries) {
       const parent = query.queryKey[3];
       if (typeof parent !== "string" || query.state.isInvalidated || (path && parent !== path && !parent.startsWith(path + "/"))) continue;
       const pages = cache.getQueryData<InfiniteData<StoragePage>>(query.queryKey)?.pages;
       if (!pages) continue;
-      if (!text && parent) {
-        const info = pages[0]?.folder;
-        const crumb = folderCrumbs(parent).at(-1);
-        if (!crumb || info?.limited || info?.permission === "limited" || (source.place.kind === "legal-storage" && !info?.folderId)) continue;
-        const folder = pickedAt(source.place, source, { folder: { ...crumb, id: info?.folderId }, info });
-        recent.push({ folder, time: query.state.dataUpdatedAt });
-      }
-      if (text) for (const page of pages) for (const entry of page.entries) {
+      for (const page of pages) for (const entry of page.entries) {
         if (!foldFolder(entry.name).includes(filter)) continue;
         const folder = entryFolder(source, entry);
         if (folder) matches.set(folderKey(folder), folder);
@@ -100,7 +90,7 @@ export function useInlineFolderSearch(client: LegalworkServerClient, scope: stri
     if (foldFolder(folder.name).includes(filter)) matches.set(folderKey(folder), folder);
   }
   return {
-    folders: [...matches.values()], recent: recent.sort((a, b) => b.time - a.time).map(item => item.folder),
+    folders: [...matches.values()],
     loading: search.isFetching || (jobs.length > 0 && text.length >= 2 && text !== settled),
     more: search.hasNextPage ? () => void search.fetchNextPage() : undefined,
     partial: search.isError || search.data?.pages.some(page => page.partial), retry: () => void search.refetch(),

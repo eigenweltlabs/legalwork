@@ -8,11 +8,11 @@ A project is not a folder. It is connected to one or more folders: in **LegalSto
 
 ## Create and set up a project
 
-Choose **+** beside **Projects**, type the **Project name** at the top of the dialog and choose **Create project**. The name alone is enough unless your firm requires a matter. To add details, click the **Matter**, **Client** or **Folders** row below the name.
+Choose **+** beside **Projects**, type the **Project name** at the top of the dialog and choose **Create project**. The name alone is enough unless your firm requires a matter. To add details, click the **Matter**, **Client** or **Folders** field below the name and type. Each field's suggestions open in a list right below it.
 
 Press **Enter** in a search field to choose the first suggestion, including **Create** when it appears first. Use **↑** or **↓** to highlight a different suggestion. Press **⌘Enter** on Mac or **Ctrl+Enter** on Windows or Linux to create the project immediately with your current selections. With focus on the dialog background, **Enter** also creates the project.
 
-As you type the name, matching matters appear first, followed by clients and folders. The icon identifies the type of result. Client names, file numbers and folder locations help distinguish similar matches. Choose **Connect** on a result. Connecting the first matter from these suggestions fills in the project name. Adding more matters keeps that name. If the matter already has a project, the suggested name ends in **– Project 2**, and so on. You can edit the name. Connecting a client or folder leaves the name you typed in place.
+As you type the name, the first suggestion is the name exactly as you typed it: press **Enter** to keep it. Matching matters follow, then clients and folders. If a matter, client or folder has exactly the name you typed, it comes first instead. The icon identifies the type of result. Client names, file numbers and folder locations help distinguish similar matches. Choose **Connect** on a result. Connecting the first matter from these suggestions fills in the project name. Adding more matters keeps that name. If the matter already has a project, the suggested name ends in **– Project 2**, and so on. You can edit the name. Connecting a client or folder leaves the name you typed in place.
 
 ### Create a matter or client along the way
 
@@ -30,15 +30,17 @@ Only selected suggestions count. **Create project** saves your choices. If a lat
 
 Folders from your selected matters appear in **Folders**. Shared folders appear once and private links stay private. Use **×** to leave a folder out of this project. The original folder and its matter link stay intact. **Restore matter folders** brings back omitted links. If folders fail to load, retry or choose **Continue without matter folders**.
 
-When your firm's [filing settings](back-office.md) enable automatic creation, a missing matter folder appears with **New** beside the proposed path. Choose a client first if the path needs one. Click the folder to change its name or location, or **×** to skip it. LegalWork creates the folder when you choose **Create project**. If the suggested folder already exists, click **Folders** and choose **✓** beside its name.
+When a selected matter has no folder yet, a suggestion appears below **Folders**, for example **New folder · LegalStorage / ABC GmbH / Lease**. It follows your firm's [filing settings](back-office.md#configure-folder-creation). Nothing is created until you choose **New**: the folder then joins the list marked **New**, and LegalWork creates it when you choose **Create project**. To change its name or location first, click the suggested path. If a folder of that name exists already, the suggestion reads **Existing folder**; choose **Add** to use it.
 
-To add more folders, click **Add another folder…** in the **Folders** field or type a folder or storage name. A dropdown opens beside the field. You can also choose a suggested client folder here.
+If no folder can be suggested, the line says why. **Add a client to get a folder suggestion** means your firm files matter folders under the client: add a client in **Client**, or pick a folder yourself in **Folders**. If the location can't be checked, the reason shows with **Choose location** and **Retry**. For a matter with several clients, choose the **Filing client** first.
+
+To add folders, click **Find or add a folder…** (or **Add another folder…** once the list has a folder) in the **Folders** field, or type a folder or storage name. A list opens right below the field. You can also choose a suggested client folder here.
 
 - Select a storage location, such as **LegalStorage** or **Nextcloud**. Click a folder name or its arrow to see subfolders and use the path at the top to go back. Click **✓** beside a folder to add it, or open it and choose **Use this folder**. **This computer** opens your computer's folder chooser.
 - Type at least two characters to search unopened folders. Search checks a limited number of folders at a time. Choose **Show more** to continue or open a location to narrow the search.
 - In a writable location, choose **New folder**, enter the name and select **Use this location**. If the folder exists, select **Choose folder** to use it. To put new folders inside it, select **Open** instead, add the next folder the same way and finish with **Use this location** or **Use this folder**. New folders show **New** and are created with the project. Escape closes the list and discards any unconfirmed path edit.
 
-The first folder is **Main**, where new files go. To change it, click another folder and select **Make main**. If you leave the list empty, LegalWork uses a private folder on this computer.
+The first folder is the main folder, where new files go. With two or more folders it is marked **Main**. To change it, click another folder and select **Make main**. If you leave the list empty, LegalWork uses a private folder on this computer.
 
 LegalWork keeps its engine files and project state in its own local application-data folder. Your documents stay in the folders you chose. Downloads, saved recordings and exported images go to the main folder; temporary processing files stay in local project storage.
 

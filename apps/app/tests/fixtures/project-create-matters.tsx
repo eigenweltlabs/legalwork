@@ -174,6 +174,7 @@ const editFolder = (index = 0) => {
   assert.ok(chip, "folder chip: " + text().slice(-600)); return click(chip);
 };
 const addFolder = (name: string) => click(byLabel(t("projects.new.add_folder", { name })));
+const editSuggestion = () => click(byLabel(t("projects.new.edit_path")));
 const removeFolder = (name: string) => click(byLabel(t("projects.new.remove_folder", { name })));
 const openFolders = async () => {
   await click(input("Folders"));
@@ -181,11 +182,6 @@ const openFolders = async () => {
   const list = document.getElementById(input("Folders").getAttribute("aria-controls") ?? "");
   assert.ok(list && !list.closest("form"), "The dropdown floats outside the project form");
   assert.equal(input("Folders").getAttribute("aria-expanded"), "true");
-};
-const folderOption = async (label: string) => {
-  const button = options().find(option => option.textContent?.includes(label))?.querySelector("button");
-  assert.ok(button, label + ": " + text().slice(-600));
-  await click(button);
 };
 try {
   setLocale("en");
@@ -216,17 +212,30 @@ try {
 
   await reopen(); await type("Project name", "ABC");
   await press(input("Project name"), "ArrowDown");
+  await press(input("Project name"), "ArrowDown");
   await press(input("Project name"), "Enter");
   assert.ok(byLabel(t("project_folders.remove_named", { name: "ABC GmbH" })));
   assert.equal(input("Project name").value, "ABC");
   assert.equal(submissions.length, 2);
 
+  // Without an exact match, the name as typed comes first. Enter keeps it.
   await reopen(); await type("Project name", "ABC");
-  const [matterOption, clientOption] = options();
+  const [typedOption, matterOption, clientOption] = options();
+  assert.equal(typedOption.textContent, "ABC");
+  await press(input("Project name"), "Enter");
+  assert.equal(input("Project name").value, "ABC");
+  assert.equal(input("Project name").getAttribute("aria-expanded"), "false", text().slice(-300));
+  assert.equal(submissions.length, 2);
+  // An exact match comes first instead.
+  await type("Project name", "Alpha");
+  assert.ok(options()[0]?.textContent?.startsWith("Alpha"), text().slice(-400));
+  assert.ok(!options().some(option => option.textContent === "Alpha"));
+  await type("Project name", "ABC");
   assert.ok(matterOption.textContent?.includes("ABC GmbH · 2026/042"));
   assert.ok(!matterOption.textContent?.includes("Matter"));
   assert.ok(clientOption.textContent?.includes("ABC GmbH") && !clientOption.textContent.includes("Client"));
   assert.equal(clientOption.querySelector('[role="img"]')?.getAttribute("aria-label"), "Client");
+  await press(input("Project name"), "ArrowDown");
   await press(input("Project name"), "Enter"); await settle(260);
   assert.equal(input("Project name").value, "Alpha");
   assert.ok(text().includes("ABC GmbH"));
@@ -234,7 +243,12 @@ try {
   assert.equal(input("Matter name").placeholder, t("projects.new.add_matter"));
   const removeRecord = (name: string) => byLabel(t("project_folders.remove_named", { name }));
   assert.ok(removeRecord("ABC GmbH"));
+  // A missing matter folder is only suggested. It is planned once chosen and created with the project.
+  assert.ok(text().includes(`${t("projects.new.suggested_new")} · Legal storage / ABC / Alpha`), text().slice(-500));
+  assert.equal(input("Folders").placeholder, t("projects.new.find_folder"));
+  await addFolder("Alpha");
   assert.equal(input("Folders").placeholder, t("project_folders.add_another"));
+  assert.ok(!text().includes(t("projects.new.suggested_new")));
   await editFolder();
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
   await act(async () => { input("Folders").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
@@ -283,7 +297,8 @@ try {
   await reopen(); await select("Alpha"); await select("Beta");
   assert.equal(input("Project name").value, "Alpha");
   await click(removeRecord("ABC GmbH"));
-  await removeFolder("Alpha");
+  // A matter without a client gets no folder suggestion and says why.
+  assert.ok(text().includes(t("projects.new.folder_needs_client", { name: "Beta" })), text().slice(-500));
   await create();
   assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id, beta.id]);
   assert.equal(submissions.at(-1)?.projectFields, undefined);
@@ -322,6 +337,8 @@ try {
   await type("Project name", "Second project");
   await choose("Client name", "ABC GmbH");
   assert.equal(recordWrites, 0); assert.equal(filing.length, 0);
+  assert.ok(!folderChips().length, "A client does not add a new folder by itself");
+  await addFolder("Alpha"); // The fixture suggests ABC/Alpha for every saved matter.
   assert.ok(folderChips().length);
   await create();
   assert.deepEqual(store.raw("local", beta.id)?.values.clients, [abc.id]);
@@ -334,10 +351,12 @@ try {
   await act(async () => { input("Matter name").focus(); }); await settle(260); await settle();
   assert.ok(options()[0]?.textContent?.includes("Appeal"), text().slice(-440));
   await press(input("Matter name"), "Enter"); await type("Required detail", "Civil");
+  // The firm's folders need a client, so a new matter without one says so instead of suggesting nothing.
+  assert.ok(text().includes(t("projects.new.folder_needs_client", { name: "Appeal" })), text().slice(-500));
   await type("Client name", "Forest GmbH"); await press(input("Client name"), "Enter"); await settle(260);
-  assert.ok(text().includes("Legal storage / Forest GmbH / Appeal"), text().slice(-500));
+  assert.ok(text().includes(`${t("projects.new.suggested_new")} · Legal storage / Forest GmbH / Appeal`), text().slice(-500));
+  assert.ok(!folderChips().length);
   assert.equal(recordWrites, before); assert.equal(filing.length, 1);
-  await removeFolder("Appeal");
   await create();
   const id = submissions.at(-1)?.matters?.recordIds[0]; assert.ok(id);
   const row = store.raw("local", id);
@@ -357,7 +376,7 @@ try {
   await reopen(); await choose("Matter name", "Original", "Create"); await type("Required detail", "Civil");
   await choose("Client name", "ABC GmbH");
   assert.ok(text().includes("ABC GmbH / Original"));
-  await editFolder(); await settle(260);
+  await editSuggestion(); await settle(260);
   await type(t("folders.new_folder_name"), "Different");
   await click(t("projects.new.use_path")); await settle(270);
   assert.ok(text().includes("Different"), text().slice(-440));
@@ -400,7 +419,7 @@ try {
   // A suggested matter folder can move into a new folder too.
   await reopen(); await choose("Matter name", "Lease", "Create"); await type("Required detail", "Civil");
   await choose("Client name", "ABC GmbH");
-  await editFolder(); await settle(260);
+  await editSuggestion(); await settle(260);
   await type(t("folders.new_folder_name"), "2026");
   await click(byLabel(t("folders.open_named", { name: "2026" }))); await settle(260);
   await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Lease"); await settle(260);
@@ -411,10 +430,11 @@ try {
 
   exists = true;
   await reopen(); await select("Alpha");
-  await openFolders(); await addFolder("Alpha"); await create();
+  assert.ok(text().includes(`${t("projects.new.suggested_existing")} · Legal storage / ABC / Alpha`), text().slice(-400));
+  await addFolder("Alpha"); await create();
   assert.equal(filing.at(-1)?.action, "attach");
   exists = false; rejectProject = true;
-  await reopen(); await select("Alpha"); await settle(260);
+  await reopen(); await select("Alpha"); await settle(260); await addFolder("Alpha");
   const count = filing.length;
   await create(); await settle();
   assert.ok(text().includes("Workspace unavailable"), text().slice(-500));
@@ -433,7 +453,8 @@ try {
   await reopen(); await type("Project name", "Title"); assert.ok(button("Create project").disabled);
   await select("Alpha"); assert.equal(input("Project name").value, "Title"); await create();
   required = false; modern = false; await reopen(); await select("Alpha");
-  await openFolders(); await folderOption("Create matter folder");
+  assert.ok(text().includes(t("filing.create_for", { name: "Alpha" })));
+  await click(t("projects.new.choose_location"));
   await click("Nextcloud");
   await settle(260);
   assert.equal(input(t("folders.new_folder_name")).value, "Alpha");
@@ -457,7 +478,11 @@ try {
   await click(folder);
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
   assert.equal(input("Folders").getAttribute("aria-expanded"), "true");
-  await addFolder("Invoices"); await create();
+  await addFolder("Invoices");
+  // Without a search, the list offers the locations only, not folders opened before.
+  await openFolders();
+  assert.ok(!options().some(option => option.textContent?.includes("Akten")), text().slice(-300));
+  await create();
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten/Invoices" }]);
   await reopen(); await type("Project name", "Billing"); await type("Folders", "Invoices"); await settle(100);
   await press(input("Folders"), "Enter"); await create();
@@ -467,7 +492,7 @@ try {
   await reopen(); await select("Alpha"); await create();
   assert.equal(submissions.at(-1)?.folderMode, "default");
   assert.equal(filing.length, beforeManual, "Disabling automatic filing keeps a suggestion optional");
-  await reopen(); await select("Alpha"); await openFolders(); await folderOption("Alpha");
+  await reopen(); await select("Alpha"); await editSuggestion();
   await settle(260); await click(t("projects.new.use_path")); await settle(260);
   assert.equal(filing.length, beforeManual, "An inline edit only stages the choice");
   await create(); assert.equal(filing.length, beforeManual + 1);
