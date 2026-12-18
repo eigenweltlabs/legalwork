@@ -17,7 +17,7 @@ const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
 const version = z.string().min(1).max(1000);
 const scope = z.enum(["occurrence", "series"]).default("occurrence");
 
-export const connectedEventCreateInput = calendarCreateInput.safeExtend({ googleMeet: z.boolean().default(false) });
+export const connectedEventCreateInput = calendarCreateInput.safeExtend({ googleMeet: z.boolean().default(false), teams: z.boolean().default(false) });
 export const connectedEventChangeInput = calendarEventInput.extend({
   etag: version, scope, notify: z.boolean().default(false), googleMeet: z.boolean().default(false),
   changes: z.object({ ...calendarEventFields, allDay: z.boolean() }).partial().strict(),
@@ -143,8 +143,11 @@ export async function createEvent(id: CalendarConnectorId, request: ConnectorReq
   const capabilities = await writable(id, request, input.calendarId);
   if (input.googleMeet && !capabilities.canAddMeet) throw new ApiError(400, "connector_meet_unavailable", "Google Meet is not available for this calendar.");
   if (id === "outlook-calendar" && input.reminders && input.reminders.length > 1) throw new ApiError(400, "connector_calendar_reminders", "Outlook supports one reminder per event.");
-  const { googleMeet, ...event } = input;
-  return id === "google-calendar" ? googleCalendarAdapter.create(request, event, googleMeet ? randomUUID() : undefined) : outlookCalendarAdapter.create(request, event);
+  if (input.teams && (id !== "outlook-calendar" || !("canAddTeams" in capabilities && capabilities.canAddTeams))) {
+    throw new ApiError(400, "connector_teams_unavailable", "Microsoft Teams is not available for this calendar.");
+  }
+  const { googleMeet, teams, ...event } = input;
+  return id === "google-calendar" ? googleCalendarAdapter.create(request, event, googleMeet ? randomUUID() : undefined) : outlookCalendarAdapter.create(request, event, teams);
 }
 
 export async function updateEvent(id: CalendarConnectorId, request: ConnectorRequest, input: z.infer<typeof connectedEventChangeInput>) {

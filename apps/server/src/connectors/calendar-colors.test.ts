@@ -27,9 +27,10 @@ test("Outlook explicitly selects hexColor and preserves calendars with automatic
   const request: ConnectorRequest = async (path, options) => {
     const url = new URL(path, "https://graph.microsoft.com");
     expect(url.searchParams.get("$select")?.split(",")).toContain("hexColor");
+    expect(url.searchParams.get("$select")?.split(",")).toContain("allowedOnlineMeetingProviders");
     expect(options?.method).toBeUndefined();
     return { value: [
-      { id: "chosen", name: "Chosen", hexColor: "#AABBCC", canEdit: true, isDefaultCalendar: true },
+      { id: "chosen", name: "Chosen", hexColor: "#AABBCC", canEdit: true, isDefaultCalendar: true, allowedOnlineMeetingProviders: ["teamsForBusiness"] },
       { id: "auto", name: "Automatic", hexColor: "", color: "auto" },
       { id: "old", name: "Old" }, { id: "invalid", name: "Invalid", hexColor: "var(--foreground)" },
     ] };
@@ -38,5 +39,6 @@ test("Outlook explicitly selects hexColor and preserves calendars with automatic
   expect(page.calendars.map(({ id, color }) => ({ id, color }))).toEqual([
     { id: "chosen", color: "#aabbcc" }, { id: "auto", color: null }, { id: "old", color: null }, { id: "invalid", color: null },
   ]);
-  expect(page.calendars[0]).toMatchObject({ primary: true, canWrite: true });
+  expect(page.calendars[0]).toMatchObject({ primary: true, canWrite: true, canAddTeams: true });
+  expect(page.calendars[1]?.canAddTeams).toBe(false);
 });

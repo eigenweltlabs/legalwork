@@ -13,11 +13,12 @@ import { ItemDescriptionInput, ItemDetailLabel, ItemTitleInput } from "@/react-a
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { PropertyChip, type PropertyChipItem } from "../tasks/task-property-chip";
+import type { CalendarMove } from "./calendar-event-move";
 import { calendarClientScope } from "./calendar-cache";
 import { calendarDisplayColor } from "./calendar-colors";
 import { calendarDay, shiftDay } from "./calendar-format";
 import type { CalendarDisplayOccurrence, ConnectedCalendar } from "./connected-calendars";
-import { connectedEventError, type useConnectedEventChanges } from "./connected-event-changes";
+import { connectedEventError, meetingProvider, type useConnectedEventChanges } from "./connected-event-changes";
 
 /** What a new entry carries over when the user switches between a LegalWork deadline and a provider event. */
 export type CalendarEntrySeed = { title: string; description: string; day: string; startMinute?: number; endMinute?: number };
@@ -84,6 +85,7 @@ export function ConnectedEventForm(props: {
   calendars: ConnectedCalendar[];
   calendar: ConnectedCalendar;
   item?: CalendarDisplayOccurrence;
+  move?: CalendarMove;
   seed?: CalendarEntrySeed;
   destinations?: CalendarDestinations;
   onBusy?: (busy: boolean) => void;
@@ -96,9 +98,10 @@ export function ConnectedEventForm(props: {
   const viewerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [calendar, setCalendar] = useState(props.calendar);
   const [original] = useState(() => item ? draftOf(item) : draftForNew(props.seed ?? { title: "", description: "", day: calendarDay(new Date()) }));
-  const [draft, setDraft] = useState(original);
+  const [draft, setDraft] = useState(() => props.move && item
+    ? draftOf({ ...item, start: props.move.start, end: props.move.end }) : original);
   const [scope, setScope] = useState<ConnectorCalendarEventScope>("occurrence");
-  const [notify, setNotify] = useState(false), [googleMeet, setGoogleMeet] = useState(false);
+  const [notify, setNotify] = useState(false), [addMeeting, setAddMeeting] = useState(!item);
   const [saving, setSaving] = useState(false), [error, setError] = useState<string>();
   const ids = { title: useId(), description: useId(), location: useId(), notify: useId() };
   const onBusy = props.onBusy;
@@ -116,7 +119,9 @@ export function ConnectedEventForm(props: {
   const times = timesOf(draft, (item && event?.timeZone) || viewerZone);
   const validTimes = Date.parse(times.end) > Date.parse(times.start);
   const timesChanged = JSON.stringify(timesOf(draft, viewerZone)) !== JSON.stringify(timesOf(original, viewerZone));
-  const canMeet = calendar.connectorId === "google-calendar" && calendar.canAddMeet === true && !event?.conference?.url;
+  const provider = meetingProvider(calendar);
+  const showMeeting = provider && (!item || (provider === "googleMeet" && !event?.conference?.url));
+  const includeMeeting = Boolean(showMeeting && addMeeting);
   const busy = saving;
 
   const reminderItems: PropertyChipItem[] = [
@@ -145,7 +150,7 @@ export function ConnectedEventForm(props: {
         const fields: ConnectorCalendarEventFields = { title: draft.title.trim(), ...timesOf(draft, viewerZone),
           ...(draft.description ? { description: draft.description } : {}), ...(draft.location ? { location: draft.location } : {}),
           ...(draft.reminder === "default" ? {} : { reminders: remindersOf(draft.reminder) }) };
-        await changes.create(calendar, fields, canMeet && googleMeet);
+        await changes.create(calendar, fields, includeMeeting);
         toast.success(t("calendar.connected_created", { calendar: calendar.name || calendar.providerName }));
       } else {
         const patch: Partial<ConnectorCalendarEventFields> = {
@@ -155,8 +160,8 @@ export function ConnectedEventForm(props: {
           ...(timesChanged ? times : {}),
           ...(draft.reminder !== original.reminder && draft.reminder !== "default" && draft.reminder !== "custom" ? { reminders: remindersOf(draft.reminder) } : {}),
         };
-        if (!Object.keys(patch).length && !(canMeet && googleMeet)) { props.onCancel(); return; }
-        await changes.update(item, { scope, notify, googleMeet: canMeet && googleMeet, changes: patch });
+        if (!Object.keys(patch).length && !includeMeeting) { props.onCancel(); return; }
+        await changes.update(item, { scope, notify, googleMeet: includeMeeting, changes: patch });
         toast.success(t("calendar.connected_saved"));
       }
       props.onDone();
@@ -171,7 +176,7 @@ export function ConnectedEventForm(props: {
     } catch (cause) { setError(connectedEventError(cause)); }
   };
 
-  return <form className="flex min-h-0 flex-col" onSubmit={submit => { submit.preventDefault(); void save(); }}>
+  return <form className="flex max-h-[85dvh] min-h-0 flex-col" onSubmit={submit => { submit.preventDefault(); void save(); }}>
     <DialogHeader className="shrink-0 flex-row items-center justify-between border-b border-border/60 px-6 py-3.5 pe-14">
       <DialogTitle><ItemDetailLabel icon={<CalendarDays />}>{t(item ? "calendar.edit_event" : "calendar.new_event")}</ItemDetailLabel></DialogTitle>
       <DialogDescription className="sr-only">{t("calendar.connected_event_hint", { provider: calendar.providerName })}</DialogDescription>
@@ -202,7 +207,7 @@ export function ConnectedEventForm(props: {
         </span>}
         <ToggleChip pressed={draft.allDay} disabled={busy} icon={<Sun />} onClick={() => update({ allDay: !draft.allDay, endDay: draft.allDay ? draft.day : draft.endDay })}>{t("calendar.all_day")}</ToggleChip>
         <PropertyChip label={t("calendar.reminder")} value={draft.reminder} disabled={busy} items={reminderItems} onChange={reminder => update({ reminder })} />
-        {canMeet && <ToggleChip pressed={googleMeet} disabled={busy} icon={<Video />} onClick={() => setGoogleMeet(value => !value)}>{t("calendar.google_meet")}</ToggleChip>}
+        {showMeeting && <ToggleChip pressed={addMeeting} disabled={busy} icon={<Video />} onClick={() => setAddMeeting(value => !value)}>{t(provider === "teams" ? "calendar.teams" : "calendar.google_meet")}</ToggleChip>}
         {recurring && <PropertyChip label={t("calendar.applies_to")} value={scope} disabled={busy} onChange={value => { if (value === "occurrence" || value === "series") setScope(value); }}
           items={[{ value: "occurrence", label: t("calendar.scope_occurrence"), leading: <Repeat2 className="size-3.5 text-muted-foreground" /> }, { value: "series", label: t("calendar.scope_series"), leading: <Repeat2 className="size-3.5 text-muted-foreground" /> }]} />}
       </div>
@@ -221,10 +226,10 @@ export function ConnectedEventForm(props: {
       </div>}
       {error && <p role="alert" className="rounded-xl border border-destructive/20 bg-destructive/5 px-4 py-3 text-xs leading-5 text-destructive">{error}</p>}
     </fieldset>
-    <DialogFooter className="m-0 shrink-0 border-border/60 bg-muted/20 px-6 py-3.5">
+    <DialogFooter className="mx-0 mb-0 shrink-0 flex-row justify-end border-border/60 bg-background px-6 py-3.5">
       {props.onDelete && <Button type="button" variant="ghost" className="sm:mr-auto" disabled={busy} onClick={props.onDelete}><Trash2 />{t(event?.isOrganizer === false ? "calendar.remove_from_calendar" : "calendar.delete_event")}</Button>}
       <Button type="button" variant="ghost" disabled={busy} onClick={props.onCancel}>{t("common.cancel")}</Button>
-      <Button type="submit" disabled={busy || !draft.title.trim() || !validTimes || writesOff || serverReadOnly} aria-busy={saving}>{saving && <Loader2 className="animate-spin" />}{t(item ? "calendar.save" : "calendar.add_event")}</Button>
+      <Button type="submit" disabled={busy || !draft.title.trim() || !validTimes || writesOff || serverReadOnly} aria-busy={saving}>{saving && <Loader2 className="animate-spin" />}{t(item ? "calendar.save" : "calendar.create")}</Button>
     </DialogFooter>
   </form>;
 }

@@ -26,14 +26,15 @@ import { CalendarSubscriptionDialog } from "./calendar-subscription-dialog";
 import type { CalendarDisplayOccurrence } from "./connected-calendars";
 import type { CalendarEntryAppearance } from "./calendar-entries";
 import { CalendarCreateDialog, type CalendarCreateRequest } from "./calendar-create-dialog";
-import { calendarWritable, useConnectedEventChanges } from "./connected-event-changes";
+import { canMoveEvent, type CalendarMove } from "./calendar-event-move";
+import { calendarWritable, connectedEventError, useConnectedEventChanges } from "./connected-event-changes";
 import { calendarOptionValue } from "./connected-event-form";
 import { ConnectedCalendarControls, ConnectedCalendarEventDialog } from "./connected-calendar-controls";
 import { useCalendarVisibility } from "./calendar-visibility";
 
 // Marks connected events in the grid so the Delete key can find the focused one.
 const connectedEntryAppearance = (item: CalendarDisplayOccurrence): CalendarEntryAppearance | undefined =>
-  item.connectedEvent ? { buttonAttributes: { "data-calendar-entry": item.id } } : undefined;
+  item.connectedEvent ? { buttonAttributes: { "data-calendar-entry": item.id, "data-calendar-movable": canMoveEvent(item) ? "" : undefined } } : undefined;
 
 type CalendarViewProps = CalendarContext & {
   projectId?: string; projectName?: string; projects?: CalendarSource[];
@@ -69,6 +70,8 @@ export function CalendarView(props: CalendarViewProps) {
   const projectValue = props.projectFilter ?? ownProject, setProject = props.onProjectFilterChange ?? setOwnProject;
   const project = props.workspaceId ? "all" : projectValue;
   const [connectedMode, setConnectedMode] = useState<"view" | "delete">("view");
+  const [pendingMove, setPendingMove] = useState<CalendarMove>();
+  const [reviewMove, setReviewMove] = useState<CalendarMove>();
   const [creating, setCreating] = useState<CalendarCreateRequest | null>(null);
   const rememberedDestination = useCalendarVisibility(state => state.destination);
   const range = calendarRange(anchor, view);
@@ -101,6 +104,25 @@ export function CalendarView(props: CalendarViewProps) {
   const projects = [...new Map(local.map(item => [item.projectId ?? "inbox", item.projectName])).entries()];
   const items = all.filter(item => (kind === "all" || kind === item.kind) && (item.connectedEvent || project === "all" || project === (item.projectId ?? "inbox")) &&
     (item.connectedEvent || assignee === "all" || assignee === (item.assigneeUserId ?? "unassigned")) && (status === "all" || (status === "active" ? isActive(item) : status === "completed" ? isCompleted(item) : item.status === "cancelled")));
+  const visibleItems = pendingMove ? items.map(item => item.id === pendingMove.item.id
+    ? { ...item, start: pendingMove.start, end: pendingMove.end } : item) : items;
+  const moveEvent = async (move: CalendarMove) => {
+    const { item, start, end } = move;
+    const event = item.connectedEvent;
+    if (!event || !canMoveEvent(item) || pendingMove) return;
+    if (item.recurring || event.seriesId || event.attendees.length) {
+      setReviewMove(move);
+      return;
+    }
+    setPendingMove(move);
+    try {
+      await changes.update(item, { scope: "occurrence", notify: false, googleMeet: false, changes: { start, end } });
+      toast.success(t("calendar.connected_saved"));
+    } catch (error) {
+      toast.error(connectedEventError(error));
+      refresh();
+    } finally { setPendingMove(undefined); }
+  };
   const filtered = kind !== "all" || status !== "active" || project !== "all" || assignee !== "all";
   const createProjects: CalendarSource[] = props.workspaceId && props.client
     ? [{ id: props.projectId ?? props.workspaceId, name: props.projectName ?? "", workspaceId: props.workspaceId, client: props.client }] : props.projects ?? [];
@@ -112,7 +134,7 @@ export function CalendarView(props: CalendarViewProps) {
     const filtered = createProjects.find(source => source.id === project);
     const destination = preferEvent && firstCalendar
       ? remembered?.startsWith("calendar:") ? remembered : calendarOptionValue(firstCalendar)
-      : remembered ?? (filtered ? `project:${filtered.id}` : destinationOptions[0]);
+      : remembered ?? (filtered ? `project:${filtered.id}` : firstCalendar && !props.workspaceId ? calendarOptionValue(firstCalendar) : destinationOptions[0]);
     if (destination) setCreating({ seed: { title: "", description: "", day, startMinute: minutes?.start, endMinute: minutes?.end }, destination });
   };
   const createNow = () => {
@@ -122,6 +144,7 @@ export function CalendarView(props: CalendarViewProps) {
   const canCreate = destinationOptions.length > 0;
   const openConnected = (item: CalendarDisplayOccurrence, mode: "view" | "delete" = "view") => { setConnectedMode(mode); setConnectedEvent(item); };
   const open = async (item: CalendarDisplayOccurrence) => {
+    if (item.id === pendingMove?.item.id) return;
     if (item.connectedEvent) { openConnected(item); return; }
     const source = props.workspaceId ? undefined : props.remoteSources?.find(source => source.id === item.projectId);
     const client = source?.client ?? props.client, workspaceId = source?.workspaceId ?? props.workspaceId ?? item.projectId;
@@ -156,7 +179,7 @@ export function CalendarView(props: CalendarViewProps) {
     if ((event.key !== "Delete" && event.key !== "Backspace") || !(event.target instanceof HTMLElement)) return;
     const id = event.target.closest("[data-calendar-entry]")?.getAttribute("data-calendar-entry");
     const item = id ? items.find(entry => entry.id === id) : undefined;
-    if (!item?.connectedEvent || !calendarWritable(item.connectedEvent.calendar) || item.status === "cancelled") return;
+    if (!item?.connectedEvent || item.id === pendingMove?.item.id || !calendarWritable(item.connectedEvent.calendar) || item.status === "cancelled") return;
     event.preventDefault();
     openConnected(item, "delete");
   }}>
@@ -164,7 +187,7 @@ export function CalendarView(props: CalendarViewProps) {
       <SectionHeading size="page" className="shrink-0 [&_h1]:text-xl" title={t("calendar.title")} description={!props.workspaceId ? t("calendar.all_projects_short") : undefined} action={<>
         <Button size="sm" variant="ghost" onClick={()=>setDeadlineTable(true)}>{t("native.deadlines")}</Button>
         <Button variant="outline" disabled={!props.client} onClick={() => setSubscriptionOpen(true)}><Link2 />{t("calendar.subscribe")}</Button>
-        {canCreate && <Button onClick={createNow}><Plus />{t(writableCalendars.length ? "calendar.new_entry" : "calendar.add")}</Button>}
+        <Button onClick={createNow} disabled={!canCreate} title={canCreate ? undefined : t("calendar.no_destination")}><Plus />{t("calendar.create")}</Button>
         <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("common.refresh")} disabled={query.isFetching || connectedLoading} onClick={refresh} />}><RefreshCw className={cn((query.isFetching || connectedLoading) && "animate-spin")} /></TooltipTrigger><TooltipContent>{t("common.refresh")}</TooltipContent></Tooltip>
         {props.workspaceId && <DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("calendar.more_actions")} />}><MoreHorizontal /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem disabled={records.isPending || records.isError} onClick={() => setTrashOpen(true)}><Trash2 />{t("calendar.trash")}</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}
       </>} />
@@ -201,7 +224,7 @@ export function CalendarView(props: CalendarViewProps) {
         {query.isError || records.isError ? <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-destructive/20 p-4 text-sm"><span>{calendarError(query.error ?? records.error)}</span><Button size="sm" variant="outline" onClick={refresh}>{t("workspace_files.try_again")}</Button></div> : null}
         <>
           {query.isPending && <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="size-3 animate-spin" />{t("calendar.loading")}</p>}
-          {(["day", "week", "month"] satisfies ("day" | "week" | "month")[]).map(mode => <TabsContent key={mode} value={mode} className="min-h-0 overflow-hidden"><CalendarGrid view={mode} anchor={anchor} start={range.start} items={items} projectId={props.projectId ?? props.workspaceId} showProjects={!props.workspaceId} timeZone={timeZone} onDay={showDay} onWeekChange={direction => setAnchor(current => moveCalendar(current, "week", direction))} onOpen={item => void open(item)} onCreate={canCreate ? day => create(day) : undefined}
+          {(["day", "week", "month"] satisfies ("day" | "week" | "month")[]).map(mode => <TabsContent key={mode} value={mode} className="min-h-0 overflow-hidden"><CalendarGrid view={mode} anchor={anchor} start={range.start} items={visibleItems} onMove={personalClient && !pendingMove ? moveEvent : undefined} projectId={props.projectId ?? props.workspaceId} showProjects={!props.workspaceId} timeZone={timeZone} onDay={showDay} onWeekChange={direction => setAnchor(current => moveCalendar(current, "week", direction))} onOpen={item => void open(item)} onCreate={canCreate ? day => create(day) : undefined}
             onSelectTimeRange={canCreate ? (day, start, end) => create(day, { start, end }) : undefined} entryAppearance={connectedEntryAppearance} /></TabsContent>)}
           <TabsContent value="agenda" className="min-h-0 overflow-y-auto"><CalendarAgenda from={range.from} items={items} projectId={props.projectId ?? props.workspaceId} showProjects={!props.workspaceId} onOpen={item => void open(item)} /></TabsContent>
         </>
@@ -209,6 +232,8 @@ export function CalendarView(props: CalendarViewProps) {
       {trashOpen && props.client && props.workspaceId && <CalendarTrash client={props.client} workspaceId={props.workspaceId} items={records.data?.items.filter(item => item.deletedAt) ?? []} onClose={() => setTrashOpen(false)} onChanged={refresh} />}
       {subscriptionOpen && props.client && <CalendarSubscriptionDialog client={props.client} workspaceId={props.workspaceId ?? null} projectName={props.projectName} hasRemoteProjects={!props.workspaceId && Boolean(props.remoteSources?.length)} onClose={() => setSubscriptionOpen(false)} />}
       {task && <TaskDialog taskId={task.id} client={task.client} workspaceId={task.workspaceId} projects={task.projects} onClose={() => setTask(null)} />}
+      {reviewMove && <ConnectedCalendarEventDialog item={reviewMove.item} onClose={() => setReviewMove(undefined)}
+        editing={{ client: personalClient, changes, initialMode: "edit", move: reviewMove }} />}
       {connectedEvent && <ConnectedCalendarEventDialog key={`${connectedEvent.id}:${connectedMode}`} item={all.find(item => item.id === connectedEvent.id) ?? connectedEvent} onClose={() => setConnectedEvent(null)}
         editing={{ client: personalClient, changes, initialMode: connectedMode }} />}
       {creating && <CalendarCreateDialog key={JSON.stringify(creating)} {...creating} projects={createProjects} deadlineProjects={props.projects} calendars={writableCalendars} personalClient={personalClient} changes={changes}

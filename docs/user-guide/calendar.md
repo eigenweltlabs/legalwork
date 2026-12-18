@@ -22,13 +22,19 @@ You can work on events in a connected Google or Outlook calendar directly from C
 
 **Add an event**
 
-1. In the day or week view, click an empty time or drag over a time range. You can also choose **New** at the top, or the **+** next to a day.
+1. In the day or week view, click an empty time or drag over a time range. You can also choose **Create** at the top, or the **+** next to a day.
 2. In the **Calendar** chip, choose the Google or Outlook calendar. The same list also has your projects; choosing a project turns the entry into a LegalWork deadline and keeps the title, notes and date you entered.
 3. Enter the title and, if useful, notes and a location. Set the date and the start and end time, or choose **All day** and set the first and last day. An end time earlier than the start moves the end to the next day.
-4. Choose a reminder, or keep **Calendar default** to use the calendar's own setting. Outlook allows one reminder per event. For a Google calendar that offers it, choose **Google Meet** to add a meeting link.
-5. Choose **Add event**. The event appears right away and is saved in the provider calendar.
+4. Choose a reminder, or keep **Calendar default** to use the calendar's own setting. Outlook allows one reminder per event. If the selected calendar supports **Google Meet** or **Microsoft Teams**, the meeting link is on by default for new events. Select the highlighted option to turn it off.
+5. Choose **Create**. The event appears right away and is saved in the provider calendar.
 
 A project is never required. Calendar remembers the calendar you used last and offers it next time.
+
+**Move an event**
+
+In **Day** or **Week**, drag an editable event to another time. Times move in 15-minute steps and the duration stays the same. In **Week**, drag an all-day event along the all-day row to change its date. In **Month**, drag an event to another day to keep its original time. Press Escape before dropping to cancel.
+
+Dropping a single event without guests saves the new time immediately. For events with guests or a repeating schedule, check the proposed time, select the series and guest options where available, then choose **Save**. **Cancel** keeps the original time. You can also use **Edit** to set an exact time.
 
 **Change an event**
 
@@ -58,11 +64,11 @@ LegalWork can't undo a deletion.
 
 ## Add a deadline
 
-1. Open the intended project's Calendar and choose the new-deadline action (**New** when a writable Google or Outlook calendar is connected, otherwise **Add deadline**). In the combined calendar, choose the project in the **Calendar** chip.
+1. Open the intended project's Calendar and choose **Create**. In the combined calendar, choose the project in the **Calendar** chip.
 2. Enter a clear title, the confirmed due date and useful context. Set the assignee and reminders where needed. Check the time zone and any existing time-of-day information.
 3. Attach the source document by selecting a project file, uploading it or dropping it into the dialog. Link a relevant project chat if useful.
 4. Choose **Link records** to select the related Back Office records. You can search across models or narrow the list to one model.
-5. Save, then open the entry again to check the date, project, attachments and reminder settings.
+5. Choose **Create**, then open the entry again to check the date, project, attachments and reminder settings.
 
 To update links, open the deadline, choose **Link records**, and select or deselect records. **Save** applies the changes. **Cancel** discards the link edits.
 

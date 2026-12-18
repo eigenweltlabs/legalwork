@@ -18,10 +18,11 @@ import { CalendarEventDescription, CalendarEventLink } from "./calendar-event-de
 import { calendarRecurrence } from "./calendar-recurrence";
 import { safeCalendarUrl, type CalendarDisplayOccurrence } from "./connected-calendars";
 import { calendarWritable, connectedEventError, type useConnectedEventChanges } from "./connected-event-changes";
+import type { CalendarMove } from "./calendar-event-move";
 import { ConnectedEventForm } from "./connected-event-form";
 
 /** Lets the dialog change and delete the event; without it the dialog only shows it. */
-export type ConnectedEventEditing = { client: LegalworkServerClient | null; changes: ReturnType<typeof useConnectedEventChanges>; initialMode?: "view" | "delete" };
+export type ConnectedEventEditing = { client: LegalworkServerClient | null; changes: ReturnType<typeof useConnectedEventChanges>; initialMode?: "view" | "edit" | "delete"; move?: CalendarMove };
 
 export function ConnectedCalendarEventDialog({ item, onClose, pane, footerAction, editing }: {
   item: CalendarDisplayOccurrence;
@@ -51,7 +52,7 @@ export function ConnectedCalendarEventDialog({ item, onClose, pane, footerAction
   if (mode === "edit" && editing && details) return <Dialog open modal={!pane} onOpenChange={open => { if (!open) close(); }}>
     <DialogContent container={pane?.container} finalFocus={pane && (() => pane.trigger)} className={cn("flex max-h-[85dvh] flex-col gap-0 p-0 sm:max-w-2xl", pane && "max-h-[calc(100%-1rem)]")}>
       <ConnectedEventForm client={editing.client} changes={editing.changes} calendars={[details.calendar]} calendar={details.calendar} item={item} onBusy={setBusy}
-        onDone={() => setMode("view")} onCancel={() => setMode("view")} onDelete={() => setMode("delete")} />
+        move={editing.move} onDone={editing.move ? onClose : () => setMode("view")} onCancel={editing.move ? onClose : () => setMode("view")} onDelete={editing.move ? undefined : () => setMode("delete")} />
     </DialogContent>
   </Dialog>;
   return <Dialog open modal={!pane} onOpenChange={(open, reason) => {

@@ -4,7 +4,8 @@ import { connectorCalendarListSchema, type ConnectorCalendarEvent } from "@legal
 import { createLegalworkServerClient, LegalworkServerError } from "../src/app/lib/legalwork-server";
 import { connectedEventOptions } from "../src/react-app/domains/calendar/calendar-cache";
 import { connectedEventChanges, connectedEventError, calendarWritable } from "../src/react-app/domains/calendar/connected-event-changes";
-import type { ConnectedCalendar } from "../src/react-app/domains/calendar/connected-calendars";
+import { canMoveEvent, moveCalendarEvent } from "../src/react-app/domains/calendar/calendar-event-move";
+import { connectedOccurrence, type ConnectedCalendar } from "../src/react-app/domains/calendar/connected-calendars";
 
 const calendar: ConnectedCalendar = { key: "google:account:work", id: "work", name: "Work", connectionId: "account", connectorId: "google-calendar", providerName: "Google Calendar", canWrite: true };
 const base = { allDay: false, status: "confirmed", webUrl: null, description: "", location: "", recurrence: [], attendees: [], attachments: [], isOrganizer: true, canEdit: true };
@@ -99,6 +100,56 @@ test("a delete the provider refuses puts the event back", async () => {
 test("calendars are writable only where the provider says so", () => {
   const page = connectorCalendarListSchema.parse({ calendars: [{ id: "a", name: "Mine", canWrite: true, canAddMeet: true }, { id: "b", name: "Holidays" }] });
   expect(page.calendars.map(entry => calendarWritable({ ...calendar, ...entry }))).toEqual([true, false]);
+});
+
+test("an Outlook write without recurrence or attachments is placed with the same defaults as a list response", async () => {
+  const cache = new QueryClient(), fixture = setup([]);
+  const outlook: ConnectedCalendar = { ...calendar, connectorId: "outlook-calendar", key: "outlook:work", canAddTeams: true };
+  const page = connectedEventOptions(fixture.client, outlook, "2026-11-09", "2026-11-16", "UTC");
+  cache.setQueryData(page.queryKey, []);
+  const client = { ...fixture.client, createConnectedCalendarEvent: async () => {
+    const saved = event("call", "2026-11-10T09:00:00Z");
+    Reflect.deleteProperty(saved, "recurrence");
+    Reflect.deleteProperty(saved, "attachments");
+    return saved;
+  } };
+  try {
+    await connectedEventChanges(cache, client).create(outlook, { title: "Call", start: "2026-11-10T09:00:00Z", end: "2026-11-10T10:00:00Z", allDay: false }, true);
+    expect(cache.getQueryData(page.queryKey)?.[0]?.connectedEvent).toMatchObject({ recurrence: [], attachments: [] });
+  } finally { cache.clear(); }
+});
+
+test("only the chosen calendar's supported meeting link is requested, and it can be switched off", async () => {
+  const cache = new QueryClient(), fixture = setup([]);
+  const fields = { title: "Call", start: "2026-11-11T09:00:00Z", end: "2026-11-11T10:00:00Z", allDay: false };
+  const create = connectedEventChanges(cache, fixture.client).create;
+  try {
+    await create({ ...calendar, canAddMeet: true }, fields, true);
+    await create({ ...calendar, connectorId: "outlook-calendar", canAddTeams: true }, fields, true);
+    await create({ ...calendar, canAddMeet: true }, fields, false);
+    await create(calendar, fields, true);
+    const common = { ...fields, connectionId: calendar.connectionId, calendarId: calendar.id };
+    expect(fixture.writes.map(write => write.input)).toEqual([{ ...common, googleMeet: true }, { ...common, teams: true }, common, common]);
+  } finally { cache.clear(); }
+});
+
+test("moving an event snaps to a quarter hour, preserves its duration and skips no-op drops", () => {
+  const local = (day: string, time: string) => new Date(day + "T" + time).toISOString();
+  const item = connectedOccurrence(calendar, event("test", local("2026-10-24", "09:00"), { end: local("2026-10-24", "10:20") }), Intl.DateTimeFormat().resolvedOptions().timeZone)!;
+  expect(moveCalendarEvent(item, "2026-10-24", "2026-10-24", 3)).toBeUndefined();
+  expect(moveCalendarEvent(item, "2026-10-24", "2026-10-25", -33)).toMatchObject({ start: local("2026-10-25", "08:30"), end: local("2026-10-25", "09:50") });
+  expect(moveCalendarEvent(item, "2026-10-24", "2026-10-25", 870)).toMatchObject({ start: local("2026-10-25", "23:30"), end: local("2026-10-26", "00:50") });
+});
+
+test("multi-day events keep exclusive end dates and protected entries cannot be dragged", () => {
+  const source = event("holiday", "2026-12-30", { allDay: true, end: "2027-01-02" });
+  const item = connectedOccurrence(calendar, source, "UTC")!;
+  expect(moveCalendarEvent(item, "2026-12-31", "2027-01-01", 0)).toMatchObject({ start: "2026-12-31", end: "2027-01-03" });
+  for (const override of [{ canEdit: false }, { status: "cancelled" }, { etag: null }, { end: null }]) {
+    expect(canMoveEvent(connectedOccurrence(calendar, { ...source, ...override }, "UTC")!)).toBe(false);
+  }
+  expect(canMoveEvent(connectedOccurrence({ ...calendar, canWrite: false }, source, "UTC")!)).toBe(false);
+  expect(canMoveEvent({ ...item, connectedEvent: undefined })).toBe(false);
 });
 
 test("provider refusals are explained in the user's words", () => {

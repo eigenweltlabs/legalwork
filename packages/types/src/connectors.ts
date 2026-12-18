@@ -41,7 +41,7 @@ export type ConnectorStatus = z.infer<typeof connectorStatusSchema>;
 export const connectorCalendarColorSchema = z.string().regex(/^#[0-9a-f]{6}$/i).transform(value => value.toLowerCase()).nullable().catch(null);
 export const connectorCalendarListSchema = z.object({
   calendars: z.array(z.object({ id: z.string(), name: z.string(), color: connectorCalendarColorSchema.optional(),
-    canWrite: z.boolean().default(false), canAddMeet: z.boolean().default(false), primary: z.boolean().default(false), timeZone: z.string().nullish() })), nextPageToken: z.string().nullish(),
+    canWrite: z.boolean().default(false), canAddMeet: z.boolean().default(false), canAddTeams: z.boolean().default(false), primary: z.boolean().default(false), timeZone: z.string().nullish() })), nextPageToken: z.string().nullish(),
 });
 export const connectorCalendarEventSchema = z.object({
   id: z.string(), title: z.string(), start: z.string().nullable(), end: z.string().nullable(), allDay: z.boolean(),

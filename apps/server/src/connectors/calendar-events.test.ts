@@ -37,7 +37,7 @@ test("a read-only calendar is refused before its events are read or written", as
   const google = provider(path => path.includes("calendarList") ? googleCalendar("reader") : googleEvent);
   await expect(updateEvent("google-calendar", google.request, change({ title: "x" }))).rejects.toMatchObject({ code: "connector_calendar_read_only" });
   await expect(createEvent("google-calendar", google.request, connectedEventCreateInput.parse({ calendarId: "primary", title: "x", start: "2026-11-10T09:00:00Z", end: "2026-11-10T10:00:00Z" }))).rejects.toMatchObject({ code: "connector_calendar_read_only" });
-  const outlook = provider(path => path.endsWith("?$select=canEdit") ? { canEdit: false } : {});
+  const outlook = provider(path => path.endsWith("?$select=canEdit,allowedOnlineMeetingProviders") ? { canEdit: false } : {});
   await expect(deleteEvent("outlook-calendar", outlook.request, connectedEventDeleteInput.parse({ calendarId: "shared", eventId: "e", etag: "W/\"1\"" }))).rejects.toMatchObject({ code: "connector_calendar_read_only" });
   expect(google.calls.filter(call => call.path.includes("/events"))).toEqual([]);
   expect(outlook.calls).toHaveLength(1);
@@ -78,7 +78,7 @@ test("Google: the organizer chooses whether guests hear about a deleted meeting"
 
 const outlookEvent = { id: "AAMk=", "@odata.etag": "W/\"1\"", subject: "Call", isOrganizer: true, start: { dateTime: "2026-11-10T09:00:00.0000000", timeZone: "UTC" }, end: { dateTime: "2026-11-10T10:00:00.0000000", timeZone: "UTC" } };
 const outlook = (event: Record<string, unknown>, master?: Record<string, unknown>) => provider((path, method) => {
-  if (path.endsWith("?$select=canEdit")) return { canEdit: true };
+  if (path.endsWith("?$select=canEdit,allowedOnlineMeetingProviders")) return { canEdit: true };
   if (method === "PATCH") return { ...event, "@odata.etag": "W/\"2\"" };
   if (method !== "GET") return null;
   return master && path.endsWith(encodeURIComponent(String(master.id))) ? master : event;
@@ -120,6 +120,25 @@ test("Outlook: moving an all-day occurrence shifts the series by whole days", as
   const graph = outlook(occurrence, { ...occurrence, id: "master", "@odata.etag": "W/\"m\"", type: "seriesMaster", seriesMasterId: null, start: day("2026-11-05"), end: day("2026-11-06") });
   await updateEvent("outlook-calendar", graph.request, connectedEventChangeInput.parse({ calendarId: "primary", eventId: "occ", etag: "W/\"1\"", scope: "series", changes: { allDay: true, start: "2026-11-13", end: "2026-11-15" } }));
   expect(graph.writes()[0]).toMatchObject({ path: "/v1.0/me/calendar/events/master", body: { start: { dateTime: "2026-11-06T00:00:00", timeZone: "UTC" }, end: { dateTime: "2026-11-08T00:00:00", timeZone: "UTC" }, isAllDay: true } });
+});
+
+test("Outlook creates a Teams meeting only on request and where supported", async () => {
+  const input = { calendarId: "primary", title: "Call", start: "2026-11-10T09:00:00Z", end: "2026-11-10T10:00:00Z" };
+  for (const teams of [true, false]) {
+    const graph = provider((path, method) => {
+      if (method === "POST") return outlookEvent;
+      expect(path).toContain("allowedOnlineMeetingProviders");
+      return { canEdit: true, allowedOnlineMeetingProviders: ["teamsForBusiness"] };
+    });
+    await createEvent("outlook-calendar", graph.request, connectedEventCreateInput.parse({ ...input, teams }));
+    expect(graph.writes()).toHaveLength(1);
+    const body = graph.writes()[0]?.body;
+    if (teams) expect(body).toMatchObject({ isOnlineMeeting: true, onlineMeetingProvider: "teamsForBusiness" });
+    else expect(body).not.toHaveProperty("isOnlineMeeting");
+  }
+  const graph = provider(() => ({ canEdit: true, allowedOnlineMeetingProviders: ["skypeForBusiness"] }));
+  await expect(createEvent("outlook-calendar", graph.request, connectedEventCreateInput.parse({ ...input, teams: true }))).rejects.toMatchObject({ code: "connector_teams_unavailable" });
+  expect(graph.writes()).toEqual([]);
 });
 
 test("Google Meet is only added where the calendar offers it", async () => {

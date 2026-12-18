@@ -6,7 +6,7 @@ import { t } from "@/i18n";
 export type ConnectedCalendar = {
   key: string; id: string; connectionId: string; connectorId: "google-calendar" | "outlook-calendar";
   providerName: string; name: string; color?: string | null;
-  canWrite?: boolean; canAddMeet?: boolean; primary?: boolean; timeZone?: string | null;
+  canWrite?: boolean; canAddMeet?: boolean; canAddTeams?: boolean; primary?: boolean; timeZone?: string | null;
 };
 export type CalendarDisplayOccurrence = CalendarOccurrence & {
   connectedEvent?: ConnectorCalendarEvent & { calendar: ConnectedCalendar };

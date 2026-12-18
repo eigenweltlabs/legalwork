@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
-import type { ConnectorCalendarEvent, ConnectorCalendarEventFields, ConnectorCalendarEventScope } from "@legalwork/types/connectors";
+import { connectorCalendarEventSchema, type ConnectorCalendarEvent, type ConnectorCalendarEventFields, type ConnectorCalendarEventScope } from "@legalwork/types/connectors";
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 import { calendarClientScope } from "./calendar-cache";
@@ -13,6 +13,12 @@ export type ConnectedEventUpdate = { scope: ConnectorCalendarEventScope; notify:
 /** Whether this calendar's events can be added, changed and deleted here. */
 export const calendarWritable = (calendar: ConnectedCalendar) => calendar.canWrite === true;
 
+export function meetingProvider(calendar: ConnectedCalendar) {
+  if (calendar.connectorId === "google-calendar" && calendar.canAddMeet) return "googleMeet";
+  if (calendar.connectorId === "outlook-calendar" && calendar.canAddTeams) return "teams";
+  return undefined;
+}
+
 const messages: Record<string, () => string> = {
   connector_calendar_changed: () => t("calendar.connected_changed"),
   connector_calendar_read_only: () => t("calendar.connected_read_only"),
@@ -23,6 +29,7 @@ const messages: Record<string, () => string> = {
   connector_writes_disabled: () => t("calendar.connected_writes_disabled"),
   connector_permission_required: () => t("calendar.connected_permission"),
   connector_reconnect_required: () => t("calendar.connected_reconnect"),
+  connector_teams_unavailable: () => t("calendar.connected_teams_unavailable"),
   connector_meet_unavailable: () => t("calendar.connected_meet_unavailable"),
   read_only: () => t("calendar.connected_server_read_only"),
 };
@@ -46,8 +53,12 @@ export function connectedEventChanges(cache: QueryClient, client: Pick<Legalwork
   const prefix = (calendar: ConnectedCalendar): QueryKey => ["calendar", ...calendarClientScope(client), "connected-events", calendar.key];
   const pages = (calendar: ConnectedCalendar) => cache.getQueriesData<CalendarDisplayOccurrence[]>({ queryKey: prefix(calendar) });
   const reread = (calendar: ConnectedCalendar) => cache.invalidateQueries({ queryKey: prefix(calendar) });
-  const place = (calendar: ConnectedCalendar, event: ConnectorCalendarEvent) => {
-    const entry = connectedOccurrence(calendar, event, timeZone);
+  const place = (calendar: ConnectedCalendar, response: unknown) => {
+    // Outlook can omit recurrence and attachments. Use the same defaults as
+    // list_events. A partial write response must not invite a second POST.
+    const parsed = connectorCalendarEventSchema.safeParse(response);
+    if (!parsed.success) return;
+    const entry = connectedOccurrence(calendar, parsed.data, timeZone);
     for (const [key, data] of pages(calendar)) {
       // Keys end with the page's [from, to, timeZone].
       const from = key.at(-3), to = key.at(-2);
@@ -61,8 +72,9 @@ export function connectedEventChanges(cache: QueryClient, client: Pick<Legalwork
     return client;
   };
   return {
-    async create(calendar: ConnectedCalendar, fields: ConnectorCalendarEventFields, googleMeet: boolean) {
-      const event = await required().createConnectedCalendarEvent(calendar.connectorId, { ...fields, connectionId: calendar.connectionId, calendarId: calendar.id, ...(googleMeet ? { googleMeet } : {}) });
+    async create(calendar: ConnectedCalendar, fields: ConnectorCalendarEventFields, addMeeting: boolean) {
+      const provider = addMeeting && meetingProvider(calendar);
+      const event = await required().createConnectedCalendarEvent(calendar.connectorId, { ...fields, connectionId: calendar.connectionId, calendarId: calendar.id, ...(provider ? { [provider]: true } : {}) });
       place(calendar, event);
       void reread(calendar);
       return event;

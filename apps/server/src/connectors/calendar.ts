@@ -136,6 +136,11 @@ export const googleCalendarAdapter = {
   },
 };
 
+const outlookMeetingProviders = z.array(z.string()).nullish();
+function allowsTeams(calendar: { allowedOnlineMeetingProviders?: string[] | null }) {
+  return calendar.allowedOnlineMeetingProviders?.includes("teamsForBusiness") ?? false;
+}
+
 export const outlookCalendarAdapter = {
   async test(request: ConnectorRequest) {
     parseNative(z.object({ value: z.array(z.object({ id: z.string() })) }), await request("/v1.0/me/calendars?$top=1&$select=id"));
@@ -143,11 +148,11 @@ export const outlookCalendarAdapter = {
   },
   async calendars(request: ConnectorRequest, input: z.infer<typeof calendarListInput>) {
     const path = "/v1.0/me/calendars";
-    const query = new URLSearchParams({ "$top": String(input.maxResults), "$select": "id,name,canEdit,isDefaultCalendar,hexColor" });
-    const page = parseNative(z.object({ value: z.array(z.object({ id: z.string(), name: z.string(), hexColor: connectorCalendarColorSchema, canEdit: z.boolean().optional(), isDefaultCalendar: z.boolean().optional() })), "@odata.nextLink": z.string().optional() }),
+    const query = new URLSearchParams({ "$top": String(input.maxResults), "$select": "id,name,canEdit,isDefaultCalendar,hexColor,allowedOnlineMeetingProviders" });
+    const page = parseNative(z.object({ value: z.array(z.object({ id: z.string(), name: z.string(), hexColor: connectorCalendarColorSchema, canEdit: z.boolean().optional(), isDefaultCalendar: z.boolean().optional(), allowedOnlineMeetingProviders: outlookMeetingProviders })), "@odata.nextLink": z.string().optional() }),
       await request(input.pageToken ? nativePagePath(input.pageToken, "https://graph.microsoft.com", path) : `${path}?${query}`));
     if (page["@odata.nextLink"]) nativePagePath(page["@odata.nextLink"], "https://graph.microsoft.com", path);
-    return { calendars: page.value.map((item) => ({ id: item.id, name: item.name, color: item.hexColor, canWrite: item.canEdit ?? false, primary: item.isDefaultCalendar ?? false })), nextPageToken: page["@odata.nextLink"] ?? null };
+    return { calendars: page.value.map((item) => ({ id: item.id, name: item.name, color: item.hexColor, canWrite: item.canEdit ?? false, canAddTeams: allowsTeams(item), primary: item.isDefaultCalendar ?? false })), nextPageToken: page["@odata.nextLink"] ?? null };
   },
   async events(request: ConnectorRequest, input: z.infer<typeof calendarEventsInput>) {
     const path = `${outlookCalendarPath(input.calendarId)}/calendarView`;
@@ -163,19 +168,20 @@ export const outlookCalendarAdapter = {
     const path = `${outlookCalendarPath(input.calendarId)}/events/${encodeURIComponent(input.eventId)}`;
     return outlookDisplayEvent(request, path, parseNative(outlookEvent, await request(path, { headers: { Prefer: 'outlook.timezone="UTC", outlook.body-content-type="text"' } })));
   },
-  async create(request: ConnectorRequest, input: z.infer<typeof calendarCreateInput>) {
+  async create(request: ConnectorRequest, input: z.infer<typeof calendarCreateInput>, teams = false) {
     if (input.reminders && input.reminders.length > 1) throw new ApiError(400, "connector_calendar_reminders", "Outlook supports one reminder per event.");
     const date = (value: string) => ({ dateTime: input.allDay ? `${value}T00:00:00` : new Date(value).toISOString().replace(/Z$/, ""), timeZone: input.allDay ? input.timeZone ?? "UTC" : "UTC" });
     return outlookSummary(parseNative(outlookEvent, await request(`${outlookCalendarPath(input.calendarId)}/events`, { method: "POST", body: {
       subject: input.title, body: { contentType: "Text", content: input.description ?? "" }, location: { displayName: input.location ?? "" },
       start: date(input.start), end: date(input.end), isAllDay: input.allDay, attendees: [],
+      ...(teams ? { isOnlineMeeting: true, onlineMeetingProvider: "teamsForBusiness" } : {}),
       ...(input.reminders ? { isReminderOn: input.reminders.length > 0, reminderMinutesBeforeStart: input.reminders[0] ?? 0 } : {}),
     } })));
   },
   async capabilities(request: ConnectorRequest, input: { calendarId: string }) {
-    const calendar = parseNative(z.object({ canEdit: z.boolean().optional() }), await request(`${outlookCalendarPath(input.calendarId)}?$select=canEdit`));
+    const calendar = parseNative(z.object({ canEdit: z.boolean().optional(), allowedOnlineMeetingProviders: outlookMeetingProviders }), await request(`${outlookCalendarPath(input.calendarId)}?$select=canEdit,allowedOnlineMeetingProviders`));
     if (!calendar.canEdit) throw new ApiError(403, "connector_calendar_read_only", "This calendar does not allow event changes.");
-    return { canAddMeet: false };
+    return { canAddMeet: false, canAddTeams: allowsTeams(calendar) };
   },
   async update(request: ConnectorRequest, input: z.infer<typeof calendarEventInput>, etag: string, changes: Record<string, unknown>) {
     const path = `${outlookCalendarPath(input.calendarId)}/events/${encodeURIComponent(input.eventId)}`;

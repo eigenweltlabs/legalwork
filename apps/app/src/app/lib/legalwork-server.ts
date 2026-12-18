@@ -1991,7 +1991,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
       }),
     connectorSettings: (id: string) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, timeoutMs: timeouts.config }),
     // The Calendar page's own event changes; each rejects an event changed at the provider since it was read.
-    createConnectedCalendarEvent: (connectorId: string, input: ConnectorCalendarEventFields & { connectionId: string; calendarId: string; googleMeet?: boolean }) =>
+    createConnectedCalendarEvent: (connectorId: string, input: ConnectorCalendarEventFields & { connectionId: string; calendarId: string; googleMeet?: boolean; teams?: boolean }) =>
       requestJson<ConnectorCalendarEvent>(baseUrl, `/connectors/${encodeURIComponent(connectorId)}/calendar-events`, { token, hostToken, method: "POST", body: input, timeoutMs: 60_000 }),
     updateConnectedCalendarEvent: (connectorId: string, input: { connectionId: string; calendarId: string; eventId: string; etag: string; scope: ConnectorCalendarEventScope; notify: boolean; googleMeet?: boolean; changes: Partial<ConnectorCalendarEventFields> }) =>
       requestJson<ConnectorCalendarEvent>(baseUrl, `/connectors/${encodeURIComponent(connectorId)}/calendar-events/update`, { token, hostToken, method: "POST", body: input, timeoutMs: 60_000 }),
