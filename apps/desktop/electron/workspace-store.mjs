@@ -105,7 +105,7 @@ async function readJsonFile(targetPath, fallback) {
   }
 }
 
-export function createWorkspaceStore({ app, defaultDenBaseUrl, defaultRequireSignin, forceRequireSignin, checkFolderConnection }) {
+export function createWorkspaceStore({ app, defaultDenBaseUrl, defaultRequireSignin, forceRequireSignin, checkFolderConnection = undefined }) {
   function desktopBootstrapPath() {
     if (process.env.LEGALWORK_DESKTOP_BOOTSTRAP_PATH?.trim()) {
       return process.env.LEGALWORK_DESKTOP_BOOTSTRAP_PATH.trim();
