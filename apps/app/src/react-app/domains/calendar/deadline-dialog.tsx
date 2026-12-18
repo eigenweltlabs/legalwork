@@ -42,9 +42,7 @@ export function CalculationDetails({ item }: { item: CalendarItem }) {
   </Collapsible>;
 }
 
-export function DeadlineDialog(props: { client: LegalworkServerClient; workspaceId: string; projectId: string; projectName: string; projects?: CalendarSource[]; item: CalendarItem | null; day: string; onClose: () => void; onSaved: () => void;
-  /** The row of a side panel it opens out of. */
-  flyout?: HTMLElement | null }) {
+export function DeadlineDialog(props: { client: LegalworkServerClient; workspaceId: string; projectId: string; projectName: string; projects?: CalendarSource[]; item: CalendarItem | null; day: string; onClose: () => void; onSaved: () => void }) {
   const [item, setItem] = useState(props.item);
   const navigate = useNavigate();
   const sessionContext = useWorkspace();
@@ -131,7 +129,7 @@ export function DeadlineDialog(props: { client: LegalworkServerClient; workspace
     } catch (error) { toast.error(calendarError(error)); } finally { setDeleting(false); }
   };
   return <Dialog open onOpenChange={open => { if (!open && !busy) props.onClose(); }}>
-    <ItemDialogContent flyout={props.flyout}>
+    <ItemDialogContent>
       <form className="flex min-h-0 flex-col" onSubmit={event => { event.preventDefault(); void save(); }}>
         <DialogHeader className="flex-row items-center justify-between shrink-0 border-b border-border/60 px-6 py-3.5 pe-14">
           <DialogTitle><ItemDetailLabel icon={item && item.kind !== "deadline" ? <CalendarDays /> : <Timer />}>{item ? calendarKindLabel(item.kind) : t("calendar.add")}</ItemDetailLabel></DialogTitle>

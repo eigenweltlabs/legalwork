@@ -183,7 +183,7 @@ const PERMISSION_ROWS = 5;
  * with their role, as the share dialog lists them, and the button to change it.
  */
 export function ProjectPermissions(props: { client: LegalworkServerClient; workspaceId: string; projectName: string }) {
-  const [open, setOpen] = useState<HTMLElement | null>(null);
+  const [open, setOpen] = useState(false);
   const data = useProjectSyncStatus(props.client, props.workspaceId).data;
   const shared = data?.mode === "synced";
   const members = useTaskMembers({ client: shared ? props.client : null, workspaceId: props.workspaceId });
@@ -224,8 +224,8 @@ export function ProjectPermissions(props: { client: LegalworkServerClient; works
             : null}
         </ul>
       ) : null}
-      <DetailsRow dialog icon={<UserPlus />} label={t("projects.details.change_permissions")} onClick={setOpen} />
-      {open ? <ProjectShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} flyout={open} onClose={() => setOpen(null)} /> : null}
+      <DetailsRow icon={<UserPlus />} label={t("projects.details.change_permissions")} onClick={() => setOpen(true)} />
+      {open ? <ProjectShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => setOpen(false)} /> : null}
     </div>
   );
 }
@@ -561,8 +561,6 @@ function ProjectShareDialog(props: {
   client: LegalworkServerClient;
   workspaceId: string;
   projectName: string;
-  /** The details row it opens out of. */
-  flyout?: HTMLElement | null;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -709,7 +707,7 @@ function ProjectShareDialog(props: {
 
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && props.onClose()}>
-      <DialogContent flyout={props.flyout} className="max-h-[90vh] gap-6 overflow-y-auto rounded-3xl p-7 sm:max-w-lg sm:p-8 [&>*]:min-w-0" showCloseButton={!busy}>
+      <DialogContent className="max-h-[90vh] gap-6 overflow-y-auto rounded-3xl p-7 sm:max-w-lg sm:p-8 [&>*]:min-w-0" showCloseButton={!busy}>
         <DialogHeader>
           <DialogTitle className="text-2xl font-semibold tracking-tight">
             {t(leaving ? "project_sync.leave_title" : "project_sync.share_title", { name: props.projectName })}

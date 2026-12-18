@@ -16,8 +16,6 @@ const UNASSIGNED = "__unassigned__";
 
 export type NewTaskDialogProps = {
   client?: LegalworkServerClient | null;
-  /** The side panel control it opens out of. */
-  flyout?: HTMLElement | null;
   open: boolean;
   busy: boolean;
   /** The firm is signed in — the only time a task can be handed to someone. */
@@ -59,7 +57,7 @@ export function NewTaskDialog(props: NewTaskDialogProps) {
   };
 
   return <Dialog open={props.open} onOpenChange={open => { if (!open && !props.busy) props.onClose(); }}>
-    <ItemDialogContent flyout={props.flyout}>
+    <ItemDialogContent>
       <form className="flex min-h-0 flex-col" onSubmit={submit}>
         <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-3.5 pe-14">
           <DialogTitle><ItemDetailLabel icon={<SquareCheck />}>{t("tasks.new_task")}</ItemDetailLabel></DialogTitle>

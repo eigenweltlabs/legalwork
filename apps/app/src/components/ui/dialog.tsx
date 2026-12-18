@@ -40,47 +40,11 @@ function DialogOverlay({
   )
 }
 
-/**
- * A flyout opens out of a side panel instead of the middle of the window: its
- * right edge beside the panel (the closest `data-flyout-edge`), level with the
- * row it came from, and kept inside the window.
- */
-function useFlyoutPlacement(from: HTMLElement | null | undefined, popup: HTMLDivElement | null) {
-  const [style, setStyle] = React.useState<React.CSSProperties>()
-  React.useLayoutEffect(() => {
-    if (!from || !popup) return
-    const gap = 8
-    const place = () => {
-      const edge = (from.closest("[data-flyout-edge]") ?? from).getBoundingClientRect()
-      const height = popup.offsetHeight
-      setStyle({
-        top: Math.max(gap, Math.min(from.getBoundingClientRect().top - gap, window.innerHeight - height - gap)),
-        left: "auto",
-        right: window.innerWidth - edge.left + gap,
-        maxWidth: edge.left - 2 * gap,
-        maxHeight: window.innerHeight - 2 * gap,
-      })
-    }
-    place()
-    const observer = new ResizeObserver(place)
-    observer.observe(popup)
-    window.addEventListener("resize", place)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener("resize", place)
-    }
-  }, [from, popup])
-  return style
-}
-
 function DialogContent({
   className,
   portalClassName,
   keepMounted,
   container,
-  flyout,
-  ref,
-  style,
   children,
   showCloseButton = true,
   ...props
@@ -91,31 +55,17 @@ function DialogContent({
   keepMounted?: boolean
   /** Constrain the backdrop and popup to a positioned workspace pane. */
   container?: DialogPrimitive.Portal.Props["container"]
-  /** The row of a side panel the dialog opens out of, beside the panel, instead of in the middle. */
-  flyout?: HTMLElement | null
-  ref?: React.Ref<HTMLDivElement>
 }) {
-  const [popup, setPopup] = React.useState<HTMLDivElement | null>(null)
-  const placement = useFlyoutPlacement(flyout, popup)
-  const setRef = React.useCallback((node: HTMLDivElement | null) => {
-    setPopup(node)
-    if (typeof ref === "function") ref(node)
-    else if (ref) ref.current = node
-  }, [ref])
   return (
     <DialogPortal className={portalClassName} keepMounted={keepMounted} container={container}>
-      <DialogOverlay scoped={Boolean(container)} className={cn(flyout && "bg-transparent backdrop-blur-none")} />
+      <DialogOverlay scoped={Boolean(container)} />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
-        ref={setRef}
         className={cn(
           "lw-popover fixed top-1/2 start-1/2 z-50 grid w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rtl:translate-x-1/2 -translate-y-1/2 gap-6 overflow-hidden rounded-[var(--lw-radius-3xl)] border border-border bg-[var(--lw-glass-strong)] p-6 text-sm text-popover-foreground outline-none transition-[opacity,transform,scale] duration-[var(--lw-duration-slow)] ease-[var(--lw-ease-out)] sm:max-w-md data-starting-style:opacity-0 data-starting-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:scale-[0.98] motion-reduce:transition-none",
           container && "absolute",
-          className,
-          flyout && "translate-x-0 translate-y-0 rtl:translate-x-0 shadow-xl transition-[opacity,translate] data-starting-style:translate-x-2 data-starting-style:scale-100 data-ending-style:translate-x-2 data-ending-style:scale-100",
-          flyout && !placement && "invisible"
+          className
         )}
-        style={placement && typeof style !== "function" ? { ...style, ...placement } : style}
         {...props}
       >
         {children}

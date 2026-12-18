@@ -9,8 +9,8 @@ import { Label } from "@/components/ui/label";
 import { t } from "@/i18n";
 import { ReviewError } from "./review-ui";
 
-export function ReviewNameDialog({ client, workspaceId, review, flyout, onClose, onSaved }: {
-  client: LegalworkServerClient; workspaceId: string; review?: SavedReview; flyout?: HTMLElement | null;
+export function ReviewNameDialog({ client, workspaceId, review, onClose, onSaved }: {
+  client: LegalworkServerClient; workspaceId: string; review?: SavedReview;
   onClose: () => void; onSaved: (review: SavedReview) => void;
 }) {
   const [name, setName] = useState(review?.name ?? t("review.untitled"));
@@ -20,7 +20,7 @@ export function ReviewNameDialog({ client, workspaceId, review, flyout, onClose,
     : client.createReview(workspaceId, { name: name.trim(), files: [], columns: [], requestId }),
     onSuccess: value => { onSaved(value); onClose(); },
   });
-  return <Dialog open onOpenChange={open => { if (!open && !mutation.isPending) onClose(); }}><DialogContent flyout={flyout} className="sm:max-w-md">
+  return <Dialog open onOpenChange={open => { if (!open && !mutation.isPending) onClose(); }}><DialogContent className="sm:max-w-md">
     <DialogHeader><DialogTitle>{t(review ? "review.rename" : "review.new")}</DialogTitle></DialogHeader>
     <form className="space-y-5" onSubmit={event => { event.preventDefault(); if (name.trim() && !mutation.isPending) mutation.mutate(); }}>
       <div className="space-y-2"><Label htmlFor="review-name">{t("review.name")}</Label><Input id="review-name" autoFocus value={name} maxLength={180} disabled={mutation.isPending} onChange={event => setName(event.target.value)} /></div>

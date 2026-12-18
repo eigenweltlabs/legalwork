@@ -24,7 +24,7 @@ const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
-const { ProjectPermissions } = await import("../../src/react-app/domains/workspace/project-sync");
+const { ProjectShareButton } = await import("../../src/react-app/domains/workspace/project-sync");
 const { useOrgPolicyStore } = await import("../../src/react-app/domains/connections/org-policy");
 const { setLocale, t } = await import("../../src/i18n");
 setLocale("en");
@@ -125,7 +125,7 @@ async function choose(label: string) {
 }
 async function open() {
   cache.clear();
-  await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter><ProjectPermissions client={client} workspaceId="workspace-1" projectName="Kündigung" /></MemoryRouter></QueryClientProvider>));
+  await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter><ProjectShareButton client={client} workspaceId="workspace-1" projectName="Kündigung" /></MemoryRouter></QueryClientProvider>));
   for (let step = 0; step < 3; step++) await wait();
   const trigger = document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
   assert.ok(trigger);
