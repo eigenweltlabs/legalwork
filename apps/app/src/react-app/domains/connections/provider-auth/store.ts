@@ -393,10 +393,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       ? attempt.client.integration.oauth.cancel(attempt).catch(() => undefined)
       : attempt.client.integration.command.cancel(attempt).catch(() => undefined)));
   };
-  const removeProviderAuthCredentials = async (providerId: string) => {
+  const removeProviderAuthCredentials = async (providerId: string, target: Awaited<ReturnType<typeof resolveLegalworkConfigTarget>>) => {
     const client = options.client();
     if (!client) throw new Error(t("providers.not_connected"));
-    const target = await resolveLegalworkConfigTarget("read");
     if (target.hasLegalworkTarget && target.legalworkClient && target.legalworkWorkspaceId) {
       const credentials = await target.legalworkClient.listProviderCredentials(target.legalworkWorkspaceId, providerId);
       const active = credentials.items.find(credential => credential.active);
@@ -688,12 +687,11 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
    * Remove the app-owned provider definition as well as disconnecting its
    * credential. Removing the credential alone leaves the endpoint configured.
    */
-  const removeCustomProviderFromConfig = async (providerId: string): Promise<void> => {
+  const removeCustomProviderFromConfig = async (providerId: string, target: Awaited<ReturnType<typeof resolveLegalworkConfigTarget>>): Promise<void> => {
     const resolved = providerId.trim();
     if (!resolved) return;
 
-    const { legalworkClient, legalworkWorkspaceId, hasLegalworkTarget, canUseLegalworkServer } =
-      await resolveLegalworkConfigTarget("write");
+    const { legalworkClient, legalworkWorkspaceId, hasLegalworkTarget, canUseLegalworkServer } = target;
 
     if (canUseLegalworkServer && legalworkClient && legalworkWorkspaceId) {
       // A `null` value tells the server to delete this key from the runtime
@@ -712,11 +710,6 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
 
     throw new Error("Connect to a LegalWork server to change custom provider settings.");
   };
-
-  /** True when the provider is defined in config (custom / has a base URL), so
-   *  removing it requires deleting its config block, not just its credential. */
-  const providerIsConfigDefined = (providerId: string): boolean =>
-    options.providers().find(provider => provider.id === providerId)?.editableAsCustom === true;
 
   async function readCustomProviderForEdit(
     providerId: string,
@@ -1093,14 +1086,20 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       throw new Error(t("providers.provider_id_required"));
     }
 
-    const configDefined = providerIsConfigDefined(resolved);
-
     try {
+      // A freshly opened Settings window can show the native entry before
+      // ownership metadata arrives. Resolve ownership before removing the key
+      // and use the same project for both operations.
+      const workspace = currentWorkspaceKey();
+      const target = await resolveLegalworkConfigTarget("write");
+      const metadata = await providerDefinitionMetadata(target);
+      if (workspace !== currentWorkspaceKey()) throw new Error(t("providers.disconnect_failed"));
+      const configDefined = metadata?.saved.providerDisplay?.[resolved]?.editable === true && !metadata.firmIDs.has(resolved);
       // Remove the stored API credential. Best-effort: config-defined providers
       // may have none, and the engine can reject removal of a key that isn't
       // there — that shouldn't abort the config removal below.
       try {
-        await removeProviderAuthCredentials(resolved);
+        await removeProviderAuthCredentials(resolved, target);
       } catch (credentialError) {
         if (!configDefined) throw credentialError;
       }
@@ -1109,7 +1108,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       // opencode.jsonc, so removing the credential alone leaves them connected.
       // Delete the provider's config block too.
       if (configDefined) {
-        await removeCustomProviderFromConfig(resolved);
+        await removeCustomProviderFromConfig(resolved, target);
         options.markOpencodeConfigReloadRequired();
       }
 

@@ -189,6 +189,16 @@ test("a reload failure does not turn a successfully saved provider into a failed
   expect(f.report).toHaveLength(1);
 });
 
+test("disconnect before Settings loads ownership removes the saved entry and only its key", async () => {
+  const f = fixture();
+  f.definitions.set(f.input.providerId, { name: f.input.name });
+  f.keys.set(f.input.providerId, "synthetic-orphan");
+  await f.store.disconnectProvider(f.input.providerId);
+  expect(f.events).toEqual(["delete-key:lmstudio", "remove:lmstudio", "reload"]);
+  expect([...f.definitions.keys()]).toEqual(["lmstudio-2"]);
+  expect([...f.keys.entries()]).toEqual([["lmstudio-2", f.input.apiKey]]);
+});
+
 test("a saved custom provider absent from the model catalog is manageable but not connected", async () => {
   const f = fixture();
   f.definitions.set("lmstudio", { name: "LM Studio" });
