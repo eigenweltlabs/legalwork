@@ -745,9 +745,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const providerAuthSnapshot = useProviderAuthStoreSnapshot(providerAuthStore);
   useExtensionsStoreSnapshot(extensionsStore);
 
-  const legalworkServerStatusForMcp = legalworkServerSnapshot.legalworkServerStatus;
+  const connectionStatus = legalworkServerSnapshot.legalworkServerStatus;
   useEffect(() => {
-    if (legalworkServerStatusForMcp !== "connected") return;
+    if (connectionStatus !== "connected") return;
     // The first MCP read races the legalwork-server store's initial health
     // check (a fresh store always starts "disconnected"), so it falls back
     // to config files where server-runtime (config.remote) entries — notably
@@ -755,9 +755,14 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     // cards show "Tap to connect" until the next full remount even though
     // the entries are configured and healthy.
     void connectionsStore.refreshMcpServers();
-  }, [connectionsStore, legalworkServerStatusForMcp]);
+    // The same startup race leaves custom providers without ownership
+    // metadata and omits definitions missing from the native catalog.
+    void providerAuthStore.refreshProviders();
+  }, [connectionsStore, connectionStatus, providerAuthStore]);
 
   const handleOpenProviderAuth = useCallback(() => {
+    setProviderDisconnectStatus(null);
+    setProviderDisconnectError(null);
     setCustomProviderEdit(null);
     void providerAuthStore.openProviderAuthModal();
   }, [providerAuthStore]);
@@ -1613,9 +1618,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   ).length;
   const connectedProviders = providers.flatMap((provider) => {
     if (provider.id === EIGENWELT_PROVIDER_ID) return [];
-    if (!providerConnectedIdSet.has(provider.id)) return [];
+    const connected = providerConnectedIdSet.has(provider.id);
+    if (!connected && !provider.editableAsCustom) return [];
     return [{
       id: provider.id,
+      connected,
       name: provider.name ?? provider.id,
       source: provider.source,
       editableAsCustom: provider.editableAsCustom === true,

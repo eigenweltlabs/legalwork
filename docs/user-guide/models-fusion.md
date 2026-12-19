@@ -77,6 +77,12 @@ Team AI Connectors can limit which models are available. LegalWork starts with t
 
 Older Azure Cognitive Services and Google Vertex Anthropic settings move to **Azure** and **Google Vertex**. Saved endpoints, API keys in those settings, selected models and provider restrictions carry forward. This also repairs settings already transferred by an earlier upgrade. Choose the connected model in the chat's model picker after upgrading.
 
+For LM Studio, choose **Local model** and select **LM Studio**. Use its OpenAI-compatible base URL (usually `http://localhost:1234/v1`). If LM Studio requires authentication, enter its API token in the provider form and leave authentication enabled. Select **Load models**, choose a model and save the connection. LegalWork checks model discovery before saving. If that check fails, correct the URL or token and retry in the same form.
+
+LegalWork no longer scans the default LM Studio port every 30 seconds. To keep the model list up to date, turn on **Refresh this list automatically** for the connection you use.
+
+Saved custom providers that are not active can still appear in **Settings > AI Providers** as **Not connected**. If an earlier setup left a separate unused entry, open the actions menu next to that exact entry and choose **Disconnect**. Leave the working entry connected.
+
 Keys can originate from a settings connection, environment variables or managed configuration. The AI Providers page identifies their source. An environment-managed connection may not be removable through the ordinary disconnect button; change it at the source instead. Store service secrets under **Settings > Secrets** when the relevant integration needs environment variables. Never paste a secret into a prompt as a setup shortcut.
 
 ## Choose an Eigenwelt plan or use your own AI
