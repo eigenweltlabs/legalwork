@@ -758,6 +758,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   }, [connectionsStore, legalworkServerStatusForMcp]);
 
   const handleOpenProviderAuth = useCallback(() => {
+    setProviderDisconnectStatus(null);
+    setProviderDisconnectError(null);
     setCustomProviderEdit(null);
     void providerAuthStore.openProviderAuthModal();
   }, [providerAuthStore]);
