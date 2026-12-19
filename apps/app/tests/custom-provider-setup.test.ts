@@ -18,6 +18,11 @@ function fixture() {
   const events: string[] = [];
   const definitions = new Map<string, { name: string }>([[working, { name: "LM Studio 2" }]]);
   const keys = new Map<string, string>([[working, key]]);
+  const integrations = new Set<string>();
+  let registrationPending = false;
+  let reloaded = false;
+  let catalogReads = 0;
+  const registered = () => !registrationPending || (reloaded && catalogReads >= 2);
   const modelRequests: (string | null)[] = [];
   let failCatalog = false;
   let failRefresh = false;
@@ -39,8 +44,13 @@ function fixture() {
         const { opencode, legalwork } = await request.json();
         for (const [id, provider] of Object.entries<{name:string} | null>(opencode?.providers ?? {})) {
           events.push(provider === null ? `remove:${id}` : `save:${id}:${legalwork.customProviderModelRefresh[id].enabled}`);
-          if (provider === null) definitions.delete(id);
-          else definitions.set(id, provider);
+          if (provider === null) {
+            definitions.delete(id);
+            integrations.delete(id);
+          } else {
+            definitions.set(id, provider);
+            integrations.add(id);
+          }
         }
         if (!opencode) events.push("enable-refresh");
         return Response.json({ updatedAt: 1 });
@@ -63,7 +73,11 @@ function fixture() {
       await fetch(`${baseURL}/models`, { headers: keys.has(providerId) ? { Authorization: `Bearer ${keys.get(providerId)}` } : {} });
       return Response.json({ providers: {}, reloaded: false });
     }
-    if (path === "/workspace/matter/engine/reload") return Response.json({});
+    if (path === "/workspace/matter/engine/reload") {
+      events.push("reload");
+      reloaded = true;
+      return Response.json({});
+    }
     const credentials = path.match(/^\/workspace\/matter\/providers\/([^/]+)\/credentials(?:\/([^/]+))?$/);
     if (credentials) {
       const [, id, credentialID] = credentials;
@@ -83,10 +97,16 @@ function fixture() {
     if (path === "/api/provider") return Response.json({ location, data: [...keys.keys()].map(id => ({
       id, name: definitions.get(id)?.name ?? id, integrationID: id, activation: "auto", package: "@opencode/ai/providers/openai-compatible",
     })).filter(provider => provider.id === working) });
-    if (path === "/api/integration" || path === "/api/mcp") return Response.json({ location, data: [] });
+    if (path === "/api/integration") {
+      if (reloaded) catalogReads++;
+      const data = registered() ? [...integrations].map(id => ({ id, name, connections: [], methods: [{ type: "key" }] })) : [];
+      return Response.json({ location, data });
+    }
+    if (path === "/api/mcp") return Response.json({ location, data: [] });
     const connect = path.match(/^\/api\/integration\/([^/]+)\/connect\/key$/);
     if (connect) {
       events.push(`key:${connect[1]}`);
+      if (!registered()) return Response.json({ message: "Integration not found" }, { status: 404 });
       keys.set(connect[1], (await request.json()).key);
       return new Response(null, { status: 204 });
     }
@@ -109,11 +129,22 @@ function fixture() {
   });
   const input: CustomProviderInstallInput = { providerId: "lmstudio", name, baseURL, apiKey: key, apiType: "chat", models: [{ id: "local-model" }], autoRefresh: true, validateDiscovery: true };
   return { store, input, keys, definitions, modelRequests, events, report,
+    displayedProviders: () => providers,
+    delayRegistration: () => { registrationPending = true; },
     failCatalog: (enabled: boolean) => { failCatalog = enabled; },
     failRefresh: () => { failRefresh = true; },
     modelError: (status: number) => { modelStatus = status; },
   };
 }
+
+test("a stale native catalog on Windows waits for registration before writing the key once", async () => {
+  const f = fixture();
+  f.delayRegistration();
+  await f.store.submitCustomProvider(f.input);
+  expect(f.events).toEqual(["save:lmstudio:false", "reload", "key:lmstudio", "enable-refresh"]);
+  expect(f.modelRequests).toEqual(["Bearer synthetic-token", "Bearer synthetic-token"]);
+  expect(f.keys.get("lmstudio")).toBe(f.input.apiKey);
+});
 
 test("an authenticated provider rejected during discovery is never saved", async () => {
   const f = fixture();
@@ -140,11 +171,21 @@ test("a native catalog fault rolls back only the new entry, and retry uses the s
   expect(f.modelRequests).toEqual(Array(3).fill("Bearer synthetic-token"));
 });
 
+test("Settings shows the saved provider while an active chat defers the engine reload", async () => {
+  const f = fixture();
+  await f.store.refreshProviders();
+  expect(f.displayedProviders().map(item => item.id)).toEqual(["lmstudio-2"]);
+  await f.store.submitCustomProvider(f.input);
+  expect(f.displayedProviders().find(item => item.id === f.input.providerId)).toMatchObject({ name: "LM Studio", editableAsCustom: true });
+  expect(f.report).toEqual([]);
+});
+
 test("a reload failure does not turn a successfully saved provider into a failed creation", async () => {
   const f = fixture();
   f.failRefresh();
   await f.store.submitCustomProvider(f.input);
   expect(f.keys.get("lmstudio")).toBe(f.input.apiKey);
+  expect(f.displayedProviders().map(item => item.id)).toContain(f.input.providerId);
   expect(f.report).toHaveLength(1);
 });
 
@@ -156,7 +197,7 @@ test("a saved custom provider absent from the model catalog is manageable but no
   expect(list?.all.find(provider => provider.id === "lmstudio")).toMatchObject({ name: "LM Studio", source: "custom", editableAsCustom: true });
   expect(list?.connected).toEqual(["lmstudio-2"]);
   await f.store.disconnectProvider("lmstudio");
-  expect(f.events).toEqual(["delete-key:lmstudio", "remove:lmstudio"]);
+  expect(f.events).toEqual(["delete-key:lmstudio", "remove:lmstudio", "reload"]);
   expect([...f.definitions.keys()]).toEqual(["lmstudio-2"]);
   expect([...f.keys.entries()]).toEqual([["lmstudio-2", f.input.apiKey]]);
 });

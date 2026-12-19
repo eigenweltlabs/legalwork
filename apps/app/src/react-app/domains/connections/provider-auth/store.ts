@@ -783,7 +783,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     // The server limits upstream discovery to once an hour; a pending reload is watched closely,
     // otherwise new models of a custom provider are looked for every 10 minutes (and on reload announcements).
     modelRefreshIntervalMs = Object.values(result.providers).some(status => status.pendingReload) ? 15_000 : 10 * 60_000;
-    if (result.reloaded) {
+    // A running chat can defer the engine reload. Show saved definitions in
+    // Settings immediately, even while the model picker awaits activation.
+    if (result.reloaded || input.reloadRequired) {
       await refreshProviderListQueries(getReactQueryClient());
       await refreshProviders();
     }
@@ -887,9 +889,20 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       });
       if (apiKey) {
         try {
-          // The native integration needs the definition, but background
-          // discovery must not start before the engine has saved the key.
+          // A catalog read starts native plugins but can still see the previous
+          // configuration while the file watcher registers a new integration.
+          // Wait on read-only metadata. Never retry a credential write.
           await c.model.list({ location });
+          const registered = async () => (await c.integration.list({ location })).data.some(item => item.id === providerId);
+          if (isNew && !await registered()) {
+            await legalworkClient.reloadEngine(legalworkWorkspaceId);
+            const delays = [100, 200, 400, 800, 1600, 3200];
+            while (!await registered()) {
+              const delay = delays.shift();
+              if (!delay) throw new Error(t("providers.save_config_failed"));
+              await new Promise(resolve => setTimeout(resolve, delay));
+            }
+          }
           await c.integration.connect.key({ integrationID: providerId, key: apiKey, location });
         } catch (error) {
           if (isNew) {
@@ -914,6 +927,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
           await refreshCustomProviderModels({ providerId, force: autoRefresh, reloadRequired: true });
         }
       } catch {
+        if (stillInWorkspace()) await refreshProviders().catch(() => null);
         options.reportEngineReloadFailure(t("system.reload_failed"));
       }
       return t("providers.connected_named", { name });

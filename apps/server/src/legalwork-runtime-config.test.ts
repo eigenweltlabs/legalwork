@@ -416,6 +416,8 @@ describe("legalwork runtime config files", () => {
     expect(sources.some(plugin => plugin.source.includes('id: "anthropic-auth"'))).toBe(false);
     const mandatory = await readConfigurationFile(mandatoryRuntimeConfigFilePath(config));
     expect(pluginTargets(mandatory.plugins)).toContain("-opencode.config.command");
+    // Suppress only the independent native probe, including on first launch.
+    expect(pluginTargets(mandatory.plugins).filter(id => id.startsWith("-opencode.provider."))).toEqual(["-opencode.provider.lmstudio"]);
     const guards = await bundledSources(mandatory.plugins?.filter(plugin => typeof plugin !== "string" || !plugin.startsWith("-")));
     await expectBundle(guards, "legalwork-commands");
     await expectBundle(guards, "legalwork-project-admission");
