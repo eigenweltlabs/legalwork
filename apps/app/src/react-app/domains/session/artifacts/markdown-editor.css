@@ -78,12 +78,12 @@
 .lw-block-drop-line { height: 2px; background: var(--primary); border-radius: 2px; pointer-events: none; }
 .lw-block-insert-menu {
   width: 278px; max-width: calc(100vw - 24px); max-height: 296px; overflow-y: auto;
-  padding: 5px; border: 1px solid var(--border); border-radius: 12px;
-  background: var(--background); box-shadow: 0 8px 30px #0002;
+  padding: 5px; border: 1px solid var(--border); border-radius: var(--lw-radius-2xl);
+  animation: lw-opacity-enter var(--lw-duration-base) var(--lw-ease-out) both;
 }
 .lw-block-menu-label { padding: 7px 9px; color: var(--muted-foreground); font-size: 11px; font-weight: 500; }
 .lw-block-insert-option {
-  display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-radius: 7px;
+  display: flex; align-items: center; gap: 10px; width: 100%; border: 0; border-radius: var(--lw-radius-lg);
   padding: 8px 9px; text-align: start; font-size: 13px; line-height: 20px; background: transparent; color: inherit; cursor: pointer;
 }
 .lw-block-insert-option[aria-selected="true"], .lw-block-insert-option:hover { background: var(--accent); }

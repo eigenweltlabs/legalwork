@@ -319,7 +319,7 @@ function MarkdownBlockControls() {
       </DropdownMenu>
     </div>}
     {drop && <div className="lw-block-drop-line" style={{ left: drop.block.left, width: drop.block.right - drop.block.left, top: drop.after ? drop.block.bottom + 3 : drop.block.top - 3 }} />}
-    {slash && <div ref={insertMenu} data-markdown-block-ui className="lw-block-insert-menu" role="listbox" aria-label={t("markdown.blocks.insert")} style={{ left: Math.max(8, Math.min(slash.left, window.innerWidth - 290)), top: Math.max(8, Math.min(slash.top, window.innerHeight - 310)) }} onMouseDown={event => event.preventDefault()}>
+    {slash && <div ref={insertMenu} data-markdown-block-ui className="lw-block-insert-menu lw-popover" role="listbox" aria-label={t("markdown.blocks.insert")} style={{ left: Math.max(8, Math.min(slash.left, window.innerWidth - 290)), top: Math.max(8, Math.min(slash.top, window.innerHeight - 310)) }} onMouseDown={event => event.preventDefault()}>
       <div className="lw-block-menu-label">{t("markdown.blocks.insert")}</div>
       {matches.map((command, index) => <button key={command.id} type="button" role="option" aria-selected={index === selectedCommand} className="lw-block-insert-option" onMouseEnter={() => setSelectedCommand(index)} onClick={() => insert(command.id)}><command.icon size={17} /><span>{command.label}</span></button>)}
       {!matches.length && <div className="lw-block-menu-label">{t("markdown.blocks.no_results")}</div>}

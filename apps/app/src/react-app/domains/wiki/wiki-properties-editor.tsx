@@ -125,7 +125,7 @@ export function WikiPropertiesEditor(props: WikiPropertiesEditorProps) {
         if (open) { setName(""); setKind("text"); setNewRelation(null); setError(null); }
       }}>
         <PopoverTrigger render={<button type="button" className="wiki-property-add" />}><Plus size={15} strokeWidth={1.6} />{t("wiki.add_property")}</PopoverTrigger>
-        <PopoverContent align="start" sideOffset={8} className="w-[min(320px,calc(100vw-32px))] gap-0 rounded-xl bg-popover p-0 shadow-lg">
+        <PopoverContent align="start" sideOffset={8} className="w-[min(320px,calc(100vw-32px))] gap-0 p-0">
           <form className="flex flex-col gap-4 p-4" onSubmit={event => {
         event.preventDefault();
         if (!name.trim() || parsed.fields.some(field => field.key === name.trim())) return;
@@ -144,7 +144,7 @@ export function WikiPropertiesEditor(props: WikiPropertiesEditorProps) {
               <label htmlFor={typeId} className="text-xs text-muted-foreground">{t("wiki.property_type")}</label>
               <Select value={kind} items={propertyKinds.map(value => ({ value, label: propertyLabels[value] }))} onValueChange={value => { if (value) { setKind(value); setNewRelation(value === "pages" ? [] : null); } }}>
                 <SelectTrigger id={typeId} className="w-full gap-2 rounded-lg bg-background"><PropertyIcon kind={kind} name={name} /><SelectValue /></SelectTrigger>
-                <SelectContent align="start" className="rounded-xl p-1">
+                <SelectContent align="start" className="p-1">
                   {propertyKinds.map(value => <SelectItem key={value} value={value} className="rounded-lg py-2 text-sm font-normal"><PropertyIcon kind={value} name={name} />{propertyLabels[value]}</SelectItem>)}
                 </SelectContent>
               </Select>

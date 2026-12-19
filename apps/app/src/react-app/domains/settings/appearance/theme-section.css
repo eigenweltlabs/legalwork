@@ -22,7 +22,7 @@
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 140ms, color 140ms, box-shadow 140ms;
+  transition: background-color var(--lw-duration-fast) var(--lw-ease-standard), color var(--lw-duration-fast) var(--lw-ease-standard), box-shadow var(--lw-duration-fast) var(--lw-ease-standard);
 }
 .theme-segment:hover { color: var(--lw-text-primary); background: var(--lw-hover); }
 .theme-segment[data-checked] {

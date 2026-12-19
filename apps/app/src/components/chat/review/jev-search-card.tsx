@@ -69,7 +69,7 @@ export function JevSearchCard({ part }: { part: ToolUIPart | DynamicToolUIPart }
       </button>
       {progress?.question && <p className={expanded ? "mt-2 whitespace-pre-wrap break-words text-xs" : "mt-1 line-clamp-1 text-xs text-muted-foreground"}>{progress.question}</p>}
       <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Jev Search" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress ? Math.round(percent) : undefined}>
-        <div className={`h-full rounded-full bg-foreground/70 transition-all ${pending && !progress ? "animate-pulse" : ""}`} style={{ width: `${progress ? percent : pending ? 15 : 0}%` }} />
+        <div className={`h-full rounded-full bg-foreground/70 transition-[width] duration-[var(--lw-duration-fast)] ${pending && !progress ? "animate-pulse" : ""}`} style={{ width: `${progress ? percent : pending ? 15 : 0}%` }} />
       </div>
       {progress?.status === "cancelled" && <div className="mt-1 text-[10px] text-muted-foreground">{t("review.cancelled")}</div>}
       {progress?.status === "interrupted" && <div className="mt-1 text-[10px] text-muted-foreground">{t("jev_search.interrupted")}</div>}

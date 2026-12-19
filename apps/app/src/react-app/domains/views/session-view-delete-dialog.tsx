@@ -7,6 +7,7 @@ import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DashboardIcon } from "@/react-app/design-system/dashboard-icon";
 import { t } from "@/i18n";
 import { isViewSaveConflict, sameViewOwner, viewInputForDestination, viewOwnerKey } from "./view-save";
@@ -93,10 +94,13 @@ export function SessionViewDeleteDialog({ request, onClose }: { request: Session
     <div className="max-h-[45vh] space-y-3 overflow-auto">
       {review.items.map(item => <div key={itemKey(item)} className="space-y-2 rounded-lg border p-3">
         <div className="flex items-center gap-2"><DashboardIcon className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate text-sm font-medium">{item.title}</span>{saved[itemKey(item)] && <Check className="size-4 text-success" aria-label={t("views.delete_saved")} />}</div>
-        {item.preview ? <label className="flex items-center gap-2 text-xs text-muted-foreground">{t("views.delete_save_in")}<select className="h-9 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm text-foreground" disabled={busy || destinations.isPending || Boolean(destinations.error) || Boolean(saved[itemKey(item)])} value={targets[itemKey(item)] ?? viewOwnerKey(item.preview.owner)} onChange={event => setTargets(values => ({ ...values, [itemKey(item)]: event.target.value }))}>
-          {!destination(item, item.preview.owner) && <option value={targets[itemKey(item)] ?? viewOwnerKey(item.preview.owner)}>{t("views.delete_choose_destination")}</option>}
-          {groups.map(group => <optgroup key={group.kind} label={group.label}>{group.items.map(target => <option key={viewOwnerKey(target.owner)} value={viewOwnerKey(target.owner)}>{target.name}</option>)}</optgroup>)}
-        </select></label> : <p className="text-xs text-muted-foreground">{t("views.delete_preview_unavailable")}</p>}
+        {item.preview ? <label className="flex items-center gap-2 text-xs text-muted-foreground">{t("views.delete_save_in")}<Select disabled={busy || destinations.isPending || Boolean(destinations.error) || Boolean(saved[itemKey(item)])} value={targets[itemKey(item)] ?? viewOwnerKey(item.preview.owner)} items={[...(destination(item, item.preview.owner) ? [] : [{ value: targets[itemKey(item)] ?? viewOwnerKey(item.preview.owner), label: t("views.delete_choose_destination") }]), ...groups.flatMap(group => group.items.map(target => ({ value: viewOwnerKey(target.owner), label: target.name })))]} onValueChange={value => { if (value !== null) setTargets(values => ({ ...values, [itemKey(item)]: value })); }}>
+          <SelectTrigger className="min-w-0 flex-1 text-foreground" aria-label={t("views.delete_save_in")}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {!destination(item, item.preview.owner) && <SelectItem value={targets[itemKey(item)] ?? viewOwnerKey(item.preview.owner)}>{t("views.delete_choose_destination")}</SelectItem>}
+            {groups.map(group => <SelectGroup key={group.kind}><SelectLabel>{group.label}</SelectLabel>{group.items.map(target => <SelectItem key={viewOwnerKey(target.owner)} value={viewOwnerKey(target.owner)}>{target.name}</SelectItem>)}</SelectGroup>)}
+          </SelectContent>
+        </Select></label> : <p className="text-xs text-muted-foreground">{t("views.delete_preview_unavailable")}</p>}
         {item.preview?.target && conflicts.includes(itemKey(item)) && sameViewOwner(destination(item, item.preview.owner)?.owner ?? item.preview.owner, item.preview.owner) && <label className="flex items-center gap-2 text-sm"><Checkbox checked={copies.includes(itemKey(item))} disabled={busy} onCheckedChange={checked => setCopies(values => checked ? [...values, itemKey(item)] : values.filter(key => key !== itemKey(item)))} />{t("views.save_copy_instead")}</label>}
       </div>)}
       {receipts.length > 0 && <div role="status" className="space-y-2 rounded-lg border border-success/30 p-3"><p className="text-xs font-medium">{t("views.saved_during_review")}</p>{receipts.map(view => <p key={`${viewOwnerKey(view.owner)}:${view.id}:${view.revision}`} className="flex items-center gap-2 text-xs text-muted-foreground"><Check className="size-3.5 shrink-0 text-success" />{view.title} · {destinations.data?.find(target => sameViewOwner(target.owner, view.owner))?.name ?? view.owner.kind}</p>)}</div>}

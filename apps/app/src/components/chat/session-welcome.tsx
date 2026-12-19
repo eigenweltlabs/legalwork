@@ -17,7 +17,7 @@ export function WelcomeHeading({ variant }: { variant?: "support" } = {}) {
       className="lw-session-welcome-heading"
       variants={{
         hidden: { opacity: 0, y: 12 },
-        visible: { opacity: 1, y: 0, transition: { duration: 0.42, ease: "easeOut" } },
+        visible: { opacity: 1, y: 0, transition: { duration: 0.42, ease: [0.16, 1, 0.3, 1] as const } },
       }}
     >
       <h2 className="lw-session-welcome-title">

@@ -45,7 +45,7 @@ function MiniCard({ tab, toggle, onSurfaceClick, onPointerDown, expanded, count,
   const horizontal = dock.horizontal === "right" ? -1 : 1;
   const vertical = dock.vertical === "bottom" ? -1 : 1;
   return <div
-    className={`absolute isolate overflow-hidden rounded-lg bg-white transition-[transform,opacity] duration-[90ms] ease-out will-change-transform motion-reduce:transition-none ${covered ? "shadow-[0_0_0_1px_rgb(0_0_0/0.05)]" : "shadow-[0_10px_28px_-8px_rgb(0_0_0/0.18),0_2px_8px_-2px_rgb(0_0_0/0.06),0_0_0_1px_rgb(0_0_0/0.04)]"}`}
+    className={`absolute isolate overflow-hidden rounded-lg bg-white transition-[transform,opacity] duration-[90ms] ease-[var(--lw-ease-out)] will-change-transform motion-reduce:transition-none ${covered ? "shadow-[0_0_0_1px_rgb(0_0_0/0.05)]" : "shadow-[0_10px_28px_-8px_rgb(0_0_0/0.18),0_2px_8px_-2px_rgb(0_0_0/0.06),0_0_0_1px_rgb(0_0_0/0.04)]"}`}
     style={{
       width: cardWidth, height: cardHeight, zIndex: count - depth,
       [dock.horizontal]: 12, [dock.vertical]: 12,

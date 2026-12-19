@@ -5,6 +5,7 @@ import type { BrowserPasswordRequest } from "@legalwork/types/browser-password-r
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { InlineCard, InlineCardFooter, InlineCardHeader } from "@/components/chat/inline-card";
 import { t } from "@/i18n";
 
@@ -65,10 +66,11 @@ export function BrowserPasswordForm({ request, client, busy, onComplete, onCance
         <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => void existing.refetch()}>{t("browser_password_request.retry")}</Button></div> : null}
       {entryId ? <div className="space-y-2 px-5 py-4">
         <p role="status" className="text-sm">{t("browser_password_request.saved")}</p>
-        {entries.length > 1 ? <select aria-label={t("browser_password_request.account")} className="w-full rounded-md border bg-background px-3 py-2 text-sm" value={entryId} disabled={disabled}
-          onChange={event => setSelectedId(event.currentTarget.value)}>
-          {entries.map(entry => <option key={entry.id} value={entry.id}>{entry.label}{entry.username ? ` · ${entry.username}` : ""}</option>)}
-        </select> : null}
+        {entries.length > 1 ? <Select value={entryId} disabled={disabled} items={entries.map(entry => ({ value: entry.id, label: `${entry.label}${entry.username ? ` · ${entry.username}` : ""}` }))}
+          onValueChange={value => { if (value !== null) setSelectedId(value); }}>
+          <SelectTrigger aria-label={t("browser_password_request.account")} className="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent>{entries.map(entry => <SelectItem key={entry.id} value={entry.id}>{entry.label}{entry.username ? ` · ${entry.username}` : ""}</SelectItem>)}</SelectContent>
+        </Select> : null}
       </div> : <div className="space-y-3 px-5 py-4">
         <div className="space-y-1.5">
           <label htmlFor={`${id}-username`} className="text-xs font-medium">{t("settings.browser_passwords.username")}</label>

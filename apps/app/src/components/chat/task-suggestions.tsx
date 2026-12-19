@@ -47,7 +47,7 @@ const suggestions = (workspace: "project" | "wiki" | "timekeeping" | "support"):
 
 const entrance = {
   hidden: { opacity: 0, y: 12 },
-  visible: { opacity: 1, y: 0, transition: { duration: 0.42, ease: "easeOut" } },
+  visible: { opacity: 1, y: 0, transition: { duration: 0.42, ease: [0.16, 1, 0.3, 1] as const } },
 } satisfies Variants
 
 const supportIcons = { grid: Wrench, redline: Cpu, summary: Ticket };
