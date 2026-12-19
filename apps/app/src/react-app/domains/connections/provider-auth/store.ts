@@ -135,6 +135,7 @@ export type CustomProviderInstallInput = {
   apiType: CustomProviderApiType;
   models: CustomProviderModelInput[];
   autoRefresh?: boolean;
+  validateDiscovery?: boolean;
   preserveExistingEndpoint?: boolean;
 };
 
@@ -546,8 +547,8 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     return { methodIndex: selected.methodIndex, authorization: { url: attempt.url, instructions: attempt.instructions, method: attempt.mode } };
   }
 
-  const providerDefinitionMetadata = async () => {
-    const target = await resolveLegalworkConfigTarget("read");
+  const providerDefinitionMetadata = async (targetOverride?: Awaited<ReturnType<typeof resolveLegalworkConfigTarget>>) => {
+    const target = targetOverride ?? await resolveLegalworkConfigTarget("read");
     if (!target.canUseLegalworkServer || !target.legalworkClient || !target.legalworkWorkspaceId) return null;
     const [saved, policy] = await Promise.all([target.legalworkClient.getConfig(target.legalworkWorkspaceId), target.legalworkClient.orgPolicy()]);
     const providers = isPlainRecord(saved.opencode.providers) ? saved.opencode.providers : isPlainRecord(saved.opencode.provider) ? saved.opencode.provider : {};
@@ -610,13 +611,21 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       disabledProviders = disabledProviders.filter(id => !native.connected.includes(id));
       options.setDisabledProviders(disabledProviders);
       const metadata = await providerDefinitionMetadata().catch(() => null);
-      const projected = { ...native, all: native.all.map(provider => {
+      const all = native.all.map(provider => {
         const declared = Boolean(metadata && (Object.hasOwn(metadata.providers, provider.id) || Object.hasOwn(metadata.saved.providerDisplay ?? {}, provider.id)));
         const editableAsCustom = Boolean(metadata && declared && metadata.saved.providerDisplay?.[provider.id]?.editable === true && !metadata.firmIDs.has(provider.id));
         return { ...provider, source: editableAsCustom ? "custom" : provider.source, editableAsCustom,
           configurationReadOnly: declared && !editableAsCustom } satisfies ProviderListItem;
-      }) };
-      const updated = filterProviderList(projected, disabledProviders);
+      });
+      // Keep locally owned definitions manageable even if the native catalog
+      // cannot activate them. Do not invent models or mark them connected.
+      const nativeIds = new Set(all.map(provider => provider.id));
+      for (const [id, definition] of Object.entries(metadata?.providers ?? {})) {
+        if (nativeIds.has(id) || metadata?.firmIDs.has(id) || metadata?.saved.providerDisplay?.[id]?.editable !== true || !isPlainRecord(definition)) continue;
+        all.push({ id, name: typeof definition.name === "string" ? definition.name : id,
+          source: "custom", editableAsCustom: true, configurationReadOnly: false, models: {} });
+      }
+      const updated = filterProviderList({ ...native, all }, disabledProviders);
       applyProviderListState(updated);
       return updated;
     } catch {
@@ -675,39 +684,9 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     }
   }
 
-  const writeCustomProviderConfig = async (
-    providerId: string,
-    providerConfig: Record<string, unknown>,
-    autoRefresh: boolean,
-  ): Promise<boolean> => {
-    const { legalworkClient, legalworkWorkspaceId, hasLegalworkTarget, canUseLegalworkServer } =
-      await resolveLegalworkConfigTarget("write");
-
-    // Preferred: persist into the LegalWork runtime config store, so the
-    // provider is available across the server's workspaces (and survives a
-    // matter folder that doesn't carry its own opencode.jsonc). This mirrors
-    // the local-provider install path used elsewhere in settings.
-    if (canUseLegalworkServer && legalworkClient && legalworkWorkspaceId) {
-      await legalworkClient.patchConfig(legalworkWorkspaceId, {
-        opencode: { providers: { [providerId]: providerConfig } },
-        legalwork: { customProviderModelRefresh: { [providerId]: { enabled: autoRefresh } } },
-      });
-      return true;
-    }
-
-    if (hasLegalworkTarget) {
-      throw new Error(t("providers.config_api_unavailable"));
-    }
-
-    throw new Error("Connect to a LegalWork server to save custom provider settings.");
-  };
-
   /**
-   * Remove a config/runtime-defined provider so it fully disconnects (mirrors
-   * {@link writeCustomProviderConfig}). Custom providers are stored in the
-   * LegalWork runtime config store or the project opencode.jsonc, so deleting
-   * the auth credential alone leaves them connected — this deletes the
-   * `provider.<id>` block itself. No-op when the provider isn't in config.
+   * Remove the app-owned provider definition as well as disconnecting its
+   * credential. Removing the credential alone leaves the endpoint configured.
    */
   const removeCustomProviderFromConfig = async (providerId: string): Promise<void> => {
     const resolved = providerId.trim();
@@ -873,29 +852,69 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       models: modelsConfig,
     };
 
+    const location = authLocation();
+    const baseUrl = options.baseUrl();
     try {
-      const metadata = await providerDefinitionMetadata();
-      if (metadata && (metadata.firmIDs.has(providerId) || Object.hasOwn(metadata.saved.providerDisplay ?? {}, providerId) && metadata.saved.providerDisplay?.[providerId]?.editable !== true)) {
+      const target = await resolveLegalworkConfigTarget("write");
+      const { legalworkClient, legalworkWorkspaceId } = target;
+      if (!target.canUseLegalworkServer || !legalworkClient || !legalworkWorkspaceId) {
+        throw new Error(t("providers.config_api_unavailable"));
+      }
+      const stillInWorkspace = () => {
+        const activeId = options.runtimeWorkspaceId()?.trim();
+        return options.baseUrl() === baseUrl && authLocation().directory === location.directory
+          && (!activeId || activeId === legalworkWorkspaceId);
+      };
+      const metadata = await providerDefinitionMetadata(target);
+      const display = metadata?.saved.providerDisplay ?? {};
+      if (metadata?.firmIDs.has(providerId) || Object.hasOwn(display, providerId) && display[providerId]?.editable !== true) {
         throw new Error(t("provider_auth.authored_readonly"));
       }
-      const wrote = await writeCustomProviderConfig(providerId, providerConfig, input.autoRefresh === true);
-      if (!wrote) {
-        throw new Error(t("providers.save_config_failed"));
+      const isNew = !Object.hasOwn(display, providerId) && !Object.hasOwn(metadata?.providers ?? {}, providerId);
+      const autoRefresh = input.autoRefresh === true;
+      // Model discovery is read-only. A broken endpoint or rejected key must
+      // not create a provider just because the form already has a model ID.
+      if (isNew && (autoRefresh || input.validateDiscovery)) {
+        await legalworkClient.discoverProviderModels(legalworkWorkspaceId, { baseURL, apiKey });
       }
+      if (!stillInWorkspace()) throw new Error(t("providers.save_config_failed"));
 
-      // Keep the secret out of the config file: store it in the engine auth
-      // store, where opencode injects it as the OpenAI-compatible bearer key.
+      const deferRefresh = isNew && Boolean(apiKey) && autoRefresh;
+      const refreshSetting = (enabled: boolean) => ({ customProviderModelRefresh: { [providerId]: { enabled } } });
+      await legalworkClient.patchConfig(legalworkWorkspaceId, {
+        opencode: { providers: { [providerId]: providerConfig } },
+        legalwork: refreshSetting(!deferRefresh && autoRefresh),
+      });
       if (apiKey) {
-        await c.model.list({ location: authLocation() });
-        await c.integration.connect.key({ integrationID: providerId, key: apiKey, location: authLocation() });
+        try {
+          // The native integration needs the definition, but background
+          // discovery must not start before the engine has saved the key.
+          await c.model.list({ location });
+          await c.integration.connect.key({ integrationID: providerId, key: apiKey, location });
+        } catch (error) {
+          if (isNew) {
+            // Use the original workspace, not whichever one is now selected.
+            // Never remove an existing provider when editing or replacing a key.
+            try {
+              await legalworkClient.patchConfig(legalworkWorkspaceId, { opencode: { providers: { [providerId]: null } } });
+            } catch {
+              options.reportEngineReloadFailure(t("providers.save_config_failed"));
+            }
+          }
+          throw error;
+        }
       }
 
-      options.markOpencodeConfigReloadRequired();
-      const target = await resolveLegalworkConfigTarget("read");
-      if (target.legalworkClient && target.legalworkWorkspaceId) {
-        await refreshCustomProviderModels({ providerId, force: input.autoRefresh === true, reloadRequired: true });
-      } else {
-        await refreshProviders({ dispose: true });
+      // A failure refreshing the catalog after saving is not a failed save.
+      // Keep the normal reload notice without inviting a duplicate connection.
+      try {
+        if (deferRefresh) await legalworkClient.patchConfig(legalworkWorkspaceId, { legalwork: refreshSetting(true) });
+        if (stillInWorkspace()) {
+          options.markOpencodeConfigReloadRequired();
+          await refreshCustomProviderModels({ providerId, force: autoRefresh, reloadRequired: true });
+        }
+      } catch {
+        options.reportEngineReloadFailure(t("system.reload_failed"));
       }
       return t("providers.connected_named", { name });
     } catch (error) {

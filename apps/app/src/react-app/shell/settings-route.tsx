@@ -1613,9 +1613,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   ).length;
   const connectedProviders = providers.flatMap((provider) => {
     if (provider.id === EIGENWELT_PROVIDER_ID) return [];
-    if (!providerConnectedIdSet.has(provider.id)) return [];
+    const connected = providerConnectedIdSet.has(provider.id);
+    if (!connected && !provider.editableAsCustom) return [];
     return [{
       id: provider.id,
+      connected,
       name: provider.name ?? provider.id,
       source: provider.source,
       editableAsCustom: provider.editableAsCustom === true,
