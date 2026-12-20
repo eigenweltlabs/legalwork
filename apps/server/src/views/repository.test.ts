@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ViewInput } from "@legalwork/types/views";
+import { copyViewFile, StoredViewSchema, type ViewInput } from "@legalwork/types/views";
+import { dashboardDiagnostics } from "./program-validation.js";
 import { ViewRepository, workspaceViewFiles } from "./repository.js";
 
 let root: string;
@@ -13,6 +15,30 @@ const input: ViewInput = { version: 1, title: "Client review", mode: "report", c
 const repository = () => new ViewRepository({ kind: "workspace", id: "test-project" }, workspaceViewFiles(root));
 
 describe("saved view records", () => {
+  test("a 0.4.1 file without explicit root survives reopen, import and a revision-checked rename", async () => {
+    const id = "11b0cbe0-0ad9-4877-b1df-ea020b512ae4";
+    const legacy: ViewInput = {
+      ...input, fallbackMarkdown: "Original review", sourceOwner: { kind: "wiki", id: "original" },
+      program: 'data = Query("wiki_query", {name:"clients"}, {rows:[],total:0})\nreport = Table(data.rows, [{field:"title",label:"Client"}])',
+    };
+    // Seed existing bytes directly, bypassing the current writer and validator.
+    const bytes = Buffer.from(JSON.stringify({ ...legacy, id, updatedAt: 123 }) + "\r\n");
+    const path = join(root, "Review.view.json");
+    await writeFile(path, bytes);
+    const saved = await repository().read(id);
+    expect(saved).toMatchObject({ ...legacy, id, updatedAt: 123, revision: createHash("sha256").update(bytes).digest("hex") });
+    expect(dashboardDiagnostics(saved)).toBeUndefined();
+    expect(await repository().read(id)).toEqual(saved);
+    const copy = StoredViewSchema.parse(JSON.parse(new TextDecoder().decode(copyViewFile(bytes))));
+    expect(copy.id).not.toBe(id);
+    expect(copy).toMatchObject({ ...legacy, queries: {}, sourceServerUrl: "" });
+    expect(dashboardDiagnostics(copy)).toBeUndefined();
+    expect(await readFile(path)).toEqual(bytes);
+    const updated = await repository().update(id, { ...legacy, title: "Renamed" }, saved.revision);
+    expect(updated).toMatchObject({ ...legacy, title: "Renamed", id });
+    expect(await repository().read(id)).toEqual(updated);
+    await expect(repository().update(id, legacy, saved.revision)).rejects.toMatchObject({ code: "view_revision_conflict" });
+  });
   test("new dashboards and reports use their own folders while legacy report paths remain editable", async () => {
     const repo = new ViewRepository({ kind: "wiki", id: "test-wiki" }, workspaceViewFiles(root));
     const dashboard = await repo.create({ ...input, mode: "dashboard", datasets: undefined });
