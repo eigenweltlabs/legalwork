@@ -70,3 +70,28 @@ test("0.4.1 chat previews, historical embeds and live dashboards resolve both Qu
     container.remove();
   }
 });
+
+test("a streamed legacy program can finish with an explicit entry and a 1.x conditional", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const errors: string[] = [];
+  async function render(program: string, streaming = false) {
+    await act(async () => root.render(<OpenUIView program={program} streaming={streaming}
+      onError={message => { if (message) errors.push(message); }} />));
+  }
+  try {
+    await render('page = @Text("Typing @Text(', true);
+    expect(container.textContent).toContain("Typing @Text(");
+    await render('page = @Text("Typing @Text()")\nroot = Text("Finished")');
+    expect(container.textContent).toContain("Finished");
+    expect(container.textContent).not.toContain("Typing");
+    await render('$show = true\nroot = $show ? Text("Current") : Text("Former")');
+    expect(container.textContent).toContain("Current");
+    expect(container.textContent).not.toContain("Former");
+    expect(errors).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

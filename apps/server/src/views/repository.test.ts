@@ -65,6 +65,44 @@ describe("saved view records", () => {
     await expect(second.repo.update(id, input, original.revision)).rejects.toMatchObject({ code: "view_revision_conflict" });
     expect(await second.repo.read(id)).toEqual(other);
   });
+  test("an undefined query reference stays readable and repairable without guessing a dataset", async () => {
+    const id = "11b0cbe0-0ad9-4877-b1df-ea020b512ae4";
+    const path = join(root, "Needs repair.view.json");
+    const program = 'r = Query("data", {name:missing})\npage = Table(r.rows, [{field:"title",label:"Client"}])';
+    const bytes = Buffer.from(JSON.stringify({ ...input, id, updatedAt: 123, program }));
+    await writeFile(path, bytes);
+    const repo = repository();
+    const saved = await repo.read(id);
+    expect(dashboardDiagnostics(saved)?.issues[0]?.message).toContain("missing");
+    await expect(repo.update(id, { ...input, program }, saved.revision)).rejects.toMatchObject({ code: "invalid_view_program" });
+    expect(await readFile(path)).toEqual(bytes);
+    const repaired = await repo.update(id, { ...input, program: program.replace("missing", '"clients"') }, saved.revision);
+    expect(dashboardDiagnostics(repaired)).toBeUndefined();
+    expect(repaired.datasets).toEqual(saved.datasets);
+  });
+  test("a user can rename and copy layouts saved before single children required brackets", async () => {
+    const repo = new ViewRepository({ kind: "workspace", id: "test-project" }, workspaceViewFiles(root), "user-save");
+    const id = "11b0cbe0-0ad9-4877-b1df-ea020b512ae4";
+    const program = 'r = Query("data", {name:"clients"})\npage = Stack(Card("Matters", Table(r.rows,[{field:"title",label:"Client"}])))';
+    const legacy = { ...input, program };
+    const bytes = Buffer.from(JSON.stringify({ ...legacy, id, updatedAt: 123 }));
+    const path = join(root, "Original.view.json");
+    await writeFile(path, bytes);
+    const saved = await repo.read(id);
+    expect(dashboardDiagnostics(saved)?.issues[0]?.hint).toContain("square brackets");
+    await expect(repository().create(legacy)).rejects.toMatchObject({ code: "invalid_view_program" });
+    expect(await readFile(path)).toEqual(bytes);
+    const renamed = await repo.update(id, { ...legacy, title: "Renamed" }, saved.revision);
+    const copy = await repo.create(legacy);
+    expect(renamed).toMatchObject({ ...legacy, title: "Renamed", id });
+    expect(copy).toMatchObject(legacy);
+    expect(copy.id).not.toBe(id);
+    for (const invalid of ['Stack(42)', 'Card("Title", {value:"text"})', 'Stack(Card("Title",Missing()))',
+      'Stack(Card("Title",Table(42,[])))', 'Stack([Card("Title",Text("Ok")),Card("Title",123)])']) {
+      await expect(repo.create({ ...input, program: "root = " + invalid })).rejects.toMatchObject({ code: "invalid_view_program" });
+    }
+    await expect(repo.create({ ...legacy, datasets: {} })).rejects.toMatchObject({ code: "invalid_view_program" });
+  });
   test("new dashboards and reports use their own folders while legacy report paths remain editable", async () => {
     const repo = new ViewRepository({ kind: "wiki", id: "test-wiki" }, workspaceViewFiles(root));
     const dashboard = await repo.create({ ...input, mode: "dashboard", datasets: undefined });

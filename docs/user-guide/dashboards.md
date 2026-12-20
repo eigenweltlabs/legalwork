@@ -45,6 +45,8 @@ Use **Export snapshot** to download a portable `.view.json` file with frozen dat
 
 ## Refresh and resolve conflicts
 
+After a LegalWork update, open your existing dashboards and reports as usual. Opening a file keeps its saved contents and revision intact. This also applies to files that sync later. You can reopen an earlier chat preview or wiki page version without saving a new copy.
+
 Saved dashboard tabs reconnect automatically when you restart the desktop app. A loading indicator appears while the local connection starts. If a view belongs to another server, open it from its original project or wiki to reconnect.
 
 **Live dashboard** and **Refresh data** mean the view queries its Back Office directory or source wiki. **Snapshot** with its data timestamp and **Reload saved file** mean the data is frozen. Cross-owner copies retain snapshots and source attribution; copies in the same project or wiki can retain live queries. Imported files never silently run another wiki's queries against the destination. If an import requests a snapshot, export one from its source first. Source links can be unavailable when the original server is not connected, while the saved data remains readable.
@@ -52,5 +54,7 @@ Saved dashboard tabs reconnect automatically when you restart the desktop app. A
 If the original changes before an update preview is saved, LegalWork preserves the existing file. Choose **Open latest version** to inspect it or **Save a copy** to keep your preview separately. Some live dashboard boards allow property changes; those update source records and require access and matching revisions. Reports and generation previews are read-only.
 
 An empty dashboard can mean missing fields or no matching records. A load error is not an empty dataset. Inspect the source records and query scope before changing the presentation.
+
+If an older dashboard reports a missing reference when saving, open a chat in its project or wiki. Name the dashboard and the data source it should use, then ask LegalWork to repair the reference. Review the preview before choosing **Save**. A failed save leaves the original file intact.
 
 Related: [Wiki](wiki.md), [Projects](projects-sharing.md), [Files](files-documents.md).

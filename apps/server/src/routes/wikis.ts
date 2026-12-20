@@ -158,7 +158,7 @@ export function registerWikiRoutes(options: Options): WikiStore {
     list: async () => (await store.files(id)).map(file => file.path),
     read: path => store.readAsset(id, path),
     write: async (path, bytes, revision) => { await store.writeAsset(id, path, bytes, revision); },
-  });
+  }, "user-save");
   const viewInput = async (ctx: RequestContext) => {
     const result = ViewSaveInputSchema.safeParse(await readJsonBodyLimited(ctx.request, 2 * 1024 * 1024));
     if (!result.success) throw new ApiError(400, "invalid_view", "Check the view title, program and data bindings.");

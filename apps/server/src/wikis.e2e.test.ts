@@ -147,13 +147,17 @@ describe("Wiki HTTP API", () => {
   test("a blank wiki saves dashboards as renderable views in Dashboards", async () => {
     const { request } = await fixture();
     const { wiki } = wikiSchema.parse(await (await request("/wikis", "owner", "POST", { name: "Minimal", template: "blank" })).json());
-    const input: ViewInput = { version: 1, title: "Overview", mode: "dashboard", catalog: "legalwork-1", program: 'root = Text("Overview")', queries: {} };
+    const input: ViewInput = { version: 1, title: "Overview", mode: "dashboard", catalog: "legalwork-1", program: 'panel = Stack(Text("Overview"))', queries: {} };
     const response = await request(`/wikis/${wiki.id}/ui-views`, "owner", "POST", input);
     expect(response.status).toBe(201);
     const saved = ViewRecordSchema.parse(await response.json());
     const list = z.object({ items: z.array(z.object({ id: z.string(), path: z.string() })) }).parse(await (await request(`/wikis/${wiki.id}/ui-views`, "owner")).json());
     expect(list.items).toContainEqual({ id: saved.id, path: `Dashboards/${saved.id}.view.json` });
     expect(ViewRecordSchema.parse(await (await request(`/wikis/${wiki.id}/ui-views/${saved.id}`, "owner")).json()).program).toBe(input.program);
+    const renamed = await request(`/wikis/${wiki.id}/ui-views/${saved.id}`, "owner", "PUT", {
+      baseRevision: saved.revision, input: { ...input, title: "Renamed" },
+    });
+    expect(ViewRecordSchema.parse(await renamed.json())).toMatchObject({ id: saved.id, title: "Renamed", program: input.program });
   });
   test("typed queries and frozen reports retain wiki authorization and revision checks", async () => {
     const { request, config } = await fixture();

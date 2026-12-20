@@ -60,9 +60,12 @@ test("deletion requires a reviewed discard and invalidates stale confirmations",
 });
 test("saved copies survive chat deletion; removing a copy restores the warning", async () => {
   const { root, state, request, preview } = await fixture();
+  // Save an older preview verbatim. Rewriting the program breaks copy matching.
+  preview.input.program = 'panel = @Card("Original", @Text("Keep this"))';
   const response = await request("/workspace/project/ui-views", "POST", preview.input, { workspaceId: "project", sessionId: "chat", callId: "call1" });
   expect(response.status).toBe(201);
   const view = ViewRecordSchema.parse(await response.json());
+  expect(view.program).toBe(preview.input.program);
   expect(reviewSchema.parse(await (await request(`${endpoint}/views`)).json()).items).toHaveLength(0);
   await rm(join(root, "Dashboards", `${view.id}.view.json`));
   expect((await request(endpoint, "DELETE")).status).toBe(409);
@@ -185,7 +188,9 @@ test("chat preview edits use the stored transcript, retain bindings and enforce 
   // The views workflow comes with view_catalog, which view_create points to; the system prompt carries none of it.
   expect(instructions).toBe("");
   expect(tool.view_create.description).toContain("view_catalog");
-  expect(JSON.parse(await tool.view_catalog.execute({})).workflow).toContain("Tool success means preview ready, not saved");
+  const fullCatalog = JSON.parse(await tool.view_catalog.execute({}));
+  expect(fullCatalog.workflow).toContain("Tool success means preview ready, not saved");
+  expect(fullCatalog.rules.join(" ")).toContain("OpenUI Lang 1.x");
   expect(instructions).not.toMatch(/parameterOrder|componentSchemas|square brackets|Card\(title/);
   const catalog = JSON.parse(await tool.view_catalog.execute({ component: "Card" }));
   expect(Object.keys(catalog.componentSchemas)).toEqual(["Card"]);

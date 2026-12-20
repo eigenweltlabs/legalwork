@@ -31,7 +31,7 @@ export type ViewFiles = {
 
 /** A single atomic record owns its program and frozen data. No second writable cache. */
 export class ViewRepository {
-  constructor(private readonly owner: ViewOwner, private readonly files: ViewFiles) {}
+  constructor(private readonly owner: ViewOwner, private readonly files: ViewFiles, private readonly usage: "author" | "user-save" = "author") {}
   private async records() {
     const records: { path: string; record: ViewRecord }[] = [];
     const issues: ViewIssue[] = [];
@@ -86,7 +86,8 @@ export class ViewRepository {
   private validate(input: ViewInput) {
     const parsed = ViewInputSchema.safeParse(input);
     if (!parsed.success) throw new ApiError(400, "invalid_view", "Check the view title, program and data bindings.");
-    validateDashboardProgram(parsed.data);
+    // User saves include renames and copies of previews from older releases.
+    validateDashboardProgram(parsed.data, this.usage === "user-save");
     if (this.owner.kind === "workspace" && Object.values(input.queries).some(q => !isBackOfficeQuery(q))) throw new ApiError(400, "workspace_view_requires_datasets", "Project reports and dashboards use named datasets from their sources. Live indexed wiki queries belong to the wiki.");
     if (input.mode === "report" && Object.keys(input.queries).some(name => !input.datasets?.[name])) throw new ApiError(400, "report_snapshot_missing", "Frozen reports must retain their query datasets.");
     return storedViewInput(parsed.data);

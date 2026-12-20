@@ -20,6 +20,10 @@ Agents use `view_catalog`, `view_create` and `view_update` with the bundled Open
 
 Embed a saved view with a `legalwork-view` code fence containing its UUID. The same record opens in a full tab. Writable dashboard boards can update source properties with revision checks; report snapshots and streaming previews are read-only. The retired YAML view configuration is no longer interpreted.
 
+OpenUI 1.x keeps the version 1 file format and the `legalwork-1` catalog. The validator and renderer interpret older programs in memory when needed. They recognize the implicit first component and the optional `@` prefix on component calls from 0.4.1. This covers synced files, imported copies, chat previews and historical wiki snapshots without a startup scan. Keep the original program in storage and API responses. Rewriting it on read would change file revisions and break preview matching.
+
+Early releases also saved `Card` and `Stack` with a single component in place of a children array. User saves, including renames and copies, accept this layout after checking the child and bindings. New agent output still requires arrays. The server and app use the same pinned language version. Keep `view_catalog` aligned with both when upgrading.
+
 ## Agents inside and outside a wiki
 
 An agent working in a wiki folder can edit that wiki within the user's task and permissions. Project agents read only the wikis made available to their project. Tools resolve the authenticated session origin on every call; wiki Markdown cannot expand permissions.
