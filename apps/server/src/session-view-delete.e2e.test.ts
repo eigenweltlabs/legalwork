@@ -1,5 +1,6 @@
 import { afterEach, test, expect } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { recordViewSaveSource, withViewSaveSources } from "./views/save-source.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -60,12 +61,12 @@ test("deletion requires a reviewed discard and invalidates stale confirmations",
 });
 test("saved copies survive chat deletion; removing a copy restores the warning", async () => {
   const { root, state, request, preview } = await fixture();
-  // Save an older preview verbatim. Rewriting the program breaks copy matching.
+  // Saving an older preview upgrades the copy while keeping the chat intact.
   preview.input.program = 'panel = @Card("Original", @Text("Keep this"))';
   const response = await request("/workspace/project/ui-views", "POST", preview.input, { workspaceId: "project", sessionId: "chat", callId: "call1" });
   expect(response.status).toBe(201);
   const view = ViewRecordSchema.parse(await response.json());
-  expect(view.program).toBe(preview.input.program);
+  expect(view.program).toBe('# legalwork-openui:1\nroot = panel\npanel = Card("Original", [Text("Keep this")])');
   expect(reviewSchema.parse(await (await request(`${endpoint}/views`)).json()).items).toHaveLength(0);
   await rm(join(root, "Dashboards", `${view.id}.view.json`));
   expect((await request(endpoint, "DELETE")).status).toBe(409);
@@ -74,6 +75,39 @@ test("saved copies survive chat deletion; removing a copy restores the warning",
   const copy = ViewRecordSchema.parse(await again.json());
   expect((await request(endpoint, "DELETE")).status).toBe(200);
   expect((await request(`/workspace/project/ui-views/${copy.id}`)).status).toBe(200);
+});
+test("first open migrates just the current project revision and preserves its private receipt", async () => {
+  const { root, request, config, preview } = await fixture();
+  const id = crypto.randomUUID(), path = join(root, "Legacy.view.json");
+  const url = "/workspace/project/ui-views/" + id;
+  const bytes = Buffer.from(JSON.stringify({ ...preview.input, id, updatedAt: 321, title: "Custom name", program: 'main = @Text("Hello")' }));
+  await writeFile(path, bytes);
+  const read = async () => ViewRecordSchema.parse(await (await request(url)).json());
+  const old = await read(), body = { baseRevision: old.revision };
+  const receipt = { workspaceId: "project", sessionId: "chat", callId: "call1" };
+  await recordViewSaveSource(config, old, receipt);
+  expect(await readFile(path)).toEqual(bytes);
+  const migrate = () => request(url + "/migrate", "POST", body);
+  config.readOnly = true;
+  expect((await migrate()).status).toBe(403);
+  config.readOnly = false;
+  config.approval.mode = "manual";
+  expect((await migrate()).status).toBe(403);
+  config.approval.mode = "auto";
+  expect((await request(url + "/migrate", "POST", { ...body, program: 'root = Text("Changed")' })).status).toBe(400);
+  expect(await readFile(path)).toEqual(bytes);
+  const response = await migrate();
+  expect(response.status).toBe(200);
+  const current = ViewRecordSchema.parse(await response.json());
+  expect(current).toEqual(await read());
+  expect(current.program).toBe('# legalwork-openui:1\nroot = main\nmain = Text("Hello")');
+  expect((await withViewSaveSources(config, [current, old])).map(item => item.savedFrom)).toEqual([receipt, undefined]);
+  expect((await readFile(path, "utf8"))).not.toContain("call1");
+  expect((await migrate()).status).toBe(409);
+  expect(reviewSchema.parse(await (await request(endpoint + "/views")).json()).items).toHaveLength(0);
+  await writeFile(path, bytes);
+  await migrate();
+  expect((await withViewSaveSources(config, [await read()]))[0].savedFrom).toEqual(receipt);
 });
 test("active generation and direct proxy deletion cannot bypass dashboard review", async () => {
   const { state, request } = await fixture();

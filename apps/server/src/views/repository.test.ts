@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { copyViewFile, StoredViewSchema, type ViewInput, type ViewOwner } from "@legalwork/types/views";
+import { StoredViewSchema, type ViewInput, type ViewOwner } from "@legalwork/types/views";
+import { copyViewFile } from "./program-validation.js";
 import { dashboardDiagnostics } from "./program-validation.js";
 import { ViewRepository, workspaceViewFiles } from "./repository.js";
 
@@ -31,11 +32,12 @@ describe("saved view records", () => {
     expect(await repository().read(id)).toEqual(saved);
     const copy = StoredViewSchema.parse(JSON.parse(new TextDecoder().decode(copyViewFile(bytes))));
     expect(copy.id).not.toBe(id);
-    expect(copy).toMatchObject({ ...legacy, queries: {}, sourceServerUrl: "" });
+    const program = "# legalwork-openui:1\nroot = report\n" + legacy.program;
+    expect(copy).toMatchObject({ ...legacy, program, queries: {}, sourceServerUrl: "" });
     expect(dashboardDiagnostics(copy)).toBeUndefined();
     expect(await readFile(path)).toEqual(bytes);
     const updated = await repository().update(id, { ...legacy, title: "Renamed" }, saved.revision);
-    expect(updated).toMatchObject({ ...legacy, title: "Renamed", id });
+    expect(updated).toMatchObject({ ...legacy, program, title: "Renamed", id });
     expect(await repository().read(id)).toEqual(updated);
     await expect(repository().update(id, legacy, saved.revision)).rejects.toMatchObject({ code: "view_revision_conflict" });
   });
@@ -63,7 +65,76 @@ describe("saved view records", () => {
     const original = await first.repo.read(id);
     const other = await second.repo.read(id);
     await expect(second.repo.update(id, input, original.revision)).rejects.toMatchObject({ code: "view_revision_conflict" });
+    const upgraded = await first.repo.migrate(id, original.revision);
+    expect(upgraded.revision).not.toBe(original.revision);
+    expect(upgraded.program).toStartWith('# legalwork-openui:1\nroot = page\nrows = Query(');
+    expect(upgraded.program).not.toContain("@Card");
     expect(await second.repo.read(id)).toEqual(other);
+    expect((await second.repo.migrate(id, other.revision)).program).toContain('Card("second"');
+  });
+  test("first open preserves identity, frozen data, path and permissions, then stops writing", async () => {
+    const id = "11b0cbe0-0ad9-4877-b1df-ea020b512ae4";
+    const original = { ...input, program: 'page = @Stack(@Text("Review complete"))', updatedAt: 123, id,
+      sourceOwner: { kind: "workspace", id: "original" }, sourceServerUrl: "https://example.test", fallbackMarkdown: "Saved" };
+    const path = join(root, "Moved.view.json");
+    const bytes = Buffer.from(JSON.stringify({ ...original, savedFrom: { sessionId: "private" } }) + "\r\n");
+    await writeFile(path, bytes, { mode: 0o600 });
+    const files = workspaceViewFiles(root);
+    let writes = 0;
+    const repo = new ViewRepository({ kind: "workspace", id: "test-project" }, {
+      ...files, write: async (...args) => { writes++; await files.write(...args); },
+    });
+    const initial = await repo.read(id);
+    await repo.list();
+    await repo.readAll();
+    expect(await readFile(path)).toEqual(bytes);
+    expect(writes).toBe(0);
+    const upgraded = await repo.migrate(id, initial.revision);
+    const result = await readFile(path);
+    expect(JSON.parse(result.toString())).toEqual({ ...original, program: '# legalwork-openui:1\nroot = page\npage = Stack([Text("Review complete")])' });
+    expect(upgraded.revision).toBe(createHash("sha256").update(result).digest("hex"));
+    expect(await repository().read(id)).toEqual(upgraded);
+    expect(await repo.migrate(id, upgraded.revision)).toEqual(upgraded);
+    expect(writes).toBe(1);
+    expect(await readdir(root)).toEqual(["Moved.view.json"]);
+    if (process.platform !== "win32") expect((await stat(path)).mode & 0o777).toBe(0o600);
+    await expect(repo.update(id, input, initial.revision)).rejects.toMatchObject({ status: 409 });
+  });
+  test("an intervening edit, failed write or read-only file never loses the original and can retry", async () => {
+    const id = "11b0cbe0-0ad9-4877-b1df-ea020b512ae4";
+    const path = join(root, "Original.view.json");
+    const bytes = Buffer.from(JSON.stringify({ ...input, id, updatedAt: 123 }));
+    await writeFile(path, bytes);
+    const repo = repository(), saved = await repo.read(id), files = workspaceViewFiles(root);
+    const failed = new ViewRepository(saved.owner, { ...files, write: async () => { throw new Error("Disk full"); } });
+    await expect(failed.migrate(id, saved.revision)).rejects.toThrow("Disk full");
+    expect(await readFile(path)).toEqual(bytes);
+    await chmod(path, 0o444);
+    try { await expect(repo.migrate(id, saved.revision)).rejects.toMatchObject({ status: 403 }); }
+    finally { await chmod(path, 0o600); }
+    expect(await readFile(path)).toEqual(bytes);
+    const edited = Buffer.from(JSON.stringify({ ...input, id, updatedAt: 456, title: "Other edit" }));
+    const racing = new ViewRepository(saved.owner, { ...files, write: async (...args) => {
+      await writeFile(path, edited);
+      await files.write(...args);
+    } });
+    await expect(racing.migrate(id, saved.revision)).rejects.toMatchObject({ status: 409 });
+    expect(await readFile(path)).toEqual(edited);
+    await expect(repo.migrate(id, saved.revision)).rejects.toMatchObject({ status: 409 });
+    const next = await repo.read(id);
+    expect((await repo.migrate(id, next.revision)).title).toBe("Other edit");
+    expect(await readdir(root)).toEqual(["Original.view.json"]);
+  });
+  test("invalid, oversized after conversion and future programs are never replaced", async () => {
+    const id = "11b0cbe0-0ad9-4877-b1df-ea020b512ae4";
+    const path = join(root, "Invalid.view.json");
+    for (const program of ['root = Stack(42)', 'root = Text("x")'.padEnd(100_000), '# legalwork-openui:2\nroot = Text("Future")']) {
+      const bytes = Buffer.from(JSON.stringify({ ...input, program, id, updatedAt: 123 }));
+      await writeFile(path, bytes);
+      await expect(repository().migrate(id, createHash("sha256").update(bytes).digest("hex"))).rejects.toThrow();
+      expect(() => copyViewFile(bytes)).toThrow();
+      expect(await readFile(path)).toEqual(bytes);
+    }
   });
   test("an undefined query reference stays readable and repairable without guessing a dataset", async () => {
     const id = "11b0cbe0-0ad9-4877-b1df-ea020b512ae4";
@@ -74,6 +145,7 @@ describe("saved view records", () => {
     const repo = repository();
     const saved = await repo.read(id);
     expect(dashboardDiagnostics(saved)?.issues[0]?.message).toContain("missing");
+    await expect(repo.migrate(id, saved.revision)).rejects.toMatchObject({ code: "invalid_view_program" });
     await expect(repo.update(id, { ...input, program }, saved.revision)).rejects.toMatchObject({ code: "invalid_view_program" });
     expect(await readFile(path)).toEqual(bytes);
     const repaired = await repo.update(id, { ...input, program: program.replace("missing", '"clients"') }, saved.revision);
@@ -94,8 +166,10 @@ describe("saved view records", () => {
     expect(await readFile(path)).toEqual(bytes);
     const renamed = await repo.update(id, { ...legacy, title: "Renamed" }, saved.revision);
     const copy = await repo.create(legacy);
-    expect(renamed).toMatchObject({ ...legacy, title: "Renamed", id });
-    expect(copy).toMatchObject(legacy);
+    const upgraded = { ...legacy, program: '# legalwork-openui:1\nroot = page\nr = Query("data", {name:"clients"})\npage = Stack([Card("Matters", [Table(r.rows,[{field:"title",label:"Client"}])])])' };
+    expect(renamed).toMatchObject({ ...upgraded, title: "Renamed", id });
+    expect(copy).toMatchObject(upgraded);
+    expect(dashboardDiagnostics(copy)).toBeUndefined();
     expect(copy.id).not.toBe(id);
     for (const invalid of ['Stack(42)', 'Card("Title", {value:"text"})', 'Stack(Card("Title",Missing()))',
       'Stack(Card("Title",Table(42,[])))', 'Stack([Card("Title",Text("Ok")),Card("Title",123)])']) {
@@ -137,6 +211,7 @@ describe("saved view records", () => {
     const bytes = await readFile(join(root, "Reports", `${saved.id}.view.json`));
     await writeFile(join(root, "Reports", `${saved.id}.view.conflict-0123456789ab.json`), bytes);
     await expect(repo.read(saved.id)).rejects.toMatchObject({ code: "view_revision_conflict" });
+    await expect(repo.migrate(saved.id, saved.revision)).rejects.toMatchObject({ code: "view_revision_conflict" });
     expect(await readFile(join(root, "Reports", `${saved.id}.view.json`))).toEqual(bytes);
     expect((await repo.list()).issues[0].code).toBe("view_revision_conflict");
     expect((await repo.read(unrelated.id)).title).toBe("Unrelated report");

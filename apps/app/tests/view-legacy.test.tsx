@@ -7,13 +7,71 @@ import { ViewPreviewSchema, WikiViewSnapshotsSchema } from "@legalwork/types/vie
 // bindings and attaches the host's source and board handlers only after mount.
 const dom = new Window({ url: "http://localhost" });
 for (const [key, value] of Object.entries({
-  window: dom, document: dom.document, navigator: dom.navigator, HTMLElement: dom.HTMLElement, Element: dom.Element,
+  window: dom, document: dom.document, localStorage: dom.localStorage, navigator: dom.navigator, HTMLElement: dom.HTMLElement, Element: dom.Element,
   Node: dom.Node, Event: dom.Event, MutationObserver: dom.MutationObserver, ResizeObserver: dom.ResizeObserver,
   getComputedStyle: dom.getComputedStyle.bind(dom), requestAnimationFrame: dom.requestAnimationFrame.bind(dom),
   cancelAnimationFrame: dom.cancelAnimationFrame.bind(dom), IS_REACT_ACT_ENVIRONMENT: true,
 })) Object.defineProperty(globalThis, key, { value, configurable: true });
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
+
+test("only opening a writable saved tab attempts migration, once, and a conflict refetches the edit", async () => {
+  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+  const { SavedView } = await import("../src/react-app/domains/views/view-renderer");
+  const { createLegalworkServerClient } = await import("../src/app/lib/legalwork-server");
+  const owner = { kind: "workspace", id: "p" } satisfies import("@legalwork/types/views").ViewOwner;
+  const reference = { owner, viewId: crypto.randomUUID() };
+  const original = { version: 1, title: "Work", mode: "report", catalog: "legalwork-1", queries: {}, updatedAt: 123,
+    program: 'page = @Text("Original")', owner, id: reference.viewId, revision: "r1" };
+  let file = original, status = 403;
+  const migrations: unknown[] = [];
+  const server = Bun.serve({ port: 0, async fetch(request) {
+    const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/workspace/p/ui-views/" + original.id + "/migrate") {
+      migrations.push(await request.json());
+      if (status === 409) file = { ...original, revision: "changed", program: 'page = Text("Concurrent edit")' };
+      if (status !== 200) return Response.json({ code: "unavailable", message: "Unavailable" }, { status });
+      file = { ...original, revision: "r2", program: '# legalwork-openui:1\nroot = page\npage = Text("Original")' };
+    }
+    return Response.json(file);
+  } });
+  const client = createLegalworkServerClient({ baseUrl: server.url.origin, token: "client", hostToken: "host" });
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const element = document.createElement("main");
+  document.body.append(element);
+  const root = createRoot(element);
+  async function show(key: string, text = "Original") {
+    await act(async () => root.render(<QueryClientProvider client={cache}>
+      <SavedView key={key} client={client} reference={reference} inline={key === "inline"} readOnly={key === "history"} />
+    </QueryClientProvider>));
+    for (let i = 0; i < 80 && (cache.isFetching() || !element.querySelector(".lw-openui")?.textContent?.includes(text)); i++)
+      await act(async () => { await Bun.sleep(10); });
+    expect(element.querySelector(".lw-openui")?.textContent).toContain(text);
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+  }
+  try {
+    await show("history");
+    await show("inline");
+    expect(migrations).toEqual([]);
+    await show("denied");
+    await act(async () => { await cache.refetchQueries({ queryKey: ["ui-view"] }); });
+    expect(migrations).toEqual([{ baseRevision: "r1" }]);
+    status = 409;
+    await show("race", "Concurrent edit");
+    expect(migrations).toHaveLength(2);
+    status = 200;
+    file = original;
+    await show("retry");
+    expect(file.revision).toBe("r2");
+    await show("reopen");
+    expect(migrations).toHaveLength(3);
+  } finally {
+    await act(async () => root.unmount());
+    cache.clear();
+    element.remove();
+    server.stop(true);
+  }
+});
 
 const owner = { kind: "wiki", id: "firm" };
 const input = {

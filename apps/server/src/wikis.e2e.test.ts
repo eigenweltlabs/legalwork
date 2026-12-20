@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -153,11 +153,47 @@ describe("Wiki HTTP API", () => {
     const saved = ViewRecordSchema.parse(await response.json());
     const list = z.object({ items: z.array(z.object({ id: z.string(), path: z.string() })) }).parse(await (await request(`/wikis/${wiki.id}/ui-views`, "owner")).json());
     expect(list.items).toContainEqual({ id: saved.id, path: `Dashboards/${saved.id}.view.json` });
-    expect(ViewRecordSchema.parse(await (await request(`/wikis/${wiki.id}/ui-views/${saved.id}`, "owner")).json()).program).toBe(input.program);
+    const program = '# legalwork-openui:1\nroot = panel\npanel = Stack([Text("Overview")])';
+    expect(ViewRecordSchema.parse(await (await request(`/wikis/${wiki.id}/ui-views/${saved.id}`, "owner")).json()).program).toBe(program);
     const renamed = await request(`/wikis/${wiki.id}/ui-views/${saved.id}`, "owner", "PUT", {
       baseRevision: saved.revision, input: { ...input, title: "Renamed" },
     });
-    expect(ViewRecordSchema.parse(await renamed.json())).toMatchObject({ id: saved.id, title: "Renamed", program: input.program });
+    expect(ViewRecordSchema.parse(await renamed.json())).toMatchObject({ id: saved.id, title: "Renamed", program });
+  });
+  test("private wiki opens and imports upgrade local files while synced wikis wait for a save", async () => {
+    const { request, config } = await fixture();
+    const store = new WikiStore(config);
+    const local = await store.create({ name: "Local", template: "blank" });
+    const shared = await store.create({ name: "Synced", attach: true, sync: { workspaceId: "project", connectionId: "connection", path: "Synced" } });
+    await store.close();
+    const input: ViewInput = { version: 1, title: "Legacy", mode: "dashboard", catalog: "legalwork-1", program: 'page = @Text("Hello")', queries: {} };
+    const id = crypto.randomUUID(), bytes = Buffer.from(JSON.stringify({ ...input, id, updatedAt: 17 }));
+    const program = '# legalwork-openui:1\nroot = page\npage = Text("Hello")';
+    for (const wiki of [local, shared]) {
+      const path = join(wiki.root, "Legacy.view.json"), base = "/wikis/" + wiki.id, url = base + "/ui-views/" + id;
+      await writeFile(path, bytes);
+      const old = ViewRecordSchema.parse(await (await request(url)).json());
+      const migrate = () => request(url + "/migrate", "host", "POST", { baseRevision: old.revision });
+      expect(await readFile(path)).toEqual(bytes);
+      if (wiki === local) {
+        await chmod(path, 0o444);
+        try { expect((await migrate()).status).toBe(403); }
+        finally { await chmod(path, 0o600); }
+        expect(await readFile(path)).toEqual(bytes);
+        expect(ViewRecordSchema.parse(await (await migrate()).json())).toMatchObject({ id, program, updatedAt: 17 });
+        const imported = await request(base + "/asset", "host", "POST", { path: "Imported.view.json", dataBase64: bytes.toString("base64") });
+        expect(imported.ok).toBe(true);
+        const copy = StoredViewSchema.parse(JSON.parse(await readFile(join(wiki.root, "Imported.view.json"), "utf8")));
+        expect(copy.id).not.toBe(id);
+        expect(copy.program).toBe(program);
+      } else {
+        expect((await migrate()).status).toBe(403);
+        expect(await readFile(path)).toEqual(bytes);
+        const saved = await request(url, "host", "PUT", { input, baseRevision: old.revision });
+        expect(saved.status).toBe(200);
+      }
+      expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({ id, program });
+    }
   });
   test("typed queries and frozen reports retain wiki authorization and revision checks", async () => {
     const { request, config } = await fixture();
@@ -193,6 +229,9 @@ describe("Wiki HTTP API", () => {
     const response = await fetch(`${base}/workspace/${project.id}/ui-views`, { method: "POST", headers, body: JSON.stringify(input) });
     expect(response.status).toBe(403);
     const view = ViewRecordSchema.parse(await (await request(`/workspace/${project.id}/ui-views`, "owner", "POST", input)).json());
+    const migration = "/workspace/" + project.id + "/ui-views/" + view.id + "/migrate";
+    expect((await fetch(base + migration, { method: "POST", headers, body: JSON.stringify({ baseRevision: view.revision }) })).status).toBe(403);
+    expect((await request(migration, "collaborator", "POST", { baseRevision: view.revision })).status).toBe(403);
     expect((await fetch(`${base}/workspace/${project.id}/ui-views/${view.id}`, { headers })).status).toBe(200);
     expect(view.owner).toEqual({ kind: "workspace", id: project.id });
     expect((await fetch(`${base}/workspace/${other.id}/ui-views`, { headers })).status).toBe(403);

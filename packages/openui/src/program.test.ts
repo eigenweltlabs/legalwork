@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { dependencies } from "../package.json";
 import { OPENUI_CATALOG, isLocalOpenUIProgram, schemas } from "./catalog";
-import { dashboardProgram } from "./program";
+import { dashboardProgram, storedDashboardProgram } from "./program";
 import { dashboardComponentSchemas, dashboardProgramErrors } from "./validation";
 
 test("the 1.x catalog describes the validator's positional contract for every component", () => {
@@ -73,6 +73,35 @@ test("saving a legacy card beside a loop preserves the loop and still checks the
   expect(dashboardProgramErrors(program, [])[0]?.hint).toContain("square brackets");
   expect(dashboardProgramErrors(program, [], true)).toEqual([]);
   expect(dashboardProgramErrors(program.replace('Text("Hello")', "42"), [], true)).not.toEqual([]);
+});
+
+test("the file migration upgrades nested single children, never quoted code, comments or arrays", () => {
+  const legacy = [
+    '# @Card("untouched", Text("example"))',
+    'rows = @Query("data", {name:"records"})',
+    'page = @Stack(@Card("Stack(Text(1))", entry, "Notes"), 2)',
+    'entry = Stack([Card("One", Text("Hello, )")), Stack(@Each(["A","B"], x, Text(x)))])',
+    'more = Card("Note", // this, stays )',
+    '  Stack(Text("Nested")))',
+  ].join("\n");
+  const current = [
+    '# legalwork-openui:1',
+    'root = page',
+    '# @Card("untouched", Text("example"))',
+    'rows = Query("data", {name:"records"})',
+    'page = Stack([Card("Stack(Text(1))", [entry], "Notes")], 2)',
+    'entry = Stack([Card("One", [Text("Hello, )")]), Stack(@Each(["A","B"], x, Text(x)))])',
+    'more = Card("Note", // this, stays )',
+    '  [Stack([Text("Nested")])])',
+  ].join("\n");
+  expect(storedDashboardProgram(legacy, true)).toEqual(current);
+  expect(storedDashboardProgram(current, true)).toEqual(current);
+  expect(dashboardProgramErrors(current, ["records"])).toEqual([]);
+  expect(dashboardProgram(current)).toBe(dashboardProgram(legacy));
+  expect(dashboardProgramErrors('root = Stack(Text("Authoring"))', [])).not.toEqual([]);
+  expect(dashboardProgramErrors('# legalwork-openui:1\nroot = Stack(Text("Bad marker"))', [], true)).not.toEqual([]);
+  expect(dashboardProgramErrors('# legalwork-openui:1\n<script>x</script>', [])).not.toEqual([]);
+  expect(dashboardProgram('# legalwork-openui:2\npage = Text("Newer release")')).toBeNull();
 });
 
 test("excessively nested input returns a diagnostic without interrupting the next dashboard", () => {
