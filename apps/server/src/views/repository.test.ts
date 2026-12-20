@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { copyViewFile, StoredViewSchema, type ViewInput } from "@legalwork/types/views";
+import { copyViewFile, StoredViewSchema, type ViewInput, type ViewOwner } from "@legalwork/types/views";
 import { dashboardDiagnostics } from "./program-validation.js";
 import { ViewRepository, workspaceViewFiles } from "./repository.js";
 
@@ -38,6 +38,32 @@ describe("saved view records", () => {
     expect(updated).toMatchObject({ ...legacy, title: "Renamed", id });
     expect(await repository().read(id)).toEqual(updated);
     await expect(repository().update(id, legacy, saved.revision)).rejects.toMatchObject({ code: "view_revision_conflict" });
+  });
+  test("legacy dashboards arriving after startup are interpreted independently in each owner's files", async () => {
+    const id = "11b0cbe0-0ad9-4877-b1df-ea020b512ae4";
+    const owners = await Promise.all(["first", "second"].map(async name => {
+      const owner = { kind: "workspace", id: name } satisfies ViewOwner;
+      const folder = join(root, name);
+      await mkdir(folder);
+      const repo = new ViewRepository(owner, workspaceViewFiles(folder));
+      expect((await repo.list()).items).toEqual([]);
+      return { repo, owner, path: join(folder, "Synced.view.json") };
+    }));
+    for (const { repo, owner, path } of owners) {
+      const program = `rows = @Query("data", {name:"clients"})\npage = @Card("${owner.id}", [@Table(rows.rows,[{field:"title", label:"Client"}])])`;
+      const record = { ...input, id, mode: "dashboard", title: owner.id, program, updatedAt: 123 };
+      const bytes = Buffer.from(JSON.stringify(record));
+      await writeFile(path, bytes);
+      const saved = await repo.read(id);
+      expect(saved).toMatchObject({ ...record, owner });
+      expect(dashboardDiagnostics(saved)).toBeUndefined();
+      expect(await readFile(path)).toEqual(bytes);
+    }
+    const [first, second] = owners;
+    const original = await first.repo.read(id);
+    const other = await second.repo.read(id);
+    await expect(second.repo.update(id, input, original.revision)).rejects.toMatchObject({ code: "view_revision_conflict" });
+    expect(await second.repo.read(id)).toEqual(other);
   });
   test("new dashboards and reports use their own folders while legacy report paths remain editable", async () => {
     const repo = new ViewRepository({ kind: "wiki", id: "test-wiki" }, workspaceViewFiles(root));

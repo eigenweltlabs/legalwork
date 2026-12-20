@@ -59,6 +59,21 @@ names = Stack(@Each(["One","Two"], item, Text(item)))`);
   expect(html).not.toContain("Unrelated");
 });
 
+test("0.4.1 accepted @ on components while ordinary functions and quoted text kept their meaning", () => {
+  const html = render(String.raw`# @Heading("Comment")
+values = [1,2]
+total = @Count(values)
+cmd = @Action([@ToAssistant("Follow up")])
+page = @Stack([@Card("Notice", [@Metric("Clients", total),
+  @Text ("Keep \"@Text(1)\""), @Text('Keep @Stack([])'), Text("Read ]]>openui:content literally")])])`);
+  for (const text of ["Notice", "Clients", ">2<", "@Text(1)", "@Stack([])", "openui:content literally"]) {
+    expect(html).toContain(text);
+  }
+  expect(html).not.toContain("Comment");
+  expect(html).not.toContain("Follow up");
+  expect(render('root = @Text("Hello")')).toContain("Hello");
+});
+
 test("an unused legacy action wrapper never turns a report into an interactive command", () => {
   const html = render('root = Text("Read only")\ncommand = Action([@ToAssistant("Follow up"), @OpenUrl("https://example.org")])');
   expect(html).toContain("Read only");
@@ -71,6 +86,8 @@ test("the legacy fallback never overrides an explicit entry or relaxes local aut
   for (const program of [
     'panel = Text("Valid")\nroot = Missing("Invalid")',
     'panel = Text("Valid")\nroot = absent',
+    'panel = Missing("Invalid")\nchild = Text("Unrelated")',
+    'panel = @Missing("Invalid")\nchild = Text("Unrelated")',
     'rows = [{title:"Missing component"}]',
     'panel = Stack([Text("One")], columns=2)',
     'root = Text(text:"Hello")',
