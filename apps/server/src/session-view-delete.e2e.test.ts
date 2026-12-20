@@ -1,5 +1,8 @@
 import { afterEach, test, expect } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { recordViewSaveSource, withViewSaveSources } from "./views/save-source.js";
+import { projectSyncStore } from "./project-sync-store.js";
+import { DEFAULT_PROJECT_SCOPE } from "./project-sync.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -60,9 +63,12 @@ test("deletion requires a reviewed discard and invalidates stale confirmations",
 });
 test("saved copies survive chat deletion; removing a copy restores the warning", async () => {
   const { root, state, request, preview } = await fixture();
+  // Saving an older preview upgrades the copy while keeping the chat intact.
+  preview.input.program = 'panel = @Card("Original", @Text("Keep this"))';
   const response = await request("/workspace/project/ui-views", "POST", preview.input, { workspaceId: "project", sessionId: "chat", callId: "call1" });
   expect(response.status).toBe(201);
   const view = ViewRecordSchema.parse(await response.json());
+  expect(view.program).toBe('# legalwork-openui:1\nroot = panel\npanel = Card("Original", [Text("Keep this")])');
   expect(reviewSchema.parse(await (await request(`${endpoint}/views`)).json()).items).toHaveLength(0);
   await rm(join(root, "Dashboards", `${view.id}.view.json`));
   expect((await request(endpoint, "DELETE")).status).toBe(409);
@@ -71,6 +77,61 @@ test("saved copies survive chat deletion; removing a copy restores the warning",
   const copy = ViewRecordSchema.parse(await again.json());
   expect((await request(endpoint, "DELETE")).status).toBe(200);
   expect((await request(`/workspace/project/ui-views/${copy.id}`)).status).toBe(200);
+});
+test("first open migrates just the current project revision and preserves its private receipt", async () => {
+  const { root, request, config, preview } = await fixture();
+  const id = crypto.randomUUID(), path = join(root, "Legacy.view.json");
+  const url = "/workspace/project/ui-views/" + id;
+  const bytes = Buffer.from(JSON.stringify({ ...preview.input, id, updatedAt: 321, title: "Custom name", program: 'main = @Text("Hello")' }));
+  await writeFile(path, bytes);
+  const read = async () => ViewRecordSchema.parse(await (await request(url)).json());
+  const old = await read(), body = { baseRevision: old.revision };
+  const receipt = { workspaceId: "project", sessionId: "chat", callId: "call1" };
+  await recordViewSaveSource(config, old, receipt);
+  expect(await readFile(path)).toEqual(bytes);
+  const migrate = () => request(url + "/migrate", "POST", body);
+  config.readOnly = true;
+  expect((await migrate()).status).toBe(403);
+  config.readOnly = false;
+  config.approval.mode = "manual";
+  expect((await migrate()).status).toBe(403);
+  config.approval.mode = "auto";
+  expect((await request(url + "/migrate", "POST", { ...body, program: 'root = Text("Changed")' })).status).toBe(400);
+  expect(await readFile(path)).toEqual(bytes);
+  const response = await migrate();
+  expect(response.status).toBe(200);
+  const current = ViewRecordSchema.parse(await response.json());
+  expect(current).toEqual(await read());
+  expect(current.program).toBe('# legalwork-openui:1\nroot = main\nmain = Text("Hello")');
+  expect((await withViewSaveSources(config, [current, old])).map(item => item.savedFrom)).toEqual([receipt, undefined]);
+  expect((await readFile(path, "utf8"))).not.toContain("call1");
+  expect((await migrate()).status).toBe(409);
+  expect(reviewSchema.parse(await (await request(endpoint + "/views")).json()).items).toHaveLength(0);
+  await writeFile(path, Buffer.from(JSON.stringify({ ...preview.input, id, updatedAt: 456, title: "Another edit" })));
+  const edited = await read();
+  expect((await request(url + "/migrate", "POST", { baseRevision: edited.revision })).status).toBe(200);
+  expect((await withViewSaveSources(config, [await read()]))[0].savedFrom).toBeUndefined();
+  expect(reviewSchema.parse(await (await request(endpoint + "/views")).json()).items).toHaveLength(1);
+});
+test("shared projects and pending offers defer upgrades until a user saves", async () => {
+  const { root, request, config, preview } = await fixture();
+  const id = crypto.randomUUID(), path = join(root, "Team.view.json"), url = "/workspace/project/ui-views/" + id;
+  const input = { ...preview.input, program: 'main = @Text("Hello")' };
+  const bytes = Buffer.from(JSON.stringify({ ...input, id, updatedAt: 321 }));
+  await writeFile(path, bytes);
+  const store = await projectSyncStore(config);
+  const identity = { workspaceId: "project", projectId: crypto.randomUUID(), orgId: "firm", ownerUserId: "owner" };
+  store.saveOffer({ ...identity, name: "Team" });
+  const { revision: baseRevision } = ViewRecordSchema.parse(await (await request(url)).json());
+  const migrate = () => request(url + "/migrate", "POST", { baseRevision });
+  expect((await migrate()).status).toBe(403);
+  store.dropOffer(identity.projectId);
+  store.saveLink({ ...identity, origin: "remote", role: "member", settings: { access: "org", memberIds: [], scope: DEFAULT_PROJECT_SCOPE },
+    confirmed: true, remoteUpdatedAt: null, filesReconciledAt: null, state: "active", allowDeletions: false, lastSyncAt: null, lastError: null, report: null });
+  expect((await migrate()).status).toBe(403);
+  expect(await readFile(path)).toEqual(bytes);
+  const saved = await request(url, "PUT", { input, baseRevision });
+  expect(ViewRecordSchema.parse(await saved.json()).program).toBe('# legalwork-openui:1\nroot = main\nmain = Text("Hello")');
 });
 test("active generation and direct proxy deletion cannot bypass dashboard review", async () => {
   const { state, request } = await fixture();
@@ -185,7 +246,9 @@ test("chat preview edits use the stored transcript, retain bindings and enforce 
   // The views workflow comes with view_catalog, which view_create points to; the system prompt carries none of it.
   expect(instructions).toBe("");
   expect(tool.view_create.description).toContain("view_catalog");
-  expect(JSON.parse(await tool.view_catalog.execute({})).workflow).toContain("Tool success means preview ready, not saved");
+  const fullCatalog = JSON.parse(await tool.view_catalog.execute({}));
+  expect(fullCatalog.workflow).toContain("Tool success means preview ready, not saved");
+  expect(fullCatalog.rules.join(" ")).toContain("OpenUI Lang 1.x");
   expect(instructions).not.toMatch(/parameterOrder|componentSchemas|square brackets|Card\(title/);
   const catalog = JSON.parse(await tool.view_catalog.execute({ component: "Card" }));
   expect(Object.keys(catalog.componentSchemas)).toEqual(["Card"]);

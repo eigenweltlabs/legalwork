@@ -5,6 +5,7 @@ import { z } from "zod";
 import { codeModeWidgetResults, toolDisplayText } from "../native-shared-values.js";
 import type { ViewPreview, ViewRecord, SessionViewPreview, SessionViewReview } from "@legalwork/types/views";
 import { ViewPreviewSchema } from "./schema.js";
+import { sameDashboardProgram } from "./program-validation.js";
 import type { ServerConfig } from "../types.js";
 import { WikiStore } from "../wiki/store.js";
 import { ViewRepository, workspaceViewFiles } from "./repository.js";
@@ -49,7 +50,7 @@ function canonical(value: unknown): string {
 /** Older saved files predate provenance. Recognize an exact independent copy too. */
 export function savedViewMatchesPreview(view: ViewRecord, preview: ViewPreview): boolean {
   const input = preview.input;
-  if (view.program !== input.program || view.title !== input.title || view.mode !== input.mode || view.catalog !== input.catalog || view.fallbackMarkdown !== input.fallbackMarkdown) return false;
+  if (view.title !== input.title || view.mode !== input.mode || view.catalog !== input.catalog || view.fallbackMarkdown !== input.fallbackMarkdown || !sameDashboardProgram(view.program, input.program)) return false;
   if (view.owner.kind === preview.owner.kind && view.owner.id === preview.owner.id && canonical(view.queries) === canonical(input.queries)) {
     // Only live bindings can be regenerated. Static bindings still need a saved copy.
     const retained = (datasets: ViewRecord["datasets"]) => Object.fromEntries(Object.entries(datasets ?? {}).filter(([name]) => input.mode !== "dashboard" || !Object.hasOwn(input.queries, name)));

@@ -62,10 +62,17 @@ test("saved locations survive the real persistence and rehydration path", async 
   }));
   const scope = { key: savedViewKey(url, original), existing: original };
   store.getState().remember(url, scope, copy);
+  const migrated = { ...copy, revision: "r2" };
+  store.getState().migrate("https://other.example", copy, migrated);
+  expect(store.getState().groups[0].views[1].revision).toBe("r1");
+  store.getState().migrate(url, copy, migrated);
   const serialized = data.get("legalwork.view-copy-locations")!;
   store.setState({ groups: [] });
   data.set("legalwork.view-copy-locations", serialized);
   await store.persist.rehydrate();
   expect(viewCopyCandidates(store.getState().groups, url, scope).map(view => view.owner)).toEqual([project, wiki]);
+  expect(viewCopyCandidates(store.getState().groups, url, { key: savedViewKey(url, migrated) }).map(view => view.revision)).toEqual(["r1", "r2"]);
+  expect(viewCopyCandidates(store.getState().groups, url, { key: savedViewKey(url, copy) })).toEqual([]);
+  expect(serialized).not.toContain(copy.program);
   store.setState({ groups: [] });
 });

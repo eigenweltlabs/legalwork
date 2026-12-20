@@ -24,20 +24,23 @@ async function fixture() {
 test("historical embeds preserve both layout and query data across edits and restart", async () => {
   const { store, wiki, views, config } = await fixture();
   const page = await store.write(wiki.id, "Client.md", "---\ntype: client\namount: 10\n---\n# Client", "");
-  const view = await views.create({ version: 1, title: "Totals", mode: "dashboard", catalog: "legalwork-1", program: 'root = Text("Original")', queries: { clients: { pageType: "client", fields: ["title", "amount"] } } });
+  const original = { id: randomUUID(), updatedAt: 100, version: 1, title: "Totals", mode: "dashboard", catalog: "legalwork-1", program: 'page = @Text("Original")', queries: { clients: { pageType: "client", fields: ["title", "amount"] } } };
+  await store.writeAsset(wiki.id, "Legacy.view.json", Buffer.from(JSON.stringify(original)), "");
+  const view = await views.read(original.id);
   const content = `# Dashboard\n\n\`\`\`legalwork-view\n${view.id}\n\`\`\``;
   const document = await store.write(wiki.id, "Dashboard.md", content, "");
   const history = (await store.history(wiki.id, "Dashboard.md"))[0];
   await store.write(wiki.id, "Client.md", "---\ntype: client\namount: 99\n---\n# Client", page.revision);
   // Strip storage fields for the actual update, like the API does.
-  const { id, owner, revision, updatedAt, ...input } = view;
+  const { id, owner, revision, updatedAt, ...input } = await views.migrate(view.id, view.revision);
+  expect(input.program).toStartWith("# legalwork-openui:1\n");
   await views.update(id, { ...input, program: 'root = Text("Updated")' }, revision);
   await store.write(wiki.id, "Dashboard.md", `${content}\n\nNew text`, document.revision);
   await store.close();
   const reopened = new WikiStore(config); cleanup.push(() => reopened.close());
   const historic = await reopened.revision(wiki.id, "Dashboard.md", history.id);
   const snapshot = historic.viewSnapshots?.[`legalwork-view://wiki/${wiki.id}/${view.id}`];
-  expect(snapshot?.program).toBe('root = Text("Original")');
+  expect(snapshot?.program).toBe(original.program);
   expect(snapshot?.datasets?.clients.rows[0].amount).toBe(10);
   expect(snapshot?.queries).toEqual({});
 });

@@ -6,7 +6,8 @@ import { within } from "../reviews/storage.js";
 import { workspaceContentPath, workspaceFileRoot } from "../project-storage.js";
 import { projectFileLinkSchema, projectFileSourceSchema, projectFilePath } from "../project-file-schema.js";
 import { workspaceViewFiles } from "../views/repository.js";
-import { isViewFile, copyViewFile, StoredViewSchema } from "../views/schema.js";
+import { isViewFile, StoredViewSchema } from "../views/schema.js";
+import { copyViewFile } from "../views/program-validation.js";
 import { importProjectFile, renameProjectFileEntry, projectFileParent, readProjectFileLinks, updateProjectFileLinks } from "../project-file-links.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
@@ -1359,7 +1360,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
       if (isViewFile(source)) {
         if (!isViewFile(target)) throw new ApiError(400, "invalid_view_path", "Dashboard copies keep the .view.json extension.");
         const bytes = await workspaceViewFiles(from.root).read(from.relativePath);
-        result = await importProjectFile(to.root, to.relativePath, copyViewFile(bytes, undefined, true));
+        result = await importProjectFile(to.root, to.relativePath, copyViewFile(bytes, true));
       } else result = await keepWorkspaceCopy(from.root, from.relativePath, to.relativePath, to.root);
     }
     catch (error) { throw providerError(error); }

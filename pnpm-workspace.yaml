@@ -10,12 +10,11 @@ minimumReleaseAgeExclude:
   - "@opencode/util@2.1.4"
   # Explicitly allow the reviewed Electron security update.
   - "electron@43.8.8"
-  # Pinned standalone OpenUI runtime reviewed for the reversible wiki prototype.
-  - "@openuidev/react-lang@0.4.1"
-  - "@openuidev/lang-core@0.4.1"
-  - "@openuidev/react-ui@0.17.1"
-  - "@openuidev/react-headless@0.17.1"
-  - "@openuidev/devtools@0.2.3"
+  # Match the dashboard validator and renderer to the same OpenUI release.
+  - "@openuidev/react-lang@1.3.1"
+  - "@openuidev/lang-core@1.3.1"
+  - "@openuidev/react-ui@0.20.7"
+  - "@openuidev/react-headless@0.20.7"
 
 packages:
   - "apps/*"

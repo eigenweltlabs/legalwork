@@ -64,7 +64,7 @@ test("saving the first project note notifies the desktop and makes the note list
 
 test("dashboard imports and same-project copies have independent IDs, safe source links and no overwrites", async () => {
   const { source, target, request, base } = await serve();
-  const original = StoredViewSchema.parse({ version: 1, id: crypto.randomUUID(), updatedAt: 100, title: "Overview", mode: "dashboard", catalog: "legalwork-1", program: 'root = Text("Overview")', queries: {}, datasets: {
+  const original = StoredViewSchema.parse({ version: 1, id: crypto.randomUUID(), updatedAt: 100, title: "Overview", mode: "dashboard", catalog: "legalwork-1", program: 'page = @Stack(Text("Overview"))', queries: {}, datasets: {
     matters: { rows: [{ title: "Original matter" }], total: 1, revision: "source-1", asOf: 100, truncated: false, sources: [{ path: "Matter.md", revision: "matter-1" }], sourceOwner: { kind: "workspace", id: "source" }, sourceServerUrl: base },
   } });
   const bytes = Buffer.from(JSON.stringify(original));
@@ -82,7 +82,12 @@ test("dashboard imports and same-project copies have independent IDs, safe sourc
   const list = await repo.list();
   expect(list.issues).toEqual([]); expect(list.items).toHaveLength(3);
   expect(new Set([original.id, ...list.items.map(item => item.id)]).size).toBe(4);
-  for (const item of list.items) expect((await repo.read(item.id)).datasets).toEqual(original.datasets);
+  for (const item of list.items) expect(await repo.read(item.id)).toMatchObject({
+    program: '# legalwork-openui:1\nroot = page\npage = Stack([Text("Overview")])', datasets: original.datasets,
+  });
+  const broken = Buffer.from(JSON.stringify({ ...original, program: 'page = Missing("Overview")' }));
+  expect((await request("import", { path: "Broken.view.json", dataBase64: broken.toString("base64") })).status).toBe(400);
+  await expect(readFile(join(target, "Broken.view.json"))).rejects.toMatchObject({ code: "ENOENT" });
   expect(await readFile(join(source, "Overview.view.json"))).toEqual(bytes);
 });
 

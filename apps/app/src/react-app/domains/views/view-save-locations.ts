@@ -22,11 +22,24 @@ export function rememberViewCopy(groups: SaveGroup[], serverUrl: string, scope: 
 }
 
 export function createViewCopyStore(storage: () => StateStorage = () => localStorage) {
-  return create<{ groups: SaveGroup[]; remember: (serverUrl: string, scope: ViewSaveScope, view: ViewSummary) => void }>()(persist(set => ({
+  return create<{
+    groups: SaveGroup[];
+    remember: (serverUrl: string, scope: ViewSaveScope, view: ViewSummary) => void;
+    migrate: (serverUrl: string, before: ViewSummary, after: ViewSummary) => void;
+  }>()(persist(set => ({
     groups: [],
     remember: (serverUrl, scope, view) => {
       try { set(state => ({ groups: rememberViewCopy(state.groups, serverUrl, scope, view) })); }
       catch { /* A full local cache must not turn a successful file save into an error. */ }
+    },
+    migrate: (serverUrl, before, after) => {
+      const oldKey = savedViewKey(serverUrl, before), newKey = savedViewKey(serverUrl, after);
+      try {
+        set(state => ({ groups: state.groups.map(group => !group.keys.includes(oldKey) ? group : {
+          keys: group.keys.map(key => key === oldKey ? newKey : key),
+          views: group.views.map(view => savedViewKey(serverUrl, view) === oldKey ? summarySchema.parse(after) : view),
+        }) }));
+      } catch { /* A receipt is optional. The migrated file is already on disk. */ }
     },
   }), {
     name: "legalwork.view-copy-locations",

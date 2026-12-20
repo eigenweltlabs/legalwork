@@ -1,11 +1,14 @@
-import { validateDashboardProgram } from "./program-validation.js";
+import { currentViewInput } from "./program-validation.js";
+import { applyEdits, modify } from "jsonc-parser";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { access, lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { ViewInput, ViewOwner, ViewRecord, ViewSummary, ViewIssue } from "@legalwork/types/views";
-import { isBackOfficeQuery, StoredViewSchema, ViewInputSchema } from "./schema.js";
+import { isBackOfficeQuery, isViewFile, StoredViewSchema, ViewInputSchema } from "./schema.js";
+import { isCloudFolder } from "../cloud-folder.js";
+import { isNetworkFolder } from "../folder-location.js";
 import { isLocalOpenUIProgram } from "./openui.js";
 import { ApiError } from "../errors.js";
 import { withFileWriteLock } from "../file-write-lock.js";
@@ -26,12 +29,25 @@ export type ViewFiles = {
   dashboardFolder?(): Promise<string>;
   list(): Promise<string[]>;
   read(path: string): Promise<Buffer>;
-  write(path: string, bytes: Buffer, baseRevision: string): Promise<void>;
+  write(path: string, bytes: Buffer, baseRevision: string, reason?: "migration"): Promise<void>;
 };
+
+// A writable directory permits rename over a read-only file. Check the actual
+// file as well and avoid breaking hard links or widening access on replacement.
+export async function migrationFileMode(path: string) {
+  const info = await lstat(path);
+  const writable = await access(path, constants.W_OK).then(() => true, () => false);
+  if (!info.isFile() || info.nlink !== 1 || !(info.mode & 0o222) ||
+      (process.getuid && info.uid !== process.getuid()) || !writable ||
+      await isCloudFolder(dirname(path)) || await isNetworkFolder(dirname(path))) {
+    throw new ApiError(403, "view_migration_deferred", "This dashboard needs an explicit save to upgrade.");
+  }
+  return info.mode & 0o777;
+}
 
 /** A single atomic record owns its program and frozen data. No second writable cache. */
 export class ViewRepository {
-  constructor(private readonly owner: ViewOwner, private readonly files: ViewFiles) {}
+  constructor(private readonly owner: ViewOwner, private readonly files: ViewFiles, private readonly usage: "author" | "user-save" = "author") {}
   private async records() {
     const records: { path: string; record: ViewRecord }[] = [];
     const issues: ViewIssue[] = [];
@@ -83,13 +99,39 @@ export class ViewRepository {
     if (!item) throw new ApiError(404, "view_not_found", "This saved view is unavailable.");
     return item.path;
   }
-  private validate(input: ViewInput) {
+  private validate(input: ViewInput, allowLegacyLayout = this.usage === "user-save") {
     const parsed = ViewInputSchema.safeParse(input);
     if (!parsed.success) throw new ApiError(400, "invalid_view", "Check the view title, program and data bindings.");
-    validateDashboardProgram(parsed.data);
     if (this.owner.kind === "workspace" && Object.values(input.queries).some(q => !isBackOfficeQuery(q))) throw new ApiError(400, "workspace_view_requires_datasets", "Project reports and dashboards use named datasets from their sources. Live indexed wiki queries belong to the wiki.");
     if (input.mode === "report" && Object.keys(input.queries).some(name => !input.datasets?.[name])) throw new ApiError(400, "report_snapshot_missing", "Frozen reports must retain their query datasets.");
-    return storedViewInput(parsed.data);
+    return currentViewInput(storedViewInput(parsed.data), allowLegacyLayout);
+  }
+  /** Only a deliberate open can call this. Listing, reading, polling and
+   * collecting history must never turn into writes. */
+  async migrate(id: string, baseRevision: string, authorize?: (path: string) => Promise<void>): Promise<ViewRecord> {
+    const item = await this.find(id);
+    if (!item) throw new ApiError(404, "view_not_found", "This saved view is unavailable.");
+    const { record, path } = item;
+    const conflict = () => new ApiError(409, "view_revision_conflict", "This view changed. Reopen it to get the current revision.");
+    if (record.revision !== baseRevision || !isViewFile(path)) throw conflict();
+    const { program } = this.validate(ViewInputSchema.strip().parse(record), true);
+    if (program === record.program) return record;
+    await authorize?.(path);
+    // Replace only the program. Preserve the file's formatting, exact dataset
+    // values, original updatedAt and location, including hand-named files.
+    const original = await this.files.read(path);
+    if (hash(original) !== baseRevision) throw conflict();
+    const source = new TextDecoder("utf-8", { fatal: true }).decode(original);
+    let updated = applyEdits(source, modify(source, ["program"], program, {}));
+    if (Object.hasOwn(JSON.parse(source), "savedFrom")) {
+      updated = applyEdits(updated, modify(updated, ["savedFrom"], undefined, {}));
+    }
+    const bytes = Buffer.from(updated);
+    if (bytes.length > MAX_BYTES) throw new ApiError(413, "view_too_large", "A saved view can contain up to 2 MB.");
+    const saved = StoredViewSchema.parse(JSON.parse(updated));
+    if (saved.program !== program) throw new ApiError(400, "view_invalid_record", "The dashboard program is ambiguous.");
+    await this.files.write(path, bytes, baseRevision, "migration");
+    return { ...saved, owner: this.owner, revision: hash(bytes) };
   }
   async create(input: ViewInput, id: string = randomUUID()): Promise<ViewRecord> {
     z.string().uuid().parse(id);
@@ -144,7 +186,7 @@ export function workspaceViewFiles(root: string): ViewFiles {
       return paths;
     },
     read,
-    async write(path, bytes, revision) {
+    async write(path, bytes, revision, reason) {
       const parts = path.split("/"), name = parts.pop();
       if (!name || !isRecordPath(path)) throw new ApiError(400, "invalid_view_path", "Invalid saved view path.");
       if (revision === "") {
@@ -158,12 +200,17 @@ export function workspaceViewFiles(root: string): ViewFiles {
       }
       const parent = await projectFileParent(root, parts.join("/")), target = join(parent, name);
       await withFileWriteLock(target, async () => {
-        let current: Buffer;
-        try { current = await read(path); } catch (error) { if (missing(error)) throw new ApiError(409, "view_revision_conflict", "This saved view was removed."); throw error; }
-        if (hash(current) !== revision) throw new ApiError(409, "view_revision_conflict", "This saved view changed. Read its current revision before editing.");
+        const mode = reason === "migration" ? await migrationFileMode(target) : 0o600;
         const temporary = join(parent, `.view-${randomUUID()}.tmp`);
-        try { await writeFile(temporary, bytes, { flag: "wx", mode: 0o600 }); await rename(temporary, target); }
-        finally { await rm(temporary, { force: true }); }
+        try {
+          await writeFile(temporary, bytes, { flag: "wx", mode });
+          const current = await read(path);
+          if (hash(current) !== revision) throw new ApiError(409, "view_revision_conflict", "This saved view changed. Read its current revision before editing.");
+          await rename(temporary, target);
+        } catch (error) {
+          if (missing(error)) throw new ApiError(409, "view_revision_conflict", "This saved view was removed.");
+          throw error;
+        } finally { await rm(temporary, { force: true }); }
       });
     },
   };

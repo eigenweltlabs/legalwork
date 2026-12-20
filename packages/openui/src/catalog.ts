@@ -32,9 +32,9 @@ export const schemas = {
 export const OPENUI_CATALOG = {
   id: "legalwork-1",
   components: {
-    Stack: "Stack([children], columns=1): responsive grid of 1 to 4 columns. Set the second argument to the number of columns for this group of children",
+    Stack: "Stack([children], columns?): responsive grid of 1 to 4 columns. Pass the column count as a number. Defaults to 1.",
     Card: "Card(title, [children], subtitle?): put even a single chart or table in the children array",
-    Heading: "Heading(text, level=2)",
+    Heading: "Heading(text, level?): defaults to level 2",
     Text: "Text(text): plain text, no HTML",
     Metric: "Metric(label, value, detail?, currency?): grouped number or ISO currency amount in major units",
     QueryMetric: "QueryMetric(label, rows, field, currency?, detail?): show a numeric field from a single summary row. Bind an ungrouped metrics query. For a caption on a unitless count, the fourth argument can be an object with a detail string.",
@@ -43,14 +43,14 @@ export const OPENUI_CATALOG = {
     StackedBarChart: "StackedBarChart(rows, categoryField, [numericSeriesFields], title?): compare parts with a common unit",
     FunnelChart: "FunnelChart(rows, stageField, numericValueField, title?): sequential stages with compatible populations",
     ActionList: "ActionList(rows, emptyText?): readable linked action rows. Fields: title, detail?, meta?, priority?, href? (exact https source or legalworktask:// link). Missing links remain plain text. No mutations.",
-    Table: "Table(rows, [{field,label}], searchable=true): sortable, searchable source-linked rows",
+    Table: "Table(rows, [{field,label}], searchable?): sortable, source-linked rows. Search defaults to true.",
     Board: "Board(rows, groupBy, titleField, [{field,label}]?, [groupOrder]? ): stage columns including empty stages, source-linked cards. In writable wiki dashboards, users can drag cards or select a stage for a queried properties.* string field. Reports stay read-only.",
     BarChart: "BarChart(rows, categoryField, [numericSeriesFields], title?)",
     LineChart: "LineChart(rows, categoryField, [numericSeriesFields], title?)",
-    PieChart: "PieChart(rows, categoryField, numericValueField, title?, shape=donut): choose pie or donut",
+    PieChart: "PieChart(rows, categoryField, numericValueField, title?, shape?): choose pie or donut. Defaults to donut.",
     RankedBars: "RankedBars(rows, categoryField, numericValueField, title?, currency?): ranked categories with an exact value alongside each bar.",
-    Badge: "Badge(text, tone=neutral)",
-    Callout: "Callout(title, description?, tone=info)",
+    Badge: "Badge(text, tone?): defaults to neutral",
+    Callout: "Callout(title, description?, tone?): defaults to info",
     Source: "Source(path, label?, bindingName?): open a source in a named dataset's source owner, or this view's owner when binding is omitted",
   },
   contentGuidance: [
@@ -60,8 +60,10 @@ export const OPENUI_CATALOG = {
     "Lead with the comparison the reader asked for. Label measures with their period and units, keep methodology near the relevant figure, and put detailed records below the summary when they help explain it. Give each chart one descriptive title.",
   ],
   rules: [
-    "Return bare OpenUI Lang, never JavaScript, JSX, HTML, cloud bundles or fenced program text.",
-    "Assign the top-level component to root. Assignments use '=' and references use their variable name.",
+    "Return bare OpenUI Lang 1.x for the legalwork-1 catalog. Never include JavaScript, JSX, HTML, message markers, cloud bundles or fenced program text.",
+    "Assign the top-level component to root. Use one assignment per line with '='. References can point to later statements.",
+    "Use positional arguments in parameterOrder. Skip an optional argument with null. Named arguments are unsupported. Use object keys only inside objects.",
+    "Use ActionList for linked rows. This catalog has no action props. Do not generate Action steps, @ToAssistant, @OpenUrl or Mutation calls.",
     "The Query name must match a live Back Office or wiki query binding or saved dataset. No other tool calls, URLs or mutations are exposed.",
     "Use actual query or report data. Never invent totals, records or citations. Server totals can exceed the bounded row set; the viewer displays truncation.",
     "For wiki-backed dashboards, use wiki_fields and wiki_query to inspect indexed fields. Use groupBy/metrics on the server for aggregates over the full result set.",
@@ -74,5 +76,8 @@ export const OPENUI_CATALOG_PROMPT = JSON.stringify(OPENUI_CATALOG, null, 2);
 
 /** Cloud response bundles can execute script definitions. Only the local DSL is accepted. */
 export function isLocalOpenUIProgram(program: string) {
-  return program.length <= 100_000 && !/^\s*(?:\{|\[|```|<)/.test(program) && !/\b(?:Script|Mutation)\s*\(/.test(program);
+  // Match section headers and appended script payloads, not ordinary prose
+  // that mentions a marker inside a label.
+  return program.length <= 100_000 && !/\]\]>openui:(?:[a-z]+(?:\?|$)|scripts\s*\{)/m.test(program) &&
+    !/^\s*(?:\{|\[|```|<)/.test(program) && !/\b(?:Script|Mutation)\s*\(/.test(program);
 }

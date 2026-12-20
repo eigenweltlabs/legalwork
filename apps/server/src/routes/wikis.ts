@@ -1,7 +1,9 @@
 import { beginFileAction } from "../time-capture/routes.js";
 import { isBackOfficeQuery } from "../views/schema.js";
-import { isViewFile, copyViewFile } from "../views/schema.js";
-import { viewSaveSource, recordViewSaveSource } from "../views/save-source.js";
+import { isViewFile } from "../views/schema.js";
+import { copyViewFile } from "../views/program-validation.js";
+import { viewSaveSource, recordViewSaveSource, migrateViewSaveSource } from "../views/save-source.js";
+import { migrationRevision } from "./views.js";
 import { registerWikiProjectRoutes } from "./wiki-projects.js";
 import { registerWikiSuggestionRoutes } from "./wiki-suggestions.js";
 import { z } from "zod";
@@ -157,8 +159,8 @@ export function registerWikiRoutes(options: Options): WikiStore {
     dashboardFolder: async () => "Dashboards",
     list: async () => (await store.files(id)).map(file => file.path),
     read: path => store.readAsset(id, path),
-    write: async (path, bytes, revision) => { await store.writeAsset(id, path, bytes, revision); },
-  });
+    write: async (path, bytes, revision, reason) => { await store.writeAsset(id, path, bytes, revision, reason); },
+  }, "user-save");
   const viewInput = async (ctx: RequestContext) => {
     const result = ViewSaveInputSchema.safeParse(await readJsonBodyLimited(ctx.request, 2 * 1024 * 1024));
     if (!result.success) throw new ApiError(400, "invalid_view", "Check the view title, program and data bindings.");
@@ -190,6 +192,16 @@ export function registerWikiRoutes(options: Options): WikiStore {
   addRoute(routes, "GET", "/wikis/:wikiId/ui-views/:viewId", "client", async ctx => {
     const wiki = await selected(ctx);
     return jsonResponse(await views(wiki.id).read(ctx.params.viewId));
+  });
+  addRoute(routes, "POST", "/wikis/:wikiId/ui-views/:viewId/migrate", "client", async ctx => {
+    const revision = migrationRevision(ctx, await readJsonBodyLimited(ctx.request, 1024));
+    const wiki = await selected(ctx, true);
+    if (wiki.sync) throw new ApiError(403, "view_migration_deferred", "Shared wikis upgrade dashboards on save.");
+    const result = await views(wiki.id).migrate(ctx.params.viewId, revision,
+      path => authorize(ctx, wiki, "wiki.view.update", [path]));
+    await migrateViewSaveSource(config, result, revision);
+    if (result.revision !== revision) change(wiki.id);
+    return jsonResponse(result);
   });
   addRoute(routes, "POST", "/wikis/:wikiId/ui-views", "client", async ctx => {
     if (ctx.request.headers.has("x-legalwork-wiki-agent-token")) throw new ApiError(403, "human_save_required", "Only the user can save a dashboard or report. Return a preview first.");

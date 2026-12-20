@@ -89,11 +89,11 @@ export function viewCopyInput(input: ViewInput, source?: { owner: ViewOwner; ser
 }
 
 /** Explicit imports are new files. Sync and restore paths must keep their original identity. */
-export function copyViewFile(bytes: Uint8Array, source?: { owner: ViewOwner; serverUrl?: string }, keepQueries = false): Uint8Array {
+export function copyViewFile(bytes: Uint8Array, source?: { owner: ViewOwner; serverUrl?: string }, keepQueries = false, prepare: (input: ViewInput) => ViewInput = input => input): Uint8Array {
   if (bytes.byteLength > 2 * 1024 * 1024) throw new Error("A dashboard file can contain up to 2 MB.");
   const { savedFrom: _legacy, ...raw } = z.object({ savedFrom: z.unknown().optional() }).passthrough().parse(JSON.parse(new TextDecoder().decode(bytes)));
   const { id: _id, updatedAt: _updatedAt, ...input } = StoredViewSchema.parse(raw);
-  const copy = { ...viewCopyInput(input, source, keepQueries), id: crypto.randomUUID(), updatedAt: Date.now() };
+  const copy = { ...prepare(viewCopyInput(input, source, keepQueries)), id: crypto.randomUUID(), updatedAt: Date.now() };
   const result = new TextEncoder().encode(`${JSON.stringify(copy, null, 2)}\n`);
   if (result.byteLength > 2 * 1024 * 1024) throw new Error("A dashboard file can contain up to 2 MB.");
   return result;
