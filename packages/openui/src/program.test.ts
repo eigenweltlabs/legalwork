@@ -111,3 +111,15 @@ test("excessively nested input returns a diagnostic without interrupting the nex
     expect(dashboardProgramErrors('page = Text("Valid")', [])).toEqual([]);
   }
 });
+
+test("single-child migration follows forward aliases and grouping without changing array bindings", () => {
+  const legacy = 'root = Stack((Card("Group", part)))\npart = next\nnext = content\ncontent = Text("Hello")';
+  const upgraded = storedDashboardProgram(legacy, true);
+  if (!upgraded) throw new Error("Missing converted program");
+  expect(upgraded).toContain('Card("Group", [part])');
+  expect(dashboardProgramErrors(upgraded, [])).toEqual([]);
+  const list = legacy.replace('Text("Hello")', '[Text("Hello")]');
+  expect(storedDashboardProgram(list, true)).toContain('Card("Group", part)');
+  expect(dashboardProgramErrors('root = Stack((42))', [], true)).not.toEqual([]);
+  expect(dashboardProgramErrors('root = Stack(a)\na = b\nb = a', [], true)).not.toEqual([]);
+});

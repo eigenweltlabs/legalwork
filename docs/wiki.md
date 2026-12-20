@@ -20,9 +20,13 @@ Agents use `view_catalog`, `view_create` and `view_update` with the bundled Open
 
 Embed a saved view with a `legalwork-view` code fence containing its UUID. The same record opens in a full tab. Writable dashboard boards can update source properties with revision checks; report snapshots and streaming previews are read-only. The retired YAML view configuration is no longer interpreted.
 
-OpenUI 1.x keeps the version 1 file format and the `legalwork-1` catalog. The validator and renderer interpret older programs in memory when needed. They recognize the implicit first component and the optional `@` prefix on component calls from 0.4.1. This covers synced files, imported copies, chat previews and historical wiki snapshots without a startup scan. Keep the original program in storage and API responses. Rewriting it on read would change file revisions and break preview matching.
+### OpenUI program migration
 
-Early releases also saved `Card` and `Stack` with a single component in place of a children array. User saves, including renames and copies, accept this layout after checking the child and bindings. New agent output still requires arrays. The server and app use the same pinned language version. Keep `view_catalog` aligned with both when upgrading.
+OpenUI 1.x keeps the strict version 1 file envelope and the `legalwork-1` catalog. A `# legalwork-openui:1` comment marks the program format so older clients can read the envelope. New files, saves and imports use the marked format. The importer adds an explicit root for the old implicit first component, normalizes `@` on component and Query calls and wraps legacy single children of `Card` and `Stack` in arrays. New agent output must use arrays. Keep the server, renderer and `view_catalog` on the same language version.
+
+The desktop requests `POST …/ui-views/:viewId/migrate` with the exact revision on opening an unmarked file in its own tab. Only the host can request this operation. It validates the conversion and checks the file again before atomic replacement. The path, ID, updatedAt, data and sources survive. The content revision changes, and matching local save receipts follow it. A competing edit wins. Failed or unsupported conversions preserve the original bytes. There is no startup scan.
+
+Synced wikis, linked projects, detected cloud or network folders and servers with manual write approval defer conversion until an explicit save. Listing, ordinary reads, polling, previews, inline embeds and historical snapshots never write. Unmarked programs from those sources use the importer in memory. Current files skip it. The importer must remain available for backups and immutable history.
 
 ## Agents inside and outside a wiki
 

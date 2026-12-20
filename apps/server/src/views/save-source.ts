@@ -41,6 +41,19 @@ export async function recordViewSaveSource(config: ServerConfig, view: ViewRecor
   } finally { db.close(); }
 }
 
+/** Only carry a verified receipt across the exact revision the importer replaced. */
+export async function migrateViewSaveSource(config: ServerConfig, view: ViewRecord, baseRevision: string) {
+  if (view.revision === baseRevision) return;
+  const db = await database(config).catch(() => undefined);
+  if (!db) return;
+  try {
+    db.run("UPDATE view_save_sources SET revision = ? WHERE owner_kind = ? AND owner_id = ? AND view_id = ? AND revision = ?",
+      [view.revision, view.owner.kind, view.owner.id, view.id, baseRevision]);
+  } catch {
+    console.warn("[views] Local save receipt unavailable; deletion review will compare saved content.");
+  } finally { db.close(); }
+}
+
 /** A receipt is evidence only while the exact saved file still exists. */
 export async function withViewSaveSources(config: ServerConfig, views: ViewRecord[]): Promise<SavedSessionView[]> {
   if (!views.length) return [];

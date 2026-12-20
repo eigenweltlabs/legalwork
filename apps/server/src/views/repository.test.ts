@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StoredViewSchema, type ViewInput, type ViewOwner } from "@legalwork/types/views";
-import { copyViewFile } from "./program-validation.js";
-import { dashboardDiagnostics } from "./program-validation.js";
+import { copyViewFile, dashboardDiagnostics } from "./program-validation.js";
 import { ViewRepository, workspaceViewFiles } from "./repository.js";
 
 let root: string;
@@ -135,6 +134,24 @@ describe("saved view records", () => {
       expect(() => copyViewFile(bytes)).toThrow();
       expect(await readFile(path)).toEqual(bytes);
     }
+  });
+  test("migration keeps exact source bytes outside the program and rejects unsafe replacements", async () => {
+    const id = "11b0cbe0-0ad9-4877-b1df-ea020b512ae4", path = join(root, "Legacy.view.json");
+    const raw = JSON.stringify({ ...input, id, updatedAt: 123 }, null, 2).replace('"amount": 0', '"amount": 12345678901234567890').replaceAll("\n", "\r\n") + "\r\n";
+    const repo = repository();
+    const migrate = async () => repo.migrate(id, (await repo.read(id)).revision);
+    const large = raw.padEnd(2 * 1024 * 1024);
+    await writeFile(path, large);
+    await expect(migrate()).rejects.toMatchObject({ code: "view_too_large" });
+    expect(await readFile(path, "utf8")).toEqual(large);
+    await writeFile(path, raw);
+    const linked = join(root, "Linked.json");
+    await link(path, linked);
+    await expect(migrate()).rejects.toMatchObject({ status: 403 });
+    expect(await readFile(linked, "utf8")).toEqual(raw);
+    await rm(linked);
+    await migrate();
+    expect(await readFile(path, "utf8")).toBe(raw.replace('root = Text', '# legalwork-openui:1\\nroot = Text'));
   });
   test("an undefined query reference stays readable and repairable without guessing a dataset", async () => {
     const id = "11b0cbe0-0ad9-4877-b1df-ea020b512ae4";

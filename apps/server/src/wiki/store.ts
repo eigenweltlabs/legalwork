@@ -1,5 +1,7 @@
 import { captureWikiViews } from "./view-snapshots.js";
-import { ViewInputSchema, isViewFile, copyViewFile } from "../views/schema.js";
+import { ViewInputSchema, isViewFile } from "../views/schema.js";
+import { copyViewFile } from "../views/program-validation.js";
+import { migrationFileMode } from "../views/repository.js";
 import type { WikiViewSnapshots } from "@legalwork/types/views";
 import { lineChanges } from "./line-diff.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -782,10 +784,11 @@ export class WikiStore {
   private conflict(baseRevision: string | undefined, current: string | null): void {
     if (baseRevision !== undefined && baseRevision !== (current ?? "")) throw new ApiError(409, "wiki_revision_conflict", "This file changed since you opened it. Reload it before saving.", { currentRevision: current });
   }
-  private async atomicWrite(wiki: WikiRegistration, path: string, content: string | Buffer, expectedRevision?: string): Promise<void> {
+  private async atomicWrite(wiki: WikiRegistration, path: string, content: string | Buffer, expectedRevision?: string, reason?: "migration"): Promise<void> {
     const target = await this.safePath(wiki, path, true), temporary = join(dirname(target), `.wiki-${randomUUID()}.tmp`);
     try {
-      await writeFile(temporary, content, { flag: "wx" });
+      const mode = reason === "migration" ? await migrationFileMode(target) : undefined;
+      await writeFile(temporary, content, { flag: "wx", mode });
       await this.safePath(wiki, path);
       if (expectedRevision !== undefined) {
         let latest: Buffer | null = null;
@@ -1001,7 +1004,7 @@ export class WikiStore {
           if (info.size > 2 * 1024 * 1024) throw new ApiError(400, "invalid_view_import", "Invalid dashboard file.");
           const sourcePath = relative(await realpath(wiki.root), from).split(sep).join("/");
           const bytes = await this.fileBytes(wiki, sourcePath, 2 * 1024 * 1024);
-          await writeFile(to, copyViewFile(bytes, undefined, true), { flag: "wx", mode: 0o600 });
+          await writeFile(to, copyViewFile(bytes, true), { flag: "wx", mode: 0o600 });
         };
         // Reserving the destination prevents copies from merging into existing folders.
         if (entry.kind === "folder") await mkdir(destination);
@@ -1093,7 +1096,7 @@ export class WikiStore {
     });
   }
   async readAsset(id: string, path: string): Promise<Buffer> { return this.fileBytes(await this.get(id), path, WIKI_MAX_ASSET_BYTES); }
-  async writeAsset(id: string, path: string, data: Buffer, baseRevision?: string): Promise<{ path: string }> {
+  async writeAsset(id: string, path: string, data: Buffer, baseRevision?: string, reason?: "migration"): Promise<{ path: string }> {
     wikiPath(path);
     if (isMarkdown(path)) {
       let content: string;
@@ -1105,10 +1108,11 @@ export class WikiStore {
     if (data.length > WIKI_MAX_ASSET_BYTES) throw new ApiError(413, "wiki_file_too_large", "Attachments can contain up to 100 MB.");
     await serial(`${this.path}:${id}`, async () => {
       const wiki = await this.get(id);
+      if (reason === "migration" && wiki.sync) throw new ApiError(403, "view_migration_deferred", "Shared wikis upgrade dashboards on save.");
       let previous: Buffer | null = null;
       try { previous = await this.fileBytes(wiki, path, WIKI_MAX_ASSET_BYTES); } catch (error) { if (!(error instanceof ApiError && error.status === 404)) throw error; }
       this.conflict(baseRevision, previous === null ? null : hash(previous));
-      await this.atomicWrite(wiki, path, data, previous === null ? "" : hash(previous));
+      await this.atomicWrite(wiki, path, data, previous === null ? "" : hash(previous), reason);
       const graph = this.graphs.get(id);
       if (graph) graph.contentRevision = randomUUID();
     });

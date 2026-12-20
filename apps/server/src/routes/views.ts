@@ -1,5 +1,7 @@
 import { workspaceContentPath } from "../project-storage-paths.js";
-import { viewSaveSource, recordViewSaveSource } from "../views/save-source.js";
+import { viewSaveSource, recordViewSaveSource, migrateViewSaveSource } from "../views/save-source.js";
+import { projectSyncStore } from "../project-sync-store.js";
+import { readProjectDetails } from "../project-store.js";
 import { isAbsolute, relative, sep } from "node:path";
 import { realpath } from "node:fs/promises";
 import { z } from "zod";
@@ -10,6 +12,16 @@ import { authenticateWikiAgentRequest } from "../wiki/agent-access.js";
 import { ViewGenerationChunkSchema, viewGenerationStreams } from "../views/generation-stream.js";
 import { ViewRepository, workspaceViewFiles } from "../views/repository.js";
 import { addRoute, type RequestContext, type Route } from "./registry.js";
+
+// Never ask for a write approval as a side effect of opening a file. Remote
+// clients, agents and installations using manual approval wait for a save.
+export function migrationRevision(ctx: RequestContext, body: unknown) {
+  if (ctx.actor?.type !== "host" || ctx.request.headers.has("x-legalwork-wiki-agent-token") || ctx.config.approval.mode !== "auto")
+    throw new ApiError(403, "view_migration_deferred", "This dashboard needs an explicit save to upgrade.");
+  const parsed = z.object({ baseRevision: z.string().regex(/^[a-f0-9]{64}$/) }).strict().safeParse(body);
+  if (!parsed.success) throw new ApiError(400, "invalid_view", "Provide the current saved view revision.");
+  return parsed.data.baseRevision;
+}
 
 export function registerViewRoutes(options: {
   routes: Route[]; config: ServerConfig;
@@ -68,6 +80,20 @@ export function registerViewRoutes(options: {
   addRoute(options.routes, "GET", "/workspace/:id/ui-views/:viewId", "client", async ctx => {
     const { repository } = await select(ctx);
     return options.jsonResponse(await repository.read(ctx.params.viewId));
+  });
+  addRoute(options.routes, "POST", "/workspace/:id/ui-views/:viewId/migrate", "client", async ctx => {
+    const revision = migrationRevision(ctx, await options.readJsonBodyLimited(ctx.request, 1024));
+    const { workspace, repository } = await select(ctx, true);
+    const result = await repository.migrate(ctx.params.viewId, revision, async path => {
+      const store = await projectSyncStore(options.config);
+      const details = await readProjectDetails(workspace.path);
+      if (details.syncProjectId || details.sharedFolders?.some(folder => folder.main) || store.linkByWorkspace(workspace.id) ||
+          store.pendingOffers().some(offer => offer.workspaceId === workspace.id))
+        throw new ApiError(403, "view_migration_deferred", "Shared projects upgrade dashboards on save.");
+      await authorize(ctx, workspace, path);
+    });
+    await migrateViewSaveSource(options.config, result, revision);
+    return options.jsonResponse(result);
   });
   addRoute(options.routes, "POST", "/workspace/:id/ui-views", "client", async ctx => {
     if (ctx.request.headers.has("x-legalwork-wiki-agent-token")) throw new ApiError(403, "human_save_required", "Only the user can save a dashboard or report. Return a preview first.");

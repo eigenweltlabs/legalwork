@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createParser, createStreamingParser } from "@openuidev/react-lang";
 import { renderToStaticMarkup } from "react-dom/server";
 import { dashboardComponentSchemas, dashboardProgramErrors } from "./validation";
+import { dashboardProgram } from "./program";
 import { OPENUI_CATALOG } from "./catalog";
 import { OpenUIView, openUILibrary } from "./runtime";
 
@@ -121,7 +122,9 @@ test("dashboard authoring validates single children while older previews still r
   ]);
   expect(issues.every(issue => issue.component === "Card" && issue.hint?.includes("square brackets"))).toBe(true);
   expect(dashboardProgramErrors(program(false), [])).toEqual([]);
-  expect(createParser(openUILibrary.toJSONSchema()).parse(program(true)).meta.errors).toEqual([]);
+  const converted = dashboardProgram(program(true));
+  expect(converted).toBe(program(false));
+  expect(createParser(openUILibrary.toJSONSchema()).parse(converted ?? "").meta.errors).toEqual([]);
   const html = renderToStaticMarkup(<OpenUIView program={program(true)} />);
   expect(html).toContain('data-chart="bar"');
   expect(html).toContain("Example LLP");

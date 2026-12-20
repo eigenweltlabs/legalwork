@@ -1,6 +1,8 @@
 import { afterEach, test, expect } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { recordViewSaveSource, withViewSaveSources } from "./views/save-source.js";
+import { projectSyncStore } from "./project-sync-store.js";
+import { DEFAULT_PROJECT_SCOPE } from "./project-sync.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -105,9 +107,31 @@ test("first open migrates just the current project revision and preserves its pr
   expect((await readFile(path, "utf8"))).not.toContain("call1");
   expect((await migrate()).status).toBe(409);
   expect(reviewSchema.parse(await (await request(endpoint + "/views")).json()).items).toHaveLength(0);
+  await writeFile(path, Buffer.from(JSON.stringify({ ...preview.input, id, updatedAt: 456, title: "Another edit" })));
+  const edited = await read();
+  expect((await request(url + "/migrate", "POST", { baseRevision: edited.revision })).status).toBe(200);
+  expect((await withViewSaveSources(config, [await read()]))[0].savedFrom).toBeUndefined();
+  expect(reviewSchema.parse(await (await request(endpoint + "/views")).json()).items).toHaveLength(1);
+});
+test("shared projects and pending offers defer upgrades until a user saves", async () => {
+  const { root, request, config, preview } = await fixture();
+  const id = crypto.randomUUID(), path = join(root, "Team.view.json"), url = "/workspace/project/ui-views/" + id;
+  const input = { ...preview.input, program: 'main = @Text("Hello")' };
+  const bytes = Buffer.from(JSON.stringify({ ...input, id, updatedAt: 321 }));
   await writeFile(path, bytes);
-  await migrate();
-  expect((await withViewSaveSources(config, [await read()]))[0].savedFrom).toEqual(receipt);
+  const store = await projectSyncStore(config);
+  const identity = { workspaceId: "project", projectId: crypto.randomUUID(), orgId: "firm", ownerUserId: "owner" };
+  store.saveOffer({ ...identity, name: "Team" });
+  const { revision: baseRevision } = ViewRecordSchema.parse(await (await request(url)).json());
+  const migrate = () => request(url + "/migrate", "POST", { baseRevision });
+  expect((await migrate()).status).toBe(403);
+  store.dropOffer(identity.projectId);
+  store.saveLink({ ...identity, origin: "remote", role: "member", settings: { access: "org", memberIds: [], scope: DEFAULT_PROJECT_SCOPE },
+    confirmed: true, remoteUpdatedAt: null, filesReconciledAt: null, state: "active", allowDeletions: false, lastSyncAt: null, lastError: null, report: null });
+  expect((await migrate()).status).toBe(403);
+  expect(await readFile(path)).toEqual(bytes);
+  const saved = await request(url, "PUT", { input, baseRevision });
+  expect(ViewRecordSchema.parse(await saved.json()).program).toBe('# legalwork-openui:1\nroot = main\nmain = Text("Hello")');
 });
 test("active generation and direct proxy deletion cannot bypass dashboard review", async () => {
   const { state, request } = await fixture();

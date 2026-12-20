@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { OpenUIView } from "./runtime";
+import { storedDashboardProgram } from "./program";
 import { dashboardProgramErrors } from "./validation";
 
 // These programs were accepted by the 0.4.1 validator and renderer. Keep the
@@ -23,6 +24,19 @@ function render(program: string) {
   expect(dashboardProgramErrors(program, [])).toEqual([]);
   return renderToStaticMarkup(<OpenUIView program={program} locale="en" openSource={() => {}} />);
 }
+
+test("a 1.x dynamic child can resolve to one element even with the strict array schema", () => {
+  const legacy = 'root = Stack([Card("State", true ? Text("Active") : Text("Inactive")), Stack(@First([Text("One"), Text("Two")]))])';
+  const current = storedDashboardProgram(legacy, true);
+  if (!current) throw new Error("Missing converted program");
+  for (const program of [legacy, current]) {
+    const html = render(program);
+    expect(html).toContain("Active");
+    expect(html).toContain("One");
+    expect(html).not.toContain("Inactive");
+    expect(html).not.toContain("Two");
+  }
+});
 
 test("the 0.4.1 report catalog keeps its positional arguments and renders every adapter", () => {
   const html = render(legacyReport);

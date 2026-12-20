@@ -29,13 +29,6 @@ export const schemas = {
   Source: z.object({ path: text, label: text.optional(), binding: text.optional() }),
 };
 
-// Older chat previews and saved files sometimes passed one component directly.
-const readableChildren = z.union([schemas.Stack.shape.children, z.object({ type: z.literal("element"), typeName: text }).passthrough()]);
-export const readableLayouts = {
-  Stack: schemas.Stack.extend({ children: readableChildren }),
-  Card: schemas.Card.extend({ children: readableChildren }),
-};
-
 export const OPENUI_CATALOG = {
   id: "legalwork-1",
   components: {

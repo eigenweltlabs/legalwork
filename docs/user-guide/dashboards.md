@@ -45,7 +45,9 @@ Use **Export snapshot** to download a portable `.view.json` file with frozen dat
 
 ## Refresh and resolve conflicts
 
-After a LegalWork update, open your existing dashboards and reports as usual. Opening a file keeps its saved contents and revision intact. This also applies to files that sync later. You can reopen an earlier chat preview or wiki page version without saving a new copy.
+Open an older dashboard or report in its own tab to upgrade it. LegalWork updates writable local files once, keeping the same name, location, links and saved data. You can do this whenever you need the file, including after restoring a backup. Importing an old file upgrades the new copy and leaves the original alone.
+
+Shared projects, synced wikis and recognized cloud or network folders wait until you save an edit. The same applies if your server requires approval for writes. Read-only files, chat previews, embedded views and wiki history stay unchanged when you view them. If a local file changes during the upgrade, LegalWork reloads the newer version. If the upgrade fails, the original stays intact and LegalWork tries again the next time you open it.
 
 Saved dashboard tabs reconnect automatically when you restart the desktop app. A loading indicator appears while the local connection starts. If a view belongs to another server, open it from its original project or wiki to reconnect.
 
