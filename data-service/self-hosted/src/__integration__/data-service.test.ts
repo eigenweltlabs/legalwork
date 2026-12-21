@@ -5594,7 +5594,8 @@ describe("Back Office access at the firm", () => {
         const fixture = fileURLToPath(new URL(file.startsWith("./") ? file : `../../../../apps/server/src/back-office/${file}`, import.meta.url));
         const child = spawn(process.env.BUN ?? "bun", [fixture], { cwd: fileURLToPath(new URL("../../../../apps/server", import.meta.url)),
           env: { ...process.env, LEGALWORK_PLUGIN_DISCOVERY_HOME: home }, stdio: ["pipe", "inherit", "inherit"] });
-        const exited = new Promise((resolve) => child.on("exit", resolve));
+        // A fixture that cannot start (no bun, no apps/server packages) fails at once, not at the ceiling.
+        const exited = new Promise((resolve) => { child.on("exit", resolve); child.on("error", (error) => resolve(error.message)); });
         // A fixture that does not end fails its test before vitest gives up on it: the test's own resets still run before the next test.
         let timer: NodeJS.Timeout | undefined;
         const ceiling = new Promise((resolve) => { timer = setTimeout(resolve, (TestRunner.getCurrentTest()?.timeout ?? 30_000) - 15_000, "still running"); });
