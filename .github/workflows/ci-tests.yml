@@ -510,6 +510,8 @@ jobs:
       - name: Run selected Chromium fixtures
         if: needs.changes.outputs.electron != '["renderer"]'
         env:
+          # The RIS fixture builds the server: its typecheck needs more than Node's default heap on the macOS runner.
+          NODE_OPTIONS: --max-old-space-size=6144
           RIS: ${{ contains(fromJSON(needs.changes.outputs.electron), 'ris') }}
           BROWSER: ${{ contains(fromJSON(needs.changes.outputs.electron), 'browser') }}
           AUTOFILL: ${{ contains(fromJSON(needs.changes.outputs.electron), 'autofill') }}

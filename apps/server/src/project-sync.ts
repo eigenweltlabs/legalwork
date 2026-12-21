@@ -100,7 +100,7 @@ import { recordSyncState } from "./org-policy.js";
  * What a project carries is its scope: documents, notes, tasks, recordings,
  * details, and Tabular Reviews with the documents they review. Tasks go through the task sync (task-sync.ts), which asks
  * project_links whether a task's project syncs its tasks. Chats never go
- * with a project: each chat is shared on its own, by its own sharing.
+ * anywhere: they stay on the computer where they were written.
  */
 
 /** The platform calls a round makes; injectable so a test can stand in for the platform. */

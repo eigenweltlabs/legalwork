@@ -423,13 +423,13 @@ async function rows() {
 }
 
 type ProjectRemoteFolder = Awaited<ReturnType<CloudReference>>;
-/** A cloud storage folder as a computer resolves it. */
+/** A folder of the firm's own SharePoint connection as a computer resolves it: portable, so shared with the project by default. */
 const remoteFolder = (name: string): ProjectRemoteFolder =>
-  ({ id: randomUUID(), connectionId: "sharepoint", connectionName: "SharePoint", connectionFingerprint: "a".repeat(64), folder: { path: `Akten/${name}`, name } });
+  ({ id: randomUUID(), connectionId: "team:sharepoint", connectionName: "SharePoint", connectionFingerprint: "a".repeat(64), folder: { path: `Akten/${name}`, name } });
 const workspaceOf = (desk: Desk) => desk.config.workspaces.find(entry => entry.id === WS) ?? desk.config.workspaces[0];
 const foldersOf = async (desk: Desk) => (await readProjectDetails(desk.path)).folders ?? [];
 const namesOf = async (desk: Desk) => (await foldersOf(desk)).map(folder => folder.name);
-const connect = (desk: Desk, remote: ProjectRemoteFolder) => addConnection(desk.config, workspaceOf(desk), { kind: "cloud", connectionId: "sharepoint", path: remote.folder.path }, async () => remote);
+const connect = (desk: Desk, remote: ProjectRemoteFolder) => addConnection(desk.config, workspaceOf(desk), { kind: "cloud", connectionId: "team:sharepoint", path: remote.folder.path }, async () => remote);
 
 async function connections() {
   const { admin, member, third } = settings;

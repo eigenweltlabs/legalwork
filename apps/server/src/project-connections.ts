@@ -26,6 +26,7 @@ import { syncProjectItemRecords } from "./project-item-records.js";
 import { driveReference, folderMarker, hideFolderMarker, isSharedFolderRemote, locateSharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
 import { folderLocation } from "./folder-location.js";
 import { cloudPlace, cloudRoots } from "./cloud-folder.js";
+import { assertExternalFolder } from "./legal-storage/native/mount.js";
 import { relocateLocalProject } from "./routes/workspaces.js";
 import { taskStore } from "./task-store.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
@@ -260,6 +261,7 @@ async function requireLegalStorage(config: ServerConfig) {
 /** A local folder: an existing folder on this computer, outside the project's own data. */
 async function localFolder(workspace: WorkspaceInfo, input: string): Promise<string> {
   const path = await canonicalFilePath(input.trim()).catch(() => "");
+  assertExternalFolder(path);
   if (!isAbsolute(path) || !(await isDirectory(path))) throw new ApiError(400, "project_folder_unavailable", "Choose an existing folder on this computer.");
   const home = await canonicalFilePath(workspace.path);
   const own = await canonicalFilePath(join(workspace.path, "files")).catch(() => join(home, "files"));
@@ -406,8 +408,7 @@ export async function chooseConnectionFolder(config: ServerConfig, workspace: Wo
   if (folder?.kind === "local") return moveLocalConnection(config, workspace, folder, input);
   const reference = folder?.kind === "cloud" ? sharedFolderOf(folder.remote) : undefined;
   if (!reference) throw notFound();
-  const path = await canonicalFilePath(input.trim()).catch(() => "");
-  if (!isAbsolute(path) || !(await isDirectory(path))) throw new ApiError(400, "project_folder_unavailable", "Choose an existing folder on this computer.");
+  const path = await localFolder(workspace, input);
   if (!sameSharedFolder(reference, await folderLocation(path)) && !(await folderMarker(path)).includes(id))
     throw new ApiError(400, "project_shared_folder_mismatch", `This is another folder. Choose ${sharedAddress(reference)} on this computer.`);
   return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, path } : entry));

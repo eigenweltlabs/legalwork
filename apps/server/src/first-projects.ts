@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { connectorIsProjectSource } from "@legalwork/types/connectors";
 import type { FirstProjectStarter, FirstProjectSuggestion } from "@legalwork/types/workspace";
 import { savedConnectorStatus } from "./connectors/broker.js";
 import { createConnectorRequest } from "./connectors/request.js";
 import { isProjectMail, recentCloudFiles, recentThreads, type RecentProjectFile, type RecentThread } from "./connectors/recent-work.js";
+import { connectorIsProjectSource } from "./connectors/schema.js";
 import { defaultMeetingNotesModel } from "./cloud-transcription.js";
 import { eigenweltHasPremiumModels } from "./eigenwelt-auth.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";

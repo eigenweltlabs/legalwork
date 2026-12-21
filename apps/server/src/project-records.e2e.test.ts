@@ -81,14 +81,18 @@ test("a matter lists its projects, a project's record is only edited in Back Off
     expect(context.matters.map(row => row.id)).toEqual([matter.id]);
     expect(context.clients.map(row => row.id)).toEqual([client.id]);
 
-    // A detail filled in when creating that the type has no field for stays in project.json: no field is added, nothing moves.
+    // A new project takes values for fields of the type: its record holds them.
     const filled = z.object({ activeId: z.string() }).parse(await json(await request("/workspaces/projects", { name: "Mahnung",
-      projectFields: [{ id: "dunning_level", label: "Dunning level", labelSource: "custom", type: "number", value: 2 }] })));
-    const filledDetails = z.object({ projectId: z.string(), fields: z.array(z.object({ id: z.string(), value: z.unknown() }).passthrough()) })
-      .parse(await json(await request(`/workspace/${filled.activeId}/project`)));
-    const projects = z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await json(await request("/back-office/query", { objectId: "projects" }))).records;
-    expect(projects.find(row => row.id === filledDetails.projectId)?.values).toEqual({ name: "Mahnung" });
-    expect(filledDetails.fields.map(field => [field.id, field.value])).toEqual([["dunning_level", 2]]);
+      projectFields: [{ id: "caseNumber", label: "Court case number", labelSource: "custom", type: "text", value: "5 C 3/27" }] })));
+    const filledDetails = z.object({ projectId: z.string() }).parse(await json(await request(`/workspace/${filled.activeId}/project`)));
+    const projects = async () => z.object({ records: z.array(BackOfficeRecordSchema) }).parse(await json(await request("/back-office/query", { objectId: "projects" }))).records;
+    expect((await projects()).find(row => row.id === filledDetails.projectId)?.values).toEqual({ name: "Mahnung", caseNumber: "5 C 3/27" });
+    // A detail the type has no field for is refused: it would live only in project.json, where nothing shows it.
+    const refused = await request("/workspaces/projects", { name: "Mahnung 2",
+      projectFields: [{ id: "dunning_level", label: "Dunning level", labelSource: "custom", type: "number", value: 2 }] });
+    expect(refused.status).toBe(400);
+    expect(z.object({ code: z.string() }).parse(await refused.json()).code).toBe("project_field_outside_type");
+    expect((await projects()).some(row => row.values.name === "Mahnung 2")).toBe(false);
   } finally {
     await plugin?.close(); await server.stop();
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }

@@ -27,6 +27,15 @@ function useLinkedProjects(client: LegalworkServerClient, state: BackOfficeDirec
   });
 }
 
+/** The project on this computer that a project's record is (its workspace), or null. */
+export function useProjectWorkspace(client: LegalworkServerClient, recordId: string | null) {
+  return useQuery({
+    queryKey: ["back-office-project-workspace", client.baseUrl, recordId],
+    enabled: recordId !== null,
+    queryFn: async () => linkedProjects.parse(await client.backOffice("/linked-projects/" + recordId)).projects[0]?.workspaceId ?? null,
+  });
+}
+
 /** Open project: a project not on this computer (a matter's automatic project, one shared with me) set up here, then shown. */
 function OpenProject({ client, projectId }: { client: LegalworkServerClient; projectId: string }) {
   const navigate = useBackOfficeNavigate(), cache = useQueryClient();

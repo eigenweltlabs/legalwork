@@ -6,6 +6,8 @@ import { join } from "node:path";
 
 import { startServer } from "./server.js";
 import type { ServerConfig } from "./types.js";
+import { z } from "zod";
+import { BackOfficeModelSchema } from "@legalwork/types/back-office";
 
 type Served = {
   port: number;
@@ -521,6 +523,10 @@ test("local folder setup discovers custom defaults, saves values and finishes se
   const legalwork = await startLegalworkServerWithWorkspaces({ configPath: join(root, "server.json"), workspaces: [], authorizedRoots: [] });
   const base = `http://127.0.0.1:${legalwork.server.port}`;
   const headers = { ...hostAuth(legalwork.hostToken), Authorization: "Bearer owt_test_token", "Content-Type": "application/json" };
+  // A project's own detail is a field of the projects type: a new project may fill only those.
+  const { model } = z.object({ model: BackOfficeModelSchema }).parse(await (await fetch(`${base}/back-office`, { headers })).json());
+  model.objects.find(object => object.id === "projects")?.fields.push({ id: "budget", label: "Our budget", type: "number", multiple: false, options: [], required: false, protected: false, visibility: "normal" });
+  expect((await fetch(`${base}/back-office/model`, { method: "PUT", headers, body: JSON.stringify({ revision: model.revision, model }) })).status).toBe(200);
   const created = await fetch(`${base}/workspaces/local`, { method: "POST", headers, body: JSON.stringify({
     name: "Existing matter", folderPath: selected, folderMode: "selected", initializeFromFolders: true,
     projectFields: [{ id: "budget", label: "Our budget", labelSource: "custom", type: "number", value: null }],
@@ -553,7 +559,7 @@ test("new default projects use independent ID-based engine homes and document fo
   expect(await (await fetch(`${base}/workspaces/project-defaults`, { headers })).json()).toEqual({ folderPath: projectsDirectory });
   const homes: string[] = [];
   for (let index = 0; index < 2; index++) {
-    const response = await fetch(`${base}/workspaces/local`, { method: "POST", headers, body: JSON.stringify({ folderMode: "default", name: "Matter", projectFields: [{ id: "client", label: "Mandant", type: "text", value: null }] }) });
+    const response = await fetch(`${base}/workspaces/local`, { method: "POST", headers, body: JSON.stringify({ folderMode: "default", name: "Matter", projectFields: [{ id: "client", label: "Mandant", type: "backoffice", objectId: "clients", multiple: true, value: null }] }) });
     expect(response.status).toBe(201);
     const list = await response.json();
     const workspace = list.workspaces[0];
@@ -563,7 +569,7 @@ test("new default projects use independent ID-based engine homes and document fo
     expect((await stat(workspace.contentPath)).isDirectory()).toBe(true);
     homes.push(home);
     const details = await (await fetch(`${base}/workspace/${list.workspaces[0].id}/project`, { headers })).json();
-    expect(details.fields).toEqual([{ id: "client", label: "Mandant", type: "text", value: null }]);
+    expect(details.fields).toEqual([{ id: "client", label: "Mandant", type: "backoffice", objectId: "clients", multiple: true, value: null }]);
   }
   const persisted = await readPersistedConfig(join(root, "server.json"));
   expect(new Set(homes).size).toBe(2);
@@ -580,7 +586,7 @@ test("missing project folders are never recreated and recover with the same iden
   const legalwork = await startLegalworkServerWithWorkspaces({ configPath: join(root, "server.json"), workspaces: [], authorizedRoots: [] });
   const base = `http://127.0.0.1:${legalwork.server.port}`;
   const headers = { ...hostAuth(legalwork.hostToken), Authorization: "Bearer owt_test_token", "Content-Type": "application/json" };
-  const created = await fetch(`${base}/workspaces/local`, { method: "POST", headers, body: JSON.stringify({ folderPath: selected, name: "Matter", projectFields: [{ id: "client", label: "Client", type: "text", value: null }] }) });
+  const created = await fetch(`${base}/workspaces/local`, { method: "POST", headers, body: JSON.stringify({ folderPath: selected, name: "Matter", projectFields: [{ id: "client", label: "Client", type: "backoffice", objectId: "clients", multiple: true, value: null }] }) });
   const { activeId } = await created.json();
   const endpoint = `${base}/workspace/${activeId}/project`;
   await rename(selected, moved);

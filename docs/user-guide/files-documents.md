@@ -45,6 +45,19 @@ The storage provider still controls who can open the folder. Older storage links
 
 LegalStorage is your firm's document storage. Its folders and files are kept by your firm's service, so you need to be signed in to your firm to use it. Everyone has the same folders in the same places, but sees only what is shared with them. Make your own folders, for example a folder per client with a folder per matter in it, and put files anywhere. A new folder is yours alone until you share it, or a folder it is in.
 
+### LegalStorage in Finder and File Explorer
+
+Sign in to your firm in the LegalWork desktop app and leave it running. Open **Finder > Locations > LegalStorage** on Mac or **File Explorer > LegalStorage** on Windows. The folders match **Files > LegalStorage** across all projects, including shared folders and folders you see by name only. If two people share top-level folders with the same name, look for the same short identifier shown in Files.
+
+LegalWork lists this location once. When connecting a project or giving a wiki access to a folder, choose **LegalStorage** in the folder picker. You do not need to add the Finder or File Explorer location as a drive.
+
+- On Mac, use a signed desktop build. If the location is missing, open **System Settings > General > Login Items & Extensions**. Under **Extensions**, select **LegalStorage**, turn on **File Provider** and choose **Done**. If Finder cannot find the application, reopen LegalWork and wait for it to reconnect. Keep the existing location.
+- On Windows, use a local drive with Cloud Files support. To keep a file offline, right-click it in File Explorer and choose **Always keep on this device**. Names Windows cannot represent remain available in **Files**.
+- Open a file to download its contents. Save inside an editable folder to upload a new file or revision. Allow time for the sync to finish before quitting LegalWork. If someone saved a newer version, keep your changes under a different name and compare both copies in **Files**.
+- Deleting a writable file in Finder or File Explorer while LegalWork is running moves it to **LegalStorage > Trash** after sync. Everyone sharing the file loses access until it is restored. Even when Finder warns about immediate deletion, you can recover the file from LegalStorage Trash. If someone saved a newer version, the newer file is kept.
+- To free local space and keep the shared file, choose **Remove Download** on Mac or **Free up space** on Windows. Use **Files > LegalStorage** to manage sharing, rename or move items, and delete folders.
+- Downloaded files can remain on the device. Signing out disconnects the location. Use a separate operating system account for each person on a shared computer.
+
 ### Share a folder
 
 Right-click a folder in **LegalStorage** or open its **…** menu and choose **Share…**. Turn on **Everyone in your firm**, or add colleagues one by one with **Add a colleague…**, give each a role, then select **Save**:
@@ -121,6 +134,8 @@ Document requests for the same file run in order. **Stop** cancels requests that
 ## Word review
 
 For a document open in LegalWork, the assistant uses the live document tools and makes tracked suggestions in that document. Review comments and changes in the editor. Ask it to accept or reject particular changes when you intend to finalize them. Existing changes from other reviewers should be distinguished from the assistant's changes.
+
+For a focused redline, ask the assistant to change only the necessary words and keep other negotiation ideas in its summary. You can ask it to read back how a clause would read with pending text changes applied, including suggestions from other reviewers. This preview leaves every revision pending. For a bilingual document, ask it to compare the meaning of both versions before you accept changes.
 
 Bilingual Word tables retain their text columns, including rows with unused space at the end. You can review both language columns together in the in-app editor.
 

@@ -1,6 +1,6 @@
 # Project details
 
-A project's details are its Back Office record (`docs/back-office.md`, "Project records") and the fields in its `.legalwork/project.json`. There are no project templates: the Back Office `projects` type is the one schema for every project. It has Name, Matters, Clients and Project type; firms add fields in **Data model**. A new project starts with the details given at creation: its Matters and Clients, and what the caller adds. Every value is optional.
+A project's details are its Back Office record (`docs/back-office.md`, "Project records") and the fields in its `.legalwork/project.json`. There are no project templates: the Back Office `projects` type is the one schema for every project. It has Name, Matters, Clients and Project type; firms add fields in **Data model**. A new project starts with the details given at creation: its Matters and Clients, and values for fields of the `projects` type. Creating refuses any other detail (`project_field_outside_type`). Every value is optional.
 
 A matter's details (file number, status, practice area, lead lawyer, opening date, parties such as the opposing party and the court) live on the matter, not the project. Details from the retired templates moved once: to the project's matter, its parties, and one table per template (Legal matter details, Contract details, …) that the project's record links (`docs/back-office.md`, "Earlier project details").
 
@@ -12,8 +12,8 @@ Text fields permit firms' existing conventions without imposing a reference-numb
 
 ## Behavior
 
-- Field labels LegalWork knows use stable IDs with an English/German mapping, including recognized legacy labels. Editing a label marks it as custom; custom labels remain exactly as entered. Values and selection choices are preserved when switching language.
+- Field labels LegalWork knows use stable IDs with an English/German mapping, including recognized legacy labels. Custom labels remain exactly as entered. Values and selection choices are preserved when switching language.
 - Project values edit inline: Enter or leaving the input saves; Escape cancels. Selection fields save when selected. Dates and numbers display in the app language.
-- **Project details > ⋯ > Customize fields** edits a project's own list of details (names, types, options, selection settings) and removes details; it adds none. A new field goes on the `projects` type (Back Office Data model), so no value lives only in `.legalwork/project.json`. A detail there moves into the record only when the `projects` type has a field of its id that can hold it.
+- A project has no fields of its own: fields are added, renamed and removed on the `projects` type (Back Office Data model), so no value lives only in `.legalwork/project.json`. A detail already there keeps its definition, selection rules included (the assistant and a project without a record still apply them), and moves into the record only when the `projects` type has a field of its id that can hold it.
 - Projects from before project records move their template's details once, on the owner's computer (`docs/back-office.md`, "Earlier project details"). At a firm this needs the owner to have the edit role, which also lets them add the tables and fields it needs; without it the details stay in `.legalwork/project.json` and the move is tried again on the next start.
 - Per-project definitions and a copy of the record's values stay in the versioned `.legalwork/project.json` sidecar, which older versions and project sync read. Documents stay in their selected/default project folder.

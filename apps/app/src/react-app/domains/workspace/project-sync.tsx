@@ -593,13 +593,13 @@ function ProjectShareDialog(props: {
   const [confirming, setConfirming] = useState(false);
   const fileBlock = data?.fileSharingDisabledReason;
   const documentsDisabled = fileBlock !== undefined;
-  // Files on a network drive or in a cloud folder stay there for everyone, notes and recordings too.
-  const blocked = (key: keyof ProjectSyncScope) => documentsDisabled && (key === "documents" || key === "notes" || key === "recordings");
-  const settings = draft ?? data?.settings ?? null;
+  // What is shared is its record's where the firm has one (it keeps the project's the same).
+  const savedSettings = data && record?.scope ? { ...data.settings, scope: record.scope } : data?.settings ?? null;
+  const settings = draft ?? savedSettings;
   const base: BackOfficeSharing | null = record ? { entries: record.entries.map(plainEntry), follows: record.follows } : data ? settingsSharing(data.settings) : null;
   const sharingNow = people ?? base;
   const peopleChanged = people !== null && base !== null && !sameSharing(people, base);
-  const scopeChanged = draft !== null && JSON.stringify(draft.scope) !== JSON.stringify(data?.settings.scope);
+  const scopeChanged = draft !== null && JSON.stringify(draft.scope) !== JSON.stringify(savedSettings?.scope);
   const folderChanges = changedFolders.length > 0 || Boolean(newFolder);
   const dirty = peopleChanged || scopeChanged || folderChanges;
   const everyone = members.data ?? [];
@@ -649,12 +649,14 @@ function ProjectShareDialog(props: {
   };
 
   // With no one else left, the owner's save ends the sharing: the project stays here.
-  // Who has it goes through its record where the firm has one (the firm changes the project with it), else with the project's settings.
+  // Who has it and what is shared go through its record where the firm has one (the firm changes the project with it), else with the project's settings.
   const save = (scoped: ProjectSyncSettings) => {
     if (!data || !sharingNow || !base) return;
     if (!confirming && peopleChanged && removesViewer(base, sharingNow, ownerId, data.viewerUserId)) { setConfirming(true); return; }
     const stop = shared && isOwner && alone && peopleChanged;
-    const next = record ? { ...data.settings, scope: scoped.scope } : withSharing(scoped, sharingNow);
+    // Files in a cloud folder or on a network drive stay there: no documents, notes or recordings go.
+    const scope = documentsDisabled ? { ...scoped.scope, documents: false, notes: false, recordings: false } : scoped.scope;
+    const next = withSharing({ ...scoped, scope }, sharingNow);
     let left = false;
     const updateFolders = ({ folders }: { folders: ProjectFolderStatus[] }) => {
       queryClient.setQueryData(connectionsKey(props.client, props.workspaceId), { layout: 2, folders });
@@ -669,13 +671,12 @@ function ProjectShareDialog(props: {
       for (const folder of changedFolders) {
         if (folder.shared || !publishLater) await changeFolder(folder);
       }
-      if (record && peopleChanged && !stop) {
-        await saveRecordSharing(props.client, record, sharingNow);
+      if (record && (peopleChanged || scopeChanged) && !stop) {
+        await saveRecordSharing(props.client, record, { ...sharingNow, ...(scopeChanged ? { scope: { ...scope, calendar: scope.calendar !== false } } : {}) });
         void queryClient.invalidateQueries({ queryKey: ["back-office-sharing", props.client.baseUrl, record.recordId] });
       }
       const saved = saveFoldersOnly ? data : stop ? await props.client.stopProjectSync(props.workspaceId)
-        : !shared || scopeChanged || (!record && peopleChanged) ? await props.client.saveProjectSync(props.workspaceId,
-          documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, notes: false, recordings: false } } : next)
+        : !shared || (!record && (scopeChanged || peopleChanged)) ? await props.client.saveProjectSync(props.workspaceId, next)
         : data;
       if (publishLater) {
         for (const folder of changedFolders) if (!folder.shared) await changeFolder(folder);
@@ -696,17 +697,7 @@ function ProjectShareDialog(props: {
   };
 
   const lastSync = formatTaskDateTime(data?.lastSyncAt);
-  // A project with folder connections shares them, each with its own switch, instead of documents.
-  const scopeRows = folders ? SCOPE_ROWS.filter((row) => row.key !== "documents") : SCOPE_ROWS;
   const drives = legalStorage.loading ? undefined : legalStorage.drives;
-  // Without a folder of documents, reviews go alone; a project with folder connections names its calendar plainly.
-  const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && (documentsDisabled || folders)
-    ? t("project_sync.scope_reviews_without_documents") : row.key === "calendar" && folders ? t("calendar.title") : row.label();
-  // One short line for the content, or "all project content" when all of it goes. Folder connections show apart, each with its switch.
-  const contentOn = settings ? scopeRows.filter((row) => settings.scope[row.key] && !blocked(row.key)) : [];
-  const listed = new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format(
-    folders && contentOn.length === scopeRows.length ? [t("project_sync.scope_all_content")] : contentOn.map(scopeLabel));
-  const scopeSummary = !settings ? "" : listed ? listed.charAt(0).toLocaleUpperCase(currentLocale()) + listed.slice(1) : t("project_sync.scope_none");
   // As a page of the project details sidebar it is drawn like the sidebar: its sections and rows.
   const compact = useDialogPage();
   const note = compact ? "rounded-lg bg-muted px-3 py-2.5 text-[13px]" : "rounded-xl bg-muted px-4 py-3 text-sm";
@@ -776,39 +767,9 @@ function ProjectShareDialog(props: {
                     disabled={busy || !data.connected || sharingOff} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} />
                   {(!folders.length || newFolder) && <EmptyFolderConnections client={props.client} workspaceId={props.workspaceId}
                     draft={newFolder} onChange={setNewFolder} disabled={busy || !data.connected || sharingOff} canShare={isOwner} readOnly={!isOwner} />}
-                  <GroupLabel className={compact ? undefined : "border-t border-border"}>{t("project_sync.scope_content")}</GroupLabel>
                 </>}
-                <Collapsible>
-                  <CollapsibleTrigger className={cn("group flex w-full items-center text-start outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    compact ? "h-8 gap-2.5 rounded-md px-2 text-[13px] hover:bg-muted"
-                      : cn("min-h-12 gap-3 px-4 py-2.5 text-sm hover:bg-muted/50", folders ? "rounded-b-xl data-[panel-open]:rounded-b-none" : "rounded-xl"))}>
-                    <span className="min-w-0 flex-1 truncate text-muted-foreground" title={scopeSummary}>{scopeSummary}</span>
-                    <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className={compact ? undefined : "border-t border-border"}>
-                    <ul className={compact ? "flex flex-col gap-0.5" : "divide-y divide-border"}>
-                      {scopeRows.map((row) => (
-                        <li key={row.key}>
-                          <label className={compact ? "flex min-h-8 items-center gap-2.5 px-2 py-1 text-[13px]" : "flex min-h-12 items-center gap-3 px-4 py-2 text-sm"}>
-                            <RowIcon>{row.icon}</RowIcon>
-                            <span className="min-w-0 flex-1">{scopeLabel(row)}</span>
-                            {isOwner ? (
-                              <Switch
-                                checked={blocked(row.key) ? false : settings.scope[row.key] !== false}
-                                disabled={!data.connected || blocked(row.key)}
-                                onCheckedChange={(checked) => update({ scope: { ...settings.scope, [row.key]: checked } })}
-                              />
-                            ) : (
-                              <span className="text-xs text-muted-foreground">
-                                {t(settings.scope[row.key] ? "project_sync.included" : "project_sync.not_included")}
-                              </span>
-                            )}
-                          </label>
-                        </li>
-                      ))}
-                    </ul>
-                  </CollapsibleContent>
-                </Collapsible>
+                <ProjectContentSwitches scope={settings.scope} folders={Boolean(folders)} documentsDisabled={documentsDisabled}
+                  canChange={canShare} disabled={!data.connected} onChange={(scope) => update({ scope })} />
               </div>
             </ScopeSection> : null}
 
@@ -855,6 +816,69 @@ function ProjectShareDialog(props: {
       </DialogContent>
     </Dialog>
   );
+}
+
+/**
+ * What is shared besides folders, in a project's Share dialog and on its Back Office record: one line,
+ * opened to a switch for each kind; whoever may not change it reads Included or Not included. A project
+ * with folder connections (`folders`) has them in place of a folder of documents, under "Content".
+ */
+export function ProjectContentSwitches(props: {
+  scope: ProjectSyncScope;
+  folders: boolean;
+  documentsDisabled?: boolean;
+  canChange: boolean;
+  disabled: boolean;
+  onChange: (scope: ProjectSyncScope) => void;
+}) {
+  const { scope, folders } = props;
+  const compact = useDialogPage();
+  // Files on a network drive or in a cloud folder stay there for everyone, notes and recordings too.
+  const blocked = (key: keyof ProjectSyncScope) => Boolean(props.documentsDisabled) && (key === "documents" || key === "notes" || key === "recordings");
+  // A project with folder connections shares them, each with its own switch, instead of documents.
+  const scopeRows = folders ? SCOPE_ROWS.filter((row) => row.key !== "documents") : SCOPE_ROWS;
+  // Without a folder of documents, reviews go alone; a project with folder connections names its calendar plainly.
+  const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && (props.documentsDisabled || folders)
+    ? t("project_sync.scope_reviews_without_documents") : row.key === "calendar" && folders ? t("calendar.title") : row.label();
+  // One short line for the content, or "all project content" when all of it goes. Folder connections show apart, each with its switch.
+  const contentOn = scopeRows.filter((row) => scope[row.key] && !blocked(row.key));
+  const listed = new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format(
+    folders && contentOn.length === scopeRows.length ? [t("project_sync.scope_all_content")] : contentOn.map(scopeLabel));
+  const scopeSummary = listed ? listed.charAt(0).toLocaleUpperCase(currentLocale()) + listed.slice(1) : t("project_sync.scope_none");
+  return <>
+    {folders && <GroupLabel className={compact ? undefined : "border-t border-border"}>{t("project_sync.scope_content")}</GroupLabel>}
+    <Collapsible>
+      <CollapsibleTrigger className={cn("group flex w-full items-center text-start outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        compact ? "h-8 gap-2.5 rounded-md px-2 text-[13px] hover:bg-muted"
+          : cn("min-h-12 gap-3 px-4 py-2.5 text-sm hover:bg-muted/50", folders ? "rounded-b-xl data-[panel-open]:rounded-b-none" : "rounded-xl"))}>
+        <span className="min-w-0 flex-1 truncate text-muted-foreground" title={scopeSummary}>{scopeSummary}</span>
+        <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className={compact ? undefined : "border-t border-border"}>
+        <ul className={compact ? "flex flex-col gap-0.5" : "divide-y divide-border"}>
+          {scopeRows.map((row) => (
+            <li key={row.key}>
+              <label className={compact ? "flex min-h-8 items-center gap-2.5 px-2 py-1 text-[13px]" : "flex min-h-12 items-center gap-3 px-4 py-2 text-sm"}>
+                <RowIcon>{row.icon}</RowIcon>
+                <span className="min-w-0 flex-1">{scopeLabel(row)}</span>
+                {props.canChange ? (
+                  <Switch
+                    checked={blocked(row.key) ? false : scope[row.key] !== false}
+                    disabled={props.disabled || blocked(row.key)}
+                    onCheckedChange={(checked) => props.onChange({ ...scope, [row.key]: checked })}
+                  />
+                ) : (
+                  <span className="text-xs text-muted-foreground">
+                    {t(scope[row.key] ? "project_sync.included" : "project_sync.not_included")}
+                  </span>
+                )}
+              </label>
+            </li>
+          ))}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
+  </>;
 }
 
 /** A group's name in the What is shared list. */

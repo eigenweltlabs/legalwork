@@ -1,3 +1,4 @@
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import { type FirstProjectSuggestion, workspaceFileRoot } from "@legalwork/types/workspace";
 import { timePage } from "../domains/back-office/time-routes";
 import { useRequestsAccess } from "../domains/requests/requests-access";
@@ -95,7 +96,6 @@ import {
 import { buildLegalworkEnvRuntimeKey } from "@/app/lib/legalwork-env-runtime";
 import {
   revealDesktopItemInDir,
-  pickDirectory,
   resolveWorkspaceListSelectedId,
   workspaceBootstrap,
   workspaceForget,
@@ -2491,7 +2491,7 @@ export function SessionRoute() {
 
   const handleCreateChatInNewWorkspace = useCallback(async () => {
     if (createWorkspaceBusy) return;
-    const folder = (await pickDirectory({ title: t("onboarding.authorize_folder") })) as string | null;
+    const folder = await pickConnectionFolder(t("onboarding.authorize_folder"));
     if (!folder?.trim()) return;
     await handleCreateWorkspace("starter", folder);
   }, [createWorkspaceBusy, handleCreateWorkspace]);

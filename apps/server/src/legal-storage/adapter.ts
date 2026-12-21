@@ -50,7 +50,7 @@ const split = (path: string) => {
 const writable = (folder: AnyFolder | undefined) => folder !== undefined && (folder.permission === "editor" || folder.permission === "manager");
 
 /** Each top folder's segment, by id. */
-function topSegments(folders: AnyFolder[], userId: string | null): Map<string, string> {
+export function topSegments(folders: AnyFolder[], userId: string | null): Map<string, string> {
   const counts = new Map<string, number>();
   for (const folder of folders) counts.set(key(folder.name), (counts.get(key(folder.name)) ?? 0) + 1);
   return new Map(folders.map((folder) => {

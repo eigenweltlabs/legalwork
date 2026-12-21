@@ -73,7 +73,9 @@ await ctx.rpc.register({id:"digest-fixture",methods:{observations:{input:{type:"
       .parse(JSON.parse(raw)).messages.filter(message => message.role === "system"));
     expect(systems[0].length).toBeGreaterThan(0);
     expect(systems[0]).toEqual(systems[1]);
-    expect(JSON.stringify(systems[0])).toContain("legalwork_content_digest");
+    // Discovery follows permissions. The tool's own help is loaded on demand.
+    if (denied) expect(JSON.stringify(systems[0])).not.toContain("legalwork_content_digest");
+    else expect(JSON.stringify(systems[0])).toContain("legalwork_content_digest");
     expect(primaryWires.join("")).not.toContain(prefix);
     expect(primaryWires.join("")).not.toContain("x".repeat(1000));
     if (denied) {

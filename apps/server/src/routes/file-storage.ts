@@ -1,4 +1,3 @@
-import { folderFieldRequest } from "@legalwork/types/file-storage";
 import { folderDirectory, pendingFolderDirectory, RecordFolders, tagPage } from "../file-storage/record-folders.js";
 import { beginFileAction } from "../time-capture/routes.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
@@ -35,6 +34,7 @@ import {
   storageTransferSchema,
   STORAGE_MAX_FILE_BYTES,
   folderLinkSchema,
+  folderFieldRequest,
 } from "../file-storage/schema.js";
 import { searchFilenames } from "../file-storage/filename-search.js";
 import { transferDestination, transferEntry } from "../file-storage/transfer.js";

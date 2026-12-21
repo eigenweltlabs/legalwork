@@ -32,6 +32,7 @@ const { RecordCreationProvider } = await import("../../src/react-app/domains/bac
 const { provisionAfterCreate } = await import("../../src/react-app/domains/back-office/record-folders");
 const { BackOfficeDirectorySchema } = await import("../../src/react-app/domains/back-office/api");
 const { BackOfficeRecordPageSchema } = await import("@legalwork/types/back-office-query");
+const { useProjectSyncStore } = await import("../../src/react-app/domains/workspace/project-sync-store");
 const { setLocale, t } = await import("../../src/i18n");
 setLocale("en");
 
@@ -84,6 +85,8 @@ const writes: string[] = [];
 const creationRequests: string[] = [];
 let filing: "missing" | "denied" | "ready" | "existing" | "remote" = "missing";
 let refreshDelay = false;
+/** The project's workspace on this computer, once it is here. */
+let projectHere: string | null = null;
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   listWorkspaces: async () => ({ items: [{ id: "desktop", name: "Desktop", path: "/test", preset: "starter", workspaceType: "local" as const }] }),
@@ -206,6 +209,7 @@ const client = {
       }
       return { projects: [...selectedProjects.values()].map(item => ({ ...item, workspaceId: null })), localProjects: [localOption] };
     }
+    if (path === "/linked-projects/" + project.id && projectHere) return { projects: [{ id: project.id, name: "Kündigung", workspaceId: projectHere, canOpen: false }] };
     if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
     if (path.startsWith("/native-linked/")) return { links: [] };
     if (refreshDelay && path.startsWith("/record-page")) await new Promise(resolve => setTimeout(resolve, 50));
@@ -572,6 +576,22 @@ try {
   assert.ok(dialog().includes("Ben") && dialog().includes("Through Acme ./. Beta"), dialog());
   const follows = document.querySelector<HTMLElement>('[role="dialog"] [role="checkbox"]');
   assert.equal(follows?.getAttribute("aria-checked"), "true");
+  // What is shared, as the project's own Share dialog has it: saved with its people, in its record.
+  await click(button("Tabular Reviews, Notes, Calendar, Tasks, and Project details"));
+  const tasks = [...document.querySelectorAll<HTMLElement>('[role="dialog"] label')].find(label => label.textContent === "Tasks")?.querySelector<HTMLElement>("span.flex-1");
+  assert.ok(tasks, dialog());
+  await act(async () => tasks.click());
+  await wait();
+  await click(button("Save"));
+  assert.deepEqual(store.raw("firm", project.id)?.sharing?.scope, { documents: false, notes: true, reviews: true, tasks: false, calendar: true, recordings: false, metadata: true });
+  // On this computer, the project's Share opens its own dialog: one for both.
+  projectHere = "workspace-1";
+  await render(<BackOfficePage client={client} />, `/back-office/projects?record=${project.id}`);
+  await click(share());
+  assert.deepEqual(useProjectSyncStore.getState().sharing, { workspaceId: "workspace-1", name: "Kündigung" });
+  assert.equal(dialog(), "");
+  useProjectSyncStore.getState().share(null);
+  projectHere = null;
 
   // Ben's client, shared with Anna to view: the same dialog, read-only, and its group survives.
   await render(<BackOfficePage client={client} />, `/back-office/clients?record=${viewOnly.id}`);

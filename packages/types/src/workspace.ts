@@ -241,7 +241,7 @@ export type ProjectDetails = {
 
 /**
  * What a synced project carries to the firm. Chats are never part of it:
- * each chat is shared on its own, through its own sharing.
+ * they stay on the computer where they were written.
  */
 export type ProjectSyncScope = {
   calendar?: boolean;

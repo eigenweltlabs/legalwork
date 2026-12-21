@@ -10,7 +10,7 @@ A firm that uses only LegalWork has a real document management system: a drive l
 
 - A project is a folder in a drive: any folder, at any depth.
 - Whoever can open the folder gets the project: files, notes, tasks, reviews, calendar, recordings and details.
-- Chats stay separate, as today: a chat is shared on its own.
+- Chats are never shared: they stay on the computer where they were written.
 - No projects inside projects.
 
 ## Per storage type

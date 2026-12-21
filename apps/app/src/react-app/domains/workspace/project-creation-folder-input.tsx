@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { ArrowUp, Check, ChevronRight, Eye, Folder, FolderPlus, Info, Laptop, Loader2, Lock, Plus, X } from "lucide-react";
-import { pickDirectory } from "@/app/lib/desktop";
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -167,10 +167,8 @@ export function ProjectFolderInputRow(props: Props) {
     accept({ mode: "existing", existing: { selection, workspaceId, private: Boolean(folder.input.private || underPrivate) } });
   }
   async function computer() {
-    try {
-      const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
-      if (typeof picked === "string" && picked) connect(computerFolder(picked));
-    } catch (cause) { setError(folderError(cause)); }
+    const picked = await pickConnectionFolder(t("folders.choose_on_computer"));
+    if (picked) connect(computerFolder(picked));
   }
   const problem = check.validation ? (name ? check.validation : "") : check.checking ? ""
     : check.lookup.error ? folderError(check.lookup.error)

@@ -1,4 +1,5 @@
 import { permissionAction } from "./agent-sandbox/permissions.js";
+import { CORE_OPENCODE_FILES } from "./core-skills.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as systemOne from "./systemone.js";
 import { Config } from "@opencode/schema/config";
@@ -13,6 +14,7 @@ import { writeCachedEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
 import { engineProjectStatus, nativeEngineProjectRegistryPath } from "./engine-project.js";
 import { legalworkPluginPath } from "./legalwork-extensions-plugin-path.js";
 import {
+  LEGALWORK_AGENT_PROMPT,
   buildLegalworkRuntimeSettings,
   keepLegalworkRuntimeConfigFileFresh,
   legalworkRuntimeConfigFilePath,
@@ -366,8 +368,38 @@ describe("legalwork runtime config files", () => {
       { action: "legalwork_ui_list_actions", resource: "*", effect: "deny" },
       { action: "legalwork_ui_snapshot", resource: "*", effect: "deny" },
     ]) });
-    expect(parsed.agents?.legalwork?.system).toContain("start-tabular-review");
-    expect(parsed.agents?.legalwork?.system).toContain("at most one short sentence");
+    // The base prompt routes to skills; their procedures load on demand and must ship with the app.
+    const system = parsed.agents?.legalwork?.system ?? "";
+    expect(system).not.toContain("AGENTS.md");
+    expect(system).toContain("Never use system temp for agent work (/tmp, /private/tmp, /var/tmp, macOS /var/folders or system TMPDIR)");
+    expect(system).toContain(".legalwork/scratch/<task>/ under the engine directory");
+    expect(system).toContain("Set TMPDIR");
+    expect(system).toContain("main project folder");
+    const coreSkill = (name: string) => CORE_OPENCODE_FILES.find(file => file.path === `.opencode/skills/${name}/SKILL.md`)?.content;
+    expect(system).toContain("start-tabular-review");
+    expect(system).toContain("Match installed skills and workflows by intent");
+    expect(system).toContain("Load a match before giving advice, planning or acting, including for brief questions and dry runs");
+    expect(system).toContain("Load a clear match directly");
+    expect(system).toContain("tools.legalwork_skill_describe({names:");
+    expect(system).not.toContain("legalwork_skill_list");
+    expect(system).not.toContain("For routine tasks");
+    expect(system).toContain("Never compute legal deadlines yourself");
+    expect(system).not.toContain("at most one short sentence");
+    expect(coreSkill("start-tabular-review")).toContain("at most one short sentence");
+    expect(system).toContain("Redline only the necessary words");
+    for (const name of ["legalwork-documents", "docx-edit"]) {
+      expect(coreSkill(name)).toContain('view="proposed"');
+      expect(coreSkill(name)).toContain('search=""');
+    }
+    for (const name of ["legalwork-help", "start-tabular-review", "legalwork-documents", "docx-edit"]) {
+      expect(system).toContain(name);
+      expect(coreSkill(name), name).toBeDefined();
+    }
+    // Budget only the app-owned base prompt. The engine provides its own catalog.
+    expect(LEGALWORK_AGENT_PROMPT.length).toBeLessThan(4_000);
+    for (const resource of ["opencode", "report"]) {
+      expect(parsed.permissions).not.toContainEqual({ action: "skill", resource, effect: "deny" });
+    }
     expect(parsed.agents?.reviewer?.model).toMatchObject({ providerID: "opencode", model: "big-pickle" });
 
     const common = await readConfigurationFile(legalworkRuntimeConfigFilePath(config));
@@ -384,6 +416,8 @@ describe("legalwork runtime config files", () => {
     expect(sources.some(plugin => plugin.source.includes('id: "anthropic-auth"'))).toBe(false);
     const mandatory = await readConfigurationFile(mandatoryRuntimeConfigFilePath(config));
     expect(pluginTargets(mandatory.plugins)).toContain("-opencode.config.command");
+    // Suppress only the independent native probe, including on first launch.
+    expect(pluginTargets(mandatory.plugins).filter(id => id.startsWith("-opencode.provider."))).toEqual(["-opencode.provider.lmstudio"]);
     const guards = await bundledSources(mandatory.plugins?.filter(plugin => typeof plugin !== "string" || !plugin.startsWith("-")));
     await expectBundle(guards, "legalwork-commands");
     await expectBundle(guards, "legalwork-project-admission");

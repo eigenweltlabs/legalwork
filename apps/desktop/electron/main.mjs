@@ -81,6 +81,7 @@ import { createAppUrlMatcher, guardIpcMain, guardPreviewNavigation } from "./app
 import { createSafeOpen } from "./safe-open.mjs";
 import { getApplicationsForFile } from "./file-applications.mjs";
 import { composeAppleMailDraft, composeOutlookDraft } from "./mail-draft.mjs";
+import { locateEmbeddedServerPath } from "./embedded-server-path.mjs";
 import { createWorkspaceStore } from "./workspace-store.mjs";
 import { copyFilesIntoProject, resolveProjectFolder, dashboardFileImporter } from "./project-file-copy.mjs";
 import { exportSkillFolder, readSkillArchive } from "./workspace-archive.mjs";
@@ -701,8 +702,20 @@ const browserPanel = createBrowserPanel({
   safeOpen,
 });
 
+// Use the same path rules as the server before importing an archive or
+// returning a folder to a form. Normal file and directory dialogs are unchanged.
+let folderConnectionModule;
+async function checkFolderConnection(folder) {
+  if (!folderConnectionModule) {
+    const directory = path.dirname(locateEmbeddedServerPath());
+    folderConnectionModule = await import(pathToFileURL(path.join(directory, "legal-storage/native/mount.js")).href);
+  }
+  await folderConnectionModule.checkFolderConnection(folder);
+}
+
 const workspaceStore = createWorkspaceStore({
   app,
+  checkFolderConnection,
   defaultDenBaseUrl: DEFAULT_DEN_BASE_URL,
   defaultRequireSignin: DEFAULT_DESKTOP_REQUIRE_SIGNIN,
   forceRequireSignin: FORCE_DESKTOP_REQUIRE_SIGNIN,
@@ -2112,6 +2125,14 @@ const desktopCommandHandlers = {
         properties,
       });
       if (result.canceled) return null;
+      if (options.forConnection) {
+        try {
+          await Promise.all(result.filePaths.map(checkFolderConnection));
+        } catch (error) {
+          if (error?.code === "legal_storage_native_folder") return { kind: "legal-storage" };
+          throw error;
+        }
+      }
       return options.multiple ? result.filePaths : (result.filePaths[0] ?? null);
   },
   "pickFile": async (event, ...args) => {

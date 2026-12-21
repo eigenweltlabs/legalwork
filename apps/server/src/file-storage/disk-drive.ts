@@ -10,7 +10,7 @@ import type { BackOfficeRecord } from "@legalwork/types/back-office";
 import { ApiError } from "../errors.js";
 import { moveDeviceFolders } from "../back-office/folder-directory.js";
 import { projectReferenceDirectory } from "../back-office/project-references.js";
-import { cloudRoots } from "../cloud-folder.js";
+import { cloudRoots, isLegalStorageMount } from "../cloud-folder.js";
 import { networkMounts } from "../folder-location.js";
 import { workspaceContentPath } from "../project-storage.js";
 import { openSqlite, runtimeDbPath, type SqliteHandle } from "../runtime-db.js";
@@ -50,6 +50,7 @@ const isFolder = (path: string) => stat(path).then((info) => info.isDirectory(),
  * link to its sync folder, wherever that is.
  */
 async function reachable(root: string, path: string, service: string | undefined): Promise<boolean> {
+  if (isLegalStorageMount(path)) return false;
   if (within(root, path)) return true;
   if (!service) return false;
   const folders = await Promise.all((await cloudRoots().catch(() => [])).filter((cloud) => cloud.service === service).map((cloud) => real(cloud.root)));
@@ -97,6 +98,7 @@ async function findDiskLocations(): Promise<DiskLocation[]> {
   const add = async (root: string, name: string, service: string) => {
     if (!(await isFolder(root))) return;
     const path = await real(root);
+    if (isLegalStorageMount(path)) return;
     if (!found.some((item) => item.root === path)) found.push({ id: `${DISK_PREFIX}${Buffer.from(path).toString("base64url")}`, name, service, root: path });
   };
   for (const mount of await networkMounts()) await add(mount.root, mount.service ?? mount.volume, mount.service ?? NETWORK_DRIVE);
@@ -274,6 +276,7 @@ export function diskDriveAdapter(config: ServerConfig, drive: string, service?: 
       .filter((item) => !item.name.startsWith(".") && !item.name.startsWith("~$") && !["desktop.ini", "icon\r"].includes(item.name.toLowerCase()) && (item.isFile() || item.isDirectory() || item.isSymbolicLink()))
       .map(async (item): Promise<StorageEntry | null> => {
         const local = join(directoryPath, item.name);
+        if (item.isDirectory() && /^legal/i.test(item.name) && isLegalStorageMount(join(here, item.name))) return null;
         // A link shows as what it leads to, when that is where the drive may go (a synced tresor in Tresorit Drive).
         const target = item.isSymbolicLink() ? await realpath(local).catch(() => null) : null;
         if (item.isSymbolicLink() && !(target && await reachable(root, target, service))) return null;

@@ -53,6 +53,18 @@ jobs:
         run: docker run -d -p 127.0.0.1:10000:10000 mcr.microsoft.com/azure-storage/azurite:3.38.0@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck --loose
       - name: Azure backend against Azurite
         run: pnpm --filter @teameigenweltlabs/data-service-core test:azurite
+      # Some integration tests run LegalWork's own Back Office code against this
+      # service (runFixture in data-service.test.ts): with bun, from apps/server.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install apps/server's packages
+        working-directory: .
+        run: pnpm --filter "legalwork-server..." install --frozen-lockfile --prefer-offline --ignore-scripts
+      # apps/server imports files it generates and git ignores (core-skills-index.ts and others).
+      - name: Generate apps/server's ignored source files
+        working-directory: .
+        run: node scripts/gen-core-skills.mjs --check
       - name: Integration tests against Postgres 16
         run: pnpm --filter @legalwork/data-service test:integration
         env:

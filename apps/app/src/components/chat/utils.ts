@@ -10,10 +10,14 @@ import { isCalculationTool } from "./calculation/calculation-card";
 import { shouldRenderJevSearchCard, jevSearchIdentity, withLatestJevSearchProgress } from "./review/jev-search-card";
 import { isReviewCardTool, reviewCardIdentity } from "./review/review-tool";
 import { isSubagentTool } from "./subagent-tool";
+import { isLegalMemoryDownloadToolPart, isLegalMemoryGraphToolPart } from "@/lib/build-in-tools";
+import { parseLegalMemoryDownload } from "@/lib/legalmemory-download";
+import { parseLegalMemoryGraph } from "@/lib/legalmemory-graph";
 import { APP_BUILD_TOOLS, appBuildPath } from "@/react-app/domains/apps/app-build-part";
+import { viewToolOutcome } from "@/react-app/domains/views/view-generation";
 import { isReasoningUIPart, isToolUIPart, type DynamicToolUIPart, type FileUIPart, type ReasoningUIPart, type ToolUIPart, type UIMessage } from "ai"
 import type { ThreadStatus } from "@/lib/messages"
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 import { attachmentFilename } from "@/app/lib/attachment-filename";
 
 interface MessageGroup {
@@ -64,15 +68,46 @@ export function getMediaBadge(part: FileUIPart) {
   return part.filename?.split(".").pop()?.toUpperCase() ?? null
 }
 
-export function getMessageCreated(message: UIMessage): number | null {
+export function getMessageTime(message: UIMessage, field: "created" | "completedAt"): number | null {
   const metadata: unknown = message.metadata
   if (!metadata || typeof metadata !== "object" || !("opencode" in metadata)) return null
 
   const opencode: unknown = metadata.opencode
-  if (!opencode || typeof opencode !== "object" || !("created" in opencode)) return null
+  if (!opencode || typeof opencode !== "object") return null
 
-  const created: unknown = opencode.created
-  return typeof created === "number" ? created : null
+  const value: unknown = Reflect.get(opencode, field)
+  return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
+export function getMessageCreated(message: UIMessage) {
+  return getMessageTime(message, "created")
+}
+
+const durationFormats = new Map<string, Intl.NumberFormat>()
+
+function durationUnit(value: number, unit: "hour" | "minute" | "second") {
+  if (!value) return ""
+  const locale = currentLocale()
+  const key = `${locale}:${unit}`
+  let format = durationFormats.get(key)
+  if (!format) {
+    format = new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "narrow", maximumFractionDigits: 1 })
+    durationFormats.set(key, format)
+  }
+  return format.format(value)
+}
+
+// Use saved engine times so the duration stays the same when reopening a chat.
+export function turnWorkLabel(start: number | null, end: number | null) {
+  if (start === null || end === null || end <= start) return t("tool_run.work_details")
+  const elapsed = end - start
+  const seconds = elapsed < 10_000 ? Math.max(0.1, Math.round(elapsed / 100) / 10) : Math.round(elapsed / 1000)
+  const duration = [
+    durationUnit(Math.floor(seconds / 3600), "hour"),
+    durationUnit(Math.floor(seconds / 60) % 60, "minute"),
+    durationUnit(seconds % 60, "second"),
+  ].filter(Boolean).join(" ")
+  return t("tool_run.worked_for", { duration })
 }
 
 // Formatters are costly to create; toLocale*String builds a new one per call.
@@ -131,10 +166,11 @@ export function groupMessages(messages: UIMessage[], status: ThreadStatus): Mess
   return items
 }
 
-type AssistantRenderGroup =
+export type AssistantRenderGroup =
   | { kind: "text"; text: string }
   | { kind: "reasoning"; text: string; isStreaming: boolean }
   | { kind: "file"; part: FileUIPart }
+  | { kind: "legalmemory-card"; part: DynamicToolUIPart }
   | { kind: "jev-search"; part: ToolUIPart | DynamicToolUIPart }
   | { kind: "review"; part: ToolUIPart | DynamicToolUIPart }
   | { kind: "reviews"; parts: Array<ToolUIPart | DynamicToolUIPart> }
@@ -218,10 +254,42 @@ export function groupAssistantToolRuns(items: UIMessageWithIndex[], showThinking
   return result
 }
 
+/** Keep the same grouping and deduplication used during streaming. Only
+ * progress text, reasoning and ordinary activity belong in the disclosure. */
+export function splitCompletedGroups(parts: UIMessage["parts"], showThinking: boolean) {
+  const details: AssistantRenderGroup[] = []
+  const results: AssistantRenderGroup[] = []
+  for (const group of getAssistantRenderGroups(parts, showThinking)) {
+    if (group.kind === "tools" || group.kind === "reasoning" || group.kind === "text") details.push(group)
+    else results.push(group)
+  }
+  return { details, results }
+}
+
 /** Only a trailing tool row can carry the live status in place. Rich cards cannot. */
 export function hasToolRunTail(items: UIMessageWithIndex[], showThinking: boolean): boolean {
   const tail = groupAssistantToolRuns(items, showThinking).at(-1);
   return Boolean(tail && getAssistantRenderGroups(tail.message.parts, showThinking).at(-1)?.kind === "tools");
+}
+
+export function inlineGraphRoot(part: UIMessage["parts"][number]) {
+  if (!isToolUIPart(part) || !isLegalMemoryGraphToolPart(part) || part.state !== "output-available") return
+  const graph = parseLegalMemoryGraph(part.output)
+  return graph?.relatedCount ? graph.root.id : undefined
+}
+
+/** A failed dashboard attempt that the agent followed with another one was its own correction: only the outcome is shown. */
+function dropCorrectedViewAttempts(groups: AssistantRenderGroup[]) {
+  for (let index = groups.length - 1; index >= 0; index--) {
+    const group = groups[index];
+    if (group.kind !== "view" || group.part.toolName === "view_read") continue;
+    const failed = group.part.state === "output-error" || (group.part.state === "output-available" && "error" in viewToolOutcome(group.part.output));
+    if (!failed) continue;
+    groups.splice(index, 1);
+    const before = groups[index - 1];
+    const after = groups[index];
+    if (before?.kind === "tools" && after?.kind === "tools") { before.parts.push(...after.parts); groups.splice(index, 1); }
+  }
 }
 
 export function getAssistantRenderGroups(
@@ -289,8 +357,18 @@ export function getAssistantRenderGroups(
     }
 
     if (isToolUIPart(part)) {
+      if (part.type === "dynamic-tool" && part.state === "output-available" && (
+        (isLegalMemoryDownloadToolPart(part) && parseLegalMemoryDownload(part.output)) ||
+        inlineGraphRoot(part)
+      )) {
+        groups.push({ kind: "legalmemory-card", part });
+        continue;
+      }
       if (part.type === "dynamic-tool" && suggestionTools.includes(part.toolName) && suggestionOutcome(part.output)) { groups.push({ kind: "wiki-suggestion", part }); continue; }
-      if (part.type === "dynamic-tool" && ["view_create", "view_update", "view_read"].includes(part.toolName)) { groups.push({ kind: "view", part }); continue; }
+      if (part.type === "dynamic-tool" && ["view_create", "view_update", "view_read"].includes(part.toolName)) {
+        if (part.toolName !== "view_read") dropCorrectedViewAttempts(groups);
+        groups.push({ kind: "view", part }); continue;
+      }
       // One card per working copy in a run of activity, where the first call put it, showing the latest call.
       if (part.type === "dynamic-tool" && APP_BUILD_TOOLS.includes(part.toolName)) {
         const path = appBuildPath(part);

@@ -153,7 +153,7 @@ try {
   assert.deepEqual(changes, ["withdraw", "people", "publish"]);
   assert.deepEqual(store.raw("firm", project.id)?.sharing, { entries: [{ kind: "user", id: "ben", role: "manage" }], follows: true });
   assert.equal(saved.length, 0);
-  // What is shared alone goes with the project's settings, its people as they were.
+  // What is shared alone goes with the project's record, its people as they were.
   await open();
   await click(button("Tabular Reviews, Notes, Calendar, Tasks, and Project details"));
   // Its row's label, as a click on the switch inside a label is counted twice here.
@@ -162,10 +162,10 @@ try {
   await act(async () => notes.click());
   await wait();
   await click(button("Save"));
-  assert.deepEqual(saved, [{ ...status.settings, scope: { ...scope, notes: false } }]);
-  saved.length = 0;
+  assert.deepEqual(store.raw("firm", project.id)?.sharing, { entries: [{ kind: "user", id: "ben", role: "manage" }], follows: true, scope: { ...scope, notes: false } });
+  assert.equal(saved.length, 0);
 
-  // Ben manages it: he changes who has it, never what is shared, and can leave.
+  // Ben manages it: he changes who has it and what is shared, together, and can leave.
   actor = ben;
   status = { ...status, role: "member", viewerUserId: "ben", settings: { ...status.settings, roles: { ben: "manager" } } };
   await open();
@@ -174,8 +174,14 @@ try {
   assert.ok(!dialog().includes("Only Anna"), "Who manages may change it");
   await click(button("Add people"));
   await choose("Cleo");
+  await click(button("Tabular Reviews, Calendar, Tasks, and Project details"));
+  const tasks = [...document.querySelectorAll<HTMLElement>('[role="dialog"] label')].find(label => label.textContent === "Tasks")?.querySelector<HTMLElement>("span.flex-1");
+  assert.ok(tasks, dialog());
+  await act(async () => tasks.click());
+  await wait();
   await click(button("Save"));
-  assert.deepEqual(store.raw("firm", project.id)?.sharing?.entries, [{ kind: "user", id: "ben", role: "manage" }, { kind: "user", id: "cleo", role: "edit" }]);
+  assert.deepEqual(store.raw("firm", project.id)?.sharing, { entries: [{ kind: "user", id: "ben", role: "manage" }, { kind: "user", id: "cleo", role: "edit" }], follows: true,
+    scope: { ...scope, notes: false, tasks: false } });
   assert.equal(saved.length, 0);
 
   // Not at the firm yet: shared through the project's own settings, roles included.

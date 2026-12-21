@@ -4,14 +4,14 @@ import { Laptop, Loader2 } from "lucide-react";
 import type { FolderLocation, StorageFolder, StorageRoot } from "@legalwork/types/file-storage";
 import { SHARED_FOLDER_CONNECTION, type ProjectFolder, type ProjectFolderInput, type ProjectFolderStatus } from "@legalwork/types/workspace";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
-import { pickDirectory } from "@/app/lib/desktop";
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FolderIcon } from "@/react-app/design-system/folder-icon";
 import { t } from "@/i18n";
 import { FolderBrowser, type BrowserChoice, type FolderCheck, type FolderFiling } from "../files/folder-browser";
-import { folderCrumbs, folderError, validFolderName } from "../files/folder-plan";
+import { folderCrumbs, validFolderName } from "../files/folder-plan";
 export { validFolderName } from "../files/folder-plan";
 import { PlaceRow, useAddDrive } from "../files/storage-folder-picker";
 import { DriveMark, LegalStorageMark, driveHint, driveName } from "../files/drive-mark";
@@ -156,8 +156,8 @@ export function useFolderPicker(props: { client: LegalworkServerClient | null; w
   const choose = async (folderName?: string) => {
     setNewFolder(folderName);
     if (places.loading || places.legalStorage || places.drives.length || places.sources.length) { setOpen(true); return; }
-    const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
-    if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
+    const picked = await pickConnectionFolder(t("folders.choose_on_computer"));
+    if (picked) props.onPick(computerFolder(picked));
   };
   const dialog = open && props.client ? <FolderPickerDialog client={props.client} places={places} newFolder={newFolder} linked={props.linked}
     onPlan={props.onPlan && (plan => { setOpen(false); props.onPlan?.(plan); })}
@@ -283,10 +283,8 @@ export function FolderPickerDialog(props: {
   }, [place]);
   const fromComputer = async () => {
     setPickError("");
-    try {
-      const picked = await pickDirectory({ title: t("folders.choose_on_computer") });
-      if (typeof picked === "string" && picked) props.onPick(computerFolder(picked));
-    } catch (cause) { setPickError(folderError(cause)); }
+    const picked = await pickConnectionFolder(t("folders.choose_on_computer"));
+    if (picked) props.onPick(computerFolder(picked));
   };
   const pick = (choice: BrowserChoice) => {
     if (!place || !location) return;

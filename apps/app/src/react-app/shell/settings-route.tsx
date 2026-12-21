@@ -1,3 +1,4 @@
+import { pickConnectionFolder } from "@/react-app/domains/files/pick-connection-folder";
 import { SystemOneSettingsSection } from "../domains/settings/pages/systemone-view";
 import { TabularReviewSettingsView } from "../domains/settings/pages/tabular-review-view";
 import { OrgPolicyFeatureOff } from "@/react-app/domains/connections/org-policy-ui";
@@ -126,7 +127,6 @@ import {
   legalworkServerInfo,
   legalworkServerRestart,
   engineStart,
-  pickDirectory,
   resolveWorkspaceListSelectedId,
   workspaceBootstrap,
   workspaceForget,
@@ -745,9 +745,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const providerAuthSnapshot = useProviderAuthStoreSnapshot(providerAuthStore);
   useExtensionsStoreSnapshot(extensionsStore);
 
-  const legalworkServerStatusForMcp = legalworkServerSnapshot.legalworkServerStatus;
+  const connectionStatus = legalworkServerSnapshot.legalworkServerStatus;
   useEffect(() => {
-    if (legalworkServerStatusForMcp !== "connected") return;
+    if (connectionStatus !== "connected") return;
     // The first MCP read races the legalwork-server store's initial health
     // check (a fresh store always starts "disconnected"), so it falls back
     // to config files where server-runtime (config.remote) entries — notably
@@ -755,9 +755,14 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     // cards show "Tap to connect" until the next full remount even though
     // the entries are configured and healthy.
     void connectionsStore.refreshMcpServers();
-  }, [connectionsStore, legalworkServerStatusForMcp]);
+    // The same startup race leaves custom providers without ownership
+    // metadata and omits definitions missing from the native catalog.
+    void providerAuthStore.refreshProviders();
+  }, [connectionsStore, connectionStatus, providerAuthStore]);
 
   const handleOpenProviderAuth = useCallback(() => {
+    setProviderDisconnectStatus(null);
+    setProviderDisconnectError(null);
     setCustomProviderEdit(null);
     void providerAuthStore.openProviderAuthModal();
   }, [providerAuthStore]);
@@ -1613,9 +1618,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   ).length;
   const connectedProviders = providers.flatMap((provider) => {
     if (provider.id === EIGENWELT_PROVIDER_ID) return [];
-    if (!providerConnectedIdSet.has(provider.id)) return [];
+    const connected = providerConnectedIdSet.has(provider.id);
+    if (!connected && !provider.editableAsCustom) return [];
     return [{
       id: provider.id,
+      connected,
       name: provider.name ?? provider.id,
       source: provider.source,
       editableAsCustom: provider.editableAsCustom === true,
@@ -2197,9 +2204,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               return undefined;
             }}
             onGenerateFromTemplates={async () => {
-              const selection = await pickDirectory({ title: t("settings.templates_folder_title") });
-              const folder =
-                typeof selection === "string" ? selection : Array.isArray(selection) ? selection[0] : null;
+              const folder = await pickConnectionFolder(t("settings.templates_folder_title"));
               // A cancelled picker is not an error — resolve ok with no message.
               if (!folder?.trim()) return { ok: true };
               if (!legalworkClient || !baseUrl || !token) {
@@ -2484,7 +2489,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           setCreateWorkspaceError(null);
         }}
         onConfirm={handleCreateWorkspace}
-        onPickFolder={() => pickDirectory({ title: t("onboarding.authorize_folder") }) as Promise<string | null>}
+        onPickFolder={() => pickConnectionFolder(t("onboarding.authorize_folder"))}
         submitting={createWorkspaceBusy}
         localError={createWorkspaceError}
       />

@@ -1,4 +1,5 @@
-import type { TopUpResult } from "@legalwork/types/usage-control";
+import type { HostedTopUp, TopUpResult } from "@legalwork/types/usage-control";
+import { responseUrl } from "./transport";
 
 export function parseTopUpResult(value: unknown): TopUpResult {
   if (typeof value !== "object" || value === null || !("operationId" in value) ||
@@ -23,5 +24,20 @@ export function parseTopUpResult(value: unknown): TopUpResult {
     return { status: value.status, operationId: value.operationId };
   if (value.status === "requires_action" && "url" in value && typeof value.url === "string")
     return { status: value.status, operationId: value.operationId, url: value.url };
+  throw new Error("response");
+}
+
+export function parseHostedTopUp(value: unknown): HostedTopUp {
+  if (typeof value !== "object" || value === null || !("status" in value)) throw new Error("response");
+  if (value.status === "none") return { status: "none" };
+  if (!("operationId" in value) || typeof value.operationId !== "string" || !("amountCents" in value) ||
+      typeof value.amountCents !== "number" || !Number.isSafeInteger(value.amountCents) || value.amountCents <= 0)
+    throw new Error("response");
+  const purchase = { operationId: value.operationId, amountCents: value.amountCents };
+  if (value.status === "open") return { ...purchase, status: value.status, url: responseUrl(value) };
+  if (value.status === "processing" || value.status === "failed" || value.status === "canceled")
+    return { ...purchase, status: value.status };
+  if (value.status === "paid" && "credited" in value && typeof value.credited === "boolean")
+    return { ...purchase, status: value.status, credited: value.credited };
   throw new Error("response");
 }

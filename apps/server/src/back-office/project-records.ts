@@ -105,6 +105,15 @@ async function projectDirectory(config: ServerConfig): Promise<Directory | null>
   return object ? { scope, actor, store, object, directoryId: await backOfficeDirectoryIdentity(config, scope, store) } : null;
 }
 
+/**
+ * The details of a new project its record would not hold: neither its Matters and Clients nor a field of the
+ * `projects` type. They would live only in project.json, where nothing shows them, so creating refuses them.
+ */
+export async function projectFieldsOutsideType(config: ServerConfig, fields: ProjectField[]): Promise<ProjectField[]> {
+  const found = fields.length ? await projectDirectory(config) : null;
+  return fields.filter(field => !projectLinkField(field, fields) && !(found && recordField(found.object, field, fields)));
+}
+
 /** A project record saved: Back Office screens show it, and the firm gets it. */
 function changed(config: ServerConfig, directory: Directory) {
   announceSyncChange(config, "backOffice");

@@ -53,6 +53,8 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
     const people = discovered.model.objects.find(object => object.id === "people")!;
     people.fields.find(field => field.id === "personType")!.options.push("Research fellow");
     discovered.model.objects.push({ ...people, id: "engagements", label: "Engagement", plural: "Engagements", protected: false, fields: people.fields.filter(field => field.id === "name") });
+    // A project's own detail is a field of the projects type: a new project may fill only those.
+    discovered.model.objects.find(object => object.id === "projects")!.fields.push({ id: "engagement", label: "Engagement", type: "relation", target: "engagements", multiple: false, options: [], required: false, protected: false, visibility: "normal" });
     await crm.tool.legalwork_back_office_model_preview.execute({ revision: discovered.model.revision, model: discovered.model });
     const updated = await crm.tool.legalwork_back_office_model.execute({ revision: discovered.model.revision, model: discovered.model });
     expect(updated).not.toContain('"error"');
@@ -134,7 +136,9 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
     await expect(assistant.runtime.hook("tool", "execute.before", { sessionID: "ses_test", tool: "legalwork_project_set_metadata", input: { projectId: second.activeId } })).rejects.toThrow("403");
     const instruction = { sessionID: "ses_test", system: [] };
     await crm.runtime.hook("session", "context", instruction);
-    const text = z.array(z.object({ text: z.string() })).parse(instruction.system).map(part => part.text).join("\n");
+    // The Back Office rules come with its discovery tool and the legalwork-back-office skill.
+    expect(instruction.system).toEqual([]);
+    const text = crm.tool.legalwork_back_office_discover.description;
     expect(text).toContain("structured CRM and metadata data store");
     expect(text).toContain("reuse matching accessible records");
     expect(text).toContain("Never create projectLinks");

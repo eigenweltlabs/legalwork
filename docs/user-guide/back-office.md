@@ -99,7 +99,7 @@ A project has optional **Matters** and **Client** links. Matter number, status, 
 
 In **Project details** (the icon at the top of the project's right edge) **> ⋯ > Edit project**, which opens the project's record in Back Office, click **Not set** or the current record name to open the same searchable dropdown as the Back Office table. Choose a record or create one there. A single selection saves immediately. For multiple records, each selection saves immediately. Clients of linked matters appear with **via [matter name]**. Several projects can link the same record.
 
-For a custom role, add a field to the **Projects** type in **Data model**: a People field named Witnesses selects People records. In **Customize fields**, a project's record field has **Selection settings**: set the selection rules, allow multiple records, or enable **Show as a quick action**. Each shortcut fills that specific field. The arrow beside a linked record opens it in Back Office. Its × removes the project link.
+For a custom role, add a field to the **Projects** type in **Data model**: a People field named Witnesses selects People records. The arrow beside a linked record opens it in Back Office. Its × removes the project link.
 
 **Organisations** includes companies, courts, public authorities, law firms, associations and other institutions. Use **Organisation type** to distinguish them. Clients, people and matter parties can refer to an organisation.
 
@@ -191,6 +191,8 @@ To change it, choose **Share** in the record's panel. The dialog shows the owner
 - **Can manage**: also changes who sees it.
 
 Open a role to change it or choose **Remove**, then **Save**. If you remove yourself from a record you don't own, LegalWork asks once, as you may no longer have access after saving. Groups set up by your firm are kept as they are.
+
+**Projects.** A project has one Share dialog. If the project is on your computer, **Share** in its record's panel opens the project's own Share dialog, the same as **Share** in the project. If it isn't, the record's dialog also shows **What is shared**: its folder connections and, under **Content**, the switches for Tabular Reviews, notes, the calendar, tasks, recordings and project details. Whoever can change who sees the project can change these too, and **Save** saves both together (see [What is shared](projects-sharing.md#share-with-colleagues)).
 
 **Following.** Some records can take their people from a linked record: a project from its matters, for example. With **Also the people of its matters** checked, everyone who sees one of its matters sees the project too. The dialog lists them below, with **Through** and the record they come from. Change who sees the matter to change them. A record that takes its people from the records linking to it, such as a client from the matters that name it, can only be added to such a record by someone who can edit it: otherwise you see **You need edit access to the linked record to link it here.**
 

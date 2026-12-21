@@ -30,6 +30,8 @@ test("metadata record filters discover dynamic types, enforce agent/UI writes an
     const directory = stateSchema.parse(await (await request("/back-office")).json());
     const people = directory.model.objects.find(object => object.id === "people")!;
     people.fields.find(field => field.id === "personType")!.options.push("Research fellow");
+    // A project's own detail is a field of the projects type: a new project may fill only those.
+    directory.model.objects.find(object => object.id === "projects")!.fields.push({ id: "responsible", label: "Project owner", type: "relation", target: "people", multiple: true, options: [], required: false, protected: false, visibility: "normal" });
     expect((await request("/back-office/model", { revision: directory.model.revision, model: directory.model }, "PUT")).status).toBe(200);
     const createPerson = async (name: string, personType: string, active?: boolean) => {
       const response = await request("/back-office/records", { objectId: "people", revision: 0, values: { name, personType, ...(active === undefined ? {} : { active }) } });

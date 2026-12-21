@@ -193,6 +193,8 @@ test("while the server stops, nothing new comes in: a request is turned away, an
   const server = await startServer(config);
   const round = gate();
   void syncWork(config, "round", round.opened);
+  // What the start began (the firm hub's first pass) may still run on a slow computer: only what is new counts.
+  const before = syncWorkRunning(config);
   const stopping = Promise.resolve(server.stop());
   try {
     await new Promise((done) => setImmediate(done));
@@ -201,7 +203,8 @@ test("while the server stops, nothing new comes in: a request is turned away, an
     scheduleProjectItemSync(config, 0);
     scheduleProjectSync(config, 0);
     void syncProjectItemRecords(config);
-    expect(syncWorkRunning(config)).toEqual(["round"]);
+    expect(syncWorkRunning(config)).toContain("round");
+    expect(syncWorkRunning(config).filter((kind) => !before.includes(kind))).toEqual([]);
   } finally {
     round.open();
   }

@@ -36,7 +36,7 @@ If no folder can be suggested, the line says why. **Add a client to get a folder
 
 To add folders, click **Find or add a folder…** (or **+** once the field shows a folder) in the **Folders** field, or type a folder or storage name. Each chosen folder shows by name; point at it to see where it is. A list opens right below the field. You can also choose a suggested client folder here.
 
-- Select a storage location, such as **LegalStorage** or **Nextcloud**. Click a folder name or its arrow to see subfolders and use the path at the top to go back. Click **✓** beside a folder to add it, or open it and choose **Use this folder**. **This computer** opens your computer's folder chooser.
+- Select a storage location, such as **LegalStorage** or **Nextcloud**. Click a folder name or its arrow to see subfolders and use the path at the top to go back. Click **✓** beside a folder to add it, or open it and choose **Use this folder**. **This computer** opens your computer's folder chooser. If the folder is under **LegalStorage** in Finder or File Explorer, select **LegalStorage** in the list instead.
 - Type at least two characters to search unopened folders. Search checks a limited number of folders at a time. Choose **Show more** to continue or open a location to narrow the search.
 - In a writable location, choose **New folder**, enter the name and select **Use this location**. If the folder exists, select **Choose folder** to use it. To put new folders inside it, select **Open** instead, add the next folder the same way and finish with **Use this location** or **Use this folder**. New folders show **New** and are created with the project. Escape closes the list and discards any unconfirmed path edit.
 
@@ -54,24 +54,16 @@ Below the fields, **From the linked matters** shows each linked matter with its 
 
 Every project is also a record in **Back Office > More > Projects**. Fields your firm adds to the Projects type under **Data model** appear in **Edit project** of every project, where you fill them in as usual. A matter or client linked to the project in Back Office appears there too. See [Back Office](back-office.md#projects-in-back-office).
 
-In **Project details**, choose **⋯ > Customize fields** to change a project's fields: rename one, change its **Field type**, edit a selection field's comma-separated options or remove a field. To add a field, add it to the **Projects** type in Back Office **Data model**: every project then has it, and you enter its values in **Edit project** (see [Back Office](back-office.md#projects-in-back-office)).
+A project has no fields of its own. To add, rename or remove a project field, change the **Projects** type in Back Office **Data model**: every project then has it, and you enter its values in **Edit project** (see [Back Office](back-office.md#projects-in-back-office)).
 
-In **Customize fields**, a record field's optional **Selection settings** hold single/multiple cardinality and selection rules. Its name applies only in this project: a People field called Witnesses still selects People records. Choose the witnesses in **Edit project**. A matter you create there starts with the project's name unless you searched for another. Click a linked name to change the selection or its arrow to open the record in Back Office. Each × removes only that link, leaving the record and other links intact. Unavailable records are marked without showing copied names. Links from another directory cannot silently be reassigned to the current one.
+In **Edit project**, a matter you create starts with the project's name unless you searched for another. Click a linked name to change the selection or its arrow to open the record in Back Office. Each × removes only that link, leaving the record and other links intact. Unavailable records are marked without showing copied names. Links from another directory cannot silently be reassigned to the current one.
 
-Project edits keep the starting version while an editor is open. If another window changes the project, saving keeps your draft and reports the conflict instead of overwriting newer data. **Load latest fields** (or **Load latest value** for an inline value) replaces the draft with current data so you can edit again. Cancel leaves the saved project unchanged.
+A value you edit keeps its starting version. If another window changes the project meanwhile, saving keeps your draft and reports the conflict instead of overwriting newer data. **Load latest value** replaces the draft with current data so you can edit again.
 
 
 Linking a matter already makes its clients available. Use the direct Client field for a separate project assignment.
 
 On **Projects**, use **Filter** to choose a metadata field. Record fields offer the records your listed projects name, searchable by name, with **Is**, **Is not**, **Is empty** and **Is not empty**. Several selected records match any of the selected choices. Saved filters follow record identities, so renaming a client does not break them. Only records available in the current directory are offered.
-
-### Filter a record field's choices
-
-Open **Project details** (the icon at the top of the project's right edge) **> ⋯ > Customize fields** and choose a Back Office object as a field's type. Under **Selection rules**, choose **Add rule**. Each row reads from **Field** to **Condition** to **Value**, for example, Organisation type | is | Court or Public authority. The value button opens the searchable picker. With several rules, choose **All rules** or **Any rule** after **A record must match**. The count below previews how many current records will be available in the project picker; it does not select or assign any records. The value picker uses the current model options, including user-created types and custom objects. Search and edit choices without losing your position in the field editor. Remove all conditions to allow all accessible records. Save the rules, then choose the records in **Edit project**.
-
-Responsible and project-owner fields that earlier versions added require Active people with one of the initial team-member types. A new person of an allowed type becomes selectable automatically. After adding another team type, add it to the field's Type filter or remove that restriction as appropriate. Court / authority accepts organisations typed Court or Public authority. A responsible-partner field can target People with Type Partner and Active Yes. Choose multiple records for a matter-team field.
-
-Filters constrain new selections. If someone later becomes inactive, changes type, or falls outside a changed filter, their existing assignment stays attached and can be opened or removed. Removing a selection and saving means adding it back requires matching the current filter. The assistant's eligible-record search and metadata writes use the same rules. Filters are saved with the field definition and travel with project metadata sync. Project-list filters remain available to find projects by their selected records.
 
 ## Use the project pages
 
@@ -106,7 +98,7 @@ What you open here, such as **Change permissions**, **Instructions for this proj
 
 Use the pin beside the project's name to keep the project in the sidebar. If a sync warning appears at the top, select it to inspect the affected items and the available actions.
 
-Choose **⋯ > Edit project** to open the project's record in Back Office, where you rename the project or change its linked records and field values. Choose **⋯ > Scheduled tasks** and select a task to open its schedule and run history in **Scheduled**. The **⋯** menu also has **Customize fields**, **Billing settings**, **New Tabular Review**, **Add note**, **New task** and **Record**.
+Choose **⋯ > Edit project** to open the project's record in Back Office, where you rename the project or change its linked records and field values. Choose **⋯ > Scheduled tasks** and select a task to open its schedule and run history in **Scheduled**. The **⋯** menu also has **Billing settings**, **New Tabular Review**, **Add note**, **New task** and **Record**.
 
 Open **+ > More > Notes** to see saved project notes, including ones created by the assistant. The list refreshes after a note is added. Notes provide reusable project context. A new chat does not automatically treat details from earlier chats as established facts.
 
@@ -134,7 +126,7 @@ To add a folder, choose **Add folder** (the folder with a plus at the top of the
 Open a folder's **…** menu (or right-click it) for more:
 
 - **Open in Files**, for a LegalStorage folder, opens it on the **Files** page, with its versions, trash and sharing.
-- **Open in Finder** (on Windows **Open in Explorer**), for a folder on this computer or in LegalStorage, opens it (or its synced copy) on this computer.
+- **Open in Finder** (on Windows **Open in Explorer**) opens a folder on this computer. For LegalStorage, browse the same folder structure under [LegalStorage in Finder and File Explorer](files-documents.md#legalstorage-in-finder-and-file-explorer).
 - **Make main folder** makes it the project's main folder. New files go there from now on.
 - **Copy into LegalStorage…**, for a folder only on this computer. See below.
 - **Remove from project** asks **Remove “…” from the project?** first. The folder and its files stay where they are; the assistant stops working with them in this project. A project keeps at least one folder.
@@ -220,7 +212,7 @@ Sharing a project does not change who can open its LegalStorage folders: LegalSt
 
 For projects made before folders, **What is shared** has no folder connections: review the switches for documents and folders, reviews, notes, tasks, calendars, recordings and project details.
 
-The owner, colleagues with **Can manage** and a firm administrator change who has the project. Only the owner changes **What is shared**. For everyone else the people part is read only and says who can change it. Members with **Can edit** or **Can manage** edit shared project content; with **Can view**, their changes don't reach the firm. Members can **Leave project**. Sharing Tabular Reviews includes their referenced documents even if general document sharing is off; calendar attachments have a similar exception. Chats are shared separately and do not sync merely because their project is shared.
+The owner, colleagues with **Can manage** and a firm administrator change who has the project and **What is shared**, and **Save** saves both together. For everyone else the dialog is read only and says who can change it. **Share** on the project's record in **Back Office** opens this same dialog. Members with **Can edit** or **Can manage** edit shared project content; with **Can view**, their changes don't reach the firm. Members can **Leave project**. Sharing Tabular Reviews includes their referenced documents even if general document sharing is off; calendar attachments have a similar exception. Chats are never shared: they stay on your computer, even when their project is shared.
 
 To stop sharing, the owner removes every person and the whole-firm audience, then saves. Read the confirmation: the owner's local project remains, while members lose the shared copy subject to the app's handling of unsent edits and pre-existing folders. Leaving a project is different from deleting source documents in connected storage.
 

@@ -5,8 +5,12 @@ const SKILL_NAME_REGEX = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const COMMAND_NAME_REGEX = /^[A-Za-z0-9_-]+$/;
 const MCP_NAME_REGEX = /^[A-Za-z0-9_-]+$/;
 
+export function isValidSkillName(name: string): boolean {
+  return Boolean(name) && name.length <= 200 && SKILL_NAME_REGEX.test(name);
+}
+
 export function validateSkillName(name: string): void {
-  if (!name || name.length < 1 || name.length > 200 || !SKILL_NAME_REGEX.test(name)) {
+  if (!isValidSkillName(name)) {
     throw new ApiError(400, "invalid_skill_name", "Skill name must be kebab-case (1-200 chars)");
   }
 }
