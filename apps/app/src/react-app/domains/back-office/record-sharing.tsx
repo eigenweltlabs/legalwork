@@ -59,7 +59,8 @@ export type RecordSharing = z.infer<typeof RecordSharingSchema>;
 type Follower = RecordSharing["followers"][number];
 
 const ROLES: BackOfficeAccessRole[] = ["view", "edit", "manage"];
-export const roleLabel = (role: BackOfficeAccessRole) => t(`sharing.role_${role}`);
+export const roleLabel = (role: BackOfficeAccessRole) => role === "view" ? t("sharing.role_view")
+  : role === "edit" ? t("sharing.role_edit") : t("sharing.role_manage");
 
 /** An entry as stored, without what the screens add to it. */
 export function plainEntry(entry: BackOfficeAccessEntry): BackOfficeAccessEntry {

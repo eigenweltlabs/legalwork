@@ -19,6 +19,8 @@ import { followKey, followOptions, inSentence, ruleText } from "./record-sharing
 const RuleStateSchema = z.object({ objectId: z.string(), revision: z.number(), rule: BackOfficeAccessRuleSchema, explicit: z.boolean(), canChange: z.boolean(), createProjects: z.boolean().optional() });
 type ApplyResult = z.infer<typeof BackOfficeAccessRuleApplyResultSchema>;
 const CHOICES: BackOfficeAccessRule["newRecords"][] = ["everyone", "creator", "linked"];
+const choiceLabel = (choice: BackOfficeAccessRule["newRecords"]) => choice === "everyone" ? t("back_office.access.everyone")
+  : choice === "creator" ? t("back_office.access.creator") : t("back_office.access.linked");
 
 function failure(error: unknown) {
   if (error instanceof LegalworkServerError && error.code === "back_office_access_rule_unavailable") return t("back_office.access.update_needed");
@@ -103,7 +105,7 @@ export function AccessRuleSettings({ client, team, model, object, onChanged }: {
             {CHOICES.map(choice => (
               <label key={choice} className="flex items-center gap-2">
                 <Radio value={choice} disabled={choice === "linked" && !options.length} />
-                {t(`back_office.access.${choice}`)}
+                {choiceLabel(choice)}
               </label>
             ))}
           </RadioGroup>
