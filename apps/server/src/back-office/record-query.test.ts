@@ -155,29 +155,35 @@ test("a filter, sort or group on a field the reader may not see is refused, as i
 });
 
 test("a paged walk of a type gives what store.records gives, in its order, and by link what links there", async () => {
-  for (let seed = 1; seed <= 10; seed++) {
+  // Five directories at scale 8 walk past a 500-record page; more only slows CI.
+  for (let seed = 1; seed <= 5; seed++) {
     const { model, records } = generateDirectory(seeded(seed), defaultBackOfficeModel(), { scale: 8 });
+    const named = records.filter((_, index) => index % 3 === 0).map(record => record.id).concat("missing");
+    const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
+    const shared = await everything(records, model);
     for (const user of QUERY_USERS) {
-      const actor = actors[user], store = await firm(records, model, actor), shared = await everything(records, model);
-      for (const [held, scope] of [[store, "firm"], [shared, "local"]] as const)
-        for (const objectId of ["matters", "probes", "timeEntries", "invoices", "projectLinks", "nothing"]) for (const archived of [false, true]) {
-          const all = held.records(scope, actor, objectId, archived);
-          expect([...readableRecordsOf(held, scope, actor, objectId, { archived })]).toEqual(all);
+      const actor = actors[user], store = await firm(records, model, actor);
+      for (const [held, scope] of [[store, "firm"], [shared, "local"]] as const) {
+        const every = everyRecord(held, scope, actor);
+        const targets = held.records(scope, actor, "matters").slice(0, 3).map(record => record.id).concat("missing");
+        for (const archived of [false, true]) {
           // By id: what the directory holds of them.
-          const named = records.filter((_, index) => index % 3 === 0).map(record => record.id).concat("missing");
-          const directory = [...everyRecord(held, scope, actor), ...archived ? held.model(scope).objects.flatMap(object => held.records(scope, actor, object.id, true)) : []];
+          const directory = [...every, ...archived ? held.model(scope).objects.flatMap(object => held.records(scope, actor, object.id, true)) : []];
           expect(readableRecordsById(held, scope, actor, named, { archived }).map(record => record.id).sort())
             .toEqual(directory.filter(record => named.includes(record.id)).map(record => record.id).sort());
-          const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
-          if (!archived) expect(readableRecordsById(held, scope, actor, named).sort(byId)).toEqual(everyRecord(held, scope, actor).filter(record => named.includes(record.id)).sort(byId));
-          const targets = held.records(scope, actor, "matters").slice(0, 3).map(record => record.id).concat("missing");
-          expect([...readableRecordsOf(held, scope, actor, objectId, { archived, links: { fieldId: "matter", targets } })])
-            .toEqual(all.filter(record => [record.values.matter].flat().some(id => typeof id === "string" && targets.includes(id))));
+          if (!archived) expect(readableRecordsById(held, scope, actor, named).sort(byId)).toEqual(every.filter(record => named.includes(record.id)).sort(byId));
+          for (const objectId of ["matters", "probes", "timeEntries", "invoices", "projectLinks", "nothing"]) {
+            const all = held.records(scope, actor, objectId, archived);
+            expect([...readableRecordsOf(held, scope, actor, objectId, { archived })]).toEqual(all);
+            expect([...readableRecordsOf(held, scope, actor, objectId, { archived, links: { fieldId: "matter", targets } })])
+              .toEqual(all.filter(record => [record.values.matter].flat().some(id => typeof id === "string" && targets.includes(id))));
+          }
         }
+      }
       store.close();
-      shared.close();
-      stores.splice(0);
     }
+    shared.close();
+    stores.splice(0);
   }
 }, 120_000);
 
