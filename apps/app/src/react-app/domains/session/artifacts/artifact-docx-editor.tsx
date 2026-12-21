@@ -10,7 +10,7 @@ import { normalizeDocxLineBreaks } from "./docx-line-breaks";
 import { isDocumentReadTool } from "./document-agent-read";
 /** @jsxImportSource react */
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { DocxEditor, type DocxEditorRef, type EditorMode } from "@eigenpal/docx-editor-react";
 import { DocxReviewer } from "@eigenpal/docx-editor-agents";
 import { useDocxAgentTools } from "@eigenpal/docx-editor-agents/react";
@@ -267,6 +267,18 @@ function LiveDocxEditor({ name, content, author, readOnly = false, interactionLo
     }
   }, [visible]);
   const containerRef = useRef<HTMLDivElement>(null);
+  // Word tools sit in the file header, beside the name, rather than in a row of their own.
+  const [titleTools, setTitleTools] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const frame = containerRef.current?.closest("[data-artifact-expanded]");
+    if (!frame) return;
+    // The header can be rebuilt (expand, restore), so follow its slot rather than keep the first one.
+    const find = () => setTitleTools(frame.querySelector<HTMLElement>("[data-artifact-title-tools]"));
+    find();
+    const observer = new MutationObserver(find);
+    observer.observe(frame, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [changeCount, setChangeCount] = useState(0);
   const [reviewDecision, setReviewDecision] = useState<{ decision: "accept" | "reject"; ids: number[]; revision: number } | null>(null);
@@ -797,6 +809,19 @@ function LiveDocxEditor({ name, content, author, readOnly = false, interactionLo
     },
   ]);
 
+  const wordTools = <>
+        <DocxWordTools editorRef={editorRef} metadata={wordMetadata} readOnly={readOnly || interactionLocked} onChanged={markDirty} />
+        {changeCount > 0 && <>
+        <Button size="sm" variant="ghost" aria-pressed={commentsOpen} onClick={() => setCommentsOpen(!commentsOpen)}>{t("docx.review_changes")} ({changeCount})</Button>
+        {!readOnly && (["accept", "reject"] satisfies Array<"accept" | "reject">).map(decision => <Button key={decision} size="sm" variant="ghost" disabled={interactionLocked || wordMetadata.protection.mode === "trackedChanges"} onClick={() => {
+          const view = editorRef.current?.getEditorRef()?.getView();
+          if (!view) return;
+          const ids = extractTrackedChanges(view.state).entries.map(entry => Number(entry.revisionId)).filter(Number.isFinite);
+          setReviewDecision({ decision, ids, revision: revision.current });
+        }}>{t(decision === "accept" ? "docx.accept_all" : "docx.reject_all")}</Button>)}
+        </>}
+  </>;
+
   return (
     <div ref={containerRef} className="docx-host flex h-full min-h-0 min-w-0 w-full flex-col overflow-hidden" onClickCapture={navigateReference} onDoubleClickCapture={(event) => {
       if (event.target instanceof Element && editorRef.current && containerRef.current && navigateWordNote(event.target, containerRef.current, editorRef.current)) { event.preventDefault(); event.stopPropagation(); }
@@ -817,18 +842,9 @@ function LiveDocxEditor({ name, content, author, readOnly = false, interactionLo
         toast.error(error instanceof Error ? error.message : t("docx.save_failed_draft_open"));
       });
     }}>
-      {metadataReady && visible && <div className="docx-word-tools flex flex-wrap items-center gap-2 border-b border-border px-3 py-1" role="toolbar" aria-label={t("docx.word.tools")}>
-        <DocxWordTools editorRef={editorRef} metadata={wordMetadata} readOnly={readOnly || interactionLocked} onChanged={markDirty} />
-        {changeCount > 0 && <>
-        <Button size="sm" variant="ghost" aria-pressed={commentsOpen} onClick={() => setCommentsOpen(!commentsOpen)}>{t("docx.review_changes")} ({changeCount})</Button>
-        {!readOnly && (["accept", "reject"] satisfies Array<"accept" | "reject">).map(decision => <Button key={decision} size="sm" variant="ghost" disabled={interactionLocked || wordMetadata.protection.mode === "trackedChanges"} onClick={() => {
-          const view = editorRef.current?.getEditorRef()?.getView();
-          if (!view) return;
-          const ids = extractTrackedChanges(view.state).entries.map(entry => Number(entry.revisionId)).filter(Number.isFinite);
-          setReviewDecision({ decision, ids, revision: revision.current });
-        }}>{t(decision === "accept" ? "docx.accept_all" : "docx.reject_all")}</Button>)}
-        </>}
-      </div>}
+      {metadataReady && visible && (titleTools
+        ? createPortal(<div className="docx-word-tools ms-1 flex min-w-0 items-center gap-0.5 [&_button]:h-6 [&_button]:px-1.5 [&_button]:text-[11px] [&_button]:font-normal [&_button]:text-muted-foreground hover:[&_button]:text-foreground" role="toolbar" aria-label={t("docx.word.tools")}>{wordTools}</div>, titleTools)
+        : <div className="docx-word-tools flex flex-wrap items-center gap-2 border-b border-border px-3 py-1" role="toolbar" aria-label={t("docx.word.tools")}>{wordTools}</div>)}
       <div className="min-h-0 min-w-0 flex-1">
         {!metadataReady ? <p role="status" className="p-4">{metadataError || t("docx.word.working")}</p> : <DocxEditor
           ref={editorRef}

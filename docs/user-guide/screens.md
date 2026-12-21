@@ -6,10 +6,12 @@ Use this map when you know what you want to do but not where to start. The assis
 
 | Screen | What it is for | Guide |
 | --- | --- | --- |
-| Welcome | First-run account, folder, audio and integration setup, and the choice of what is in the sidebar | [Getting started](getting-started.md) |
-| Save logins for the in-app browser | Save your own logins for legal research websites so you and your agent can use them | [Research databases](integrations.md#research-databases) |
+| Welcome, Connect email and calendars, Connect your files, Office add-ins | Sign in, connect accounts and storage, and choose optional Office integrations | [Getting started](getting-started.md) |
+| Wiki first visit, Save logins for the in-app browser | Save your own logins for legal research websites so you and your agent can use them | [Research databases](integrations.md#research-databases) |
 | Help above Settings | Open a blank chat in your last project or reach the support person on duty when signed in | [Get support in chat](troubleshooting.md#get-support-in-chat) |
 | Model dial in the message box | Choose a difficulty level or pick a model and its thinking level for this chat | [Model picker](models-fusion.md#choose-a-model-in-the-message-box) |
+| Setup / Create your first project | Choose a matter, enter a project name or skip | [Getting started](getting-started.md#create-your-first-project) |
+| Customize chat sidebar | Show or hide the project and chat buttons, sort projects and reorder chat sections | [Apps](apps.md) |
 | Home / New Chat | Start an assistant conversation, attach inputs and choose a model | [Chats](workspaces-chats.md) |
 | Chat and document tabs, View > Select Tab | Continue work, switch tabs with Cmd/Ctrl+1–9, respond to approvals, inspect files and use the terminal | [Chats](workspaces-chats.md), [Files](files-documents.md) |
 | Find in chat and the lines along the left edge of the chat | Find a passage with Cmd/Ctrl+F, move between matches or preview a prompt and jump to it | [Find in chat](workspaces-chats.md#find-in-chat) |
@@ -38,7 +40,7 @@ Use this map when you know what you want to do but not where to start. The assis
 | Workflows | Maintain workflows, review prompt sets and skills | [Workflows](skills-workflows.md) |
 | Project Tabular Review | Ask the same questions across documents and inspect cited answers | [Tabular Review](reviews.md) |
 | Project Dashboards and dashboard files | Save previews, copy to projects or wikis, rename, export and reopen dashboards | [Dashboards](dashboards.md) |
-| App library (grid icon at the end of the navigation rail): Firm App Store, Installed, LegalWork | Browse the apps your firm publishes, the apps installed on this computer and LegalWork's own apps; open them, add them to the sidebar, publish, republish or remove them | [Apps](apps.md) |
+| More apps, Your apps, App Store (App library), Firm App Store, Installed, LegalWork | Browse the apps your firm publishes, the apps installed on this computer and LegalWork's own apps; open them, add them to the sidebar, publish, republish or remove them | [Apps](apps.md) |
 | An app as a page or as a project tab (workspace tab bar > + > Your apps); a preview with Save to App library | Work in an app the assistant built for you, with your Back Office records | [Apps](apps.md) |
 | Wiki, Settings > Agent access, source file tabs | Maintain reusable knowledge; control agent approval; open source documents in separate viewer tabs | [Wiki](wiki.md) |
 | Wiki: Legal Research / Rechtliche Recherche, starter picker, area and jurisdiction indexes | Create a research wiki automatically or through Add wiki; automatically prepare legal findings and sources; review drafts or allow background filing | [Legal research knowledge base](wiki.md#your-legal-research-knowledge-base) |

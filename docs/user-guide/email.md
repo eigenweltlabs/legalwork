@@ -4,6 +4,8 @@ Open in LegalWork: [Integrations](legalwork://app/settings/extensions/mcp), [Acc
 
 Open **App library > Integrations > Communication**. Search for **Gmail** or **Outlook Email** and press its **+** button to connect. Select an installed account and choose **Manage** to open its settings. These connectors let the assistant search and read mail, retrieve supported attachments and prepare editable email drafts. Connecting Google Drive, Google Calendar or an Office add-in does not connect email.
 
+During initial setup, choose **Connect** beside **Outlook Email** to connect both email and Outlook Calendar, subject to your firm’s settings. The dialog closes after sign-in. If the account is already saved, choose **Activate** beside the inactive service to use it without another sign-in. You can manage each service separately in **Integrations**.
+
 ## Connect Outlook directly with Microsoft
 
 1. Open **App library > Integrations**, open **Communication**, then press **+** next to **Outlook Email**.

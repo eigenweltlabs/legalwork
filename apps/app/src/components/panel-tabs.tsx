@@ -46,6 +46,7 @@ function PanelTabItem({ className, ...props }: React.ComponentProps<typeof Reord
  * at the hidden ends.
  */
 function PanelTabScroller({ children }: { children: React.ReactNode }) {
+  const strip = React.useRef<HTMLDivElement>(null);
   const viewport = React.useRef<HTMLDivElement>(null);
   const reduceMotion = useReducedMotion();
   const [hidden, setHidden] = React.useState({ overflow: false, start: false, end: false });
@@ -60,10 +61,30 @@ function PanelTabScroller({ children }: { children: React.ReactNode }) {
   // Tabs open, close and rename on re-render; the pane resizes without one.
   React.useLayoutEffect(update);
   React.useEffect(() => {
-    if (!viewport.current) return;
+    const bar = strip.current;
+    const element = viewport.current;
+    if (!bar || !element) return;
     const observer = new ResizeObserver(update);
-    observer.observe(viewport.current);
-    return () => observer.disconnect();
+    observer.observe(element);
+
+    // React delegates wheel events passively. Handle the whole strip, including
+    // the arrows and gaps, before a surrounding page can scroll vertically.
+    const onWheel = (event: WheelEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+      const { deltaMode, deltaX, deltaY } = event;
+      if (Math.abs(deltaY) <= Math.abs(deltaX) || element.scrollWidth <= element.clientWidth) return;
+
+      // A line moves one tab height. Horizontal trackpad input stays native.
+      const unit = deltaMode === WheelEvent.DOM_DELTA_LINE ? element.clientHeight
+        : deltaMode === WheelEvent.DOM_DELTA_PAGE ? element.clientWidth : 1;
+      event.preventDefault();
+      element.scrollLeft += deltaY * unit;
+    };
+    bar.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      bar.removeEventListener("wheel", onWheel);
+      observer.disconnect();
+    };
   }, [update]);
   const scroll = (direction: -1 | 1) => {
     const element = viewport.current;
@@ -85,20 +106,13 @@ function PanelTabScroller({ children }: { children: React.ReactNode }) {
   );
   // Both arrows stay while the tabs overflow, so reaching an end never resizes the strip mid-scroll.
   return (
-    <>
+    <div ref={strip} className="flex min-w-0 items-center gap-1 self-stretch">
       {hidden.overflow && arrow(-1)}
-      <div
-        ref={viewport}
-        className="no-scrollbar min-w-0 overflow-x-auto"
-        onScroll={update}
-        onWheel={(event) => {
-          if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) event.currentTarget.scrollLeft += event.deltaY;
-        }}
-      >
+      <div ref={viewport} className="no-scrollbar min-w-0 overflow-x-auto" onScroll={update}>
         {children}
       </div>
       {hidden.overflow && arrow(1)}
-    </>
+    </div>
   );
 }
 
@@ -115,7 +129,7 @@ function PanelTab({ active, className, ...props }: PanelTabProps) {
       aria-pressed={active}
       className={cn(
         "h-8 w-full min-w-0 justify-start gap-2 rounded-lg border border-transparent px-2.5 pr-8 text-left text-xs font-normal text-muted-foreground hover:bg-background/70 hover:text-foreground",
-        active && "border-border/80 bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-background",
+        active && "border-[color-mix(in_srgb,var(--lw-border)_96%,var(--lw-text-primary))] bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-background",
         className,
       )}
       {...props}

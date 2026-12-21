@@ -1,3 +1,4 @@
+import type { FirstProjectDetails, FirstProjectSuggestion } from "@legalwork/types/workspace";
 export type RisIntegrationStatus = { enabled: boolean; allowed: boolean; readOnly: boolean; source: string; requiresAuthentication: false };
 import type { SupportContact } from "@legalwork/types/desktop-ipc";
 import type { BackOfficeDataQuery } from "@legalwork/types/views";
@@ -6,7 +7,7 @@ import { pendingProjectRemoval, waitForProjectRemoval } from "./project-removal-
 import { LegalMemoryPermissionsSchema, type LegalMemoryPermissionReply } from "@legalwork/types/legalmemory";
 import type { CalendarEventDraft } from "@legalwork/types/calendar-event-draft";
 import type { EmailDraft } from "@legalwork/types/email-draft";
-import type { ConnectorWriteSetting } from "@legalwork/types/connectors";
+import type { ConnectorCalendarEvent, ConnectorCalendarEventFields, ConnectorCalendarEventScope, ConnectorWriteSetting } from "@legalwork/types/connectors";
 import type { PluginCreateOptions, PluginCreateRequest, PluginImportCandidate, PluginImportPreview, PluginImportProvider, PluginImportRequest, PluginImportUpdate } from "@legalwork/types/plugin-import";
 import type { ResearchDatabaseSetup } from "@legalwork/types/legal-research";
 import type { WikiSuggestion, WikiSuggestionInput, WikiContribution } from "@legalwork/types/wiki-suggestions";
@@ -1980,7 +1981,22 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
         timeoutMs: timeouts.config,
       }),
     capabilities: () => requestJson<LegalworkServerCapabilities>(baseUrl, "/capabilities", { token, hostToken, timeoutMs: timeouts.capabilities }),
+    firstProjectSuggestions: (language: "de" | "en", signal: AbortSignal, source: "mail" | "files") =>
+      requestJson<{ projects: FirstProjectSuggestion[] }>(baseUrl, "/onboarding/project-suggestions", {
+        token, hostToken, method: "POST", body: { language, source }, signal, timeoutMs: 28000,
+      }),
+    firstProjectChatSuggestions: (language: "de" | "en", signal: AbortSignal, { name, client, matter }: FirstProjectDetails) =>
+      requestJson<{ projects: FirstProjectSuggestion[] }>(baseUrl, "/onboarding/project-suggestions", {
+        token, hostToken, method: "POST", body: { language, source: "manual", project: { name, client, matter } }, signal, timeoutMs: 18000,
+      }),
     connectorSettings: (id: string) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, timeoutMs: timeouts.config }),
+    // The Calendar page's own event changes; each rejects an event changed at the provider since it was read.
+    createConnectedCalendarEvent: (connectorId: string, input: ConnectorCalendarEventFields & { connectionId: string; calendarId: string; googleMeet?: boolean; teams?: boolean }) =>
+      requestJson<ConnectorCalendarEvent>(baseUrl, `/connectors/${encodeURIComponent(connectorId)}/calendar-events`, { token, hostToken, method: "POST", body: input, timeoutMs: 60_000 }),
+    updateConnectedCalendarEvent: (connectorId: string, input: { connectionId: string; calendarId: string; eventId: string; etag: string; scope: ConnectorCalendarEventScope; notify: boolean; googleMeet?: boolean; changes: Partial<ConnectorCalendarEventFields> }) =>
+      requestJson<ConnectorCalendarEvent>(baseUrl, `/connectors/${encodeURIComponent(connectorId)}/calendar-events/update`, { token, hostToken, method: "POST", body: input, timeoutMs: 60_000 }),
+    deleteConnectedCalendarEvent: (connectorId: string, input: { connectionId: string; calendarId: string; eventId: string; etag: string; scope: ConnectorCalendarEventScope; notify: boolean }) =>
+      requestJson<{ ok: true; eventId: string }>(baseUrl, `/connectors/${encodeURIComponent(connectorId)}/calendar-events/delete`, { token, hostToken, method: "POST", body: input, timeoutMs: 60_000 }),
     connectorSavedStatus: (id?: string) => requestJson<ConnectorStatus>(baseUrl, id ? `/connectors/${encodeURIComponent(id)}/saved` : "/connectors/saved", { token, hostToken, timeoutMs: timeouts.status }),
     setConnectorSettings: (id: string, writeAccess: boolean) => requestJson<ConnectorWriteSetting>(baseUrl, `/connectors/${encodeURIComponent(id)}/settings`, { token, hostToken, method: "PUT", body: { writeAccess }, timeoutMs: timeouts.config }),
     connectorStatus: (id?: string, forceRefresh = false) => requestJson<ConnectorStatus>(baseUrl, id ? `/connectors/${encodeURIComponent(id)}${forceRefresh ? "?refresh=true" : ""}` : "/connectors", { token, hostToken, timeoutMs: 120_000 }),
@@ -2083,7 +2099,7 @@ export function createLegalworkServerClient(options: { baseUrl: string; token?: 
     getProjectDetails: (workspaceId: string) => requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project`, { token, hostToken }),
     updateProjectDetails: (workspaceId: string, payload: { revision: number; fields: ProjectField[] }) =>
       requestJson<ProjectDetails>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/project`, { token, hostToken, method: "PATCH", body: payload }),
-    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[]; folders?: ProjectFolderInput[] }) =>
+    createLocalWorkspace: (payload: { folderPath?: string; folderMode?: "default" | "selected"; name: string; preset: string; templateId?: string | null; templateLanguage?: "en" | "de"; projectFields?: ProjectField[]; firstProjectRecords?: Pick<FirstProjectDetails, "client" | "matter">; matters?: ProjectRecordReference; remoteFolders?: RemoteFolderSelection[]; initializeFromFolders?: boolean; fromRemoteFolder?: boolean ; localFolders?: string[]; folders?: ProjectFolderInput[] }) =>
       requestJson<WorkspaceList>(baseUrl, "/workspaces/local", {
         token,
         hostToken,

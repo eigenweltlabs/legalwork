@@ -38,7 +38,8 @@ export function FileSidebars(props: {
 
   return (
     <>
-      <ResizableHandle withHandle className={props.active ? undefined : "hidden"} />
+      {/* No line between the content and the open panel: the panel draws the rounded seam itself. */}
+      <ResizableHandle withHandle className={props.active ? "bg-transparent [&>div]:opacity-0 hover:[&>div]:opacity-100" : "hidden"} />
       <ResizablePanel
         id="file-navigation"
         panelRef={panelRef}
@@ -53,10 +54,10 @@ export function FileSidebars(props: {
           if (props.active && size.inPixels > 0) expandedWidth.current = size.inPixels;
           props.onResize?.(size.inPixels);
         }}
-        className="min-h-0 overflow-hidden"
+        className={props.active ? "lw-right-sidebar min-h-0 !overflow-visible" : "min-h-0 overflow-hidden"}
       >
         {(["memory", "files", "wiki"] satisfies FileSidebarItem[]).map((kind) => (
-          <div key={kind} hidden={props.active !== kind} className="h-full min-h-0" data-file-sidebar={kind}
+          <div key={kind} hidden={props.active !== kind} className="h-full min-h-0 overflow-hidden" data-file-sidebar={kind}
             // Mark after row/selection handlers have finished replacing drag payloads.
             onDragStart={event => event.dataTransfer.setData(FILE_SIDEBAR_DRAG_TYPE, "")}>
             {props.active === kind || visited.includes(kind) ? props[kind] : null}

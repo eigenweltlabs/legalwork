@@ -79,7 +79,7 @@ If the assistant reaches a sign-in page without a saved login, it can show **Sig
 
 On the local desktop, open **Settings > Secrets > Browser passwords > Add password**. Enter a **Name**, the **Website** (a complete HTTPS address), an optional **Username**, and the **Password**, then choose **Save**. The main domain and its subdomains share the saved password. For example, `example.com`, `www.example.com` and `login.example.com` use the same entry. Scheme and port must still match; paths are ignored. Independently owned hosted sites, such as `a.github.io` and `b.github.io`, remain separate. HTTP is supported only for localhost development pages.
 
-Saving one from any chat or onboarding makes it available across your chats on this installation. It does not create a skill or plugin. A research destination can be linked to the same login without changing which sign-in domains are allowed.
+Saving one from a chat or Wiki setup makes it available across your chats on this installation. It does not create a skill or plugin. A research destination can be linked to the same login without changing which sign-in domains are allowed.
 
 Ask the assistant to open that website and use the saved entry to fill the password field. It can find entries for the current website by name and username, then fill by ID without a password value in its tool arguments or results. The same browser tab remains available for you to inspect, take over and continue using. Filling alone does not press the sign-in button. If you ask the assistant to sign in, it can fill the observed fields and press that button together, then check the result. A two-step login requires checking the next page before entering the password; complete any MFA or CAPTCHA yourself when needed. No engine restart or **Apply changes** action is needed for browser passwords.
 
@@ -97,7 +97,7 @@ In **Tool Permissions**, inspect the displayed rule for the operation before cha
 
 ## Sandboxing
 
-During onboarding, the **Sandboxing** switch appears below the tool approval switches and is off by default. Turn it on to run commands inside a protected environment. **Sandbox network traffic** appears only while sandboxing is on; use it to control internet access for commands, page reads and web searches. Model connections, connected apps and browser tools keep their own permissions. Manage sandbox settings, status and recovery in **Settings > Tool Permissions**. Firm policy can restrict these settings.
+Find **Sandboxing** in **Settings > Tool Permissions**. It is off by default. Turn it on to run commands inside a protected environment. **Sandbox network traffic** appears only while sandboxing is on. Use it to control internet access for commands, page reads and web searches. Model connections, connected apps and browser tools keep their own permissions. Manage sandbox settings, status and recovery in **Settings > Tool Permissions**. Firm policy can restrict these settings.
 
 To change one chat, open the **shield icon** in the top-right corner of the conversation. Choose **Use application default**, **Sandbox on**, or **Sandbox off**. With sandboxing on, open the network submenu to allow, block, or approve network traffic. The choice applies to that chat and its child agents; other chats keep their own settings. Choose **Use application default** to remove the chat override. Changing the chat's settings stops its running commands. An enforced firm policy hides this menu; view the managed setting in **Settings > Tool Permissions**.
 

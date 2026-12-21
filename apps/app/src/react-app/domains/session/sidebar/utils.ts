@@ -50,6 +50,21 @@ export const getRootSessions = (sessions: WorkspaceSessionGroup["sessions"]) => 
 export const compareSessionRecency = (a: SessionListItem, b: SessionListItem) =>
   (b.time?.updated ?? b.time?.created ?? 0) - (a.time?.updated ?? a.time?.created ?? 0);
 
+export function allProjectSessions(groups: WorkspaceSessionGroup[], pinnedIds?: ReadonlySet<string>) {
+  const seen = new Set<string>();
+  return groups.flatMap(group => {
+    const active = group.sessions.filter(session => !isSessionArchived(session));
+    const roots = new Set(getRootSessions(active).map(session => session.id));
+    return active.filter(session => {
+      // Explicit pins also surface child chats in the global pinned section.
+      if ((!roots.has(session.id) && !pinnedIds?.has(session.id)) || seen.has(session.id)) return false;
+      seen.add(session.id);
+      return true;
+    }).map(session => ({ session, workspace: group.workspace }));
+  })
+    .sort((a, b) => compareSessionRecency(a.session, b.session));
+}
+
 /** Five latest conversations, independent of pinning or manual ordering. */
 export const getRecentProjectSessions = (sessions: SessionListItem[]) =>
   getRootSessions(sessions.filter((session) => !isSessionArchived(session)))

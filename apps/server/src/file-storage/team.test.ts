@@ -133,6 +133,17 @@ afterAll(async () => {
 });
 
 describe("team storage sync", () => {
+  test("a historical native drive stays out of team storage, including cached outage entries", async () => {
+    const feed = snapshot();
+    const mirror = storageInputSchema.parse({ name: "Old", config: { kind: "drive", place: { kind: "cloud", service: "LegalWork", path: "" } } });
+    payload = { ...feed, connections: [...feed.connections, { ...feed.connections[0], id: crypto.randomUUID(), input: mirror }] };
+    const team = new TeamStorage(config);
+    expect((await team.list("storage-team")).connections.map(item => item.id)).toEqual(["team:" + id]);
+    setSystemTime(Date.now() + 30_001);
+    status = 503;
+    const offline = await team.list("storage-team");
+    expect(offline.unavailable?.map(item => item.root.id)).toEqual(["team:" + id]);
+  });
   test("retries a successful feed when the same member's token rotates in flight", async () => {
     const team = new TeamStorage(config);
     hold = true;

@@ -13,8 +13,7 @@ import { cn } from "@/lib/utils";
 import { ProjectFolderIcon } from "./project-sync";
 import { useProjectSyncStore } from "./project-sync-store";
 import { SectionHeading } from "../../design-system/surface";
-import { allProjectSessions, SessionProjectHover } from "../session/sidebar/session-project-hover";
-import { workspaceLabel } from "../session/sidebar/utils";
+import { allProjectSessions, workspaceLabel } from "../session/sidebar/utils";
 import { useProjectFavoritesStore } from "./project-favorites-store";
 import { useShellConfig, type ProjectNavKey } from "../../shell/shell-config";
 import { SIDEBAR_ITEMS } from "../session/sidebar/sidebar-customization";
@@ -187,13 +186,13 @@ function ProjectRow({ group, updated, ...props }: Props & { group: WorkspaceSess
           })}
         </nav>
         <div className="space-y-0.5">
-          {sessions.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map(({ session }) => <SessionProjectHover key={session.id} session={session} projectName={name}>
-            <button type="button" className={cn(rowGrid, "group min-h-9 w-full cursor-pointer rounded-lg px-2 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring")} onClick={() => props.onOpenSession(id, session.id)}>
+          {sessions.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE).map(({ session }) => (
+            <button key={session.id} type="button" className={cn(rowGrid, "group min-h-9 w-full cursor-pointer rounded-lg px-2 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring")} onClick={() => props.onOpenSession(id, session.id)}>
               <span className="flex min-w-0 items-center gap-2.5 pl-12"><MessageSquare className="size-3.5 shrink-0 text-muted-foreground/65" /><span className="truncate text-[13px]">{getDisplaySessionTitle(session.title)}</span></span>
               <Updated timestamp={session.time?.updated ?? session.time?.created ?? 0} />
               <span className="flex justify-end" aria-hidden><ArrowUpRight className="mr-2 size-3.5 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" /></span>
             </button>
-          </SessionProjectHover>)}
+          ))}
         </div>
         {!sessions.length && <p className="py-3 pl-14 text-xs text-muted-foreground">{t(group.status === "loading" ? "workspace.loading_tasks" : group.status === "error" ? "sidebar.sessions_unavailable" : "projects.no_sessions")}</p>}
         {pages > 1 && <Pagination current={current} pages={pages} onChange={setPage} />}

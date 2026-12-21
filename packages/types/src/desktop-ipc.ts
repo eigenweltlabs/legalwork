@@ -473,8 +473,8 @@ export type DesktopCommandMap = {
 
   // Dialogs
   pickDirectory: {
-    args: [options?: { title?: string; defaultPath?: string; multiple?: boolean }];
-    result: string | string[] | null;
+    args: [options?: { title?: string; defaultPath?: string; multiple?: boolean; forConnection?: boolean }];
+    result: string | string[] | null | { kind: "legal-storage" };
   };
   pickFile: {
     args: [
