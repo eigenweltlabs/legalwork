@@ -8,7 +8,7 @@ Use Calendar to see when work is due and keep deadline records with their suppor
 
 Open **Calendar** in the main navigation for the combined view, or a project's **Calendar** for that project's entries. The combined view includes accessible local/shared projects and dated Inbox tasks. Use **Connected calendars** to show or hide calendars from your connected Google and Outlook accounts. To connect an account, open **Add > Plugins**, select **Google Calendar** or **Outlook Calendar**, and complete the connection.
 
-Choose **Day**, **Week**, **Month** or **Agenda**. Week is the initial view. Scroll horizontally in Week to move continuously into earlier or later weeks. The arrow buttons and **Today** remain available. Move between dates or return to today, and use the filters to narrow the displayed work. Opening a task opens its normal task detail without turning it into a separate deadline. A task without a date will not appear as a dated entry. Project Home also shows upcoming active deadlines and a **View all** action.
+Choose **Day**, **Week**, **Month** or **Agenda**. Week is the initial view. Scroll horizontally in Week to move continuously into earlier or later weeks. The arrow buttons and **Today** remain available. Move between dates or return to today, and use the filters to narrow the displayed work. Opening a task opens its normal task detail without turning it into a separate deadline. A task without a date will not appear as a dated entry. In a project's **Project details** sidebar, select the deadline under **Next deadline** to open the next active deadline within 90 days. Choose **+ > More > Calendar** in the workspace tab bar to open the project calendar.
 
 In Day and Week, use **−** and **+** beside the time-zone label, pinch on the trackpad, or hold Ctrl/Cmd while scrolling to zoom the time scale. Short blocks retain their readable minimum height; longer blocks grow with their actual duration. Zoom changes the display only and is remembered between visits. Ordinary scrolling still moves through the day.
 
@@ -67,10 +67,10 @@ LegalWork can't undo a deletion.
 1. Open the intended project's Calendar and choose **Create**. In the combined calendar, choose the project in the **Calendar** chip.
 2. Enter a clear title, the confirmed due date and useful context. Set the assignee and reminders where needed. Check the time zone and any existing time-of-day information.
 3. Attach the source document by selecting a project file, uploading it or dropping it into the dialog. Link a relevant project chat if useful.
-4. Choose **Link records** to select the related Back Office records. You can search across models or narrow the list to one model.
+4. Choose **Link records** to select the related Back Office records: matters, clients, people and organisations, and any type your firm added a link field for under **Back Office > Data model** (on Deadlines). Search, or narrow the list to one type.
 5. Choose **Create**, then open the entry again to check the date, project, attachments and reminder settings.
 
-To update links, open the deadline, choose **Link records**, and select or deselect records. **Save** applies the changes. **Cancel** discards the link edits.
+To update links, open the deadline, choose **Link records**, and select or deselect records. **Save** applies the changes. **Cancel** discards the link edits. The links also show as the deadline's columns in **Back Office > More > Deadlines**; choose **Deadlines** in Calendar to open that table.
 
 The manual date entry is available without a calculation skill. **Entered manually** describes how a date was recorded; it is not a legal verification. Editing an imported or recurring entry preserves advanced properties that the simple dialog does not expose. Do not assume a date edit has rewritten an entire recurring series.
 
@@ -86,7 +86,7 @@ Calculated and imported dates can show **Needs review**. Inspect the source and 
 
 Reminders notify you; they do not file a document or execute a workflow. Local reminders can work offline while the runtime is running. Shared reminder delivery depends on the firm's service; desktop notifications arrive while the desktop is running or after it reconnects. This calendar does not promise reminder emails or mobile push notifications. Check OS notification permissions as well as the entry's reminders.
 
-Open the entry's history to inspect revisions. If two computers edit the same record, resolve the reported conflict rather than assuming the last date you typed replaced the other version. Deleted entries have restore controls. Removing an attachment from an entry removes its link, not the source project file.
+Open the entry's history to inspect revisions. If you and a colleague change the same entry before it syncs, the calendar shows your version and reports the conflict: choose **Keep your version** or **Use shared version**. Until you choose, the entry cannot be changed. If your firm's sync is unavailable, the firm's entries stay in your calendar and can be edited; they go back to the firm when sync works again. Deleted entries have restore controls. Removing an attachment from an entry removes its link, not the source project file.
 
 ## Share or subscribe
 

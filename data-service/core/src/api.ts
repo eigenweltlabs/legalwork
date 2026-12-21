@@ -5,7 +5,7 @@
 // the platform where a firm's data is first and use the
 // handover queue, the directory feed or the workflow mirror instead.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./db/client.ts";
 import { withServiceDatabase, withTenantDatabase } from "./db/context.ts";
@@ -20,17 +20,17 @@ import {
   dmsBlobs, dmsChunks, dmsFolderMembers, hubItems, intakeTasks, orgPolicies, orgStorageConnections, projectFolders, projectItems, projectMembers, projects,
 } from "./db/schema.ts";
 import { dropObjects } from "./storage/object-store.ts";
-import { putAttachment, listAttachments } from "./tasks/attachment-storage.ts";
+import { deleteAttachmentsOfEndpoint as deleteEndpointAttachments, putAttachment, listAttachments } from "./tasks/attachment-storage.ts";
 import { serializeTasks, taskQuery, type IntakeTaskWire } from "./tasks/wire.ts";
 import { eraseOrgProjectFiles } from "./projects/storage.ts";
 import { openSecretForMove } from "./secrets/moving.ts";
+import { settleIntakeCounts, settleIntakeTask, withTaskRecords } from "./back-office/task-records.ts";
 
 export { isMoveKey, moveKeyDigest } from "./secrets/moving.ts";
 
 export { enforcedOrgPolicy, getOrgPolicy as orgPolicy, getOrgPolicyRevision as policyRevision } from "./org-policy/service.ts";
 export { processObjectDeletions } from "./storage/object-deletions.ts";
 export { collectCloudCalendarReminders } from "./calendar/service.ts";
-export { deleteAttachmentsOfEndpoint } from "./tasks/attachment-storage.ts";
 export type { IntakeTaskWire } from "./tasks/wire.ts";
 
 // --- Tasks intake files ----------------------------------------------------------
@@ -55,13 +55,18 @@ export type IntakeTaskInput = {
 
 export type IntakeTaskFile = { filename: string; contentType: string; bytes: Buffer };
 
-/** Files a task and then its attachments; answers the task's id. */
+/**
+ * Files a task and then its attachments; answers the task's id. Once the firm's tasks are
+ * records, the task's record is written with its row, and its counts after the files.
+ */
 export async function fileIntakeTask(input: IntakeTaskInput, files: readonly IntakeTaskFile[]): Promise<string> {
-  const [task] = await db.insert(intakeTasks).values(input).returning({ id: intakeTasks.id });
+  const id = input.id ?? randomUUID();
+  await settleIntakeTask(input.orgId, id, () => db.insert(intakeTasks).values({ ...input, id }));
   for (const file of files) {
-    await putAttachment({ taskId: task.id, filename: file.filename, contentType: file.contentType, bytes: file.bytes });
+    await putAttachment({ taskId: id, filename: file.filename, contentType: file.contentType, bytes: file.bytes });
   }
-  return task.id;
+  if (files.length) await settleIntakeTask(input.orgId, id);
+  return id;
 }
 
 /**
@@ -80,10 +85,13 @@ export async function fileMissingAttachments(taskId: string, files: readonly Int
     await putAttachment({ taskId, filename: file.filename, contentType: file.contentType, bytes: file.bytes });
     filed += 1;
   }
+  // Its record too, when an earlier try stopped before it was complete.
+  const [task] = await db.select({ orgId: intakeTasks.orgId }).from(intakeTasks).where(eq(intakeTasks.id, taskId));
+  if (task) await settleIntakeTask(task.orgId, taskId);
   return filed;
 }
 
-/** The task each submission became, by submission id. */
+/** The task each submission became, by submission id (the row links them; its record has its id). */
 export async function taskIdsOfSubmissions(orgId: string, submissionIds: readonly string[]): Promise<Map<string, string>> {
   if (submissionIds.length === 0) return new Map();
   const rows = await db
@@ -93,36 +101,43 @@ export async function taskIdsOfSubmissions(orgId: string, submissionIds: readonl
   return new Map(rows.flatMap((row) => (row.submissionId ? [[row.submissionId, row.id] as const] : [])));
 }
 
-/** The task one submission became, as the task API shows it, for the submission archive. */
+/** The task one submission became, as the task API shows it (from its record, once tasks are records), for the submission archive. */
 export async function taskOfSubmission(orgId: string, submissionId: string): Promise<IntakeTaskWire | null> {
   const rows = await taskQuery()
     .where(and(eq(intakeTasks.orgId, orgId), eq(intakeTasks.submissionId, submissionId)))
     .limit(1);
-  return (await serializeTasks(rows))[0] ?? null;
+  return (await serializeTasks(await withTaskRecords(orgId, rows)))[0] ?? null;
 }
 
-/** What re-running triage on a submission's task reads. */
+/** What re-running triage on a submission's task reads (its title and description from its record, once tasks are records). */
 export async function taskForRetriage(
   orgId: string,
   submissionId: string,
 ): Promise<{ id: string; title: string; description: string; attachmentFilenames: string[] } | null> {
-  const [task] = await db
-    .select({ id: intakeTasks.id, title: intakeTasks.title, description: intakeTasks.description })
-    .from(intakeTasks)
+  const [row] = await taskQuery()
     .where(and(eq(intakeTasks.orgId, orgId), eq(intakeTasks.submissionId, submissionId)))
     .limit(1);
-  if (!task) return null;
-  const attachments = await listAttachments(task.id);
-  return { ...task, attachmentFilenames: attachments.map((file) => file.filename) };
+  if (!row) return null;
+  const [{ id, title, description }] = await withTaskRecords(orgId, [row]);
+  return { id, title, description, attachmentFilenames: (await listAttachments(id)).map((file) => file.filename) };
 }
 
-/** Records a fresh triage on a task and answers the task as the API shows it. */
+/**
+ * Removes the attachments of every task an endpoint received, just before the endpoint is
+ * deleted (its cascade would leave their objects in storage); the records of those tasks
+ * get their `attachmentCount` again.
+ */
+export async function deleteAttachmentsOfEndpoint(endpointId: string): Promise<void> {
+  for (const { orgId, taskId } of await deleteEndpointAttachments(endpointId)) await settleIntakeCounts(orgId, taskId);
+}
+
+/** Records a fresh triage on a task (and its record) and answers the task as the API shows it. */
 export async function applyTriage(
   orgId: string,
   taskId: string,
   assignment: { assigneeUserId: string | null; note: string; workflowHubItemId: string | null; workflowVersion: number | null },
 ): Promise<IntakeTaskWire | null> {
-  await db
+  await settleIntakeTask(orgId, taskId, () => db
     .update(intakeTasks)
     .set({
       assigneeUserId: assignment.assigneeUserId,
@@ -131,9 +146,9 @@ export async function applyTriage(
       workflowVersion: assignment.workflowVersion,
       updatedAt: new Date(),
     })
-    .where(and(eq(intakeTasks.id, taskId), eq(intakeTasks.orgId, orgId)));
+    .where(and(eq(intakeTasks.id, taskId), eq(intakeTasks.orgId, orgId))));
   const rows = await taskQuery().where(and(eq(intakeTasks.id, taskId), eq(intakeTasks.orgId, orgId))).limit(1);
-  return (await serializeTasks(rows))[0] ?? null;
+  return (await serializeTasks(await withTaskRecords(orgId, rows)))[0] ?? null;
 }
 
 // --- Workflows intake may pick ------------------------------------------------------
@@ -165,7 +180,11 @@ export async function removeMemberFromFirmData(orgId: string, userId: string): P
     );
 }
 
-/** What goes with a firm that leaves: storage settings, policies, project documents, notes and reviews, Legal storage's contents. */
+/**
+ * What goes with a firm that leaves: storage settings, policies, project documents, the notes and reviews of the
+ * old item sync, Legal storage's contents. Not Back Office: since template 12 a project's notes and reviews are its
+ * records and record files, which this does not erase (CHANGELOG, "a firm that leaves").
+ */
 export async function eraseFirmData(orgId: string): Promise<void> {
   await db.delete(orgStorageConnections).where(eq(orgStorageConnections.orgId, orgId));
   // With its history and encrypted secrets (cascade).
@@ -188,7 +207,8 @@ const ORG_COLUMN_TABLES = new Set<string>([
   "projects", "calendar_feeds", "hub_items", "hub_secrets", "org_storage_connections", "org_policies",
   "org_policy_revisions", "org_policy_secrets", "desktop_settings", "intake_tasks", "intake_task_notes",
   "back_office_models", "back_office_records", "native_record_links", "native_link_receipts",
-  "back_office_operations", "back_office_audit", "back_office_files", "data_dir_submissions",
+  "back_office_operations", "back_office_audit", "back_office_files", "back_office_history_releases", "back_office_erasures", "back_office_record_versions", "back_office_time_states", "back_office_invoice_numbers",
+  "data_dir_submissions",
   "dms_folders", "dms_folder_members", "dms_files", "dms_revisions", "dms_chunks", "dms_blobs", "dms_audit", "project_folders", "project_items",
 ]);
 /** Where rows keep the object-store keys of their bytes. */
@@ -320,13 +340,18 @@ export async function recordCalendarFeedLinks(orgId: string, feeds: readonly { h
  * the objects behind them through the deletion queue. The transaction names
  * the firm, which is what lets the Back Office triggers accept the deletes
  * (erase_moved_firm_back_office); the signed revision stream stays without its content key.
+ * Tasks' notes and attachments are deleted by name: since 0011 they hang on a row or a record.
  */
 export async function eraseHostedCopy(orgId: string): Promise<void> {
   await withServiceDatabase("data-service/erase-hosted-copy", async () => await db.transaction(async (tx) => {
     await tx.execute(sql`SELECT set_config('app.erase_moved_firm', ${orgId}, true)`);
+    // A task's attachments (their objects through the deletion queue) and notes, of its row or its record: nothing cascades to them (0011).
+    await tx.execute(sql`DELETE FROM intake_attachments WHERE task_id IN (SELECT id FROM intake_tasks WHERE org_id = ${orgId}
+      UNION ALL SELECT id FROM back_office_records WHERE org_id = ${orgId})`);
     for (const table of [
-      "native_link_receipts", "native_record_links", "back_office_files", "back_office_operations",
-      "back_office_records", "back_office_models",
+      "intake_task_notes",
+      "native_link_receipts", "native_record_links", "back_office_files", "back_office_operations", "back_office_record_versions", "back_office_time_states", "back_office_invoice_numbers",
+      "back_office_records", "back_office_history_releases", "back_office_erasures", "back_office_models",
       "intake_tasks", "desktop_settings", "hub_items", "org_storage_connections", "org_policies",
       // Legal storage, with what is in it (cascade); its history, revisions and chunks only in this transaction.
       "dms_folders", "dms_blobs", "dms_chunks", "dms_audit",

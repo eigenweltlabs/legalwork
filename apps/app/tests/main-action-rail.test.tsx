@@ -98,7 +98,7 @@ test("the chat cog only edits inner sidebar controls, even with custom pinned ap
   const html = render({ ...DEFAULT_SHELL_CONFIG, navOrder: order, sectionProjects: false }, "/home", <SidebarCustomization onDone={noop} />);
   expect(html).toContain("Customize chat sidebar");
   const rows = [...html.matchAll(/role="checkbox" aria-checked="(true|false)"[^>]*>.*?<span class="truncate">([^<]+)<\/span>/g)].map(([, checked, label]) => `${label}:${checked}`);
-  expect(rows).toEqual(["Project and chat buttons:true", "Pinned Sessions:true", "Pinned Projects:true", "Shared Projects:true", "Projects:false", "Recent Sessions:true", "Sort projects by name:false"]);
+  expect(rows).toEqual(["Project and chat buttons:true", "Pinned Chats:true", "Pinned Projects:true", "Shared Projects:true", "Projects:false", "Recent Chats:true", "Sort projects by name:false"]);
   expect(html).toContain("Reorder Projects");
   for (const label of ["Main actions", "Add apps", "App Store", "Home", "Your assistant", "Files", "Deadline register", "Intake form"]) {
     expect(html).not.toContain(label);

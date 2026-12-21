@@ -77,7 +77,8 @@ function origin(key: Field, sources: TimePolicy[], effective: Effective) {
     .reverse()
     .find((p) => p[key] !== undefined);
 }
-export function EffectiveTerms({ state, context }: { state: TimesheetState; context: BillingContext }) {
+/** `finance` false: the firm sent no rates or currencies, so none are listed. */
+export function EffectiveTerms({ state, context, finance = true }: { state: TimesheetState; context: BillingContext; finance?: boolean }) {
   const sources = applicable(state.policies, context);
   const effective = resolveTimePolicy(
     state.policies,
@@ -86,7 +87,7 @@ export function EffectiveTerms({ state, context }: { state: TimesheetState; cont
     context.date,
     context.projectId,
   );
-  const display = fields.map((key) => ({
+  const display = fields.filter(key => finance || (key !== "hourlyRate" && key !== "currency")).map((key) => ({
     id: key as string,
     label: t(labels[key]),
     value: valueOf(key, effective, state),
@@ -100,6 +101,7 @@ export function EffectiveTerms({ state, context }: { state: TimesheetState; cont
     activityLabels: "back_office.billing.activity_label",
   } as const;
   for (const map of Object.keys(maps) as (keyof typeof maps)[]) {
+    if (map === "workerRates" && !finance) continue;
     for (const [key, val] of Object.entries(effective[map])) {
       const from = sources.findLast((source) => source[map]?.[key] !== undefined);
       const context =

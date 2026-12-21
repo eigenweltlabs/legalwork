@@ -1605,7 +1605,7 @@ function applyEvent(
         ? { text: usageLimitStop }
         : stopped
           ? { text: t("chat.stopped") }
-          : describeChatError(error, "Session failed", provider);
+          : describeChatError(error, undefined, provider);
       const text = described.text;
       useComposerStateStore.getState().setQueuePaused(sessionId, true);
       if (stopped)

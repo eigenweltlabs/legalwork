@@ -1,5 +1,5 @@
-import { nativeKind,nativeModel } from "./native-model";
-import { displayBackOfficeObject, displayBackOfficeField, backOfficeFieldTypeLabel } from "./labels";
+import { FolderCreationSettings, FolderFieldOptions, folderOptions, type FilingChange } from "./model-folders";
+import { displayBackOfficeObject, displayBackOfficeField, backOfficeFieldTypeLabel, folderFieldLabel } from "./labels";
 import { useState } from "react";
 import {
   ArrowUpRight,
@@ -18,21 +18,31 @@ import { Tag } from "twenty-ui/primitives/data-display";
 import { Breadcrumb, ListItem, Tabs } from "twenty-ui/primitives/navigation";
 import {
   BackOfficeFieldSchema,
+  FolderFieldSchema,
+  folderFields,
+  backOfficeModelBlock,
   isInternalBackOfficeObject,
   isOrderedListField,
   BackOfficeObjectSchema,
   type BackOfficeModel,
   type BackOfficeObject,
   type BackOfficeField,
+  type FolderField,
 } from "@legalwork/types/back-office";
 import type { ModelPreview } from "./api";
 import { FieldIcon } from "./record-values";
 import { ObjectIcon } from "./object-icon";
 import { DirectoryDialog, DirectorySelect } from "./twenty-controls";
 import { quickCreateFieldIds } from "./record-creation-values";
+import { AccessRuleSettings } from "./access-rule-settings";
+import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 
-const basicFieldTypes: BackOfficeField["type"][] = [
+// Folder fields share the editor, but their values are managed by the folder directory.
+type ModelField = BackOfficeField | FolderField;
+const fieldLabel = (field: ModelField, objectId: string) =>
+  field.type === "folder" ? folderFieldLabel(field) : displayBackOfficeField(field, objectId).label;
+const basicFieldTypes: ModelField["type"][] = [
   "text",
   "number",
   "boolean",
@@ -45,16 +55,24 @@ const basicFieldTypes: BackOfficeField["type"][] = [
   "currency",
   "email",
   "file",
+  "folder",
 ];
+const fieldTypes: ModelField["type"][] = [...basicFieldTypes, "relation"];
 
 export function ModelEditor({
+  client,
+  team,
   model,
   editable: canEditModel,
   orderedListFields,
   onSave,
   onPreview,
   onRecords,
+  onRuleChanged,
 }: {
+  client: LegalworkServerClient;
+  team: boolean;
+  onRuleChanged: () => Promise<void>;
   model: BackOfficeModel;
   editable: boolean;
   orderedListFields: boolean;
@@ -69,11 +87,14 @@ export function ModelEditor({
   const [selectingType, setSelectingType] = useState(false);
   const [typeQuery, setTypeQuery] = useState("");
   const [adding, setAdding] = useState<"object" | "field" | null>(null);
-  const [editing, setEditing] = useState<BackOfficeField | null>(null);
+  const [editing, setEditing] = useState<ModelField | null>(null);
   const [label, setLabel] = useState("");
   const [plural, setPlural] = useState("");
+  const [objectNames, setObjectNames] = useState({ label: "", plural: "" });
   const [quickFields, setQuickFields] = useState<string[]>([]);
-  const [fieldType, setFieldType] = useState<BackOfficeField["type"]>("text");
+  const [fieldType, setFieldType] = useState<ModelField["type"]>("text");
+  const [folder, setFolder] = useState(() => folderOptions.parse({}));
+  const [filingChanges, setFilingChanges] = useState<Record<string, FilingChange>>({});
   const [options, setOptions] = useState("");
   const [target, setTarget] = useState("");
   const [multiple, setMultiple] = useState(false);
@@ -86,11 +107,21 @@ export function ModelEditor({
     model: BackOfficeModel;
     preview: ModelPreview;
   } | null>(null);
-  const supported = (type: BackOfficeField["type"]) => orderedListFields || !isOrderedListField(type);
-  const shownObjects = [...model.objects,nativeModel("task"),nativeModel("deadline")];
-  const object = shownObjects.find(o => o.id === objectId);
+  const object = model.objects.find(o => o.id === objectId);
+  const foldersFor = (item: BackOfficeObject) => model.templateVersion >= 14 ? folderFields(item) : [];
+  const folders = object ? foldersFor(object) : [];
+  const changedFolders = Object.keys(filingChanges).length
+    ? folders.map(field => ({ ...field, ...filingChanges[field.id] }))
+    : undefined;
+  const lockedType = editing?.type === "folder" || editing?.protected;
+  // Changing an existing field between stored values and folder links would lose its data.
+  const supported = (type: ModelField["type"]) => type === "folder"
+    ? model.templateVersion >= 14 && (editing ? editing.type === "folder" : folders.length < 30)
+    : orderedListFields || !isOrderedListField(type);
+  // A type of the firm's own under the id of a built-in type holds the template upgrade back.
+  const block = backOfficeModelBlock(model);
   const displayedObject = object && displayBackOfficeObject(object);
-  const editable = canEditModel && !nativeKind(objectId ?? "");
+  const editable = canEditModel;
   const commit = async (next: BackOfficeModel) => {
     setSaving(true);
     setError("");
@@ -139,23 +170,28 @@ export function ModelEditor({
     setOptions("");
     setTarget("");
     setFieldType(relation ? "relation" : "text");
+    setFolder(folderOptions.parse({}));
     setMultiple(false);
     setVisibility("normal");
     setRequired(false);
     setError("");
   };
-  const editField = (field: BackOfficeField) => {
+  const editField = (field: ModelField) => {
     setAdding("field");
     setSelectingType(false);
     setEditing(field);
-    setLabel(object ? displayBackOfficeField(field, object.id).label : field.label);
+    setLabel(object ? fieldLabel(field, object.id) : field.label);
     setFieldType(field.type);
+    setError("");
+    if (field.type === "folder") {
+      setFolder(folderOptions.parse(field));
+      return;
+    }
     setOptions(field.options.join(", "));
     setTarget(field.target ?? "");
     setMultiple(field.multiple);
     setVisibility(field.visibility);
     setRequired(field.required);
-    setError("");
   };
   const openObject = (id: string) => {
     setObjectId(id);
@@ -163,8 +199,8 @@ export function ModelEditor({
     setTab("fields");
     setError("");
   };
-  const rows = object?.fields.filter((field) =>
-    displayBackOfficeField(field, object.id).label.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
+  const rows = object && [...object.fields, ...folders].filter((field) =>
+    fieldLabel(field, object.id).toLocaleLowerCase().includes(query.toLocaleLowerCase()),
   );
   const editorTitle = adding === "object" ? t("back_office.new_object") : editing ? t("back_office.edit_field") : t("back_office.new_field");
   const changeLabel = (action: string) => {
@@ -227,9 +263,10 @@ export function ModelEditor({
           onValueChange={(value) => {
             if (typeof value === "string") {
               setTab(value);
-              setLabel(displayBackOfficeObject(object).label);
+              const { label, plural } = displayBackOfficeObject(object);
+              setObjectNames({ label, plural });
               setQuickFields(quickCreateFieldIds(object));
-              setPlural(displayBackOfficeObject(object).plural);
+              setFilingChanges({});
             }
           }}
         >
@@ -253,15 +290,16 @@ export function ModelEditor({
         </Tabs.Root>
       )}
       <div className="bo-model-content">
-        {object && tab === "settings" ? (
+        {object && tab === "settings" ? (<>
           <form
             className="bo-form"
             onSubmit={(event) => {
               event.preventDefault();
               void applyObject({ ...object,
-                label: label === displayedObject?.label ? object.label : label,
-                plural: plural === displayedObject?.plural ? object.plural : plural,
+                label: objectNames.label === displayedObject?.label ? object.label : objectNames.label,
+                plural: objectNames.plural === displayedObject?.plural ? object.plural : objectNames.plural,
                 quickCreateFields: quickFields,
+                ...(changedFolders && { folderFields: changedFolders }),
               });
             }}
           >
@@ -270,8 +308,8 @@ export function ModelEditor({
               {t("plugin_create.name")}
               <Input
                 required
-                value={label}
-                onChange={(event) => setLabel(event.target.value)}
+                value={objectNames.label}
+                onChange={(event) => setObjectNames({ ...objectNames, label: event.target.value })}
                 disabled={!editable}
               />
             </label>
@@ -279,12 +317,21 @@ export function ModelEditor({
               {t("back_office.plural_name")}
               <Input
                 required
-                value={plural}
-                onChange={(event) => setPlural(event.target.value)}
+                value={objectNames.plural}
+                onChange={(event) => setObjectNames({ ...objectNames, plural: event.target.value })}
                 disabled={!editable}
               />
             </label>
-            <fieldset className="space-y-2">
+            <FolderCreationSettings
+              objectId={object.id}
+              fields={changedFolders ?? folders}
+              disabled={!editable || saving}
+              onChange={(id, patch) => setFilingChanges(current => ({
+                ...current, [id]: { ...current[id], ...patch },
+              }))}
+            />
+            {/* Projects are made with New project, never here. */}
+            {object.id !== "projects" && <fieldset className="space-y-2">
               <legend>{t("back_office.create.quick_fields")}</legend>
               <p className="bo-muted">{t("back_office.create.quick_fields_hint")}</p>
               {object.fields.map(field => <label key={field.id} className="flex items-center gap-2">
@@ -292,10 +339,12 @@ export function ModelEditor({
                   onCheckedChange={checked => setQuickFields(current => checked ? [...current.filter(id => id !== field.id), field.id] : current.filter(id => id !== field.id))} />
                 <FieldIcon field={field} />{displayBackOfficeField(field, object.id).label}{field.required ? " *" : ""}
               </label>)}
-            </fieldset>
+            </fieldset>}
             <p className="bo-model-notice">
               <LockKeyhole size={13} />
-              {object.protected
+              {object.id === "projects"
+                ? t("back_office.projects_object_hint")
+                : object.protected
                 ? t("back_office.protected_object")
                 : t("back_office.archive_object_hint")}
             </p>
@@ -324,7 +373,10 @@ export function ModelEditor({
               </Button>
             </div>
           </form>
-        ) : object ? (
+          <div className="bo-form">
+            <AccessRuleSettings client={client} team={team} model={model} object={object} onChanged={onRuleChanged} />
+          </div>
+        </>) : object ? (
           <>
             <h3>{t("back_office.relations")}</h3>
             <p className="bo-muted">
@@ -348,7 +400,7 @@ export function ModelEditor({
             </div>
             <div className="bo-field-list">
               {rows
-                ?.filter((field) => field.type === "relation")
+                ?.filter((field): field is BackOfficeField => field.type === "relation")
                 .map((field) => (
                   <ListItem
                     key={field.id}
@@ -409,12 +461,12 @@ export function ModelEditor({
                     actions={
                       <>
                         <span className="bo-schema-type">{backOfficeFieldTypeLabel(field.type)}</span>
-                        {field.protected && <LockKeyhole size={12} />}
+                        {field.type !== "folder" && field.protected && <LockKeyhole size={12} />}
                         <ChevronRight size={14} />
                       </>
                     }
                   >
-                    {displayBackOfficeField(field, object.id).label}
+                    {fieldLabel(field, object.id)}
                   </ListItem>
                 ))}
             </div>
@@ -425,6 +477,9 @@ export function ModelEditor({
             <p className="bo-muted">
               {t("back_office.objects_hint")}
             </p>
+            {block && editable && <p className="bo-model-notice" role="status">{t("back_office.model_blocked", { object: block.plural,
+              feature: t(block.templateVersion === 9 ? "back_office.blocked_feature.projects" : block.templateVersion === 10 ? "back_office.blocked_feature.tasks"
+                : block.templateVersion === 11 ? "back_office.blocked_feature.calendar" : "back_office.blocked_feature.items") })}</p>}
             <label className="bo-model-search">
               <Search size={14} />
               <Input
@@ -442,10 +497,10 @@ export function ModelEditor({
               <span />
             </div>
             <div className="bo-field-list">
-              {shownObjects
+              {model.objects
                 .filter(
                   (object) =>
-                    !isInternalBackOfficeObject(object.id) &&
+                    !isInternalBackOfficeObject(object.id, model) &&
                     object.archived === showArchived &&
                     displayBackOfficeObject(object)
                       .plural.toLocaleLowerCase()
@@ -461,7 +516,7 @@ export function ModelEditor({
                     actions={
                       <>
                         <span className="bo-schema-type">
-                          {t("back_office.fields_count", { count: object.fields.length })}
+                          {t("back_office.fields_count", { count: object.fields.length + foldersFor(object).length })}
                         </span>
                         {object.protected && <LockKeyhole size={12} />}
                         <ChevronRight size={14} />
@@ -552,7 +607,7 @@ export function ModelEditor({
                 color="accent"
                 type="submit"
                 form="bo-field-form"
-                disabled={!label.trim() || saving || !editable}
+                disabled={!label.trim() || (fieldType === "folder" && !folder.pattern.trim()) || saving || !editable}
               >
                 {t("scheduled.save")}
               </Button>
@@ -639,12 +694,27 @@ export function ModelEditor({
                     return;
                   }
                   if (!object) return;
+                  const id = editing?.id ?? "custom_" + crypto.randomUUID().replaceAll("-", "");
+                  const storedLabel = editing && label === fieldLabel(editing, object.id) ? editing.label : label;
+                  if (fieldType === "folder") {
+                    if (!supported("folder")) return;
+                    if (!FolderFieldSchema.shape.root.safeParse(folder.root).success) {
+                      setError(t("filing.invalid_root"));
+                      return;
+                    }
+                    const current = folders.find(item => item.id === id);
+                    const next = FolderFieldSchema.parse({ ...current, ...folder, id, label: storedLabel });
+                    void applyObject({
+                      ...object,
+                      folderFields: editing ? folders.map(item => item.id === id ? next : item) : [...folders, next],
+                    });
+                    return;
+                  }
+                  if (editing?.type === "folder") return;
                   const nextField = BackOfficeFieldSchema.parse({
                     ...editing,
-                    id:
-                      editing?.id ??
-                      "custom_" + crypto.randomUUID().replaceAll("-", ""),
-                    label: editing && label === displayBackOfficeField(editing, object.id).label ? editing.label : label,
+                    id,
+                    label: storedLabel,
                     type: fieldType,
                     target: fieldType === "relation" ? target : undefined,
                     multiple: !isOrderedListField(fieldType) && multiple,
@@ -680,6 +750,7 @@ export function ModelEditor({
                   required
                   autoFocus
                   value={label}
+                  maxLength={120}
                   aria-label={t("projects.field_name")}
                   onChange={(event) => setLabel(event.target.value)}
                   disabled={!editable}
@@ -702,13 +773,12 @@ export function ModelEditor({
                     <DirectorySelect
                       label={t("projects.field_type")}
                       value={fieldType}
-                      disabled={editing?.protected || !editable}
+                      disabled={lockedType || !editable}
                       onChange={(value) => {
-                        const parsed =
-                          BackOfficeFieldSchema.shape.type.safeParse(value);
-                        if (parsed.success) setFieldType(parsed.data);
+                        const type = fieldTypes.find(type => type === value && supported(type));
+                        if (type) setFieldType(type);
                       }}
-                      options={BackOfficeFieldSchema.shape.type.options.filter(supported).map(
+                      options={fieldTypes.filter(supported).map(
                         (type) => ({ value: type, label: backOfficeFieldTypeLabel(type) }),
                       )}
                     />
@@ -731,7 +801,7 @@ export function ModelEditor({
                           required
                           label={t("back_office.related_object")}
                           value={target}
-                          disabled={editing?.protected || !editable}
+                          disabled={lockedType || !editable}
                           onChange={setTarget}
                           options={[
                             { value: "", label: t("back_office.choose_object") },
@@ -739,7 +809,7 @@ export function ModelEditor({
                               .filter(
                                 (object) =>
                                   !object.archived &&
-                                  !isInternalBackOfficeObject(object.id),
+                                  !isInternalBackOfficeObject(object.id, model),
                               )
                               .map((object) => ({
                                 value: object.id,
@@ -752,7 +822,7 @@ export function ModelEditor({
                         <Checkbox
                           size="sm"
                           checked={multiple}
-                          disabled={editing?.protected || !editable}
+                          disabled={lockedType || !editable}
                           onCheckedChange={setMultiple}
                         />
                         {t("back_office.several_records")}
@@ -764,44 +834,50 @@ export function ModelEditor({
                       <Checkbox
                         size="sm"
                         checked={multiple}
-                        disabled={editing?.protected || !editable}
+                        disabled={lockedType || !editable}
                         onCheckedChange={setMultiple}
                       />
                       {t("back_office.several_files")}
                     </label>
                   )}
-                  <label>
-                    {t("back_office.visibility")}
-                    <DirectorySelect
-                      label={t("back_office.field_visibility")}
-                      value={visibility}
-                      disabled={editing?.protected || !editable}
-                      onChange={(value) => {
-                        const parsed =
-                          BackOfficeFieldSchema.shape.visibility.safeParse(
-                            value,
-                          );
-                        if (parsed.success) setVisibility(parsed.data);
-                      }}
-                      options={[
-                        { value: "normal", label: t("back_office.directory_members") },
-                        { value: "private", label: t("back_office.record_owner") },
-                        { value: "finance", label: t("back_office.billing_members") },
-                      ]}
-                    />
-                  </label>
-                  <label className="bo-checkbox-label">
-                    <Checkbox
-                      size="sm"
-                      checked={required}
-                      disabled={editing?.protected || !editable}
-                      onCheckedChange={setRequired}
-                    />
-                    {t("back_office.required")}
-                  </label>
+                  {fieldType === "folder" ? (
+                    <FolderFieldOptions client={client} value={folder} disabled={!editable || saving} onChange={setFolder} />
+                  ) : (
+                    <>
+                      <label>
+                        {t("back_office.visibility")}
+                        <DirectorySelect
+                          label={t("back_office.field_visibility")}
+                          value={visibility}
+                          disabled={lockedType || !editable}
+                          onChange={(value) => {
+                            const parsed =
+                              BackOfficeFieldSchema.shape.visibility.safeParse(
+                                value,
+                              );
+                            if (parsed.success) setVisibility(parsed.data);
+                          }}
+                          options={[
+                            { value: "normal", label: t("back_office.directory_members") },
+                            { value: "private", label: t("back_office.record_owner") },
+                            { value: "finance", label: t("back_office.billing_members") },
+                          ]}
+                        />
+                      </label>
+                      <label className="bo-checkbox-label">
+                        <Checkbox
+                          size="sm"
+                          checked={required}
+                          disabled={lockedType || !editable}
+                          onCheckedChange={setRequired}
+                        />
+                        {t("back_office.required")}
+                      </label>
+                    </>
+                  )}
                 </>
               )}
-              {editing?.protected && (
+              {editing?.type !== "folder" && editing?.protected && (
                 <p className="bo-model-notice">
                   <LockKeyhole size={13} />
                   {t("back_office.protected_field")}
@@ -813,7 +889,7 @@ export function ModelEditor({
                 </p>
               )}
               <div className="bo-modal-footer">
-                {editing && !editing.protected && object && (
+                {editing && editing.type !== "folder" && !editing.protected && object && (
                   <Button
                     type="button"
                     size="sm"

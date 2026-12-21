@@ -25,6 +25,8 @@ const { RecordGrid } = await import("../../src/react-app/domains/back-office/rec
 const { MemoryRouter } = await import("react-router-dom");
 const { BackOfficeTheme } = await import("../../src/react-app/domains/back-office/twenty-controls");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const queries = new QueryClient();
 type EditingCell = import("../../src/react-app/domains/back-office/record-grid-row").EditingCell;
 const field = BackOfficeFieldSchema.parse({ id: "notes", label: "Notes", type: "text" });
 const nameField = BackOfficeFieldSchema.parse({ id: "name", label: "Name", type: "text" });
@@ -50,7 +52,7 @@ function Row({ record, popup = false, sheet = false, column = field }: { record:
 const host = document.createElement("div");
 document.body.append(host);
 let root = createRoot(host);
-const render = async (children: ReactNode) => { await act(async () => { root.render(<BackOfficeTheme>{children}</BackOfficeTheme>); }); };
+const render = async (children: ReactNode) => { await act(async () => { root.render(<QueryClientProvider client={queries}><BackOfficeTheme>{children}</BackOfficeTheme></QueryClientProvider>); }); };
 const reset = async () => {
   await act(async () => root.unmount());
   root = createRoot(host);
@@ -310,8 +312,59 @@ try {
   assert.equal(host.querySelector('[aria-label="Edit Reference files"]'), null);
   assert.equal(host.querySelector('[aria-label="Edit Review details"]'), null);
   assert.ok(host.querySelector('[aria-label="Edit Links"]'));
+  // The options button holds what can be done here: a note or Tabular Review only Erase permanently, when the server offers it.
+  const { LegalworkServerError } = await import("../../src/app/lib/legalwork-server");
+  const erasableModel = defaultBackOfficeModel(), objectOf = (id: string) => { const found = erasableModel.objects.find(item => item.id === id); assert.ok(found, id); return found; };
+  const erasable = new Set<string>(), erased: string[] = [];
+  let closed = 0, running = false;
+  const eraseClient = { ...client, backOffice: async (path: string, options?: { method?: string }) => {
+    const id = decodeURIComponent(path.split("/")[2] ?? "");
+    if (!path.endsWith("/erase")) throw new Error(`unexpected ${path}`);
+    if (options?.method !== "POST") return { erasable: erasable.has(id) };
+    if (running) throw new LegalworkServerError(409, "back_office_erase_running", "Stop the Tabular Review before erasing it.");
+    erased.push(id);
+    return {};
+  } };
+  const item = (objectId: string, name: string) => ({ ...original, id: crypto.randomUUID(), objectId, values: { name } });
+  const menu = async (record: BackOfficeRecord) => {
+    await reset();
+    await render(<RecordDetail client={eraseClient} team={false} historyAccessKey="local" historyMode="versions" record={record} object={objectOf(record.objectId)}
+      records={[record]} editable finance userId="owner" width={400} onWidthChange={() => {}} onClose={() => { closed++; }} onOpen={() => {}} onSave={onSave} />);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Record options"]');
+    if (!trigger) return null;
+    await act(async () => trigger.click());
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map(entry => entry.textContent?.trim());
+  };
+  const confirmErase = async () => {
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(entry => entry.textContent?.trim() === "Erase permanently")?.click());
+    const dialog = document.querySelector('[role="dialog"]');
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(entry => entry.textContent?.trim() === "Erase permanently");
+    const text = dialog?.textContent ?? "";
+    assert.ok(confirm);
+    await act(async () => { confirm.click(); await new Promise(resolve => setTimeout(resolve, 30)); });
+    return text;
+  };
+  const note = item("notes", "Besprechung Mandant"), review = item("reviews", "Vertragsprüfung"), task = item("tasks", "Frist prüfen"), project = item("projects", "Akte Muster");
+  for (const record of [note, review, task, project]) erasable.add(record.id);
+  assert.deepEqual(await menu(note), ["Erase permanently"]);
+  const noteDialog = await confirmErase();
+  assert.ok(noteDialog.includes("Erase Besprechung Mandant permanently?") && noteDialog.includes("in the project's Notes folder"), noteDialog);
+  assert.deepEqual([erased, closed], [[note.id], 1]);
+  assert.deepEqual(await menu(review), ["Erase permanently"]);
+  running = true;
+  const reviewDialog = await confirmErase();
+  assert.ok(reviewDialog.includes("Erase Vertragsprüfung permanently?") && reviewDialog.includes("its earlier runs"), reviewDialog);
+  assert.equal(document.querySelector('[role="alert"]')?.textContent, "Stop the Tabular Review before erasing it.");
+  assert.equal(closed, 1);
+  running = false;
+  assert.deepEqual(await menu(task), ["Archive record", "Erase permanently"]);
+  assert.equal(await menu(project), null);
+  // A note the server does not offer to erase (someone else sees it): no button.
+  assert.equal(await menu(item("notes", "Geteilte Notiz")), null);
   console.log("All editing regressions passed");
 } finally {
   await act(async () => root.unmount());
+  queries.clear();
   await window.happyDOM.close();
 }

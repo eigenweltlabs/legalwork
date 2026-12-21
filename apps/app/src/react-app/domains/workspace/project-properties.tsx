@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 
 import { LegalworkServerError, type LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { ProjectRecordField } from "./project-record-field";
-import { projectFieldLabel } from "./project-defaults-store";
+import { projectFieldLabel } from "./project-field-labels";
 import { ObjectIcon } from "../back-office/object-icon";
 
 const fieldIcons = { text: Type, number: Hash, date: CalendarDays, select: ListFilter };
@@ -24,9 +24,13 @@ function displayValue(field: ProjectField) {
   return String(field.value);
 }
 
-export function ProjectProperties({ fields, onSave, className, client }: {
+export function ProjectProperties({ fields, onSave, className, client, projectId, projectName }: {
   fields: ProjectField[];
   client?: LegalworkServerClient | null;
+  /** On Project Home: the project's id, for the question before a matter is added. */
+  projectId?: string | null;
+  /** On Project Home: the project's name, which a matter created from a field starts with. */
+  projectName?: string;
   className?: string;
   onSave: (id: string, value: ProjectField["value"], previousSelection?: string[]) => Promise<void>;
 }) {
@@ -56,7 +60,7 @@ export function ProjectProperties({ fields, onSave, className, client }: {
       const label = projectFieldLabel(field);
       if (field.type === "backoffice") return <div key={field.id} className="grid min-h-9 grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] items-start gap-2 text-xs">
         <dt className="flex min-w-0 items-center gap-2 py-2 text-muted-foreground"><ObjectIcon id={field.objectId} className="size-3.5 shrink-0 opacity-70" /><span>{label}</span></dt>
-        <dd className="min-w-0"><ProjectRecordField field={field} client={client} onSave={(value, previous) => onSave(field.id, value, previous)} /></dd>
+        <dd className="min-w-0"><ProjectRecordField field={field} client={client} projectId={projectId} projectName={projectName} onSave={(value, previous) => onSave(field.id, value, previous)} /></dd>
       </div>;
       const Icon = fieldIcons[field.type];
       const empty = field.value === null || field.value === "";

@@ -87,7 +87,7 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
   const createTaskControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.create_task",
     label: t("control.create_task"),
-    description: "Create a new session in the selected workspace.",
+    description: "Create a new chat in the selected workspace.",
     sideEffect: "mutation",
     disabled: !canCreateChat || !selectedWorkspaceId,
     execute: async () => {
@@ -102,7 +102,7 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
     id: "session.list_sessions",
     background: true,
     label: t("control.list_sessions"),
-    description: "Return the list of sessions across workspaces so the user can ask to open one by name.",
+    description: "Return the list of chats across workspaces so the user can ask to open one by name.",
     sideEffect: "none",
     execute: () => {
       const out: { sessionId: string; title: string; workspace: string; updatedAt: number }[] = [];
@@ -125,12 +125,12 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
   const renameSessionControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.rename",
     label: t("control.rename_session"),
-    description: "Rename a session by ID. Use list_sessions first to match the title the user said.",
+    description: "Rename a chat by ID. Use list_sessions first to match the title the user said.",
     sideEffect: "mutation",
     requiresArgs: true,
     args: [
-      { name: "sessionId", type: "string", required: true, description: "Session ID from session.list_sessions." },
-      { name: "title", type: "string", required: true, description: "New session title." },
+      { name: "sessionId", type: "string", required: true, description: "Chat ID from session.list_sessions." },
+      { name: "title", type: "string", required: true, description: "New chat title." },
     ],
     disabled: !opencodeClient,
     execute: async (args) => {
@@ -154,12 +154,12 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
   const deleteSessionControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.delete",
     label: t("control.delete_session"),
-    description: "Delete a session by ID. Destructive: only run after explicit user confirmation.",
+    description: "Delete a chat by ID. Destructive: only run after explicit user confirmation.",
     sideEffect: "mutation",
     requiresArgs: true,
     requiresConfirmation: true,
     args: [
-      { name: "sessionId", type: "string", required: true, description: "Session ID from session.list_sessions." },
+      { name: "sessionId", type: "string", required: true, description: "Chat ID from session.list_sessions." },
       { name: "confirmed", type: "boolean", required: true, description: "Must be true after explicit user confirmation." },
     ],
     disabled: !legalworkClient,
@@ -187,7 +187,7 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
   const modelPickerControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.model_picker.open",
     label: t("control.open_model_picker"),
-    description: "Open the current session model picker.",
+    description: "Open the model picker for this chat.",
     sideEffect: "none",
     disabled: !selectedWorkspaceId,
     execute: openModelPicker,
@@ -220,10 +220,10 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
   const pinControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.pin",
     label: t("control.pin_session"),
-    description: "Toggle pin on a session. Pinned sessions float to the top of the sidebar.",
+    description: "Pin or unpin a chat. Pinned chats appear at the top of the sidebar.",
     sideEffect: "mutation",
     requiresArgs: true,
-    args: [{ name: "sessionId", type: "string", required: true, description: "Session ID to pin/unpin." }],
+    args: [{ name: "sessionId", type: "string", required: true, description: "Chat ID to pin/unpin." }],
     execute: (args) => {
       const sessionId = stringArg(args, "sessionId");
       if (!sessionId) return { ok: false, error: "sessionId is required" };
@@ -237,11 +237,11 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
   const archiveControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.archive",
     label: t("control.archive_session"),
-    description: "Archive a session (non-destructive, preserves context). Archived sessions move to the Archived section. Pass archived=false to unarchive.",
+    description: "Archive a chat (non-destructive, preserves context). Archived chats move to the Archived section. Pass archived=false to unarchive.",
     sideEffect: "mutation",
     requiresArgs: true,
     args: [
-      { name: "sessionId", type: "string", required: true, description: "Session ID." },
+      { name: "sessionId", type: "string", required: true, description: "Chat ID." },
       { name: "archived", type: "boolean", required: true, description: "true to archive, false to unarchive." },
     ],
     disabled: !opencodeClient,
@@ -261,7 +261,7 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
   const groupCreateControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.group.create",
     label: t("control.create_group"),
-    description: "Create a new group (folder/separator) in the current workspace sidebar. Sessions can then be moved into it.",
+    description: "Create a new group (folder/separator) in the current workspace sidebar. Chats can then be moved into it.",
     sideEffect: "mutation",
     requiresArgs: true,
     args: [
@@ -285,13 +285,13 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
   const groupMoveControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.group.move",
     label: t("control.move_session_group"),
-    description: "Assign a session to a group (folder). Pass groupId=null or omit to remove from current group. Use session.group.list to see available groups.",
+    description: "Assign a chat to a group (folder). Pass groupId=null or omit to remove from current group. Use session.group.list to see available groups.",
     sideEffect: "mutation",
     requiresArgs: true,
     args: [
-      { name: "sessionId", type: "string", required: true, description: "Session ID." },
+      { name: "sessionId", type: "string", required: true, description: "Chat ID." },
       { name: "groupId", type: "string", required: false, description: "Group ID to move into. Omit or null to ungrouped." },
-      { name: "workspaceId", type: "string", required: false, description: "Workspace ID. Defaults to session's workspace." },
+      { name: "workspaceId", type: "string", required: false, description: "Workspace ID. Defaults to the chat's workspace." },
     ],
     execute: (args) => {
       const sessionId = stringArg(args, "sessionId");
@@ -309,7 +309,7 @@ export function useSessionControlActions(input: UseSessionControlActionsInput) {
   const groupRemoveControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.group.remove",
     label: t("control.remove_group"),
-    description: "Remove a group from the workspace. Sessions in the group become ungrouped (not deleted).",
+    description: "Remove a group from the workspace. Chats in the group become ungrouped (not deleted).",
     sideEffect: "mutation",
     requiresConfirmation: true,
     requiresArgs: true,

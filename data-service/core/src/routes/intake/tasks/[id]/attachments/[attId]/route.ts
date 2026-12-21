@@ -4,6 +4,7 @@ import { db } from "../../../../../../db/client.ts";
 import { intakeTasks } from "../../../../../../db/schema.ts";
 import { deleteAttachment, getAttachment, listAttachments } from "../../../../../../tasks/attachment-storage.ts";
 import { withTenantRequest, resolveIntakeCaller } from "../../../../../../host/index.ts";
+import { refuseOldTaskSync } from "../../../../../../back-office/task-records.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson, NO_STORE } from "../../../../../../http/errors.ts";
 import { loadVisibleTask } from "../../../../../../tasks/wire.ts";
 import { parseOrThrow, UuidSchema } from "../../../../../../http/request.ts";
@@ -28,6 +29,7 @@ async function GETWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    await refuseOldTaskSync(caller.orgId);
     const route = await params;
     const taskId = parseOrThrow(UuidSchema, route.id, "task id");
     const attachmentId = parseOrThrow(UuidSchema, route.attId, "attachment id");
@@ -69,6 +71,7 @@ async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await refuseOldTaskSync(caller.orgId);
     const route = await params;
     const taskId = parseOrThrow(UuidSchema, route.id, "task id");
     const attachmentId = parseOrThrow(UuidSchema, route.attId, "attachment id");

@@ -9,7 +9,7 @@ import { scopesOf } from "@legalwork/types/sync-events";
 import { useLiveWatch } from "@/react-app/kernel/live-subscriptions";
 import { onSyncPoke, refetchWhileShown, useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { getReactQueryClient } from "@/react-app/infra/query-client";
-import { AlertCircle, Pin, ChevronRight, Eye, EyeOff, PanelRightClose, RotateCw, Search, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, Pin, ChevronRight, Eye, EyeOff, PanelRightClose, RotateCw, Search, X } from "lucide-react";
 
 import type {
   LegalworkServerClient,
@@ -55,6 +55,8 @@ type WorkspaceFilesPanelProps = {
   onClose?: () => void;
   /** A level above the project folder, such as the list of all project folders. */
   parentCrumb?: { label: string; onSelect: () => void };
+  /** Controls of the panel this folder is shown in, such as the project's Add folder. */
+  headerActions?: React.ReactNode;
 };
 
 const SKELETON_ROW_WIDTHS = ["56%", "72%", "44%", "64%", "38%", "52%"];
@@ -76,6 +78,59 @@ function parentFolder(path: string): string {
   return index < 0 ? "" : path.slice(0, index);
 }
 
+// Keep the Files browser and Project Home in sync, including files changed outside LegalWork.
+export function useWorkspaceDirectory({ client, workspaceId, active }: Pick<WorkspaceFilesPanelProps, "client" | "workspaceId" | "active">, path: string) {
+  const refreshInterval = useFilesRefreshInterval(client?.baseUrl, active);
+
+  // The server watches this project's folder while the panel is shown and announces changes ("files").
+  const watching = useLiveWatch(active && client && workspaceId ? { kind: "files", workspaceId } : null);
+  const live = useSyncEventsLive(state => state.live);
+  React.useEffect(() => {
+    if (!active || !workspaceId) return;
+    return onSyncPoke(poke => {
+      const cache = getReactQueryClient();
+      const files = scopesOf(poke, "files");
+      const shown = files !== null && (files.length === 0 || files.some(scope => scope.workspaceId === workspaceId && (scope.path === undefined || scope.path === path || parentFolder(scope.path) === path)));
+      // Reconnected: one catch-up read of what is shown.
+      // Hidden window: read once when it is shown again, not on every change.
+      const refetchType = refetchWhileShown();
+      if (poke.resync || shown) void cache.invalidateQueries({ queryKey: ["workspace-files", workspaceId, path], refetchType });
+      if (poke.resync || poke.views || shown) void cache.invalidateQueries({ queryKey: ["workspace-view-files", client?.baseUrl, workspaceId], refetchType });
+    });
+  }, [active, workspaceId, path, client?.baseUrl]);
+
+  const listing = useQuery<LegalworkWorkspaceDirectoryList>({
+    queryKey: ["workspace-files", workspaceId, path, client?.baseUrl] as const,
+    queryFn: async () => {
+      if (!client || !workspaceId) {
+        throw new Error(t("workspace_files.not_connected"));
+      }
+      return client.listWorkspaceDirectory(workspaceId, path);
+    },
+    enabled: Boolean(active && client && workspaceId),
+    staleTime: 15_000,
+    // Agent scripts and external apps can add files without engine events: the server's
+    // folder watch announces them. With the sync line but no working watch, poll the visible
+    // folder every 10 s; without the line, at the files fallback interval.
+    refetchInterval: !active || watching ? false : live ? 10_000 : refreshInterval,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: "always",
+  });
+  return { listing, live };
+}
+
+// Hidden as Finder and Explorer hide them: dot files and a folder's icon.
+export function visibleWorkspaceEntry(entry: LegalworkWorkspaceDirectoryEntry) {
+  return !entry.name.startsWith(".") && !["desktop.ini", "icon\r"].includes(entry.name.toLowerCase());
+}
+
+export function FolderBackButton({ onBack }: { onBack?: () => void }) {
+  if (!onBack) return null;
+  return <Button type="button" variant="ghost" size="icon-sm" className="-ms-2" onClick={onBack} aria-label={t("common.back")} title={t("common.back")}>
+    <ArrowLeft />
+  </Button>;
+}
+
 export function WorkspaceFilesPanel(props: WorkspaceFilesPanelProps) {
   React.useEffect(preloadFileEditors, []);
   return <WorkspaceFilesPanelContent key={`${props.client?.baseUrl}:${props.workspaceId}`} {...props} />;
@@ -94,6 +149,7 @@ function WorkspaceFilesPanelContent({
   onOpenFile,
   onClose,
   parentCrumb,
+  headerActions,
 }: WorkspaceFilesPanelProps) {
   const scope = `${client?.baseUrl}:${workspaceId}`;
   const projectFiles = useProjectFiles();
@@ -129,42 +185,8 @@ function WorkspaceFilesPanelContent({
   const listRef = React.useRef<HTMLDivElement>(null);
   const headerRef = React.useRef<HTMLDivElement>(null);
   const entriesRef = React.useRef<HTMLDivElement>(null);
-  const refreshInterval = useFilesRefreshInterval(client?.baseUrl, active);
-
-  // The server watches this project's folder while the panel is shown and announces changes ("files").
-  const watching = useLiveWatch(active && client && workspaceId ? { kind: "files", workspaceId } : null);
-  const live = useSyncEventsLive(state => state.live);
-  React.useEffect(() => {
-    if (!active || !workspaceId) return;
-    return onSyncPoke(poke => {
-      const cache = getReactQueryClient();
-      const files = scopesOf(poke, "files");
-      const shown = files !== null && (files.length === 0 || files.some(scope => scope.workspaceId === workspaceId && (scope.path === undefined || scope.path === path || parentFolder(scope.path) === path)));
-      // Reconnected: one catch-up read of what is shown.
-      // Hidden window: read once when it is shown again, not on every change.
-      const refetchType = refetchWhileShown();
-      if (poke.resync || shown) void cache.invalidateQueries({ queryKey: ["workspace-files", workspaceId, path], refetchType });
-      if (poke.resync || poke.views || shown) void cache.invalidateQueries({ queryKey: ["workspace-view-files", client?.baseUrl, workspaceId], refetchType });
-    });
-  }, [active, workspaceId, path, client?.baseUrl]);
-
-  const { data, error, isError, isLoading, isFetching, refetch } = useQuery<LegalworkWorkspaceDirectoryList>({
-    queryKey: ["workspace-files", workspaceId, path, client?.baseUrl] as const,
-    queryFn: async () => {
-      if (!client || !workspaceId) {
-        throw new Error(t("workspace_files.not_connected"));
-      }
-      return client.listWorkspaceDirectory(workspaceId, path);
-    },
-    enabled: Boolean(active && client && workspaceId),
-    staleTime: 15_000,
-    // Agent scripts and external apps can add files without engine events: the server's
-    // folder watch announces them. With the sync line but no working watch, poll the visible
-    // folder every 10 s; without the line, at the files fallback interval.
-    refetchInterval: !active || watching ? false : live ? 10_000 : refreshInterval,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: "always",
-  });
+  const { listing: directory, live } = useWorkspaceDirectory({ client, workspaceId, active }, path);
+  const { data, error, isError, isLoading, isFetching, refetch } = directory;
 
   const savedViews = useQuery({
     queryKey: ["workspace-view-files", client?.baseUrl, workspaceId],
@@ -191,8 +213,7 @@ function WorkspaceFilesPanelContent({
 
   const visibleEntries = React.useMemo(() => {
     const entries = data?.entries ?? [];
-    // Hidden as Finder and Explorer hide them: dot files, and a folder's icon (desktop.ini, macOS's "Icon\r").
-    return showHidden ? entries : entries.filter((entry) => !entry.name.startsWith(".") && !["desktop.ini", "icon\r"].includes(entry.name.toLowerCase()));
+    return showHidden ? entries : entries.filter(visibleWorkspaceEntry);
   }, [data?.entries, showHidden]);
 
   const hiddenCount = (data?.entries.length ?? 0) - visibleEntries.length;
@@ -266,7 +287,9 @@ function WorkspaceFilesPanelContent({
       <ProjectFileDropTarget projectId={projectId ?? ""} folder={path} className="flex h-full min-h-0 flex-1 flex-col">
       <ProjectFilesDropzone projectId={workspaceId ?? ""} workspaceId={workspaceId ?? ""} isRemoteWorkspace={isRemoteWorkspace || !client || !workspaceId} destinationPath={path}>
       <div className="flex h-full min-h-0 flex-col bg-background/90">
-        <PanelHeader wrapActions headerTarget={headerTarget} title={t("workspace_files.files")}>
+        <PanelHeader wrapActions headerTarget={headerTarget} title={t("workspace_files.files")}
+          icon={<FolderBackButton onBack={path ? () => navigateTo(parentFolder(path)) : parentCrumb?.onSelect} />}>
+          {headerActions}
           {uploadPlacement === "header" && client && workspaceId && <WorkspaceUploadButton workspaceId={workspaceId} isRemoteWorkspace={isRemoteWorkspace} folderPath={path} compact />}
           <WorkspaceEntryMenu client={client} workspaceId={workspaceId} workspaceRoot={workspaceRoot} isRemoteWorkspace={isRemoteWorkspace}
             folderPath={path} onRefresh={() => void refetch()} toolbar />
@@ -315,7 +338,7 @@ function WorkspaceFilesPanelContent({
         </PanelHeader>
 
         {searchable && <div className="shrink-0 border-b border-border/70 px-3 py-2"><div className="relative"><Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><input maxLength={512} className="h-8 w-full rounded-lg border border-input bg-background pl-8 pr-8 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40" placeholder={t("project_browser.search_files")} aria-label={t("project_browser.search_files")} value={query} onChange={event => setQuery(event.target.value)} />{query && <Button variant="ghost" size="icon-xs" className="absolute right-1 top-1/2 -translate-y-1/2" onClick={() => setQuery("")} aria-label={t("legalmemory.clear_search")}><X className="size-3.5" /></Button>}</div></div>}
-        {/* At the top level the trail is only the project name; it appears once inside a folder. */}
+        {/* The toolbar still leads back to the folder list when the root trail is hidden. */}
         <nav
           ref={breadcrumbsRef}
           hidden={crumbs.length <= 1}

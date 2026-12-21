@@ -4,32 +4,43 @@ import { readProjectDetails, updateProjectDetails } from "../project-store.js";
 import { noteProjectDetailsSaved } from "../project-sync.js";
 import { projectSyncStore } from "../project-sync-store.js";
 import type { ServerConfig } from "../types.js";
+import { FolderDirectory } from "./folder-directory.js";
 import { mergePublishModel } from "./publish-model.js";
-import { BackOfficeRecordSchema, isInternalBackOfficeObject, visibleBackOfficeRecord, readableBackOfficeRecord, canonicalBackOfficeAudit, validateBackOfficeValues, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord } from "./schema.js";
-import type { BackOfficeStore } from "./store.js";
+import { folderEntity, folderFields, parseFolderLocator, BackOfficeRecordSchema, isInternalBackOfficeObject, visibleBackOfficeRecord, readableBackOfficeRecord, canonicalBackOfficeAudit, validateBackOfficeValues, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord } from "./schema.js";
+import { PROJECT_CONTENT_TYPES, type BackOfficeStore } from "./store.js";
+import { readableRecordsById, readableRecordsOf } from "./record-query.js";
 
 // Timesheet projections are local read models. The authoritative workflow owns sharing.
-const ordinary = " NOT EXISTS (SELECT 1 FROM bo_timesheets time WHERE time.scope=r.scope AND time.id=r.id)";
-const unknownSource = " FROM bo_records r LEFT JOIN bo_first_sync s ON s.id=r.id WHERE r.scope='local' AND s.id IS NULL AND" + ordinary;
+// Tasks and calendar entries move to the firm with their own stores (PROJECT_CONTENT_TYPES).
+const ordinary = " NOT EXISTS (SELECT 1 FROM bo_timesheets time WHERE time.scope=r.scope AND time.id=r.id)" +
+  ` AND r.object_id NOT IN (${PROJECT_CONTENT_TYPES.map(id => `'${id}'`).join(",")})`;
+// An older model may have user-defined types with these names. Only the built-in records follow a parent.
+const visibleSource = " AND (r.object_id NOT IN ('folders','folderLinks') OR " +
+  "(SELECT json_extract(data,'$.templateVersion') FROM bo_models WHERE scope='local') < 14)";
+const unknownSource = " FROM bo_records r LEFT JOIN bo_first_sync s ON s.id=r.id WHERE r.scope='local' AND s.id IS NULL AND" + ordinary + visibleSource;
 const ownedSource = " FROM bo_first_sync s JOIN bo_records r ON r.scope='local' AND r.id=s.id WHERE s.principal=? AND (s.staged IS NULL OR s.staged<>json_extract(r.data,'$.revision')) AND" + ordinary;
 
 export function unknownRecords(store: BackOfficeStore) {
   return store.db.all("SELECT r.id,json_extract(r.data,'$.revision') AS revision" + unknownSource + " ORDER BY r.id");
 }
 
-// A presentation-only overlay on this device. These rows are not firm records or picker options.
-export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, includeRelations = false, archived = false) {
+// This device's pending records are kept separate from firm queries and firm picker results.
+export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, includeRelations = false, archived = false, recordId?: string, ownedProjects?: ReadonlySet<string>) {
   store.requireAccount(scope, actor);
-  if (scope === "local" || !actor.principalKey || !actor.edit || isInternalBackOfficeObject(objectId)) return [];
+  if (scope === "local" || !actor.principalKey || !actor.edit || isInternalBackOfficeObject(objectId, store.model(scope))) return [];
   const local = store.model("local").objects.find(o => o.id === objectId && !o.archived);
   const shared = store.model(scope).objects.find(o => o.id === objectId && !o.archived);
   if (!local || !shared) return [];
   const candidates = store.db.all(`SELECT r.data, s.principal FROM bo_records r LEFT JOIN bo_first_sync s ON s.id=r.id
     WHERE ${ordinary} AND r.scope='local' AND r.object_id=? AND (json_extract(r.data,'$.archivedAt') IS NOT NULL)=?
+      AND (? IS NULL OR r.id=?)
       AND (s.id IS NULL OR (s.principal=? AND s.staged IS NULL))
-      AND NOT EXISTS (SELECT 1 FROM bo_records t WHERE t.scope=? AND t.id=r.id)`, [objectId, Number(archived), actor.principalKey, scope]);
-  const readable = (record: BackOfficeRecord, principal: unknown) =>
-    visibleBackOfficeRecord(record.ownerId === "local" && principal === actor.principalKey ? { ...record, ownerId: actor.userId } : record, actor);
+      AND NOT EXISTS (SELECT 1 FROM bo_records t WHERE t.scope=? AND t.id=r.id)`, [objectId, Number(archived), recordId ?? null, recordId ?? null, actor.principalKey, scope]);
+  const readable = (record: BackOfficeRecord, principal: unknown) => {
+    // An older private project can predate the account binding. Only its active, verified owner may select it.
+    const owned = principal === actor.principalKey || (!principal && record.objectId === "projects" && ownedProjects?.has(record.id));
+    return visibleBackOfficeRecord(record.ownerId === "local" && owned ? { ...record, ownerId: actor.userId } : record, actor);
+  };
   return candidates.flatMap(row => {
     const record = BackOfficeRecordSchema.parse(JSON.parse(String(row.data)));
     if (!readable(record, row.principal)) return [];
@@ -54,7 +65,23 @@ export function pendingLocalRows(store: BackOfficeStore, scope: string, actor: B
   });
 }
 
-export function localDirectoryRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, archived = false) {
+/** Resolve an unstaged row under the current account, including after a picker or provider request. */
+export function pendingLocalRecord(store: BackOfficeStore, scope: string, actor: BackOfficeActor, id: string) {
+  const local = store.raw("local", id);
+  return local && pendingLocalRows(store, scope, actor, local.objectId, true, false, id)[0];
+}
+
+/** The firm's records a type's links may name that have a copy here but are not held (billing read online), by target. */
+export function firmChoiceIds(store: BackOfficeStore, scope: string, objectId: string) {
+  const targets = new Set(store.model(scope).objects.find(object => object.id === objectId)?.fields.flatMap(field => field.type === "relation" && field.target ? [field.target] : []));
+  return new Map([...targets].map(target => [target, store.db.all("SELECT id FROM bo_records WHERE scope='local' AND object_id=?", [target]).map(row => String(row.id))
+    .filter(id => !store.raw("local", id)?.archivedAt && !store.raw(scope, id))]));
+}
+/**
+ * This computer's records not at the firm yet, of one type, and what their links may name. `firm`: read online, the
+ * firm's records (firmChoiceIds) as the firm has them.
+ */
+export function localDirectoryRows(store: BackOfficeStore, scope: string, actor: BackOfficeActor, objectId: string, archived = false, firm: readonly BackOfficeRecord[] = []) {
   const rows = pendingLocalRows(store, scope, actor, objectId, true, archived);
   const choices = new Map<string, BackOfficeRecord>();
   if (rows.length) {
@@ -62,9 +89,10 @@ export function localDirectoryRows(store: BackOfficeStore, scope: string, actor:
     const relations = object?.fields.filter(field => field.type === "relation" && field.target) ?? [];
     for (const target of new Set(relations.map(field => field.target!))) {
       for (const row of pendingLocalRows(store, scope, actor, target)) choices.set(row.id, row);
-      for (const row of store.records(scope, actor, target)) {
+      // The firm's records that have a copy here: held, or (billing read online) read at the firm.
+      for (const row of [...readableRecordsOf(store, scope, actor, target), ...firm.filter(record => record.objectId === target)]) {
         const copy = store.raw("local", row.id);
-        if (copy && !copy.archivedAt && copy.objectId === target) choices.set(row.id, row);
+        if (copy && !copy.archivedAt && copy.objectId === target && !row.archivedAt) choices.set(row.id, row);
       }
     }
     for (const row of rows) for (const field of relations) {
@@ -86,7 +114,7 @@ export function createLocalRelated(store: BackOfficeStore, scope: string, actor:
       const field = shared.objects.find(o => !o.archived && o.id === target)?.fields.find(f => f.id === id);
       const localField = local.objects.find(o => !o.archived && o.id === target)?.fields.find(f => f.id === id);
       if (!field?.target || field.type !== "relation" || localField?.target !== field.target ||
-          field.visibility === "finance" && !actor.finance || field.visibility === "private" || isInternalBackOfficeObject(field.target))
+          field.visibility === "finance" && !actor.finance || field.visibility === "private" || isInternalBackOfficeObject(field.target, shared))
         throw new ApiError(403, "back_office_relation", "This relationship is unavailable.");
       target = field.target;
     }
@@ -100,7 +128,11 @@ export function createLocalRelated(store: BackOfficeStore, scope: string, actor:
         throw new ApiError(403, "back_office_field", "This field is unavailable.");
       if (field.type === "relation" && value) {
         const ids = new Set(pendingLocalRows(store, scope, actor, field.target!).map(row => row.id));
-        for (const id of [value].flat()) if (typeof id !== "string" || !ids.has(id) && !store.records(scope, actor, field.target).some(row => row.id === id))
+        // Or an active record of the type there the actor reads.
+        const team = new Set(readableRecordsById(store, scope, actor, [value].flat().filter((id): id is string => typeof id === "string" && !ids.has(id)))
+          .filter(row => row.objectId === field.target).map(row => row.id));
+        const active = (id: string) => team.has(id);
+        for (const id of [value].flat()) if (typeof id !== "string" || !ids.has(id) && !active(id))
           throw new ApiError(400, "back_office_relation", "Choose an available record on this computer.");
       }
     }
@@ -113,9 +145,9 @@ export function createLocalRelated(store: BackOfficeStore, scope: string, actor:
 
 export function editLocalCopy(store: BackOfficeStore, scope: string, actor: BackOfficeActor, body: {
   id: string; objectId: string; revision: number; values: BackOfficeRecord["values"]; expectedValues?: BackOfficeRecord["values"]; archived?: boolean;
-}) {
+}, firm: readonly BackOfficeRecord[] = []) {
   return store.transaction(() => {
-    const directory = localDirectoryRows(store, scope, actor, body.objectId, Boolean(store.raw("local", body.id)?.archivedAt));
+    const directory = localDirectoryRows(store, scope, actor, body.objectId, Boolean(store.raw("local", body.id)?.archivedAt), firm);
     if (!directory.localRows.some(row => row.id === body.id)) {
       if (scope !== "local" && store.raw(scope, body.id)) return { record: store.saveRecord(scope, actor, body), localCopy: false };
       throw new ApiError(404, "back_office_record", "The record is unavailable.");
@@ -140,7 +172,7 @@ export function editLocalCopy(store: BackOfficeStore, scope: string, actor: Back
     }
     try {
       const saved = store.saveRecord("local", actor, body);
-      const projection = localDirectoryRows(store, scope, actor, body.objectId, Boolean(saved.archivedAt)).localRows.find(row => row.id === saved.id);
+      const projection = localDirectoryRows(store, scope, actor, body.objectId, Boolean(saved.archivedAt), firm).localRows.find(row => row.id === saved.id);
       return { record: projection ?? { ...visible, archivedAt: saved.archivedAt, revision: saved.revision }, localCopy: true };
     } catch (error) {
       if (error instanceof ApiError && error.code === "back_office_field_conflict")
@@ -154,7 +186,7 @@ export function firstSyncStatus(store: BackOfficeStore, actor: BackOfficeActor) 
   return {
     unassigned: unknown.length,
     selection: unknown.length ? createHash("sha256").update(JSON.stringify(unknown)).digest("hex") : null,
-    waiting: Number(store.db.get("SELECT count(*) AS n" + ownedSource, [actor.principalKey!])?.n ?? 0),
+    waiting: Number(store.db.get("SELECT count(*) AS n" + ownedSource + visibleSource, [actor.principalKey!])?.n ?? 0),
   };
 }
 
@@ -165,16 +197,29 @@ export function assignLocalRecords(store: BackOfficeStore, scope: string, actor:
     if (firstSyncStatus(store, actor).selection !== selection)
       throw new ApiError(409, "back_office_records_changed", "The records on this computer changed. Review them again.");
     store.db.run("INSERT INTO bo_first_sync(id,principal) SELECT r.id,?" + unknownSource, [actor.principalKey]);
+    if (store.model("local").templateVersion < 14) return;
+    // These are dependents, never independently assignable records. Preserve an existing account binding.
+    store.db.run(`INSERT OR IGNORE INTO bo_first_sync(id,principal)
+      SELECT r.id, s.principal FROM bo_records r JOIN bo_first_sync s ON s.id=json_extract(r.data,'$.values.record')
+      WHERE r.scope='local' AND r.object_id='folderLinks' AND s.principal=? AND json_extract(r.data,'$.archivedAt') IS NULL`,
+      [actor.principalKey]);
+    store.db.run(`INSERT OR IGNORE INTO bo_first_sync(id,principal)
+      SELECT json_extract(r.data,'$.values.folder'), s.principal FROM bo_records r JOIN bo_first_sync s ON s.id=r.id
+      WHERE r.scope='local' AND r.object_id='folderLinks' AND s.principal=? AND json_extract(r.data,'$.archivedAt') IS NULL`,
+      [actor.principalKey]);
   }, { actor, action: "directory.assign" });
 }
 
 // Hold dependent operations in order, but keep syncing unrelated records.
 export function firstSyncBatch(store: BackOfficeStore, scope: string, actor: BackOfficeActor) {
-  const first = store.pending(scope, 100, actor);
-  if (!first.some(entry => entry.error)) return first.map(entry => entry.change);
+  const rebase = store.rebaseState(scope), model = store.model(scope);
+  let first = store.pending(scope, rebase ? 0 : 100, actor);
+  // A rebase puts the firm model back first; a record of a newer model than the one here waits for it.
+  if (rebase) first = [...first.filter(entry => entry.change.id === rebase.modelOp),
+    ...first.filter(entry => entry.change.id !== rebase.modelOp && !(entry.change.kind === "record" && entry.change.schemaRevision > model.revision))];
+  if (!first.some(entry => entry.error)) return first.slice(0, 100).map(entry => entry.change);
   const blocked = new Set<string>(), result = [];
-  const model = store.model(scope);
-  for (const { change, error } of store.pending(scope, 0, actor)) {
+  for (const { change, error } of rebase ? first : store.pending(scope, 0, actor)) {
     if (change.kind !== "record") {
       if (error || blocked.size) break;
     } else {
@@ -200,6 +245,16 @@ function fingerprints(record: BackOfficeRecord): Record<string,string> {
   };
 }
 
+// A local path is never part of a sync operation. Copy its local binding to the new account on this device.
+function carryFolderBinding(store: BackOfficeStore, destination: FolderDirectory, record: BackOfficeRecord) {
+  const locator = parseFolderLocator(record.values.locator);
+  if (!locator || locator.kind === "legal-storage") return;
+  const source = new FolderDirectory(store, "local", { ...destination.actor, userId: record.ownerId });
+  const key = locator.kind === "device" ? locator : source.driveBinding(locator);
+  const path = source.path(key);
+  if (path) destination.bind(path, source.location(key), locator.kind === "storage" ? locator : undefined);
+}
+
 // Pull the firm snapshot before choosing new rows. Store the queue and its receipts in
 // one SQLite transaction so a restart can only resend the original operation IDs.
 export function stageFirstSync(store: BackOfficeStore, scope: string, actor: BackOfficeActor, sharedProjects: Set<string>) {
@@ -219,6 +274,17 @@ export function stageFirstSync(store: BackOfficeStore, scope: string, actor: Bac
       if (row.operation) continue;
       const remote = known.has(record.id) ? store.raw(scope, record.id) : null;
       if ((row.staged != null && !remote) || (remote && remote.objectId !== record.objectId)) continue;
+      if (local.templateVersion >= 14 && folderEntity(record.objectId)) {
+        if (team.templateVersion < 14 || (record.archivedAt && !remote)) continue;
+        if (record.objectId === "folderLinks") {
+          const parentId = String(record.values.record);
+          const origin = store.db.get("SELECT principal FROM bo_first_sync WHERE id=?", [parentId]);
+          const parent = store.raw("local", parentId);
+          if (!parent || parent.archivedAt || origin?.principal !== principal) continue;
+          const target = team.objects.find(o => o.id === parent.objectId && !o.archived);
+          if (!target || !folderFields(target).some(field => field.id === record.values.fieldId)) continue;
+        }
+      }
       if (record.objectId === "projectLinks" && !sharedProjects.has(String(record.values.projectId))) continue;
       const object = local.objects.find(o => o.id === record.objectId);
       if (!object || object.archived || !actor.finance && (["invoices", "feeAgreements", "billingItems"].includes(object.id)
@@ -282,7 +348,7 @@ export function stageFirstSync(store: BackOfficeStore, scope: string, actor: Bac
       const size = remaining.size;
       for (const [id, record] of remaining) {
         const object = model.objects.find(o => o.id === record.objectId)!;
-        const ready = object.fields.filter(f => f.type === "relation" && (f.required || f.id === "matter")).every(f =>
+        const ready = object.fields.filter(f => f.type === "relation" && (f.required || f.id === "matter" || model.templateVersion >= 14 && record.objectId === "folderLinks")).every(f =>
           [record.values[f.id]].flat().every(value => value == null || typeof value === "string" && available.has(value)));
         if (ready) { available.add(id); remaining.delete(id); }
       }
@@ -303,9 +369,28 @@ export function stageFirstSync(store: BackOfficeStore, scope: string, actor: Bac
         if (missing) { candidates.delete(record.id); removed = true; }
       }
     } while (removed);
+    // A reference without its link must never travel ahead of a held, unassigned or incompatible parent.
+    if (model.templateVersion >= 14) {
+      const linked = new Set<string>();
+      const accepted = new Set(adopted.map(record => record.id));
+      for (const link of candidates.values()) {
+        if (link.objectId !== "folderLinks") continue;
+        // A coincident id or a held conflict is not proof that this is the same matter or folder.
+        const ready = [link.values.record, link.values.folder].every(id => typeof id === "string" &&
+          (candidates.has(id) || accepted.has(id) || store.db.get(
+            "SELECT 1 FROM bo_first_sync WHERE id=? AND principal=? AND confirmed=1", [id, principal])));
+        if (ready) linked.add(String(link.values.folder));
+        else candidates.delete(link.id);
+      }
+      for (const row of candidates.values()) if (row.objectId === "folders" && !linked.has(row.id)) candidates.delete(row.id);
+    }
     if (!candidates.size && !updates.length && !adopted.length) return false;
     const staged = [...candidates.values()];
     if (staged.length) store.stagePublish(scope, actor, staged);
+    if (model.templateVersion >= 14) {
+      const dir = new FolderDirectory(store, scope, actor);
+      for (const row of [...staged, ...adopted]) if (row.objectId === "folders") carryFolderBinding(store, dir, row);
+    }
     for (const { record, remote, values, conflict, baseline } of updates) {
       const desired = fingerprints(record);
       try {
@@ -323,7 +408,9 @@ export function stageFirstSync(store: BackOfficeStore, scope: string, actor: Bac
           ...(baseline.sharing !== desired.sharing ? { access: record.access, members: record.members } : {}),
           ...(baseline.archive !== desired.archive ? { archived: !!record.archivedAt } : {}),
           ...(baseline.source !== desired.source ? { sourceId: record.sourceId ?? null } : {}),
-        });
+        }, undefined, undefined, model.templateVersion >= 14 && folderEntity(record.objectId)
+          ? { sharing: { entries: [], follows: true } }
+          : undefined);
         staged.push(record);
       } catch (error) {
         if (!(error instanceof ApiError && [400,403,404,409].includes(error.status))) throw error;

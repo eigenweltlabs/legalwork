@@ -8,7 +8,7 @@ import { backOfficeTestConfig } from "./back-office/config.test-support.js";
 import { writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { nativeAssistantFixture } from "./assistant-engine.test-support.js";
 import { BackOfficeModelSchema, BackOfficeRecordSchema } from "./back-office/schema.js";
-import { defaultProjectTemplates, projectFieldsSchema } from "./project-schema.js";
+import { projectLinkFields, projectFieldsSchema } from "./project-schema.js";
 import { nativePluginTools } from "./opencode-plugins/native-plugin-test-support.js";
 import ProjectPlugin from "./opencode-plugins/legalwork-project-tools.js";
 import AssistantPlugin from "./opencode-plugins/legalwork-assistant-tools.js";
@@ -43,7 +43,7 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
   const request = (path: string, body?: unknown, method = body === undefined ? "GET" : "POST") => fetch(base + path, { method, headers: { authorization: "Bearer owner", "x-legalwork-host-token": "host", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const plugins: Awaited<ReturnType<typeof nativePluginTools>>[] = [];
   try {
-    const current = await request("/assistant/current", { projectFields: defaultProjectTemplates()[0].fields });
+    const current = await request("/assistant/current", {});
     expect(current.status).toBe(200);
     const main = z.object({ workspace: z.object({ id: z.string(), path: z.string() }) }).parse(await current.json());
     const crm = await nativePluginTools(ProjectPlugin, { directory: main.workspace.path }); plugins.push(crm);
@@ -53,6 +53,8 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
     const people = discovered.model.objects.find(object => object.id === "people")!;
     people.fields.find(field => field.id === "personType")!.options.push("Research fellow");
     discovered.model.objects.push({ ...people, id: "engagements", label: "Engagement", plural: "Engagements", protected: false, fields: people.fields.filter(field => field.id === "name") });
+    // A project's own detail is a field of the projects type: a new project may fill only those.
+    discovered.model.objects.find(object => object.id === "projects")!.fields.push({ id: "engagement", label: "Engagement", type: "relation", target: "engagements", multiple: false, options: [], required: false, protected: false, visibility: "normal" });
     await crm.tool.legalwork_back_office_model_preview.execute({ revision: discovered.model.revision, model: discovered.model });
     const updated = await crm.tool.legalwork_back_office_model.execute({ revision: discovered.model.revision, model: discovered.model });
     expect(updated).not.toContain('"error"');
@@ -106,7 +108,7 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
     // The creating chat remains in Alpha while targeting a new project explicitly.
     const chat = await nativePluginTools(ProjectPlugin, { directory: created.project.path }); plugins.push(chat);
     const second = z.object({ activeId: z.string() }).parse(JSON.parse(await chat.tool.legalwork_project_create.execute({ name: "Project Beta", projectFields: [
-      ...defaultProjectTemplates()[0].fields,
+      ...projectLinkFields(),
       { id: "engagement", label: "Engagement", type: "backoffice", objectId: "engagements", multiple: false, value: null },
     ] })));
     const target = detailsSchema.parse(JSON.parse(await chat.tool.legalwork_project_get_details.execute({ projectId: second.activeId })));
@@ -124,7 +126,8 @@ test("Assistant and ordinary chats discover CRM models, create/reuse records and
     const alpha = detailsSchema.parse(JSON.parse(await chat.tool.legalwork_project_get_details.execute({})));
     expect(alpha).toEqual(linked);
     expect(JSON.parse(await chat.tool.legalwork_project_get_details.execute({ projectId: "unregistered" })).error).toContain("not inside");
-    expect(z.object({ records: z.array(BackOfficeRecordSchema) }).parse(JSON.parse(await crm.tool.legalwork_back_office_records.execute({ objectId: "projectLinks" }))).records).toEqual([]);
+    // The firm's own link records are no type to list (they were an empty list before the record query).
+    await expect(crm.tool.legalwork_back_office_records.execute({ objectId: "projectLinks" })).rejects.toThrow("This record type is unavailable.");
     // Targeted Assistant reads/writes use the same project access checks as other Assistant tools.
     expect((await request("/assistant/settings", { systemPromptAddition: "", resourceIds: [], projectAccess: { mode: "include", projectIds: [created.project.id] } }, "PATCH")).status).toBe(200);
     expect(JSON.parse(await assistant.tool.legalwork_assistant_project_back_office_context.execute({ projectId: second.activeId })).error).toContain("403");

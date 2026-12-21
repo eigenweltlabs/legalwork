@@ -30,7 +30,7 @@ export async function timeMembers(config: ServerConfig, scope: string, actor: Ba
   (await taskStore(config)).replaceMembers(scope, members);
   // The authenticated account is authoritative even if the roster omits self.
   if (!members.some(member => member.userId === actor.userId)) members.unshift({
-    userId: actor.userId, name: connection.account.userName, email: connection.account.userEmail, role: connection.account.orgRole ?? "org:member",
+    userId: actor.userId, name: connection.account.userName, email: connection.account.userEmail, role: actor.admin ? "org:admin" : connection.account.orgRole ?? "org:member",
   });
   return members.filter(member => member.userId === actor.userId || member.canRecordTimeFor === true);
 }

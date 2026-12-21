@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { arrivalNotification, runTaskReminders } from "./task-notifications.js";
-import { localDayKey, TaskStore, taskAudience, taskStore, type RemoteTask, type TaskActor } from "./task-store.js";
+import { createHash } from "node:crypto";
+import { FirmCopy } from "./task-records.test-support.js";
+import { localDayKey, TaskStore, taskAudience, taskStore, LOCAL_TASK_DIRECTORY, type Task, type TaskActor } from "./task-store.js";
 import type { ServerConfig } from "./types.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -35,34 +37,31 @@ const at = (day: number, hour = 9) => new Date(2026, 8, day, hour).getTime();
 /** A date-only due date as the app stores it: local midnight. */
 const dueOn = (day: number) => new Date(2026, 8, day).toISOString();
 
-function remoteTask(overrides: Partial<RemoteTask> & { id: string }): RemoteTask {
-  return {
-    origin: "intake",
-    projectId: null,
-    title: "Frist Meier",
-    description: "",
-    status: "open",
-    priority: 2,
-    tags: [],
-    dueDate: null,
-    assigneeUserId: null,
-    assigneeName: null,
-    createdByUserId: null,
-    endpointId: null,
-    endpointName: null,
-    submissionId: null,
-    assignmentNote: null,
-    workflowHubItemId: null,
-    workflowVersion: null,
-    cloudRunId: null,
-    lastLocalRunAt: null,
-    attachments: [],
-    notes: [],
-    submission: null,
-    createdAt: "2026-09-01T08:00:00.000Z",
-    updatedAt: "2026-09-01T08:00:00.000Z",
-    deletedAt: null,
-    ...overrides,
+/** A task as the firm's directory lists it, in the app's terms. */
+type RemoteTask = Pick<Task, "origin" | "title" | "status" | "priority" | "dueDate" | "assigneeUserId" | "createdByUserId" | "deletedAt">;
+
+const STATUS = { open: "Open", in_progress: "In progress", done: "Done", cancelled: "Cancelled" } as const;
+const PRIORITY = ["No priority", "Urgent", "High", "Medium", "Low"] as const;
+
+/** A record id for a name of this test. */
+const id = (name: string) => {
+  const hex = createHash("sha256").update(name).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+};
+
+/** What a sync round brings: the firm's task, as a record of its directory on this computer. */
+function puller(store: TaskStore) {
+  const copies = new Map<string, FirmCopy>();
+  return (name: string, overrides: Partial<RemoteTask> = {}, orgId = ORG): Task => {
+    const copy = copies.get(orgId) ?? new FirmCopy(orgId, VIEWER.userId);
+    copies.set(orgId, copy);
+    const task: RemoteTask = { origin: "intake", title: "Frist Meier", status: "open", priority: 2, dueDate: null, assigneeUserId: null, createdByUserId: null, deletedAt: null, ...overrides };
+    copy.write(id(name), "tasks", {
+      name: task.title, status: STATUS[task.status], priority: PRIORITY[task.priority], dueDate: task.dueDate,
+      assignee: task.assigneeUserId ? copy.contact(task.assigneeUserId) : null, origin: task.origin === "intake" ? "Intake" : "Desktop",
+    }, { ownerId: task.createdByUserId ?? "firm:intake", archivedAt: task.deletedAt, createdAt: "2026-09-01T08:00:00.000Z" });
+    copy.deliver(store);
+    return store.getTask(id(name))!;
   };
 }
 
@@ -141,8 +140,7 @@ describe("task notifications: claiming", () => {
   test("drops what no longer applies, and says whose each task is", async () => {
     const { store } = await makeStore();
     const now = at(16);
-    const pull = (id: string, overrides: Partial<RemoteTask> = {}, orgId = ORG) =>
-      store.applyRemoteTask(remoteTask({ id, ...overrides }), orgId, now);
+    const pull = puller(store);
 
     const mine = pull("t-mine", { assigneeUserId: "user_ada", title: "Für Ada" });
     const theirs = pull("t-theirs", { assigneeUserId: "user_bob", title: "Für Bob" });
@@ -152,11 +150,12 @@ describe("task notifications: claiming", () => {
     const redated = pull("t-redated", { dueDate: dueOn(16) });
     const reassigned = pull("t-reassigned", { assigneeUserId: "user_ada" });
     const foreign = pull("t-foreign", {}, "org_other");
+    pull("t-open", { title: "Offen" });
     for (const task of [theirs, open, done, deleted, foreign]) store.recordNotification(task.id, "new", "", now);
     store.recordNotification(mine.id, "assigned", "2026-09-16T07:00:00.000Z", now);
     store.recordNotification(reassigned.id, "assigned", "2026-09-16T07:00:00.000Z", now);
     store.recordDueNotifications(now, [redated.id]);
-    store.recordNotification("t-missing", "new", "", now);
+    store.recordNotification(id("t-missing"), "new", "", now);
 
     // Later pulls change what the notes are about.
     pull("t-done", { status: "done" });
@@ -166,11 +165,11 @@ describe("task notifications: claiming", () => {
 
     const claimed = store.claimNotifications(VIEWER, now);
     expect(claimed.map((note) => [note.taskId, note.kind, note.audience]).sort()).toEqual([
-      ["t-mine", "assigned", "mine"],
-      ["t-open", "new", "unassigned"],
-      ["t-theirs", "new", "others"],
-    ]);
-    expect(claimed.find((note) => note.taskId === "t-mine")?.title).toBe("Für Ada");
+      [id("t-mine"), "assigned", "mine"],
+      [id("t-open"), "new", "unassigned"],
+      [id("t-theirs"), "new", "others"],
+    ].sort());
+    expect(claimed.find((note) => note.taskId === id("t-mine"))?.title).toBe("Für Ada");
     // Dropped ones are settled too: nothing is left waiting.
     expect(store.claimNotifications(VIEWER, now)).toEqual([]);
   });
@@ -214,13 +213,20 @@ describe("task notifications: keeping", () => {
 
   test("a task that leaves this machine takes its notes along", async () => {
     const { store, notes } = await makeStore();
-    const hidden = store.applyRemoteTask(remoteTask({ id: "t-hidden" }), ORG, at(16));
-    const firms = store.applyRemoteTask(remoteTask({ id: "t-firm" }), ORG, at(16));
     const local = store.createTask({ title: "Nur hier" }, ADA, at(16));
+    const firm = new FirmCopy(ORG, VIEWER.userId);
+    for (const name of ["t-hidden", "t-firm"]) firm.write(id(name), "tasks", { name, status: "Open", priority: "High", origin: "Intake" });
+    firm.deliver(store);
+    const [hidden, firms] = [store.getTask(id("t-hidden"))!, store.getTask(id("t-firm"))!];
     for (const task of [hidden, firms, local]) store.recordNotification(task.id, "new", "", at(16));
+    store.takeArrivals();
 
-    await store.removeTask(hidden.id);
-    await store.forgetFirm(ORG, at(17));
+    // The firm no longer lists one (hidden from this member), then the member signs out.
+    firm.drop(hidden.id);
+    firm.deliver(store);
+    await store.forgetVanished();
+    await store.forgetFirmParts(ORG, store.firmTaskIds(ORG), at(17));
+    store.useDirectory(LOCAL_TASK_DIRECTORY);
 
     expect(notes()).toEqual([{ kind: "new", task_id: local.id }]);
   });
@@ -255,7 +261,7 @@ describe("task notifications: the reminder check", () => {
 describe("task notifications: arrivals", () => {
   test("what a pulled task means for the member", async () => {
     const { store } = await makeStore();
-    const pull = (id: string, overrides: Partial<RemoteTask> = {}) => store.applyRemoteTask(remoteTask({ id, ...overrides }), ORG, at(16));
+    const pull = puller(store);
 
     expect(arrivalNotification(null, pull("a"), "user_ada")).toBe("new");
     expect(arrivalNotification(null, pull("b", { assigneeUserId: "user_ada" }), "user_ada")).toBe("assigned");

@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { defaultProjectTemplates, projectFieldsSchema, projectMatterField, withProjectMatters } from "@legalwork/types/workspace";
+import { projectFieldsSchema, projectLinkFields, projectMatterField, withProjectMatters } from "@legalwork/types/workspace";
 
-test("initial matter selection reuses template fields and leaves the template unchanged", () => {
-  const fields = defaultProjectTemplates()[0].fields;
+test("initial matter selection reuses the project's matter field and leaves the given fields unchanged", () => {
+  const fields = projectLinkFields();
   const value = { directoryId: "local:fixture", recordIds: [crypto.randomUUID(), crypto.randomUUID()] };
   const initialized = projectFieldsSchema.parse(withProjectMatters(fields, value));
   expect(initialized).toHaveLength(fields.length);
@@ -28,10 +28,10 @@ test("custom selection rules and single-record constraints stay in effect", () =
   expect(() => projectFieldsSchema.parse(withProjectMatters(fields, value))).toThrow("Choose one record");
 });
 
-test("new-project matter search, multi-selection and inline creation preserve the project draft", () => {
+test("one project form suggests records and folders and saves selected links on submission", () => {
   const result = Bun.spawnSync([process.execPath, fileURLToPath(new URL("./fixtures/project-create-matters.tsx", import.meta.url))], {
     cwd: fileURLToPath(new URL("..", import.meta.url)), stdout: "pipe", stderr: "pipe",
   });
   if (result.exitCode !== 0) throw new Error(new TextDecoder().decode(result.stderr));
   expect(new TextDecoder().decode(result.stdout)).toContain("Project matter flow passed");
-}, 30_000);
+}, 45_000);

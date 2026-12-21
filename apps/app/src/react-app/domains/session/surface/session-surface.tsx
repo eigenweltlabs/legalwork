@@ -56,9 +56,8 @@ import { abortSessionSafe } from "@/app/lib/opencode-session";
 import { isOfficeAddinRuntime } from "@/app/lib/runtime-env";
 import { t } from "@/i18n";
 import type { ImportedPlugin } from "@/app/lib/extension-imports";
-import type { ComposerConnector } from "./composer/tool-menu";
 import type { ComposerSettingsSection } from "@/react-app/shell/workspace-routes";
-import { resolveConnectorState } from "@/react-app/domains/settings/pages/connector-status";
+import { composerTools } from "./composer/composer-tools";
 import {
   materializeLegalMemoryFile,
   materializeLegalMemoryFolder,
@@ -1809,7 +1808,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const composerSetTextControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "composer.set_text",
     label: t("control.type_composer"),
-    description: "Replace the current session draft and type the supplied text visibly.",
+    description: "Replace the current chat draft and type the supplied text visibly.",
     sideEffect: "none",
     requiresArgs: true,
     args: [{ name: "text", type: "string", required: true, description: "Prompt text to place in the composer." }],
@@ -1828,7 +1827,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const composerSendControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "composer.send",
     label: t("control.send_composer"),
-    description: "Send the currently visible composer draft to the active session.",
+    description: "Send the currently visible composer draft to the active chat.",
     sideEffect: "mutation",
     disabled: sendBlocked || (!draft.trim() && attachments.length === 0) || model.transitionState !== "idle",
     targetRef: composerShellRef,
@@ -1842,7 +1841,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const composerStopControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "composer.stop",
     label: t("control.stop_run"),
-    description: "Stop the current streaming session run.",
+    description: "Stop the current reply in this chat.",
     sideEffect: "mutation",
     disabled: !chatStreaming,
     targetRef: composerShellRef,
@@ -1853,70 +1852,20 @@ export function SessionSurface(props: SessionSurfaceProps) {
   }), [chatStreaming, handleAbort]);
   useControlAction(composerStopControlAction);
 
-  const listSkills = async (): Promise<SkillCard[]> => {
-    const [response, firm] = await Promise.all([
-      props.client.listSkills(props.workspaceId, { includeGlobal: true }),
-      props.client.firmHubSkills().then(result => result.items, () => []),
-    ]);
-    const next = [...response.items, ...firm.filter(skill => !response.items.some(own => own.name === skill.name))].map((skill) => ({
-      name: skill.name,
-      path: skill.path,
-      description: skill.description,
-      trigger: skill.trigger,
-      kind: skill.kind,
-      workflowType: skill.workflowType,
-      firm: skill.firm,
-    } satisfies SkillCard));
+  const tools = composerTools(props.client, props.workspaceId, async () => props.workspaceRoot.trim() ? readMcpStatuses(opencodeClient, props.workspaceRoot.trim()) : {});
+  const listSkills = async () => {
+    const next = await tools.listSkills();
     setToolSkills(next);
     return next;
   };
-
-  const listMcp = async (): Promise<{ servers: ComposerConnector[]; statuses: McpStatusMap }> => {
-    const [response, firmHub] = await Promise.all([
-      props.client.listMcp(props.workspaceId),
-      // The firm's connectors run from the firm's own config, not the project's.
-      props.client.firmHub().catch(() => null),
-    ]);
-    const own = (response.items ?? []).map((entry) => ({
-      name: entry.name,
-      config: entry.config as McpServerEntry["config"],
-    } satisfies McpServerEntry));
-    let statuses: McpStatusMap = {};
-    try {
-      if (props.workspaceRoot.trim()) {
-        statuses = await readMcpStatuses(opencodeClient,props.workspaceRoot.trim()) as McpStatusMap;
-      }
-    } catch {
-      statuses = {};
-    }
-    const firm = (firmHub?.items ?? []).flatMap((item): ComposerConnector[] => {
-      const connector = item.connector;
-      if (!connector || !(item.installation === "automatic" || item.added)) return [];
-      if (own.some((entry) => entry.name === connector.serverName)) return [];
-      return [{
-        name: connector.serverName,
-        config: connector.url ? { type: "remote", url: connector.url } : { type: "local" },
-        displayName: item.name,
-        description: item.description,
-        firm: true,
-        state: resolveConnectorState({
-          enabled: true,
-          status: statuses[connector.serverName]?.status,
-          needsKey: connector.access === "member" && !connector.hasOwnKey,
-          needsSignIn: connector.access === "oauth" && statuses[connector.serverName]?.status !== "connected",
-        }),
-      }];
-    });
-    const servers = [...own, ...firm];
-    setToolMcpServers(servers);
-    setToolMcpStatuses(statuses);
-    return { servers, statuses };
+  const listMcp = async () => {
+    const next = await tools.listMcp();
+    setToolMcpServers(next.servers);
+    setToolMcpStatuses(next.statuses);
+    return next;
   };
-
-  const listImportedPlugins = async (): Promise<ImportedPlugin[]> => {
-    const response = await props.client.listCloudPlugins(props.workspaceId);
-    const plugins = Object.values(response.plugins)
-      .sort((left, right) => left.name.localeCompare(right.name));
+  const listImportedPlugins = async () => {
+    const plugins = await tools.listImportedPlugins();
     setToolImportedPlugins(plugins);
     return plugins;
   };
@@ -1996,11 +1945,11 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const sessionScrollTopControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.scroll_top",
     label: t("control.go_top"),
-    description: "Scroll the visible session transcript to the first messages.",
+    description: "Scroll the visible chat transcript to the first messages.",
     sideEffect: "none",
     execute: () => {
       const container = scrollRef.current;
-      if (!container) return { ok: false, error: "Session transcript is not mounted" };
+      if (!container) return { ok: false, error: "The chat transcript is not open" };
       container.scrollTo({ top: 0, behavior: "smooth" });
       return { ok: true, position: "top" };
     },
@@ -2010,7 +1959,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const sessionScrollBottomControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.scroll_bottom",
     label: t("control.go_bottom"),
-    description: "Scroll the visible session transcript to the newest messages and composer area.",
+    description: "Scroll the visible chat transcript to the newest messages and composer area.",
     sideEffect: "none",
     execute: () => {
       jumpToLatest();
@@ -2022,11 +1971,11 @@ export function SessionSurface(props: SessionSurfaceProps) {
   const sessionLatestMessageControlAction = useMemo<LegalworkControlAction>(() => ({
     id: "session.latest_message",
     label: t("control.read_latest_message"),
-    description: "Return the latest visible message in the current session transcript.",
+    description: "Return the latest visible message in the current chat transcript.",
     sideEffect: "none",
     execute: () => {
       const message = renderedMessages[renderedMessages.length - 1];
-      if (!message) return { ok: false, error: "No messages are visible in this session" };
+      if (!message) return { ok: false, error: "No messages are visible in this chat" };
       return {
         ok: true,
         sessionId: props.sessionId,
@@ -2055,7 +2004,7 @@ export function SessionSurface(props: SessionSurfaceProps) {
       {model.transitionState === "switching" && showDelayedLoading ? (
         <div className="flex justify-center px-6 pt-4">
           <div className="rounded-full border border-dls-border bg-dls-hover/80 px-3 py-1 text-xs text-dls-secondary">
-            {model.renderSource === "cache" ? "Switching session from cache..." : "Switching session..."}
+            {t("session.opening")}
           </div>
         </div>
       ) : null}

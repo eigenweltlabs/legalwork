@@ -37,6 +37,7 @@ export const GET = withTenantRequest(async (req: Request) => {
       await platformBackOfficeHistory(caller, target.data, {
         ...options.data,
         orderedListFields: query.get("orderedListFields") === "true",
+        plainVersions: query.get("plainVersions") === "true",
       }),
     );
     if (options.data.export)

@@ -129,7 +129,8 @@ export async function saveOrgPolicy(orgId: string, actorUserId: string, update: 
       if (sealed.length > 0) await tx.insert(orgPolicySecrets).values(sealed);
       return { revision: values.revision, entries: plan.entries, updatedAt: now, updatedByUserId: actorUserId };
     };
-    const subset = (entries: OrgPolicyEntries) => canonicalBackOfficeAudit(z.json().parse(Object.fromEntries(Object.entries(entries).filter(([key]) => key.startsWith("backOffice.")))));
+    // `records.sync` turns Back Office sync on or off too (migrations/0007).
+    const subset = (entries: OrgPolicyEntries) => canonicalBackOfficeAudit(z.json().parse(Object.fromEntries(Object.entries(entries).filter(([key]) => key.startsWith("backOffice.") || key === "records.sync"))));
     if (subset(parseOrgPolicyEntries(row?.entries)) !== subset(plan.entries)) {
       const initialized = await tx.execute(sql`SELECT 1 FROM back_office_revision_streams WHERE org_id=${orgId}`);
       if (initialized.rows.length)

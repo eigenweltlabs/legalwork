@@ -2,9 +2,13 @@ import type { z } from "zod";
 import { announceSyncChange } from "../app-sync-events.js";
 import type { backOfficeAccess } from "../back-office/access.js";
 import type { BackOfficeRecord } from "../back-office/schema.js";
+import { readableRecordsOf } from "../back-office/record-query.js";
 import { backOfficeStore } from "../back-office/store.js";
 import { scheduleBackOfficeSync } from "../back-office/sync.js";
-import { timeMemberContactId } from "../back-office/time-member-identity.js";
+import { firmOwnTime } from "../back-office/firm-reads.js";
+import { holdBilling } from "../back-office/billing-reads.js";
+import { isUnreachable } from "../back-office/billing-online.js";
+import { memberTimeEntry } from "../back-office/time-member-identity.js";
 import { commandTimesheet } from "../back-office/timesheet.js";
 import { legacyServiceDate } from "../back-office/timesheet-data.js";
 import { readPlatformTimesheet } from "../back-office/timesheet-platform.js";
@@ -17,8 +21,7 @@ type Access = Awaited<ReturnType<typeof backOfficeAccess>>;
 type EntryChange = Extract<z.infer<typeof chatWorkdayAction>, { action: "update_entry" | "remove_entry" }>;
 
 function ownRecord(access: Access, record: BackOfficeRecord) {
-  const contact = record.values.timekeeper;
-  return contact ? contact === timeMemberContactId(access.scope, access.actor.userId) : record.ownerId === access.actor.userId;
+  return memberTimeEntry(access.scope, access.actor.userId, record);
 }
 
 function openRecord(record: BackOfficeRecord) {
@@ -40,9 +43,17 @@ export async function chatEntries(config: ServerConfig, state: TimesheetState, a
   const localRecords = access.scope === "local";
   const showRecords = state.service === "records";
   const legacy = new Set(localRecords ? entries.filter(entry => entry.legacy).map(entry => entry.id) : []);
-  const records = showRecords || legacy.size ? (await backOfficeStore(config)).records(access.scope, access.actor, "timeEntries")
-    .filter(record => (showRecords || legacy.has(record.id)) && ownRecord(access, record) && legacyServiceDate(record.values) === date)
-    .map(record => recordEntry(record, access.actor.edit)) : [];
+  const records: ReturnType<typeof recordEntry>[] = [];
+  // The day's time entries only: by service date, or by the day their start names (legacyServiceDate decides).
+  const day = { prefix: { fieldIds: ["serviceDate", "startedAt"], value: date } };
+  const store = await backOfficeStore(config), held = showRecords || legacy.size ? [...readableRecordsOf(store, access.scope, access.actor, "timeEntries", day)] : [];
+  // Read online, a member with finance holds only the time entries the firm echoes: those recorded for them by a
+  // colleague are read at the firm (offline: those held here).
+  const firm = showRecords && access.actor.finance && store.billingOnline(access.scope)
+    ? await firmOwnTime(config, access.scope, access.actor.userId, date).catch((error: unknown) => { if (isUnreachable(error)) return []; throw error; }) : [];
+  const ids = new Set(held.map(record => record.id));
+  for (const record of [...held, ...firm.filter(record => !ids.has(record.id))])
+    if ((showRecords || legacy.has(record.id)) && ownRecord(access, record) && legacyServiceDate(record.values) === date) records.push(recordEntry(record, access.actor.edit));
   if (showRecords) return records;
   const workflow = entries.filter(entry => !legacy.has(entry.id)).map(entry => ({
     storage: "workflow" as const, id: entry.id, revision: entry.revision, date: entry.date, matterId: entry.matterId, narrative: entry.narrative,
@@ -98,14 +109,20 @@ export async function changeChatEntry(config: ServerConfig, state: TimesheetStat
     if (changes.recordedMinutes !== undefined) values.recordedMinutes = changes.recordedMinutes;
     if (changes.billableMinutes !== undefined) values.billableMinutes = changes.billableMinutes;
     if (resetClock) { values.serviceDate = newDate; values.startedAt = newDate; values.endedAt = null; }
-    revision = store.transaction(() => {
-      // The one-time confirmation is bound to the entire row the user reviewed.
-      const current = store.raw(access.scope, row.id);
-      if (!current || current.revision !== input.revision || current.archivedAt || !ownRecord(access, current)) throw stale();
-      if (!openRecord(current)) throw new ApiError(403, "workday_entry_locked", "This time entry is locked for the requested change.");
-      return store.saveRecord(access.scope, actor, { id: row.id, objectId: "timeEntries", revision: input.revision, values,
-        ...(input.action === "remove_entry" ? { archived: true } : {}) }).revision;
-    });
+    // Read online, an entry of the firm's is held for the change (holdBilling).
+    try {
+      await holdBilling(config, store, access.scope, actor, [row.id], ["timeEntries"]);
+      revision = store.transaction(() => {
+        // The one-time confirmation is bound to the entire row the user reviewed.
+        const current = store.raw(access.scope, row.id);
+        if (!current || current.revision !== input.revision || current.archivedAt || !ownRecord(access, current)) throw stale();
+        if (!openRecord(current)) throw new ApiError(403, "workday_entry_locked", "This time entry is locked for the requested change.");
+        return store.saveRecord(access.scope, actor, { id: row.id, objectId: "timeEntries", revision: input.revision, values,
+          ...(input.action === "remove_entry" ? { archived: true } : {}) }).revision;
+      });
+    } finally {
+      store.releaseBilling(actor);
+    }
     if (access.scope !== "local") scheduleBackOfficeSync(config);
   } else {
     if (!entry) throw stale();

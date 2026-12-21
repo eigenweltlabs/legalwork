@@ -1,4 +1,4 @@
-import { RecordCreationProvider } from "../back-office/record-creation-context";
+import { recordsByIdOptions } from "../back-office/record-pages";
 import { useId, useMemo, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, FolderOpen, MessageSquare, MoreHorizontal, PanelsTopLeft, PenLine, Pencil, Pin, PinOff, Plus, Search, SquarePen, Trash2, WandSparkles } from "lucide-react";
@@ -19,10 +19,9 @@ import { useShellConfig, type ProjectNavKey } from "../../shell/shell-config";
 import { SIDEBAR_ITEMS } from "../session/sidebar/sidebar-customization";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { resolveWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
-import { defaultProjectFields, useProjectDefaultsStore, withInitialProjectFields } from "./project-defaults-store";
 import { collectProjectFilterFields, matchesProjectFilters, useProjectFilterStore } from "./project-filters";
 import { ProjectFilterBar } from "./project-filter-bar";
-import { useProjectBackOffice } from "./project-record-field";
+import { ProjectRecordScope, useProjectBackOffice } from "./project-record-field";
 import { ProjectViews } from "./project-views";
 import { useProjectPersonalisation } from "./project-personalisation-modal";
 
@@ -58,8 +57,6 @@ export function ProjectsPage(props: Props) {
   const syncStates = useProjectSyncStore(state => state.states);
   const filtered = filterState.teamOnly || filterState.filters.length > 0;
   const { descending, setDescending } = filterState;
-  const savedDefaults = useProjectDefaultsStore(defaultProjectFields);
-  const defaults = savedDefaults;
   const endpoints = useMemo(() => props.groups.map(({ workspace }) => resolveWorkspaceEndpoint(workspace, { baseUrl: props.client?.baseUrl, token: props.client?.token })), [props.groups, props.client]);
   // Use the same project cache as Home; values edited there update filters too.
   // Read metadata for every project, not just the current page.
@@ -73,8 +70,14 @@ export function ProjectsPage(props: Props) {
     staleTime: 30_000,
     retry: 1,
   })) });
-  const projectFields = details.map(result => result.data ? withInitialProjectFields(result.data, defaults).fields : null);
-  const fields = collectProjectFilterFields([defaults, ...projectFields.filter(fields => fields !== null)], directory.data);
+  const projectFields = details.map(result => result.data ? result.data.fields : null);
+  // Of linked records, only those the projects name, by id.
+  const named = new Map<string, string[]>();
+  for (const field of projectFields.flat()) if (field?.type === "backoffice" && field.value?.directoryId === directory.data?.directoryId)
+    named.set(field.objectId, [...named.get(field.objectId) ?? [], ...field.value?.recordIds ?? []]);
+  const linked = useQueries({ queries: [...named].map(([objectId, ids]) => recordsByIdOptions(directory.source, objectId, ids)) });
+  const fields = collectProjectFilterFields(projectFields.filter(fields => fields !== null),
+    directory.data && { directoryId: directory.data.directoryId, records: linked.flatMap(result => result.data?.records ?? []) });
   const inTeamScope = (index: number) => !filterState.teamOnly || syncStates[props.groups[index].workspace.id] !== undefined;
   const metadataLoading = filterState.filters.length > 0 && details.some((result, index) => inTeamScope(index) && endpoints[index] && !result.data && result.isPending);
   const unavailable = details.filter((result, index) => inTeamScope(index) && !result.data && (result.isError || !endpoints[index])).length;
@@ -97,12 +100,12 @@ export function ProjectsPage(props: Props) {
           <Button onClick={props.onCreate}><Plus className="size-4" />{t("projects.create")}</Button>
       </>} />
       <ProjectViews onSelect={() => setPage(0)} />
-      <RecordCreationProvider client={props.client} state={directory.data}><ProjectFilterBar fields={fields} filters={filterState.filters} mode={filterState.mode}
+      <ProjectRecordScope client={props.client} source={directory.source}><ProjectFilterBar fields={fields} filters={filterState.filters} mode={filterState.mode}
         teamOnly={filterState.teamOnly} onTeamOnlyChange={teamOnly => { filterState.setTeamOnly(teamOnly); setPage(0); }}
         onChange={filters => { filterState.setFilters(filters); setPage(0); }}
         onModeChange={mode => { filterState.setMode(mode); setPage(0); }}
         onClear={() => { filterState.clear(); setPage(0); }} resultCount={groups.length} totalCount={props.groups.length}
-        loading={metadataLoading} unavailable={unavailable} onRetry={() => { details.forEach(result => { if (result.isError) void result.refetch(); }); }} /></RecordCreationProvider>
+        loading={metadataLoading} unavailable={unavailable} onRetry={() => { details.forEach(result => { if (result.isError) void result.refetch(); }); }} /></ProjectRecordScope>
       <div className={cn(rowGrid, "border-b border-border/70 px-2 pb-2 text-xs text-muted-foreground")}>
         <span className="pl-6">{t("sidebar.project_name")}</span>
         <Button variant="ghost" size="xs" className="hidden justify-self-end px-0 hover:bg-transparent @min-[620px]/project-page:inline-flex" onClick={() => { setDescending(!descending); setPage(0); }}>{t("sidebar.updated")}{descending ? <ArrowDown className="size-3" /> : <ArrowUp className="size-3" />}</Button>

@@ -75,6 +75,7 @@ const { RecordGrid } = await import("../../src/react-app/domains/back-office/rec
 const { BackOfficeTheme } = await import("../../src/react-app/domains/back-office/twenty-controls");
 const { ReviewGrid } = await import("../../src/react-app/domains/reviews/review-grid");
 const { MemoryRouter } = await import("react-router-dom");
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
 /**
  * One task of React's scheduler (it posts them with setImmediate here): at most one render and commit, then it yields
@@ -129,9 +130,9 @@ try {
     revision: 1, schemaRevision: 1, ownerId: "owner", archivedAt: null, createdAt: now, updatedAt: now,
   }));
   let root = createRoot(host);
-  root.render(<MemoryRouter><BackOfficeTheme><Background /><RecordGrid columnScope="fast-scroll-fixture" object={object} records={records} views={[]}
+  root.render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><BackOfficeTheme><Background /><RecordGrid columnScope="fast-scroll-fixture" object={object} records={records} views={[]}
     editable={false} finance userId="owner" archived={false} onArchivedChange={() => {}} onOpen={() => {}} onCreate={() => {}}
-    onSave={async () => {}} onSaveView={async view => view} /></BackOfficeTheme></MemoryRouter>);
+    onSave={async () => {}} onSaveView={async view => view} /></BackOfficeTheme></MemoryRouter></QueryClientProvider>);
   await settle();
   const grid = host.querySelector<HTMLElement>(".bo-grid-scroll");
   assert.ok(grid, "Back Office grid mounted");

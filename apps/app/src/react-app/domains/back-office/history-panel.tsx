@@ -14,13 +14,13 @@ import { Button } from "twenty-ui/primitives/input";
 import { RecordAvatar as Avatar } from "./record-colors";
 import { Popover } from "twenty-ui/primitives/surfaces";
 import {
-  BackOfficeHistoryPageSchema,
+  BackOfficeVersionedHistoryPageSchema,
   BackOfficeHistoryExportSchema,
   BackOfficeStoredRecordSchema,
   BackOfficeFilesSchema,
   canonicalBackOfficeAudit,
   BACK_OFFICE_AUDIT_EMPTY_STATE,
-  type BackOfficeHistoryItem,
+  type BackOfficeHistoryEntry,
   type BackOfficeHistoryTarget,
   type BackOfficeField,
   type BackOfficeRecord,
@@ -30,8 +30,10 @@ import {
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
-import type { BackOfficeState } from "./api";
+import type { BackOfficeDirectory } from "./api";
+import { useLinkedRecords } from "./record-pages";
 import { ValueDisplay } from "./record-values";
+import { billingErrorText } from "./billing-errors";
 
 function HistoryValue({
   value,
@@ -74,27 +76,37 @@ function HistoryValue({
   );
 }
 
+/** LegalWork gave the user's own type a new ID on this computer: each record's removal under the old one and its return under the new. */
+const MOVED = "model.move-own-type";
+/** The record left its signed history here and keeps versions from here on (docs/back-office.md, "History"). */
+const RELEASED = "history.release";
+const ERASED = "record.erase";
+
 function historyAction(
-  item: BackOfficeHistoryItem,
+  item: BackOfficeHistoryEntry,
   before: { archivedAt: string | null } | null,
   after: { archivedAt: string | null } | null,
   projectLink: boolean,
 ) {
   if (item.action.startsWith("baseline."))
     return t("back_office.history.baseline");
+  if (item.action === MOVED) return t("back_office.history.moved");
+  if (item.action === RELEASED) return t("back_office.history.released");
+  if (item.action === ERASED) return t("back_office.history.erased");
   if (projectLink) {
     if (!after || after.archivedAt)
       return t("back_office.history.project_unlinked");
     if (
-      item.proof.beforeHash === BACK_OFFICE_AUDIT_EMPTY_STATE ||
+      (item.proof ? item.proof.beforeHash === BACK_OFFICE_AUDIT_EMPTY_STATE : !before) ||
       before?.archivedAt
     )
       return t("back_office.history.project_linked");
     return t("back_office.history.project_changed");
   }
   if (
-    item.proof.entityType === "record" &&
-    item.proof.beforeHash === BACK_OFFICE_AUDIT_EMPTY_STATE
+    item.proof
+      ? item.proof.entityType === "record" && item.proof.beforeHash === BACK_OFFICE_AUDIT_EMPTY_STATE
+      : !before
   )
     return t("back_office.history.created");
   if (before && after && !before.archivedAt && after.archivedAt)
@@ -123,7 +135,7 @@ function HistoryEntry({
   onOpen,
   onDownload,
 }: {
-  item: BackOfficeHistoryItem;
+  item: BackOfficeHistoryEntry;
   records: BackOfficeRecord[];
   userId: string;
   appNames?: ReadonlyMap<string, string>;
@@ -144,7 +156,8 @@ function HistoryEntry({
       field,
     ]),
   );
-  const changed = [...fields.values()].filter(
+  const moved = item.action === MOVED, released = item.action === RELEASED;
+  const changed = moved || released || item.action === ERASED ? [] : [...fields.values()].filter(
     (field) =>
       canonicalBackOfficeAudit(before?.values[field.id] ?? null) !==
       canonicalBackOfficeAudit(after?.values[field.id] ?? null),
@@ -165,7 +178,7 @@ function HistoryEntry({
         <Avatar size="sm" name={actor} colorSeed={item.actor.id} />
         <div>
           <div>
-            <strong>{actor}</strong> <span className="bo-muted">{action}</span>
+            {moved ? <strong>{action}</strong> : <><strong>{actor}</strong> <span className="bo-muted">{action}</span></>}
             {app ? (
               <span className="bo-muted"> {t("back_office.history.through_app", { app })}</span>
             ) : item.actor.kind === "agent" && (
@@ -198,6 +211,11 @@ function HistoryEntry({
       {baseline && (
         <p className="bo-history-note">
           {t("back_office.history.baseline_hint")}
+        </p>
+      )}
+      {released && (
+        <p className="bo-history-note">
+          {t("back_office.history.released_hint")}
         </p>
       )}
       <div className="bo-history-changes">
@@ -256,7 +274,7 @@ function HistoryEntry({
               {t("back_office.history.access_changed")}
             </p>
           )}
-        {!projectLink && !changed.length && !baseline && (
+        {!projectLink && !changed.length && !baseline && !moved && !released && item.action !== ERASED && (
           <p className="bo-history-note">
             {t("back_office.history.details_recorded")}
           </p>
@@ -267,8 +285,10 @@ function HistoryEntry({
       )}
       {details && (
         <dl className="bo-history-proof">
-          <dt>{t("back_office.history.entry")}</dt>
-          <dd>{item.proof.sequence}</dd>
+          {item.proof && <>
+            <dt>{t("back_office.history.entry")}</dt>
+            <dd>{item.proof.sequence}</dd>
+          </>}
           <dt>{t("back_office.history.schema")}</dt>
           <dd>{item.modelRevision}</dd>
           <dt>{t("back_office.history.author_source")}</dt>
@@ -288,8 +308,13 @@ function HistoryEntry({
               <dd>{app ?? item.actor.agentId}</dd>
             </>
           )}
-          <dt>{t("back_office.history.fingerprint")}</dt>
-          <dd title={item.proof.hash}>{item.proof.hash}</dd>
+          {item.proof ? <>
+            <dt>{t("back_office.history.fingerprint")}</dt>
+            <dd title={item.proof.hash}>{item.proof.hash}</dd>
+          </> : <>
+            <dt>{t("back_office.history.kept_as")}</dt>
+            <dd>{t("back_office.history.version")}</dd>
+          </>}
         </dl>
       )}
     </article>
@@ -304,7 +329,7 @@ export function HistoryEntries({
   onOpen,
   onDownload,
 }: {
-  items: BackOfficeHistoryItem[];
+  items: BackOfficeHistoryEntry[];
   records: BackOfficeRecord[];
   userId: string;
   appNames?: ReadonlyMap<string, string>;
@@ -312,12 +337,16 @@ export function HistoryEntries({
   onDownload?: (file: BackOfficeFile, eventId: string) => void;
 }) {
   useLocale();
+  // The first version after its release is compared with the state the record left its signed history in.
+  const release = items.find(item => item.action === RELEASED);
+  const first = release && items.findLast(item => item.source === "versions");
   return (
     <div className="bo-history-entries">
-      {items.map((item) => (
+      {/* Of a move, the removal under the old ID is not shown: the record did not go. */}
+      {items.filter(item => item.action !== MOVED || item.proof?.afterHash !== BACK_OFFICE_AUDIT_EMPTY_STATE).map((item) => (
         <HistoryEntry
           key={item.eventId}
-          item={item}
+          item={release && item === first && !item.before ? { ...item, before: release.before, beforeFields: release.beforeFields } : item}
           records={records}
           userId={userId}
           appNames={appNames}
@@ -331,7 +360,7 @@ export function HistoryEntries({
 
 export function RecordHistorySidebar({ client, directory, record, onClose, onOpen }: {
   client: LegalworkServerClient;
-  directory: BackOfficeState;
+  directory: BackOfficeDirectory;
   record: Pick<BackOfficeRecord, "id" | "revision">;
   onClose: () => void;
   onOpen: (record: BackOfficeRecord) => void;
@@ -360,7 +389,7 @@ export function RecordHistorySidebar({ client, directory, record, onClose, onOpe
     </header>
     <HistoryPanel client={client} team={directory.scope !== "local"} target={{ type: "record", id: record.id }}
       revision={record.revision} accessKey={JSON.stringify([directory.directoryId, principalKey ?? userId, replicaId, model, finance])}
-      records={directory.records} userId={userId} onOpen={onOpen} />
+      linkedIn={directory} userId={userId} onOpen={onOpen} />
   </aside>;
 }
 
@@ -370,7 +399,8 @@ export function HistoryPanel({
   target,
   revision,
   accessKey,
-  records,
+  records: shown,
+  linkedIn,
   userId,
   onOpen,
 }: {
@@ -379,7 +409,9 @@ export function HistoryPanel({
   target: BackOfficeHistoryTarget;
   revision: number;
   accessKey: string;
-  records: BackOfficeRecord[];
+  /** The linked records the history names; else read by id from `linkedIn`. */
+  records?: BackOfficeRecord[];
+  linkedIn?: BackOfficeDirectory;
   userId: string;
   onOpen: (record: BackOfficeRecord) => void;
 }) {
@@ -402,7 +434,7 @@ export function HistoryPanel({
     ],
     initialPageParam: null,
     queryFn: async ({ pageParam }: { pageParam: string | null }) =>
-      BackOfficeHistoryPageSchema.parse(
+      BackOfficeVersionedHistoryPageSchema.parse(
         await client.backOffice(
           `${path}?limit=30${pageParam ? `&cursor=${pageParam}` : ""}`,
           { team },
@@ -415,6 +447,13 @@ export function HistoryPanel({
     retry: false,
   });
   const page = query.isError ? undefined : query.data?.pages[0];
+  const linkedIds = shown ? [] : (query.data?.pages ?? []).flatMap(page => page.items.flatMap(item => [...item.beforeFields, ...item.afterFields]
+    .filter(field => field.type === "relation").flatMap(field => [item.before, item.after].flatMap(state => {
+      const stored = BackOfficeStoredRecordSchema.safeParse(state), value = stored.success ? stored.data.values[field.id] : null;
+      return (Array.isArray(value) ? value : [value]).flatMap((id): (string | { id: string; objectId: string })[] => typeof id !== "string" ? [] : field.target ? [{ id, objectId: field.target }] : [id]);
+    }))));
+  const linked = useLinkedRecords(client, linkedIn, linkedIds).data;
+  const records = shown ?? linked ?? [];
   const exportHistory = async () => {
     setExporting(true);
     setError("");
@@ -493,7 +532,7 @@ export function HistoryPanel({
           <p>
             {error ||
               (query.error instanceof Error
-                ? query.error.message
+                ? billingErrorText(query.error) ?? query.error.message
                 : t("back_office.history.unavailable"))}
           </p>
         </div>

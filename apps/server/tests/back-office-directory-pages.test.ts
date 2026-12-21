@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
+import { z } from "zod";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { startServer } from "../src/server.js";
 import { backOfficeTestConfig } from "../src/back-office/config.test-support.js";
 import { backOfficeStore, closeBackOfficeStoreForTests } from "../src/back-office/store.js";
-import { loadBackOfficeState } from "../../app/src/react-app/domains/back-office/api.js";
+import { allPages } from "../src/back-office/record-query.test-support.js";
 
-test("record pages assemble one complete directory, refresh changed records and remove archived rows", async () => {
+test("query pages are every record of a type, a change and an archive show at once, and records by id answer the archive of one type", async () => {
   const root = await mkdtemp(join(tmpdir(), "back-office-record-pages-"));
   const previous = { LEGALWORK_DATA_DIR: process.env.LEGALWORK_DATA_DIR, LEGALWORK_TOKEN_STORE: process.env.LEGALWORK_TOKEN_STORE };
   process.env.LEGALWORK_DATA_DIR = join(root, "data");
@@ -36,61 +37,31 @@ test("record pages assemble one complete directory, refresh changed records and 
         store.db.run("INSERT INTO bo_records VALUES(?,?,?,?)", ["local", id, "clients", JSON.stringify(record)]);
       }
     }, { action: "fixture.seed" });
-    const reads: number[] = [];
-    const client = {
-      async backOffice(path = "") {
-        const response = await request(path);
-        if (!response.ok) throw new Error(await response.text());
-        if (path.startsWith("/record-page?")) {
-          const ids = new URL(base + path).searchParams.get("ids");
-          reads.push(ids ? ids.split(",").length : 0);
-        }
-        return response.json();
-      },
+    // The directory without its records: a type's records come page by page (POST /query), at most 100 each.
+    const query = async (input: unknown) => {
+      const response = await request("/query", input);
+      expect(response.status).toBe(200);
+      return z.object({ records: z.array(z.object({ id: z.string(), values: z.record(z.string(), z.unknown()) })), nextCursor: z.string().nullable(), total: z.number() }).parse(await response.json());
     };
-    const start = performance.now();
-    const initial = await loadBackOfficeState(client);
-    expect(initial.records.length).toBe(count);
-    expect(reads.length).toBe(Math.ceil(count / 100));
-    expect(Math.max(...reads)).toBeLessThanOrEqual(100);
-    const loaded = performance.now();
-    reads.length = 0;
-    const unchanged = await loadBackOfficeState(client, initial);
-    expect(reads).toEqual([]);
-    expect(unchanged.records).toBe(initial.records);
-    if (process.env.LEGALWORK_BENCH_RECORDS) console.log("Native directory benchmark", { count, initialMs: loaded - start, unchangedMs: performance.now() - loaded });
+    const sizes: number[] = [];
+    const all = await allPages({ objectId: "clients", limit: 100 }, async input => { const page = await query(input); sizes.push(page.records.length); return page; });
+    expect(all.ids.sort()).toEqual([...ids].sort());
+    expect(sizes.length).toBe(Math.ceil(count / 100));
     const patch = async (id: string, values: Record<string, string>, archived = false) => {
       expect((await request("/records", { id, objectId: "clients", revision: 1, values, archived })).status).toBe(200);
     };
     await patch(ids[0], { name: "Renamed" });
     await patch(ids[1], {}, true);
-    const changed = await loadBackOfficeState(client, unchanged);
-    expect(reads).toEqual([1]);
-    expect(changed.records.length).toBe(count - 1);
-    expect(changed.records.find(row => row.id === ids[0])?.values.name).toBe("Renamed");
-    expect(changed.records.some(row => row.id === ids[1])).toBe(false);
+    const changed = await allPages({ objectId: "clients", limit: 100 }, query);
+    expect(changed.ids.length).toBe(count - 1);
+    expect(changed.ids).not.toContain(ids[1]);
+    expect((await allPages({ objectId: "clients", limit: 100, archived: true }, query)).ids).toEqual([ids[1]]);
+    expect((await query({ objectId: "clients", limit: 100, query: "Renamed" })).records.map(record => [record.id, record.values.name])).toEqual([[ids[0], "Renamed"]]);
+    // Records by id (linked names, an app's record): at most 100, and with archivedObject only that type's archived ones.
+    const byId = async (path: string) => z.object({ rows: z.array(z.object({ record: z.object({ id: z.string() }) })) }).parse(await (await request(path)).json()).rows.map(row => row.record.id);
+    expect(await byId("/record-page?ids=" + ids.slice(0, 3).join(","))).toEqual([ids[0], ids[2]]);
+    expect(await byId("/record-page?archivedObject=clients&ids=" + ids.slice(0, 100).join(","))).toEqual([ids[1]]);
     expect((await request("/record-page?ids=" + ids.slice(0, 101).join(","))).status).toBe(400);
-    const archive = await loadBackOfficeState(client, undefined, undefined, "clients");
-    expect(archive.records.map(record => record.id)).toEqual([ids[1]]);
-    // A write between the page read and its confirmation must not publish a stale row.
-    await patch(ids[2], { name: "Before concurrent edit" });
-    let edited = false;
-    const duringEdit = await loadBackOfficeState({
-      async backOffice(path = "") {
-        const response = await client.backOffice(path);
-        if (!edited && path.startsWith("/record-page?")) {
-          edited = true;
-          const updated = await request("/records", {
-            id: ids[2], objectId: "clients", revision: 2, values: { name: "After concurrent edit" },
-          });
-          expect(updated.status).toBe(200);
-        }
-        return response;
-      },
-    }, changed);
-    expect(duringEdit.records.find(record => record.id === ids[2])?.values.name).toBe("After concurrent edit");
-    const legacy = await loadBackOfficeState({backOffice: async () => (await request("")).json()});
-    expect(legacy.records.length).toBe(changed.records.length);
   } finally {
     await server.stop();
     await closeBackOfficeStoreForTests(config);

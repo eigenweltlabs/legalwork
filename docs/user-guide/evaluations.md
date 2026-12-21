@@ -22,7 +22,7 @@ The worker performs the evaluations with the configured models. Keep its runtime
 
 ## Inspect the evidence
 
-Open a run to compare models, task results and individual criterion verdicts. Review deliverables, the judge's rationale and the recorded agent session when present. The benchmark transcript is read-only. Filter results and view tag breakdowns or the leaderboard to understand where models differ. The displayed score is the mean rubric pass rate, not a general guarantee of correctness on all legal work.
+Open a run to compare models, task results and individual criterion verdicts. Review deliverables, the judge's rationale and the recorded agent chat when present. The benchmark transcript is read-only. Filter results and view tag breakdowns or the leaderboard to understand where models differ. The displayed score is the mean rubric pass rate, not a general guarantee of correctness on all legal work.
 
 Deleting benchmark tasks can permanently remove their results. Read the confirmation and export anything you need first. This differs from the restorable trash in the ordinary Tasks list.
 

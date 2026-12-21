@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
+import { answerRecordQuery } from "./back-office-query";
 import { openSqlite } from "../../../server/src/runtime-db";
 
 const window = new Window({ url: "http://localhost" });
@@ -34,8 +35,10 @@ let modelWrites = 0;
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   backOffice: async (path: string, options?: { body?: unknown }) => {
-    if (path.startsWith("?")) return { scope: "local", directoryId: "local:translations", orderedListFields: true, model, records: store.records("local", actor), views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    if (path.startsWith("?")) return { scope: "local", directoryId: "local:translations", orderedListFields: true, model, views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
     if (path === "/projects") return { projects: [] };
+    const answer = answerRecordQuery(store, "local", actor, path, options?.body);
+    if (answer) return answer;
     if (path === "/records") { writes++; return { record: store.saveRecord("local", actor, options?.body) }; }
     if (path === "/model/preview") return { valid: true, changes: [], errors: [] };
     if (path === "/model") {
@@ -91,11 +94,15 @@ try {
   const objectButton = [...document.querySelectorAll<HTMLButtonElement>(".bo-model .bo-field-list button")].find(item => item.textContent?.includes("Matters"));
   assert.ok(objectButton, document.body.textContent?.slice(-1800));
   await act(async () => objectButton.click());
+  assert.ok(!document.querySelector(".bo-model")?.textContent?.includes("Folder fields"));
+  assert.ok(!document.querySelector(".bo-model")?.textContent?.includes("Folder hierarchy"));
   await click("New field");
+  button("Folder");
   button("Multi-select");
   button("Text list");
   button("Named web links");
   await language("de");
+  button("Ordner");
   button("Textliste");
   button("Benannte Weblinks");
   const back = document.querySelector<HTMLButtonElement>(".bo-field-step button");
@@ -105,7 +112,10 @@ try {
   await click("Einstellungen");
   const form = document.querySelector<HTMLFormElement>(".bo-model form.bo-form");
   assert.ok(form);
-  assert.deepEqual([...form.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])')].map(input => input.value), ["Akte", "Akten"]);
+  const names = [...form.querySelectorAll("input")].filter(input => !input.closest("fieldset"));
+  assert.deepEqual(names.map(input => input.value), ["Akte", "Akten"]);
+  assert.ok(form.textContent?.includes("Ordnerhierarchie"));
+  assert.ok(!form.textContent?.includes("Standardspeicher"));
   await act(async () => form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
   assert.equal(modelWrites, 1, "Saving unrelated settings preserves the stored model names and field labels");
   console.log("Bilingual matter flow passed");

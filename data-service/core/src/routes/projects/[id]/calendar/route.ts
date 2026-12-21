@@ -7,7 +7,9 @@ import { intakeTasks, projectCalendarHistory, projectCalendars, projects } from 
 import { parseCalendar } from "../../../../calendar/ical.ts";
 import { CalendarItemSchema } from "../../../../calendar/schema.ts";
 import { projectVisible } from "../../../../projects/access.ts";
-import { loadVisibleProject, toScope } from "../../../../projects/wire.ts";
+import { assertProjectSync, loadVisibleProject, toScope } from "../../../../projects/wire.ts";
+import { projectTaskIds } from "../../../../back-office/task-records.ts";
+import { refuseOldCalendarSync } from "../../../../back-office/calendar-records.ts";
 import { withTenantRequest, resolveIntakeCaller } from "../../../../host/index.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../../../http/errors.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../../http/request.ts";
@@ -16,7 +18,11 @@ export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ id: string }> };
 async function GETWithDatabase(req: Request, { params }: Context) {
   try {
-    const caller = await resolveIntakeCaller(req); if (!caller.plan.entitled) throw new IntakeError(403, "not_entitled", "calendar sync requires an active subscription"); enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    const caller = await resolveIntakeCaller(req);
+    // Calendar entries are records: an older LegalWork stops here and keeps its entries (calendar-records.ts).
+    await refuseOldCalendarSync(caller.orgId);
+    if (!caller.plan.entitled) throw new IntakeError(403, "not_entitled", "calendar sync requires an active subscription"); enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    await assertProjectSync(caller);
     const id = parseOrThrow(UuidSchema, (await params).id, "project id");
     const project = await loadVisibleProject(caller, id);
     if (!project || !toScope(project.scope).calendar) throw new IntakeError(404, "not_found", "no shared calendar");
@@ -28,7 +34,10 @@ async function GETWithDatabase(req: Request, { params }: Context) {
 const Body = z.strictObject({ items: z.array(z.strictObject({ data: CalendarItemSchema, baseRevision: z.number().int().nonnegative() })).max(100) });
 async function POSTWithDatabase(req: Request, { params }: Context) {
   try {
-    const caller = await resolveIntakeCaller(req); if (!caller.plan.entitled) throw new IntakeError(403, "not_entitled", "calendar sync requires an active subscription"); enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    const caller = await resolveIntakeCaller(req);
+    await refuseOldCalendarSync(caller.orgId);
+    if (!caller.plan.entitled) throw new IntakeError(403, "not_entitled", "calendar sync requires an active subscription"); enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await assertProjectSync(caller);
     const id = parseOrThrow(UuidSchema, (await params).id, "project id"), body = parseOrThrow(Body, await readIntakeJson(req, 8 * 1024 * 1024), "calendar revisions");
     const result = await db.transaction(async tx => {
       const [project] = await tx.select().from(projects).where(and(eq(projects.id, id), projectVisible(caller))).for("update");
@@ -36,10 +45,12 @@ async function POSTWithDatabase(req: Request, { params }: Context) {
       const scope = toScope(project.scope), items = [], conflicts = [];
       for (const entry of body.items) {
         if (entry.data.projectId !== id) throw new IntakeError(400, "invalid_request", "calendar project identity mismatch");
-        const taskRows = scope.tasks ? await tx.select({ id: intakeTasks.id }).from(intakeTasks).where(eq(intakeTasks.projectId, id)) : [];
+        // The project's tasks: its task records once the firm's tasks are records (task-records.ts).
+        const taskIds = scope.tasks ? await projectTaskIds(tx, caller.orgId, id) ??
+          (await tx.select({ id: intakeTasks.id }).from(intakeTasks).where(eq(intakeTasks.projectId, id))).map(task => task.id) : [];
         const calendar = parseCalendar(entry.data.ical), components = calendar.getAllSubcomponents().filter(component => component.name !== "vtimezone");
         if (!components.length || components.some(component => component.getFirstPropertyValue("uid") !== entry.data.uid) || components.filter(component => !component.hasProperty("recurrence-id")).length !== 1) throw new IntakeError(400, "invalid_request", "calendar document identity mismatch");
-        const data = { ...entry.data, sessionIds: [], taskIds: entry.data.taskIds.filter(taskId => taskRows.some(task => task.id === taskId)) };
+        const data = { ...entry.data, sessionIds: [], taskIds: entry.data.taskIds.filter(taskId => taskIds.includes(taskId)) };
         const operationHash = createHash("sha256").update(JSON.stringify(data)).digest("hex");
         const [existing] = await tx.select().from(projectCalendars).where(and(eq(projectCalendars.projectId, id), eq(projectCalendars.id, data.id)));
         if (existing?.operationHash === operationHash) { items.push(CalendarItemSchema.parse(existing.data)); continue; }

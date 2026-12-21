@@ -7,6 +7,17 @@ import { currentLocale, t } from "@/i18n";
 import { DirectoryEditorPopup, DirectorySelect } from "./twenty-controls";
 import { backOfficeOptionLabel } from "./labels";
 import { CellEditor } from "./cell-editor";
+import { useDebounced, useRecordPages, type RecordQueryInput, type RecordSource } from "./record-pages";
+
+export type CountedFilters = { source: RecordSource; request: RecordQueryInput };
+/** How many records the draft filters match, and of how many, asked of the server as you edit. */
+function QueriedMatches({ counted, draft }: { counted: CountedFilters; draft: BackOfficeFilterCriteria | null }) {
+  const criteria = useDebounced(draft);
+  const all = useRecordPages(counted.source, { ...counted.request, filterCriteria: null, limit: 1 });
+  const matching = useRecordPages(counted.source, { ...counted.request, filterCriteria: criteria?.conditions.length ? criteria : null, limit: 1 }, criteria !== null);
+  return <p role="status" className="bo-muted">{draft === null ? t("back_office.filters.incomplete")
+    : all.pending || matching.pending ? t("back_office.loading_more") : t("back_office.filters.matches", { count: matching.total, total: all.total })}</p>;
+}
 
 export function recordFilterOperatorLabel(operator: BackOfficeFilterCondition["operator"], field?: BackOfficeField) {
   const date = field?.type === "date" || field?.type === "datetime";
@@ -20,8 +31,8 @@ export function recordFilterValueLabel(condition: BackOfficeFilterCondition, obj
     : field?.type === "relation" ? String(records.find(record => record.id === value && (record.objectId === field.target || field.target === "@directory" && !record.objectId.startsWith("@")))?.values.name ?? t("projects.reference.unavailable")) : field?.type === "select" || field?.type === "multiselect" ? backOfficeOptionLabel(field, String(value)) : String(value)));
 }
 
-export function RecordFilterEditor({ object, records, rows, finance, value, onApply, onCancel }: {
-  object: BackOfficeObject; records: BackOfficeRecord[]; rows: BackOfficeRecord[]; finance: boolean; value: BackOfficeFilterCriteria;
+export function RecordFilterEditor({ object, records, rows, counted, finance, value, onApply, onCancel }: {
+  object: BackOfficeObject; records: BackOfficeRecord[]; rows: BackOfficeRecord[]; counted?: CountedFilters; finance: boolean; value: BackOfficeFilterCriteria;
   onApply: (value: BackOfficeFilterCriteria) => void; onCancel: () => void;
 }) {
   const fields = backOfficeFilterFields(object, finance);
@@ -30,14 +41,15 @@ export function RecordFilterEditor({ object, records, rows, finance, value, onAp
   });
   const [rowIds, setRowIds] = useState(() => draft.conditions.map(() => crypto.randomUUID()));
   const error = backOfficeFilterError(object, draft);
-  const count = error ? null : rows.filter(compileBackOfficeFilters(object, draft)).length;
+  const count = error || counted ? null : rows.filter(compileBackOfficeFilters(object, draft)).length;
   return <form className="bo-record-filters" aria-label={t("back_office.filters.title")} onSubmit={event => { event.preventDefault(); event.stopPropagation(); if (!error) onApply(draft); }}>
     <div className="bo-filter-heading"><strong>{t("back_office.filters.title")}</strong><Button type="button" size="sm" variant="ghost" aria-label={t("projects.cancel")} startIcon={<X size={14} />} onClick={onCancel} /></div>
     <p className="bo-muted">{t("back_office.filters.hint")}</p>
     {draft.conditions.length > 1 && <div className="bo-filter-combine"><span>{t("projects.reference.match_rules")}</span><DirectorySelect label={t("project_filters.combine")} value={draft.mode} onChange={mode => { if (mode === "all" || mode === "any") setDraft({ ...draft, mode }); }} options={[{ value: "all", label: t("projects.reference.all_rules") }, { value: "any", label: t("projects.reference.any_rule") }]} /></div>}
     {draft.conditions.map((condition, index) => <FilterCondition key={rowIds[index]} condition={condition} fields={fields} object={object} records={records} onChange={next => setDraft({ ...draft, conditions: draft.conditions.map((previous, i) => i === index ? next : previous) })} onRemove={() => { setRowIds(current => current.filter((_, i) => i !== index)); setDraft({ ...draft, conditions: draft.conditions.filter((_, i) => i !== index) }); }} />)}
     <Button type="button" size="sm" variant="ghost" disabled={draft.conditions.length >= 20} startIcon={<Plus size={14} />} onClick={() => { setRowIds(current => [...current, crypto.randomUUID()]); setDraft({ ...draft, conditions: [...draft.conditions, { fieldId: "", operator: "is", values: [] }] }); }}>{t("project_filters.add")}</Button>
-    <p role="status" className="bo-muted">{count === null ? t("back_office.filters.incomplete") : t("back_office.filters.matches", { count, total: rows.length })}</p>
+    {counted ? <QueriedMatches counted={counted} draft={error ? null : draft} />
+      : <p role="status" className="bo-muted">{count === null ? t("back_office.filters.incomplete") : t("back_office.filters.matches", { count, total: rows.length })}</p>}
     <div className="bo-filter-footer"><Button type="button" size="sm" variant="ghost" onClick={() => onApply({ mode: "all", conditions: [] })}>{t("back_office.filters.clear")}</Button><Button type="submit" size="sm" variant="solid" color="neutral" disabled={Boolean(error)}>{t("back_office.filters.apply")}</Button></div>
   </form>;
 }

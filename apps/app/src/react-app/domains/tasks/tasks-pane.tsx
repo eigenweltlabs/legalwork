@@ -285,6 +285,7 @@ export function TasksPane(props: TasksPaneProps) {
   // Sync trouble never blocks the local store. Keep service details out of the
   // interface and tell the user what matters: their tasks remain usable.
   const syncError = syncQuery.data?.connected ? syncQuery.data.error : null;
+  const paused = syncQuery.data?.connected ? syncQuery.data.paused ?? null : null;
   // Signed out after being signed in: the firm's tasks are in its account,
   // not gone — the empty list says so rather than looking like a fresh start.
   const emptyHint =
@@ -636,7 +637,8 @@ export function TasksPane(props: TasksPaneProps) {
           {syncError ? (
             <p role="status" className="flex items-start gap-2 rounded-lg bg-muted/50 px-2.5 py-2 text-xs text-muted-foreground">
               <CloudOff aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-              <span><strong className="font-medium text-foreground">{t("tasks.sync_unavailable")}</strong> {t("tasks.sync_unavailable_detail")}</span>
+              {paused ? <span>{paused === "blocked" ? t("tasks.paused_blocked", { object: syncQuery.data?.blockedBy ?? "" }) : t(paused === "server_update" ? "tasks.paused_server_update" : "tasks.paused_unavailable")}</span>
+                : <span><strong className="font-medium text-foreground">{t("tasks.sync_unavailable")}</strong> {t("tasks.sync_unavailable_detail")}</span>}
             </p>
           ) : null}
         </header>}

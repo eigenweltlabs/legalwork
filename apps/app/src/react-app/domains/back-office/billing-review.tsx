@@ -34,7 +34,7 @@ import { BillingCosts } from "./billing-costs";
 import { feeSummary, useBillingAction, type BillingProps } from "./billing-components";
 import { reviewPeriod } from "./billing-amounts";
 import { UnbilledTimeGrid } from "./unbilled-time-grid";
-import type { BackOfficeState } from "./api";
+import type { BackOfficeDirectory } from "./api";
 import type { SaveBackOfficeView } from "./record-grid";
 import "./billing-review.css";
 
@@ -132,7 +132,7 @@ export function BillingReview({
   invoiceViews?: boolean;
   invoiceRegister?: ReactNode;
   renderRecordHistory?: (entry: TimeEntry, close: () => void) => ReactNode;
-  directory: BackOfficeState;
+  directory: BackOfficeDirectory;
   columnScope: string;
   onSaveView: SaveBackOfficeView;
   client: Pick<LegalworkServerClient, "downloadTimesheetAdjustment">;

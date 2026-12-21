@@ -8,6 +8,7 @@ import { projectFileRemovals, projectFiles, projects } from "../../db/schema.ts"
 import { dropUnreferenced, missingChunks, nextFileSeq, PROJECT_MAX_FILE_BYTES, recordRemovals } from "../storage.ts";
 import type { ProjectCaller } from "../access.ts";
 import {
+  assertProjectSync,
   dropUnreviewedDocuments,
   isReviewPath,
   loadVisibleProject,
@@ -20,7 +21,7 @@ import {
   toScope,
 } from "../wire.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../http/errors.ts";
-import { resolveIntakeCaller } from "../../host/index.ts";
+import { type DataCaller, resolveIntakeCaller } from "../../host/index.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../http/request.ts";
 
 
@@ -42,7 +43,8 @@ export function serializeFile(row: ProjectFileRow) {
 }
 
 /** The project, visible to the caller — and the path, within what it syncs. */
-export async function projectFor(caller: ProjectCaller, rawId: string, kind: SyncResourceKind): Promise<ProjectRow> {
+export async function projectFor(caller: DataCaller, rawId: string, kind: SyncResourceKind): Promise<ProjectRow> {
+  if (kind === "project") await assertProjectSync(caller);
   const id = parseOrThrow(UuidSchema, rawId, `${kind} id`);
   const project = await loadVisibleProject(caller, id, kind);
   if (project === null) throw new IntakeError(404, "not_found", `no such ${kind}`);

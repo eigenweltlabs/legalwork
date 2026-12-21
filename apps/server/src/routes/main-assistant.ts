@@ -2,7 +2,7 @@ import { openTimekeepingProject, timekeepingProjectId } from "../time-capture/ch
 import { activeCaptureProfile, timekeepingEnabled, isTimekeepingProject, visibleTimekeepingProjects } from "../time-capture/profile.js";
 import { workspaceContentPath } from "../project-storage.js";
 import { registerAssistantChatRoutes } from "./assistant-chat.js";
-import { projectBackOfficeReferences, projectReferenceDirectory } from "../back-office/project-references.js";
+import { projectBackOfficeReferencesOnline, projectReferenceDirectory } from "../back-office/project-references.js";
 import { registerAssistantSessionRoutes } from "./assistant-sessions.js";
 import type { AssistantSessionQueue } from "../assistant-session-queue.js";
 import { join, resolve } from "node:path";
@@ -11,6 +11,7 @@ import type { createAssistantEngineClient } from "../assistant-engine.js";
 import { ApiError } from "../errors.js";
 import { isMainAssistant, type MainAssistant } from "../main-assistant.js";
 import { readProjectDetails } from "../project-store.js";
+import { projectLinkFields } from "../project-schema.js";
 import type { ApprovalRequest, ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { registerLocalProject, createLocalProjectFolder } from "./workspaces.js";
 import { addRoute, matchRoute, type RequestContext, type Route } from "./registry.js";
@@ -147,10 +148,6 @@ export function registerMainAssistantRoutes(options: {
   });
   addRoute(routes, "POST", "/assistant/current", "client", async ctx => {
     write(ctx);
-    if (ctx.request.body) {
-      const body = await options.readJsonBodyLimited(ctx.request, 256 * 1024);
-      if (body.projectFields !== undefined) assistant.updateProjectDefaults(body.projectFields);
-    }
     const { workspace, day } = await assistant.current();
     return jsonResponse({ workspace: summary(workspace), day, profile: assistant.profile() });
   });
@@ -225,7 +222,7 @@ export function registerMainAssistantRoutes(options: {
             if (details.fields.some(field => field.type === "backoffice" && field.value)) {
               try {
                 referenceDirectory ??= projectReferenceDirectory(config);
-                const linked = projectBackOfficeReferences(await referenceDirectory, details.fields);
+                const linked = await projectBackOfficeReferencesOnline(config, await referenceDirectory, details.fields);
                 metadata += " " + linked.records.flatMap(record => Object.values(record.values).filter(value => typeof value === "string" || typeof value === "number")).join(" ");
               } catch { backOfficeUnavailable = true; }
             }
@@ -273,7 +270,7 @@ export function registerMainAssistantRoutes(options: {
     const parsed = z.object({ name: z.string().trim().min(1).max(120) }).safeParse(await options.readJsonBodyLimited(ctx.request, 2000));
     if (!parsed.success) throw new ApiError(400, "project_name", "A project name is required.");
     const folder = await createLocalProjectFolder(config, parsed.data.name);
-    const { workspace } = await registerLocalProject(config, { ...folder, name: parsed.data.name, preset: "starter", position: "last", projectFields: assistant.projectDefaults() });
+    const { workspace } = await registerLocalProject(config, { ...folder, name: parsed.data.name, preset: "starter", position: "last", projectFields: projectLinkFields() });
     options.changed();
     return jsonResponse({ project: summary(workspace), details: await readProjectDetails(workspace.path) }, 201);
   });

@@ -1,7 +1,7 @@
 import { ProjectFileDropTarget } from "../../workspace/project-file-transfer";
-import { projectViewFromPath, workspaceProjectRoute, workspaceViewRoute } from "@/react-app/shell/workspace-routes";
+import { projectViewFromPath } from "@/react-app/shell/workspace-routes";
 import { projectViewTab, usePanelTabStore, workspacePanelKey } from "../panel/panel-tab-store";
-import { projectViewLabel } from "../panel/side-panel";
+import { useOpenProjectDetails } from "../panel/project-files-sidebar";
 import type { AssistantProfile } from "@legalwork/types/main-assistant";
 /** @jsxImportSource react */
 import * as React from "react";
@@ -15,6 +15,7 @@ import {
   FlaskConical,
   ChevronRight,
   FolderPlus,
+  List,
   Inbox,
   Loader2,
   Mic,
@@ -32,9 +33,10 @@ import {
   Tag,
   UserPlus,
   Users,
-  House,
+  SquareMenu,
 } from "lucide-react";
 import { LazyMotion, Reorder, domMax, m, useDragControls } from "motion/react";
+import { projectViewLabel } from "../panel/project-view";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { getDisplaySessionTitle } from "../../../../app/lib/session-title";
@@ -458,7 +460,7 @@ function ProjectRow({ workspace, children, expandable, removing }: ProjectRowPro
   const shared = useProjectSyncStore((store) => store.shared[workspace.id] === true);
   const share = useProjectSyncStore((store) => store.share);
   const isExpanded = ctx.expandedWorkspaceIds.has(workspace.id);
-  const openHome = () => void ctx.onOpenProjectTab(workspace.id, "home", t("projects.home"));
+  const openDetails = useOpenProjectDetails();
 
   return (
     <ContextMenu disabled={removing}>
@@ -471,14 +473,20 @@ function ProjectRow({ workspace, children, expandable, removing }: ProjectRowPro
           >
             <Button
               type="button" variant="ghost" size="icon-xs"
-              onClick={() => ctx.onCreateChatInWorkspace(workspace.id)}
-              disabled={ctx.newChatDisabled}
+              onClick={() => ctx.onStartChat(workspace.id)}
               aria-label={t("session.new_task")}
+              title={t("session.new_task")}
             >
               <SquarePen className="size-3.5" strokeWidth={1.5} />
             </Button>
-            <Button type="button" variant="ghost" size="icon-xs" onClick={openHome} aria-label={t("sidebar.project_overview")}>
-              <House className="size-3.5" strokeWidth={1.5} />
+            {/* All of the project's chats, on their own page in a tab. */}
+            <Button
+              type="button" variant="ghost" size="icon-xs"
+              onClick={() => void ctx.onOpenProjectTab(workspace.id, "sessions", projectViewLabel("sessions"))}
+              aria-label={t("sidebar.project_all_chats")}
+              title={t("sidebar.project_all_chats")}
+            >
+              <List className="size-3.5" strokeWidth={1.5} />
             </Button>
             {expandable && (
               <Button
@@ -495,12 +503,12 @@ function ProjectRow({ workspace, children, expandable, removing }: ProjectRowPro
         )}
       </ContextMenuTrigger>
       <ContextMenuContent className="w-56" aria-label={t("workspace_list.workspace_options")}>
-        <ContextMenuItem onClick={openHome}>
-          <House className="size-4" />
+        <ContextMenuItem onClick={() => { if (ctx.selectedWorkspaceId !== workspace.id) void ctx.onSelectWorkspace(workspace.id, { navigate: false }); openDetails(workspace.id); }}>
+          <SquareMenu className="size-4" />
           {t("sidebar.project_overview")}
         </ContextMenuItem>
         {!expandable && (
-          <ContextMenuItem onClick={() => void ctx.onOpenProjectPage(workspace.id, "home")}>
+          <ContextMenuItem onClick={() => void ctx.onOpenWorkspace(workspace.id)}>
             <FolderOpen className="size-4" />
             {t("projects.open_project")}
           </ContextMenuItem>
@@ -576,7 +584,7 @@ export type AppSidebarProps = {
   connectingWorkspaceId: string | null;
   workspaceConnectionStateById: Record<string, WorkspaceConnectionState>;
   newChatDisabled: boolean;
-  onSelectWorkspace: (workspaceId: string) => Promise<boolean> | boolean | void;
+  onSelectWorkspace: (workspaceId: string, options?: { navigate?: boolean }) => Promise<boolean> | boolean | void;
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onOpenSessionWindow?: (workspaceId: string, sessionId: string) => void;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void;
@@ -763,7 +771,7 @@ function AppSidebarContent(props: AppSidebarProps) {
     : "";
   const sidebarBrandAlt = sidebarBrandName || DEFAULT_SHELL_CONFIG.sidebarBrandName;
 
-  const newChatSection = shellConfig.navNewChat ? <SidebarMenuItem key="navNewChat" className="lw-sidebar-actions mx-2 flex items-center p-[3px]">
+  const newChatSection = shellConfig.navNewChat ? <SidebarMenuItem key="navNewChat" className="lw-sidebar-actions flex items-center p-[3px]">
             <SidebarMenuButton className="h-[30px] min-w-0 flex-1 justify-center gap-1.5 rounded-[9px] px-2 text-[13.5px] font-medium text-foreground transition-colors hover:bg-sidebar-accent [&_svg]:size-[15px] [&_svg]:text-foreground" onClick={props.onOpenCreateWorkspace} aria-label={t("projects.create")} title={t("projects.create")}>
               <FolderPlus strokeWidth={1.85} aria-hidden="true" />
               <span className="min-w-0 truncate">{t("sidebar.project_short")}</span>
@@ -849,33 +857,29 @@ function AppSidebarContent(props: AppSidebarProps) {
     selectedSessionId: props.activeNav || projectsPage || projectViewFromPath(location.pathname) || location.pathname === "/home" ? null : props.selectedSessionId,
     activeProjectFeature: props.activeProjectView !== undefined ? props.activeProjectView : props.activeNav || projectsPage || location.pathname === "/home" ? null : projectViewFromPath(location.pathname) ?? (props.selectedSessionId ? "sessions" : null),
     onOpenWorkspace: async workspaceId => {
-      if (await props.onSelectWorkspace(workspaceId) === false) return;
+      if (await props.onSelectWorkspace(workspaceId, { navigate: false }) === false) return;
       if (location.pathname === "/requests") openRequestsWorkspaceTab(workspaceId,location.search,t("requests.title"));
+      // A project left without tabs shows its New Chat, which becomes a tab once sent.
       navigate(workspaceSessionRoute(workspaceId) + "?view=workspace");
     },
-    onOpenProjectPage: async (workspaceId, page) => {
-      if (await props.onSelectWorkspace(workspaceId) === false) return;
-      navigate(workspaceViewRoute(workspaceId, page));
-    },
     onOpenProjectTab: async (workspaceId, page, label) => {
-      if (await props.onSelectWorkspace(workspaceId) === false) return;
+      if (await props.onSelectWorkspace(workspaceId, { navigate: false }) === false) return;
       usePanelTabStore.getState().openTab(workspacePanelKey(workspaceId), projectViewTab(page, label));
       navigate(workspaceSessionRoute(workspaceId) + "?view=workspace");
     },
+    onStartChat: props.onCreateChatInWorkspace,
     onOpenProjectFiles: props.onOpenProjectFiles,
     projectFilesOpen: props.projectFilesOpen,
     onOpenProjectWindow: props.onOpenProjectWindow,
     developerMode: props.developerMode,
     showSessionActions: props.showSessionActions,
     sessionStatusById: props.sessionStatusById,
-    newChatDisabled: props.newChatDisabled,
     connectingWorkspaceId: props.connectingWorkspaceId,
     workspaceConnectionStateById: props.workspaceConnectionStateById,
     onSelectWorkspace: props.onSelectWorkspace,
     onOpenSession: props.onOpenSession,
     onOpenSessionWindow: props.onOpenSessionWindow,
     onPrefetchSession: props.onPrefetchSession,
-    onCreateChatInWorkspace: props.onCreateChatInWorkspace,
     onOpenRenameSession: props.onOpenRenameSession,
     onOpenDeleteSession: props.onOpenDeleteSession,
     onArchiveSession: props.onArchiveSession,
@@ -907,7 +911,7 @@ function AppSidebarContent(props: AppSidebarProps) {
         {customizingNavigation ? <SidebarCustomization onDone={finishCustomizingNavigation} /> : <>
         <div className="flex shrink-0 flex-col mac:titlebar-no-drag">
         <div className="shrink-0 px-2 pb-1 mac:titlebar-no-drag">
-          <div className={cn("lw-sidebar-brand flex gap-2.5 px-3", showSidebarBrandName ? "items-center py-2" : "items-center py-0") }>
+          <div className={cn("lw-sidebar-brand flex gap-2.5", showSidebarBrandName ? "items-center py-2" : "items-center py-0") }>
             <img
               src={sidebarBrandLogoSrc}
               alt={`${sidebarBrandAlt} logo`}
@@ -1086,7 +1090,7 @@ function WorkspaceHeader({
         )}
       </span>
       <div
-        className="min-w-0 flex-1 cursor-grab touch-none active:cursor-grabbing group-hover/workspace-header:pr-20 group-has-[:focus-visible]/workspace-header:pr-20 group-has-data-popup-open/workspace-header:pr-20 [@media(hover:none)]:pr-20"
+        className="min-w-0 flex-1 cursor-grab touch-none active:cursor-grabbing group-hover/workspace-header:pr-24 group-has-[:focus-visible]/workspace-header:pr-24 group-has-data-popup-open/workspace-header:pr-24 [@media(hover:none)]:pr-24"
         data-workspace-drag-handle
         onPointerDown={onTitlePointerDown}
       >
@@ -1734,8 +1738,7 @@ function WorkspaceSessions({ group, loading = false, showAll = false }: {
         <SidebarMenuSubItem>
           <SidebarMenuSubButton
             className="h-7 translate-x-0 gap-1.5 ps-[31px] pe-3 [&>svg]:size-3.5"
-            disabled={ctx.newChatDisabled}
-            onClick={() => ctx.onCreateChatInWorkspace(workspaceId)}
+            onClick={() => ctx.onStartChat(workspaceId)}
           >
             <Plus aria-hidden="true" />
             <span className="min-w-0 truncate">{t("session.new_task")}</span>
@@ -1759,22 +1762,22 @@ function WorkspaceSessions({ group, loading = false, showAll = false }: {
 
 function PinnedProjectRow({ workspace }: { workspace: WorkspaceInfo }) {
   const ctx = useSidebarContext();
-  const location = useLocation();
   const removing = useProjectRemoving(workspace.id);
-  const active = location.pathname === workspaceProjectRoute(workspace.id);
+  const active = ctx.selectedWorkspaceId === workspace.id;
   const backgroundRunning = useSessionInboxStore(state => runningWorkspace(state, workspaceServerId(workspace)));
   const unread = useUnreadChats(ctx.workspaceSessionGroups.find(group => group.workspace.id === workspace.id)?.sessions ?? []);
   return (
     <SidebarMenuItem>
       <ProjectRow workspace={workspace} removing={removing}>
         <SidebarMenuButton
-          className="h-[30px] gap-2 px-2 pe-3 text-[14px] data-active:font-normal group-hover/workspace-header:bg-sidebar-accent group-hover/workspace-header:pe-16 group-has-[:focus-visible]/workspace-header:pe-16 [@media(hover:none)]:pe-16"
+          className="h-[30px] gap-2 px-2 pe-3 text-[14px] data-active:font-normal [&_svg]:size-[15px] group-hover/workspace-header:bg-sidebar-accent group-hover/workspace-header:pe-16 group-has-[:focus-visible]/workspace-header:pe-16 [@media(hover:none)]:pe-16"
           disabled={removing}
           isActive={active}
-          aria-current={active ? "page" : undefined}
-          onClick={() => void ctx.onOpenProjectPage(workspace.id, "home")}
+          aria-current={active ? "location" : undefined}
+          onClick={() => void ctx.onOpenWorkspace(workspace.id)}
           onDoubleClick={() => ctx.onOpenProjectWindow?.(workspace.id, "workspace")}
         >
+          <ProjectFolderIcon workspaceId={workspace.id} open={false} plain />
           <span className="min-w-0 flex-1 truncate">{workspaceLabel(workspace)}</span>
           <SessionInboxIndicators unread={unread} status={backgroundRunning ? "thinking" : "idle"} isStreaming={backgroundRunning} isActive={backgroundRunning} />
         </SidebarMenuButton>

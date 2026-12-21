@@ -1,5 +1,5 @@
-import { NativeWorkspace } from "../back-office/native-table";
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { CalendarDays, ChevronLeft, ChevronRight, FolderOpen, Link2, ListFilter, Loader2, MoreHorizontal, Plus, RefreshCw, Tags, Trash2, UserRound, X } from "lucide-react";
 import type { CalendarItem, CalendarOccurrence } from "@legalwork/types/calendar";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
@@ -22,6 +22,7 @@ import { CalendarEntry } from "./calendar-entries";
 import { CalendarGrid } from "./calendar-grid";
 import { CalendarConflict, CalendarTrash } from "./calendar-management";
 import { DeadlineDialog } from "./deadline-dialog";
+import { CALENDAR_ITEM_OPEN_EVENT, takeCalendarItemRequest } from "./calendar-item-request";
 import { CalendarSubscriptionDialog } from "./calendar-subscription-dialog";
 import type { CalendarDisplayOccurrence } from "./connected-calendars";
 import type { CalendarEntryAppearance } from "./calendar-entries";
@@ -56,7 +57,7 @@ export function ProjectCalendarView({ scoped, all }: { scoped: CalendarViewProps
 }
 
 export function CalendarView(props: CalendarViewProps) {
-  const [deadlineTable,setDeadlineTable]=useState(false);
+  const navigate = useNavigate();
   const [anchor, setAnchor] = useState(() => new Date());
   const [view, setView] = useState<CalendarViewMode>("week");
   const [kind, setKind] = useState("all"), [status, setStatus] = useState("active"), [ownProject, setOwnProject] = useState("all"), [assignee, setAssignee] = useState("all");
@@ -162,6 +163,23 @@ export function CalendarView(props: CalendarViewProps) {
     try { setEditing({ item: (await client.calendarItem(workspaceId, item.itemId)).item, day: occurrenceDay(item), client, workspaceId, projectId: props.projectId ?? source?.id ?? workspaceId, projectName: item.projectName }); }
     catch (error) { toast.error(calendarError(error)); } finally { setOpening(false); }
   };
+  // Asked to open one entry (Back Office's Open in calendar): its dialog, with the calendar on its day.
+  useEffect(() => {
+    const client = props.client, workspaceId = props.workspaceId;
+    if (!client || !workspaceId) return;
+    const openItem = (itemId: string | null) => {
+      if (!itemId) return;
+      client.calendarItem(workspaceId, itemId).then(({ item }) => {
+        const day = item.start?.slice(0, 10) ?? calendarDay(new Date()), [year, month, date] = day.split("-").map(Number);
+        setAnchor(new Date(year, month - 1, date));
+        setEditing({ item, day, client, workspaceId, projectId: props.projectId ?? workspaceId, projectName: props.projectName ?? "" });
+      }, error => toast.error(calendarError(error)));
+    };
+    openItem(takeCalendarItemRequest(workspaceId));
+    const listener = () => openItem(takeCalendarItemRequest(workspaceId));
+    window.addEventListener(CALENDAR_ITEM_OPEN_EVENT, listener);
+    return () => window.removeEventListener(CALENDAR_ITEM_OPEN_EVENT, listener);
+  }, [props.client, props.workspaceId]);
   const title = view === "week"
     ? new Intl.DateTimeFormat(currentLocale(), { month: "short", day: "numeric", year: "numeric" }).formatRange(range.start, shiftDay(range.end, -1))
     : anchor.toLocaleDateString(currentLocale(), view === "day" ? { weekday: "short", day: "numeric", month: "long", year: "numeric" } : { month: "long", year: "numeric" });
@@ -174,7 +192,6 @@ export function CalendarView(props: CalendarViewProps) {
   if (props.workspaceId && props.projectId && !projectOptions.some(option => option.value === props.projectId)) projectOptions.push({ value: props.projectId, label: props.projectName || t("calendar.selected_project") });
   if (projectValue !== "all" && !projectOptions.some(option => option.value === projectValue)) projectOptions.push({ value: projectValue, label: t("calendar.selected_project") });
 
-  if (deadlineTable && props.client) return <NativeWorkspace client={props.client} project={props.projectId ?? props.workspaceId ?? ""} kind="deadline"><Button size="sm" variant="ghost" onClick={()=>setDeadlineTable(false)}>{t("calendar.title")}</Button></NativeWorkspace>;
   return <div className="@container/calendar flex h-full min-h-0 flex-col bg-background" onKeyDown={event => {
     if ((event.key !== "Delete" && event.key !== "Backspace") || !(event.target instanceof HTMLElement)) return;
     const id = event.target.closest("[data-calendar-entry]")?.getAttribute("data-calendar-entry");
@@ -185,7 +202,8 @@ export function CalendarView(props: CalendarViewProps) {
   }}>
     <div className="flex h-full min-h-0 flex-col gap-4 px-4 py-5 @min-[720px]/calendar:px-6">
       <SectionHeading size="page" className="shrink-0 [&_h1]:text-xl" title={t("calendar.title")} description={!props.workspaceId ? t("calendar.all_projects_short") : undefined} action={<>
-        <Button size="sm" variant="ghost" onClick={()=>setDeadlineTable(true)}>{t("native.deadlines")}</Button>
+        {/* Deadlines, the calendar entries as records: Back Office > More > Deadlines. */}
+        <Button size="sm" variant="ghost" onClick={() => navigate("/back-office/calendarEntries")}>{t("native.deadlines")}</Button>
         <Button variant="outline" disabled={!props.client} onClick={() => setSubscriptionOpen(true)}><Link2 />{t("calendar.subscribe")}</Button>
         <Button onClick={createNow} disabled={!canCreate} title={canCreate ? undefined : t("calendar.no_destination")}><Plus />{t("calendar.create")}</Button>
         <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("common.refresh")} disabled={query.isFetching || connectedLoading} onClick={refresh} />}><RefreshCw className={cn((query.isFetching || connectedLoading) && "animate-spin")} /></TooltipTrigger><TooltipContent>{t("common.refresh")}</TooltipContent></Tooltip>

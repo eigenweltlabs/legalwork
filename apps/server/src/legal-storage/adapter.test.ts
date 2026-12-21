@@ -28,7 +28,7 @@ test("top folders of the same name: the caller's own keeps it, the others are to
   const mine = dms.addFolder({ parentId: null, name: "Clients" });
   const theirs = dms.addFolder({ parentId: null, name: "Clients", ownerUserId: "user-ben", permission: "editor", shared: true });
   const above = dms.addFolder({ parentId: null, name: "Archive", ownerUserId: "user-ben", permission: "limited" });
-  dms.addFolder({ parentId: above, name: "Shared with me", ownerUserId: "user-ben", permission: "viewer", shared: true });
+  const sharedId = dms.addFolder({ parentId: above, name: "Shared with me", ownerUserId: "user-ben", permission: "viewer", shared: true });
 
   const top = await adapter.list("");
   expect(top.entries.map((entry) => [entry.path, entry.id, entry.limited ?? false, entry.shared ?? false])).toEqual([
@@ -39,7 +39,7 @@ test("top folders of the same name: the caller's own keeps it, the others are to
   expect(top.entries.map((entry) => entry.permission)).toEqual(["limited", "manager", "editor"]);
   expect((await adapter.list("Archive")).folder).toEqual({ limited: true, permission: "limited" });
   const shared = await adapter.list("Archive/Shared with me");
-  expect(shared.folder).toEqual({ permission: "viewer", shared: true });
+  expect(shared.folder).toEqual({ folderId: sharedId, permission: "viewer", shared: true });
   expect((await adapter.folderAt(`Clients (${theirs.slice(0, 8)})`)).id).toBe(theirs);
 });
 

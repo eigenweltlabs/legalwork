@@ -22,7 +22,8 @@ Object.defineProperty(globalThis, "localStorage", {
     },
   },
 });
-const { createPanelTabStore, newBackOfficeTab, projectViewTab } = await import("../src/react-app/domains/session/panel/panel-tab-store");
+const { createPanelTabStore, newBackOfficeTab, projectViewTab, chatPanelTab, backOfficeRecordTab, placeNextBrowserTab } = await import("../src/react-app/domains/session/panel/panel-tab-store");
+const { backOfficeRecordPage } = await import("../src/react-app/domains/back-office/back-office-navigation");
 const { openTaskProject } = await import("../src/react-app/domains/tasks/task-project-navigation");
 const usePanelTabStore = createPanelTabStore();
 
@@ -76,6 +77,28 @@ test("closing the routed chat once survives stale route renders and later naviga
   panels.getState().closeTab(scope, "chat:second");
   syncRouteChatTab(panels, { ...second, previousRoute: selectedRoute });
   expect(panels.getState().sessions[scope].tabs).toEqual([]);
+});
+
+test("a matter or client opens once, as its own record page; old Project Home tabs are not restored", () => {
+  const panels = createPanelTabStore(), scope = "workspace:records";
+  const id = "5733f1ce-8877-4d28-87b5-e3a746cb8109";
+  const existing = newBackOfficeTab("Back Office", "/back-office/people");
+  panels.getState().openTab(scope, existing);
+  const matter = backOfficeRecordTab("matters", id, "Miller v. Smith");
+  expect(matter).toMatchObject({ type: "project-view", view: "back-office", label: "Miller v. Smith" });
+  expect(backOfficeRecordPage(matter.backOfficePath)).toEqual({ objectId: "matters", recordId: id });
+  expect(backOfficeRecordPage(existing.backOfficePath)).toBeNull();
+  panels.getState().openTab(scope, matter);
+  panels.getState().openTab(scope, backOfficeRecordTab("matters", id, "Miller v. Smith"));
+  const session = panels.getState().sessions[scope];
+  expect(session.tabs).toEqual([existing, matter]);
+  const saved = JSON.parse(JSON.stringify(session));
+  expect(panels.getState().readLayout(saved)?.tabs).toEqual(session.tabs);
+  // Project Home was a tab; its details are now in the right-hand sidebar.
+  const home = projectViewTab("home", "Home");
+  saved.tabs.push(home);
+  saved.panes[0].tabIds.push(home.id);
+  expect(panels.getState().readLayout(saved)?.tabs).toEqual(session.tabs);
 });
 
 test("opening a recent chat preserves the destination project's split geometry and document tabs", () => {
@@ -307,6 +330,17 @@ describe("free document splits", () => {
     store().syncTranscriptArtifacts("session", []);
     expect(shape()).toEqual(["horizontal", ["vertical", "file:B.docx", browser.id], "file:A.docx"]);
     expect(session().panes.find(pane => pane.tabIds.includes(browser.id))?.id).toBe(browserPane?.id);
+    invariants();
+  });
+  test("a new browser tab opens straight into its split, never first as a tab beside", () => {
+    add("A");
+    placeNextBrowserTab("session", { pane: paneOf("A").id, edge: "right" });
+    store().syncBrowserTabs("session", [browser], browser.id);
+    expect(shape()).toEqual(["horizontal", "file:A.docx", browser.id]);
+    const other = { ...browser, id: "browser-other" };
+    store().syncBrowserTabs("session", [browser, other], other.id);
+    // The placement is used once: a later tab does not split again.
+    expect(session().panes).toHaveLength(2);
     invariants();
   });
 });
@@ -716,7 +750,7 @@ describe("project overview tabs and workspace window seeds", () => {
   test("overview clicks focus a singleton without creating panes; deliberate splits preserve it", () => {
     const store = usePanelTabStore.getState;
     const scope = "workspace:project-views";
-    const overview = { id: "project-view:home", type: "project-view" as const, view: "home" as const, label: "Overview" };
+    const overview = { id: "project-view:calendar", type: "project-view" as const, view: "calendar" as const, label: "Calendar" };
     const tasks = { id: "project-view:tasks", type: "project-view" as const, view: "tasks" as const, label: "Tasks" };
     store().openTab(scope, overview);
     store().openTab(scope, tasks);

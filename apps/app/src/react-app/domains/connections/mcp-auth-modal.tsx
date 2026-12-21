@@ -15,6 +15,7 @@ import { classifyMcpOAuthError, getMcpOAuthErrorMessage } from "@/app/mcp-oauth-
 import { createMcpOAuthFlow, type McpOAuthDriver, type McpOAuthState } from "@/app/mcp-oauth-flow";
 import type { Client } from "@/app/types";
 import { isDesktopRuntime, normalizeDirectoryPath } from "@/app/utils";
+import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { t } from "@/i18n";
 import { TextInput } from "../../design-system/text-input";
 import { useMcpSignInActivityStore } from "./mcp-sign-in-activity";
@@ -231,7 +232,7 @@ export function McpAuthModal(props: McpAuthModalProps) {
                   <p className="text-xs text-dls-secondary">{t("mcp.auth.reload_blocked")}</p>
                   {(props.activeSessions ?? []).map((session) => (
                     <div key={session.id} className="flex items-center justify-between gap-3 text-xs">
-                      <span>{session.title}</span>
+                      <span>{getDisplaySessionTitle(session.title)}</span>
                       <Button variant="outline" size="sm" disabled={forceStopBusy !== null} onClick={() => void forceStop(session.id)}>
                         {forceStopBusy === session.id ? t("mcp.auth.force_stopping") : t("mcp.auth.force_stop")}
                       </Button>

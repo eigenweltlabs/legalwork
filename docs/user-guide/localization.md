@@ -10,7 +10,7 @@ Only English (`en`) and German (`de`) are registered for this build. The separat
 
 ## Full translation reference
 
-[i18n.json](i18n.json) is generated from **every** locale table under `apps/app/src/i18n/locales/`. It also expands the shared project-template translations used by the UI. It includes all existing button translations plus menu labels, headings, accessibility labels, tooltips, descriptions, status/error messages, placeholders and plural forms. Nothing is filtered to a guessed list of button keys.
+[i18n.json](i18n.json) is generated from **every** locale table under `apps/app/src/i18n/locales/`. It also expands the shared project field translations used by the UI. It includes all existing button translations plus menu labels, headings, accessibility labels, tooltips, descriptions, status/error messages, placeholders and plural forms. Nothing is filtered to a guessed list of button keys.
 
 The schema contains `shippedLocales` and `locales[code]`, with `shipped`, `source`, `sha256`, `entryCount` and `entries`. An entry maps the original translation key to its exact source value. English is the source locale. The nine other existing tables (`ca`, `es`, `fr`, `ja`, `pt-BR`, `ru`, `th`, `vi`, `zh`) are included completely as they exist, but are incomplete and **not shipped UI languages**. Missing translations are not invented or filled into those tables.
 

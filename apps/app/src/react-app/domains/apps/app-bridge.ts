@@ -45,7 +45,7 @@ export const AppDirectorySchema = z.object({
 export type AppDirectory = z.infer<typeof AppDirectorySchema>;
 
 const RecordReplySchema = z.object({ record: BackOfficeRecordSchema });
-const RecordsReplySchema = z.object({ records: z.array(BackOfficeRecordSchema) });
+const QueryPageSchema = z.object({ records: z.array(BackOfficeRecordSchema), nextCursor: z.string().nullable() });
 const RecordPageSchema = z.object({ rows: z.array(z.object({ record: BackOfficeRecordSchema })) });
 const FieldConflictSchema = z.object({ record: BackOfficeRecordSchema, fields: z.array(z.string()) });
 
@@ -144,8 +144,9 @@ export function createAppBridge(host: AppBridgeHost) {
     directoryId = directory.directoryId;
     return { ...directory, directoryId: directory.directoryId };
   };
-  const recordPage = async (id: string, archivedObject?: string) =>
-    reply(RecordPageSchema, await client.backOffice(`/record-page?ids=${encodeURIComponent(id)}${archivedObject ? `&archivedObject=${encodeURIComponent(archivedObject)}` : ""}`, { app: app.id })).rows[0]?.record;
+  // With its type: a type that is not billing is never asked of the firm.
+  const recordPage = async (id: string, objectId: string, archived = false) =>
+    reply(RecordPageSchema, await client.backOffice(`/record-page?ids=${encodeURIComponent(id)}&${archived ? "archivedObject" : "objectId"}=${encodeURIComponent(objectId)}`, { app: app.id })).rows[0]?.record;
 
   async function call(request: AppBridgeRequest): Promise<unknown> {
     switch (request.method) {
@@ -164,13 +165,34 @@ export function createAppBridge(host: AppBridgeHost) {
       case "db.list": {
         const params = AppBridgeParams["db.list"].parse(request.params);
         requireScope("read", params.objectId);
-        return reply(RecordsReplySchema, await client.backOffice(`/records/${encodeURIComponent(params.objectId)}?archived=${params.archived}`, { app: app.id }));
+        // The type through the record query, a page at a time (the server holds the app to what it may read).
+        const list = async () => {
+          const records: z.infer<typeof BackOfficeRecordSchema>[] = [];
+          let cursor: string | null = null;
+          do {
+            const page: z.infer<typeof QueryPageSchema> = reply(QueryPageSchema, await client.backOffice("/query", { method: "POST", app: app.id,
+              body: { objectId: params.objectId, archived: params.archived, limit: 200, cursor } }).catch((error: unknown) => {
+              // A type the reader may not read at all (billing without finance rights) has no records for them.
+              if (error instanceof LegalworkServerError && error.code === "back_office_object_unavailable") return { records: [], nextCursor: null };
+              throw error;
+            }));
+            records.push(...page.records);
+            cursor = page.nextCursor;
+          } while (cursor);
+          // In the order they were created, as apps got them before (the query's order is by name).
+          return records.sort((a, b) => a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+        };
+        // A model change between two pages: read the type again from its first page, once.
+        return { records: await list().catch((error: unknown) => {
+          if (error instanceof LegalworkServerError && error.code === "back_office_query_cursor") return list();
+          throw error;
+        }) };
       }
       case "db.get": {
         const params = AppBridgeParams["db.get"].parse(request.params);
         requireScope("read", params.objectId);
         // The page lists what is in use; an archived record is read from its object's archive.
-        const record = await recordPage(params.id) ?? await recordPage(params.id, params.objectId);
+        const record = await recordPage(params.id, params.objectId) ?? await recordPage(params.id, params.objectId, true);
         return { record: record?.objectId === params.objectId ? record : null };
       }
       case "db.save": {

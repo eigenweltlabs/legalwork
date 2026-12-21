@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "../../../../../db/client.ts";
 import { intakeTasks } from "../../../../../db/schema.ts";
 import { withTenantRequest, resolveIntakeCaller } from "../../../../../host/index.ts";
+import { refuseOldTaskSync } from "../../../../../back-office/task-records.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../../../../http/errors.ts";
 import { loadVisibleTask, serializeTasks } from "../../../../../tasks/wire.ts";
 import { parseOrThrow, UuidSchema } from "../../../../../http/request.ts";
@@ -16,6 +17,7 @@ async function POSTWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await refuseOldTaskSync(caller.orgId);
     const id = parseOrThrow(UuidSchema, (await params).id, "task id");
 
     const task = await loadVisibleTask(caller, id);

@@ -63,7 +63,7 @@ The frame's only way out is `postMessage` to its parent (`AppBridgeRequest` → 
 
 | Call | Needs | Server route |
 |---|---|---|
-| `db.schema`, `db.list`, `db.get`, `db.save` | the object under `permissions.backOffice` | `GET /back-office?schema=1&app=<id>`, `GET /back-office/records/:object`, `GET /back-office/record-page`, `POST /back-office/records` |
+| `db.schema`, `db.list`, `db.get`, `db.save` | the object under `permissions.backOffice` | `GET /back-office?schema=1&app=<id>`, `POST /back-office/query` (`db.list`: page by page; for an app only `objectId`, `archived`, `limit`, `cursor`, and links only to types it may read), `GET /back-office/record-page`, `POST /back-office/records` |
 | `project.records` | the objects under `permissions.backOffice` | `GET /apps/:id/data/project-records` |
 | `project.details` | `permissions.project: "read"` | `GET /apps/:id/data/project` |
 | `tasks.list`, `tasks.get`, `ui.openTask` | `permissions.tasks` | `GET /apps/:id/data/tasks`, `/tasks/:taskId` |
@@ -83,7 +83,7 @@ The frame's only way out is `postMessage` to its parent (`AppBridgeRequest` → 
 
 The window's check alone would leave the server trusting whoever holds the member's token. So every call an app makes names the app, and the server builds an `AppGrant` (`apps/server/src/apps/access.ts`) from the registered versions of that app, saved and preview: a call is good when one of them asks for it. Refusals are `403 app_scope`, which the bridge turns into `scope`; an app the registry does not know is `400 app_unknown`.
 
-- **Back Office** routes take `?app=<id>`. With it only four routes answer (`APP_ROUTES` in `back-office/routes.ts`: the model, one record, the records of an object, saving a record), each checks the object against the grant, and a write may not move a record out of an object the app cannot write. The write is journaled as coming through that app (`actor.agentId = "app:<id>"`), which also puts apps under the rules for agent writes: no removing saved time entries, no private workday bookings. The model read is not filtered on the server (a model needs at least one object); the window hands the app only the objects it may read.
+- **Back Office** routes take `?app=<id>`. With it only four routes answer (`APP_ROUTES` in `back-office/routes.ts`: the model, records by id, the record query for one object page by page, saving a record), each checks the object against the grant, and a write may not move a record out of an object the app cannot write. The write is journaled as coming through that app (`actor.agentId = "app:<id>"`), which also puts apps under the rules for agent writes: no removing saved time entries, no private workday bookings. The model read is not filtered on the server (a model needs at least one object); the window hands the app only the objects it may read.
 - **Everything else** is under `/apps/:id/data/…` (`apps/server/src/apps/data-routes.ts`). Each route states what it needs, checks the grant first, and answers in the shape the bridge carries, so nothing of how LegalWork stores or syncs a task or an entry reaches an app.
 
 ### Tasks, the calendar and deadlines

@@ -2,6 +2,7 @@ import {
   defaultBackOfficeModel,
   type BackOfficeObject,
   type BackOfficeField,
+  type FolderField,
 } from "@legalwork/types/back-office";
 import { LANGUAGES, t, type Language } from "@/i18n";
 const defaults = defaultBackOfficeModel().objects;
@@ -27,6 +28,10 @@ const objectLabels = (language?: Language): Record<string, { label: string; plur
     label: t("back_office.parties.singular", language),
     plural: t("back_office.parties.plural", language),
   },
+  projects: {
+    label: t("back_office.projects.singular", language),
+    plural: t("back_office.projects.plural", language),
+  },
   projectLinks: {
     label: t("back_office.projectLinks.singular", language),
     plural: t("back_office.projectLinks.plural", language),
@@ -46,6 +51,19 @@ const objectLabels = (language?: Language): Record<string, { label: string; plur
   invoices: {
     label: t("back_office.invoices.singular", language),
     plural: t("back_office.invoices.plural", language),
+  },
+  notes: {
+    label: t("back_office.notes.singular", language),
+    plural: t("back_office.notes.plural", language),
+  },
+  reviews: {
+    label: t("back_office.reviews.singular", language),
+    plural: t("back_office.reviews.plural", language),
+  },
+  // Kept under the name of the former Deadlines table (Back Office > More > Deadlines).
+  calendarEntries: {
+    label: t("calendar.deadline", language),
+    plural: t("native.deadlines", language),
   },
 });
 export const backOfficeObjectLabel = (id: string) =>
@@ -147,7 +165,31 @@ const fieldTranslationKeys: Record<string, string> = {
   "Net total": "back_office.field.net_total",
   "Gross total": "back_office.field.gross_total",
   "Outstanding": "back_office.field.outstanding",
-  "Original invoice": "back_office.field.original_invoice"
+  "Original invoice": "back_office.field.original_invoice",
+  // Projects (template 9): the project templates' own labels.
+  "Matters": "projects.schema.matter",
+  "Project type": "back_office.field.project_type",
+  "Matter reference": "projects.schema.matter_number",
+  "Opposing party": "projects.schema.opposing_party",
+  "Matter subject": "projects.schema.subject",
+  "Responsible": "projects.schema.responsible",
+  "Opened on": "projects.schema.opened_on",
+  "Court / authority": "projects.schema.court",
+  "External reference": "projects.schema.external_reference",
+  "Objective": "projects.schema.objective",
+  "Priority": "projects.schema.priority",
+  "Project owner": "projects.schema.project_owner",
+  "Target date": "projects.schema.target_date",
+  "Counterparty": "projects.schema.counterparty",
+  "Contract type": "projects.schema.contract_type",
+  "Reference": "projects.schema.reference",
+  "Effective date": "projects.schema.effective_date",
+  "Renewal date": "projects.schema.renewal_date",
+  "Contract value": "projects.schema.contract_value",
+  "Currency": "projects.schema.currency",
+  "Research question": "projects.schema.research_question",
+  "Jurisdiction": "projects.schema.jurisdiction",
+  "Deliverable": "projects.schema.deliverable"
 };
 const optionTranslationKeys: Record<string, string> = {
   "Intake": "back_office.option.intake",
@@ -194,7 +236,11 @@ const optionTranslationKeys: Record<string, string> = {
   "Part paid": "back_office.option.part_paid",
   "Paid": "back_office.option.paid",
   "Cancelled": "back_office.option.cancelled",
-  "Credited": "back_office.option.credited"
+  "Credited": "back_office.option.credited",
+  "Legal Matter": "back_office.option.legal_matter",
+  "Internal Project": "back_office.option.internal_project",
+  "Contract & Deal": "back_office.option.contract_deal",
+  "Research & Analysis": "back_office.option.research_analysis"
 };
 const shippedFieldLabel = (field: BackOfficeField, baseline: BackOfficeField) => {
   const key = fieldTranslationKeys[baseline.label];
@@ -207,10 +253,23 @@ export function displayBackOfficeField(field: BackOfficeField, objectId: string)
   return baseline && key && shippedFieldLabel(field, baseline) ? { ...field, label: t(key) } : field;
 }
 
+/** A calendar entry's options, as the Calendar names them (its Cancelled is no invoice's). */
+const calendarOptionKeys: Record<string, string> = {
+  "Event": "calendar.event", "Deadline": "calendar.deadline", "Journal": "calendar.journal", "Free/busy": "calendar.freebusy",
+  "Active": "calendar.active", "Completed": "calendar.completed", "Cancelled": "calendar.cancelled",
+  "Manual": "calendar.manual", "Imported": "calendar.imported", "Calculated": "calendar.calculated",
+};
+const calendarFields = new Set(defaults.find(object => object.id === "calendarEntries")?.fields.filter(field => field.options.length) ?? []);
+/** A Tabular Review's status, as its screen names it. */
+const reviewOptionKeys: Record<string, string> = {
+  "Draft": "review.draft", "Running": "review.running", "Complete": "review.complete", "Needs review": "review.needs_review",
+  "Cancelled": "review.cancelled", "Interrupted": "review.interrupted",
+};
+const reviewStatus = defaults.find(object => object.id === "reviews")?.fields.find(field => field.id === "status");
 export function backOfficeOptionLabel(field: BackOfficeField, value: string): string {
   const baseline = defaultFields.find(item => item.id === field.id && item.type === field.type &&
     shippedFieldLabel(field, item) && item.options.length === field.options.length && item.options.every((option, index) => option === field.options[index]));
-  const key = baseline && optionTranslationKeys[value];
+  const key = baseline && (calendarFields.has(baseline) ? calendarOptionKeys[value] : baseline === reviewStatus ? reviewOptionKeys[value] : optionTranslationKeys[value]);
   return key ? t(key) : value;
 }
 
@@ -230,7 +289,9 @@ export function displayBackOfficeObject(object: BackOfficeObject): BackOfficeObj
   };
 }
 
-const fieldTypeTranslationKeys: Record<BackOfficeField["type"], string> = {
+export const folderFieldLabel = (field: FolderField) => field.label === "Folders" ? t("filing.default_label") : field.label;
+
+const fieldTypeTranslationKeys: Record<BackOfficeField["type"] | "folder", string> = {
   "text": "wiki.property_text",
   "number": "review.number",
   "boolean": "back_office.field_type.boolean",
@@ -243,6 +304,7 @@ const fieldTypeTranslationKeys: Record<BackOfficeField["type"], string> = {
   "currency": "back_office.filters.currency",
   "email": "calendar.email_reminder",
   "file": "assistant.file",
+  "folder": "back_office.field_type.folder",
   "relation": "back_office.field_type.relation"
 };
-export const backOfficeFieldTypeLabel = (type: BackOfficeField["type"]) => t(fieldTypeTranslationKeys[type]);
+export const backOfficeFieldTypeLabel = (type: keyof typeof fieldTypeTranslationKeys) => t(fieldTypeTranslationKeys[type]);

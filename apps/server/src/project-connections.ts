@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { pauseFor, syncWork, syncWorkSignal } from "./sync-work.js";
 import { copyFile, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DmsFile } from "@legalwork/types/legal-storage";
+import { portableFolderConnection } from "./project-schema.js";
 import type { ProjectDetails, ProjectFolder, ProjectFolderAccessGap, ProjectFolderInput, ProjectFolderStatus, ProjectRemoteFolder } from "@legalwork/types/workspace";
 
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
@@ -19,7 +21,8 @@ import { nativeDisplayPath } from "./file-storage/native-drive.js";
 import { workspaceContentPath } from "./project-storage.js";
 import { projectLinkedFolders, readProjectDetails, updateProjectFolders, updateProjectRemovedSharedFolders } from "./project-store.js";
 import { projectSyncStore } from "./project-sync-store.js";
-import { noteConnectionChanges } from "./project-sync.js";
+import { noteConnectionChanges } from "./project-connection-records.js";
+import { syncProjectItemRecords } from "./project-item-records.js";
 import { driveReference, folderMarker, hideFolderMarker, isSharedFolderRemote, locateSharedFolder, sameSharedFolder, sharedAddress, sharedFolderOf } from "./shared-folders.js";
 import { folderLocation } from "./folder-location.js";
 import { cloudPlace, cloudRoots } from "./cloud-folder.js";
@@ -70,16 +73,20 @@ async function mirrorOf(config: ServerConfig, folderId: string) {
   mirrors.set(config, resolved);
   const known = resolved.get(folderId);
   if (known && Date.now() - known.at < 30_000) return known.mirror;
-  const asked = resolveMirror(config, folderId).then((mirror) => {
+  // Answered after the 2 s: it still goes on, as the server's work (sync-work.ts).
+  const asked = syncWork(config, "Legal storage folder lookup", resolveMirror(config, folderId).then((mirror) => {
     resolved.set(folderId, { at: Date.now(), mirror });
     return mirror;
-  });
+  }));
   if (known) {
     known.at = Date.now();
     void asked.catch(() => undefined);
     return known.mirror;
   }
-  return Promise.race([asked, pause(2_000).then(() => resolveMirror(config, folderId, { offline: true }))]);
+  // Slower than 2 s: this computer's own knowledge. Answered sooner, nothing more is looked up.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((done) => { timer = setTimeout(done, 2_000); });
+  return Promise.race([asked.finally(() => clearTimeout(timer)), late.then(() => resolveMirror(config, folderId, { offline: true }))]);
 }
 
 /** A connected storage folder: its connection and the folder's path there. */
@@ -206,7 +213,7 @@ export async function settleProjects(config: ServerConfig): Promise<void> {
 }
 
 // A project whose main folder's mirror is now ready works in it at once, not from the next sync round.
-onMirrorReady((config) => void settleProjects(config).catch((error: unknown) => console.warn("[legal-storage] Projects could not move into their folders.", error instanceof Error ? error.message : error)));
+onMirrorReady((config) => void syncWork(config, "Legal storage project folders", settleProjects(config)).catch((error: unknown) => console.warn("[legal-storage] Projects could not move into their folders.", error instanceof Error ? error.message : error)));
 
 /** The Legal storage folders layout 2 projects on this computer connect: their mirrors are kept. */
 export async function refreshMirrorDemand(config: ServerConfig): Promise<void> {
@@ -268,6 +275,10 @@ function localName(workspace: WorkspaceInfo, path: string): string {
   return resolve(path) === resolve(workspace.path, "files") ? workspace.displayName?.trim() || workspace.name : basename(path);
 }
 
+export async function projectDriveReference(folder: ProjectFolder) {
+  return folder.kind === "local" && folder.path ? driveReference(folder.path, folder.id, false).catch(() => undefined) : undefined;
+}
+
 /** A connection for what the user chose. */
 export async function resolveFolderInput(config: ServerConfig, workspace: WorkspaceInfo, input: ProjectFolderInput, cloud?: CloudReference): Promise<ProjectFolder> {
   switch (input.kind) {
@@ -275,20 +286,20 @@ export async function resolveFolderInput(config: ServerConfig, workspace: Worksp
       const path = await localFolder(workspace, input.path);
       // One on a network drive or in a sync app goes with the project, as where it is, like the other connections.
       const id = randomUUID();
-      return { id, kind: "local", name: localName(workspace, path), path, shared: Boolean(await driveReference(path, id, false)) };
+      return { id, kind: "local", name: localName(workspace, path), path, shared: !input.private && Boolean(await driveReference(path, id, false).catch(() => undefined)) };
     }
     case "legal-storage": {
       const { folder } = await (await requireLegalStorage(config)).folder(input.folderId);
-      return { id: randomUUID(), kind: "legal-storage", name: folder.name, folderId: folder.id, shared: true };
+      return { id: randomUUID(), kind: "legal-storage", name: folder.name, folderId: folder.id, shared: !input.private };
     }
     case "legal-storage-new": {
       const folder = await (await requireLegalStorage(config)).createFolder({ parentId: input.parentId, name: input.name, unique: true });
-      return { id: randomUUID(), kind: "legal-storage", name: folder.name, folderId: folder.id, shared: true };
+      return { id: randomUUID(), kind: "legal-storage", name: folder.name, folderId: folder.id, shared: !input.private };
     }
     case "cloud": {
       if (!cloud) throw new ApiError(400, "project_folder_unavailable", "Cloud folders can't be connected here.");
       const remote = await cloud(workspace, input.connectionId, input.path);
-      return { id: remote.id, kind: "cloud", name: remote.folder.name, remote, shared: true };
+      return { id: remote.id, kind: "cloud", name: remote.folder.name, remote, shared: !input.private && portableFolderConnection(remote.connectionId) };
     }
   }
 }
@@ -316,25 +327,29 @@ export async function createProjectConnections(config: ServerConfig, workspace: 
 }
 
 /**
- * A change of the project's connections. The firm hears of each shared
- * connection it changes (`put`) or takes off (`remove`), one by one; what a
- * colleague changes stays on their computer.
+ * A change of the project's connections. Each connection it changes, adds or
+ * takes off (`changed`) goes into its record (project-connection-records.ts);
+ * what a colleague changes of the project's own stays on their computer.
  */
-async function change(config: ServerConfig, workspace: WorkspaceInfo, update: (folders: ProjectFolder[]) => ProjectFolder[], firm: { put?: string[]; remove?: string[] } = {}): Promise<WorkspaceInfo> {
-  if (!await layoutTwo(workspace)) throw new ApiError(409, "project_layout_legacy", "This project's folder is the project itself. Its folders can't be changed here.");
+async function change(config: ServerConfig, workspace: WorkspaceInfo, update: (folders: ProjectFolder[]) => ProjectFolder[], changed: string[] = []): Promise<WorkspaceInfo> {
+  const details = await layoutTwo(workspace);
+  if (!details) throw new ApiError(409, "project_layout_legacy", "This project's folder is the project itself. Its folders can't be changed here.");
+  // Noted first: a pass meanwhile leaves these connections in project.json as they are.
+  await noteConnectionChanges(config, details.projectId, changed);
   await updateProjectFolders(workspace.path, update);
+  // And again once project.json has the change: a pass that read the first note with the folders as they were forgets only that one.
+  await noteConnectionChanges(config, details.projectId, changed);
   const settled = await connectionsChanged(config, workspace);
-  await noteConnectionChanges(config, workspace.id, firm.put ?? [], firm.remove ?? []);
+  if (changed.length) void syncProjectItemRecords(config, { workspaceId: workspace.id }).catch(() => undefined);
   return settled;
 }
 
 const isMember = async (config: ServerConfig, workspace: WorkspaceInfo) => (await projectSyncStore(config)).linkByWorkspace(workspace.id)?.role === "member";
-const sharedIds = (folders: ProjectFolder[]) => folders.flatMap((folder) => folder.shared ? [folder.id] : []);
 
 export async function addConnection(config: ServerConfig, workspace: WorkspaceInfo, input: ProjectFolderInput, cloud?: CloudReference) {
   const folder = await resolveFolderInput(config, workspace, input, cloud);
   const known = (await layoutTwo(workspace))?.folders?.some((other) => sameFolder(other, folder));
-  return change(config, workspace, (folders) => folders.some((other) => sameFolder(other, folder)) ? folders : [...folders, folder], { put: !known && folder.shared ? [folder.id] : [] });
+  return change(config, workspace, (folders) => folders.some((other) => sameFolder(other, folder)) ? folders : [...folders, folder], known ? [] : [folder.id]);
 }
 
 /** Takes a shared folder off this computer only: the project keeps it, and the next pull does not bring it back. */
@@ -345,7 +360,17 @@ export async function removeConnection(config: ServerConfig, workspace: Workspac
   if (!folder) throw notFound();
   const member = await isMember(config, workspace);
   if (member && folder.shared) await removedHere(workspace, id);
-  return change(config, workspace, (folders) => folders.filter((entry) => entry.id !== id), { remove: !member && folder.shared ? [id] : [] });
+  return change(config, workspace, (folders) => folders.filter((entry) => entry.id !== id), member && folder.shared ? [] : [id]);
+}
+
+export async function moveConnection(config: ServerConfig,workspace: WorkspaceInfo,id:string,direction:"up"|"down") {
+  const folders = (await layoutTwo(workspace))?.folders ?? [];
+  const index = folders.findIndex(folder => folder.id===id);
+  const target = direction==="up" ? index-1 : index+1;
+  if (index<=0 || target<=0 || target>=folders.length) return workspace;
+  const next = [...folders];
+  next.splice(target,0,...next.splice(index,1));
+  return change(config,workspace,()=>next,await isMember(config,workspace)?[]:next.map(folder=>folder.id));
 }
 
 export async function makeMain(config: ServerConfig, workspace: WorkspaceInfo, id: string) {
@@ -354,7 +379,7 @@ export async function makeMain(config: ServerConfig, workspace: WorkspaceInfo, i
   if (!main) throw notFound();
   const next = [main, ...folders.filter((folder) => folder.id !== id)];
   // The order is the project's: a colleague's is their own.
-  return change(config, workspace, () => next, { put: await isMember(config, workspace) ? [] : sharedIds(next) });
+  return change(config, workspace, () => next, await isMember(config, workspace) ? [] : next.map((folder) => folder.id));
 }
 
 export async function setConnectionShared(config: ServerConfig, workspace: WorkspaceInfo, id: string, shared: boolean) {
@@ -364,11 +389,12 @@ export async function setConnectionShared(config: ServerConfig, workspace: Works
   if (folder.kind === "local" && shared && !(folder.path && await driveReference(folder.path, id, false)))
     throw new ApiError(400, "project_folder_local", "A folder only on this computer can't be shared. Copy it into LegalStorage first.");
   if (folder.shared === shared) return workspace;
-  // A colleague who stops sharing one keeps it as their own, on this computer only.
+  if (shared && folder.kind === "cloud" && (!folder.remote || !portableFolderConnection(folder.remote.connectionId)))
+    throw new ApiError(400, "project_folder_personal", "Choose a team connection to share this folder.");
+  // A colleague who stops sharing one keeps it as their own, on this computer only; the owner's own goes on all their computers.
   const member = await isMember(config, workspace);
   if (member && !shared) await removedHere(workspace, id);
-  return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, shared } : entry),
-    shared ? { put: [id] } : { remove: member ? [] : [id] });
+  return change(config, workspace, (folders) => folders.map((entry) => entry.id === id ? { ...entry, shared } : entry), member && !shared ? [] : [id]);
 }
 
 /**
@@ -400,7 +426,7 @@ async function moveLocalConnection(config: ServerConfig, workspace: WorkspaceInf
     throw new ApiError(409, "project_folder_connected", "This folder is already connected to the project.");
   if (folder.shared && !await driveReference(path, folder.id, false))
     throw new ApiError(400, "project_folder_local", "A folder only on this computer can't be shared. Choose the folder on its drive or in its sync app, or stop sharing it first.");
-  return change(config, workspace, (current) => current.map((entry) => entry.id === folder.id ? { ...entry, path, name: localName(workspace, path) } : entry), folder.shared ? { put: [folder.id] } : {});
+  return change(config, workspace, (current) => current.map((entry) => entry.id === folder.id ? { ...entry, path, name: localName(workspace, path) } : entry), [folder.id]);
 }
 
 /** The user confirmed the many deletions a Legal storage folder's mirror held back: they go to the firm's trash now. */
@@ -468,14 +494,15 @@ const COPY_RUNS = 5;
  * firm, so an interrupted copy resumes (`resumeCopies`); it is done only when
  * nothing was left over and the connection is still that folder.
  */
-function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: ProjectFolder): Promise<void> {
+function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: ProjectFolder, stopping: AbortSignal): Promise<void> {
   const running = copies.get(folder.id);
   if (running || !folder.folderId || (!folder.path && !folder.remote)) return running ?? Promise.resolve();
   const { folderId, path, remote } = folder;
   if (copyErrors.has(folder.id)) return Promise.resolve();
   const job = (async () => {
     let downloaded = false;
-    for (let attempt = 0; attempt < 30; attempt++) {
+    // The server's run ended: the copy goes on at its next start (resumeCopies), from what it holds now, and this does not count as a try.
+    for (let attempt = 0; attempt < 30 && !stopping.aborted; attempt++) {
       const mirror = await resolveMirror(config, folderId);
       if (mirror.state === "no-access" || mirror.state === "missing" || ("readOnly" in mirror && mirror.readOnly)) break;
       if ("localPath" in mirror) {
@@ -495,13 +522,15 @@ function runCopy(config: ServerConfig, workspace: WorkspaceInfo, folder: Project
           return;
         }
       }
-      await pause(2_000);
+      await pauseFor(2_000, stopping);
     }
+    if (stopping.aborted) return;
     // Still on its way: the next rounds go on, a few times.
     const runs = (copyRuns.get(folder.id) ?? 0) + 1;
     copyRuns.set(folder.id, runs);
     if (runs >= COPY_RUNS) copyErrors.set(folder.id, "The copy did not finish: files kept changing, or LegalStorage could not take them. Copy again to retry.");
   })().catch((error: unknown) => {
+    if (stopping.aborted) return;
     const runs = (copyRuns.get(folder.id) ?? 0) + 1;
     copyRuns.set(folder.id, runs);
     if (runs >= COPY_RUNS) copyErrors.set(folder.id, `The copy failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -523,17 +552,17 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
     if (current.kind === "legal-storage" && (current.path || current.remote)) {
       copyErrors.delete(id);
       copyRuns.delete(id);
-      void runCopy(config, workspace, current);
+      copyNow(config, workspace, current);
       return workspace;
     }
     if (current.kind === "legal-storage" || (current.kind === "local" ? !current.path : !current.remote))
       throw new ApiError(400, "project_folder_not_copyable", "Only folders on this computer or in a cloud storage can be copied into LegalStorage.");
     const created = await (await requireLegalStorage(config)).createFolder({ parentId: input.parentId, name: input.name, unique: true });
     // While it copies, the connection keeps where it copies from: the folder here, or the connected storage folder.
-    // Copied to be shared, it goes with the project at once, like any LegalStorage folder.
-    const replaced: ProjectFolder = { id, kind: "legal-storage", name: created.name, folderId: created.id, ...(current.path ? { path: current.path } : {}), ...(current.remote ? { remote: current.remote } : {}), shared: true };
-    const settled = await change(config, workspace, (folders) => folders.map((folder) => folder.id === id ? replaced : folder), { put: [id] });
-    void runCopy(config, settled, replaced);
+    // Copying changes the storage location, preserving the connection’s sharing choice.
+    const replaced: ProjectFolder = { id, kind: "legal-storage", name: created.name, folderId: created.id, ...(current.path ? { path: current.path } : {}), ...(current.remote ? { remote: current.remote } : {}), shared: current.shared };
+    const settled = await change(config, workspace, (folders) => folders.map((folder) => folder.id === id ? replaced : folder), [id]);
+    copyNow(config, settled, replaced);
     return settled;
   });
   copyLocks.set(id, next);
@@ -542,10 +571,16 @@ export function copyToLegalStorage(config: ServerConfig, workspace: WorkspaceInf
 }
 
 /** Each round, unfinished copies go on (a restart's too); a failed one waits for the user to copy again. */
-export async function resumeCopies(config: ServerConfig): Promise<void> {
+export async function resumeCopies(config: ServerConfig, signal?: AbortSignal): Promise<void> {
   for (const workspace of config.workspaces) {
-    for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.kind === "legal-storage" && (folder.path || folder.remote)) void runCopy(config, workspace, folder);
+    for (const folder of (await layoutTwo(workspace))?.folders ?? []) if (folder.kind === "legal-storage" && (folder.path || folder.remote)) copyNow(config, workspace, folder, signal);
   }
+}
+
+/** A copy of this server run (sync-work.ts): none once it ended. */
+function copyNow(config: ServerConfig, workspace: WorkspaceInfo, folder: ProjectFolder, signal?: AbortSignal): void {
+  const run = syncWorkSignal(config, signal);
+  if (!run.aborted) void syncWork(config, "copy into Legal storage", runCopy(config, workspace, folder, run));
 }
 
 // --- Review documents between computers ------------------------------------------------
@@ -633,7 +668,7 @@ async function placeOf(config: ServerConfig, folder: ProjectFolder): Promise<Pla
   // The project's own folder in the app's data: just "On this computer".
   if (config.projectsDirectory && within(resolve(config.projectsDirectory), path)) return { location: [] };
   // In a folder a sync app syncs on its own, not in a drive of its own here (a tresor synced to a folder of its choice): where it is in that app.
-  const synced = folder.shared ? cloudPlace(path, (await cloudRoots().catch(() => [])).filter((root) => root.partial && root.path)) : undefined;
+  const synced = cloudPlace(path, (await cloudRoots().catch(() => [])).filter((root) => root.partial && root.path));
   if (synced) return { location: synced.path.split("/").filter(Boolean), service: synced.service };
   // Below the user's own folder, as people know it (the dev app runs with another HOME); elsewhere from the top of the drive.
   const userHome = process.env.LEGALWORK_PLUGIN_DISCOVERY_HOME?.trim() || homedir();
@@ -646,7 +681,10 @@ export async function projectFolderStatuses(config: ServerConfig, workspace: Wor
   const details = await readProjectDetails(workspace.path).catch((): ProjectDetails => ({ version: 1, revision: 0, fields: [] }));
   if (details.layout === 2) {
     const folders = await projectConnectionFolders(config, workspace);
-    return { layout: 2, folders: await Promise.all(folders.map(async (folder) => ({ ...folder, ...await placeOf(config, folder) }))) };
+    return { layout: 2, folders: await Promise.all(folders.map(async (folder) => ({
+      ...folder, ...await placeOf(config, folder),
+      ...(folder.kind === "local" && !folder.shared ? { deviceOnly: !await projectDriveReference(folder) } : {}),
+    }))) };
   }
   const main = workspaceContentPath(workspace);
   const local = async (id: string, path: string, name: string): Promise<ProjectFolderStatus> => {

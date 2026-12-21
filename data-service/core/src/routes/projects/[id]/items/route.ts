@@ -1,14 +1,16 @@
 // A project's notes and Tabular Reviews at the firm, one row each, synced by
 // change number as its files are: `GET ?since=` answers what changed after
 // it, deleted ones as tombstones. A write names the content it replaces by
-// its sha256 (`ifSha256`); without one it only creates.
+// its sha256 (`ifSha256`); without one it only creates. Once the firm's model has
+// notes (template 12) they travel as Back Office records instead (refuseOldItemSync).
 
 import { createHash } from "node:crypto";
 import { and, asc, eq, gt, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { db, type Tx } from "../../../../db/client.ts";
-import { projectItems, projects } from "../../../../db/schema.ts";
+import { backOfficeModels, projectItems, projects } from "../../../../db/schema.ts";
+import { BackOfficeModelSchema, builtInBackOfficeObject } from "../../../../contract/index.ts";
 import { IntakeError, intakeJson } from "../../../../http/errors.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../../http/request.ts";
 import { memberRoute } from "../../../../http/route.ts";
@@ -42,6 +44,18 @@ function itemKey(kind: "note" | "review", raw: string): string {
   throw new IntakeError(400, "invalid_request", "invalid key");
 }
 
+/**
+ * Once the firm's model has notes, notes and Tabular Reviews are records: LegalWork's old item sync is
+ * answered `409 update_required`. Not 426: a LegalWork before records reads a status it does not know as
+ * the firm unreachable and stops its whole project round; a 409 it shows as this project's sync problem,
+ * keeping its files and what it agreed with the firm.
+ */
+async function refuseOldItemSync(orgId: string) {
+  const [root] = await db.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId));
+  if (root && builtInBackOfficeObject(BackOfficeModelSchema.parse(root.model), "notes"))
+    throw new IntakeError(409, "update_required", "Update LegalWork to keep syncing notes and Tabular Reviews.");
+}
+
 const conflict = (row: ItemRow | undefined) => new IntakeError(409, "conflict", "the item changed meanwhile", { item: row ? toItem(row) : null });
 
 /** The item, under the project's row lock: every write takes it, so change numbers follow the order of commits. */
@@ -62,6 +76,7 @@ async function nextItemSeq(tx: Tx, projectId: string): Promise<number> {
  * page at a time (`more`). A `since` the firm never reached lists all again (`reset`).
  */
 export const GET = memberRoute<{ id: string }>("transfer", async (caller, req, { id }) => {
+  await refuseOldItemSync(caller.orgId);
   const project = await projectFor(caller, parseOrThrow(UuidSchema, id, "project id"), "viewer");
   const asked = parseOrThrow(z.coerce.number().int().min(0), new URL(req.url).searchParams.get("since") ?? "0", "since");
   const reset = asked > project.itemSeq;
@@ -90,6 +105,7 @@ const PutSchema = z.object({
 
 /** Write an item (editors). The same body again changes nothing. */
 export const PUT = memberRoute<{ id: string }>("transfer", async (caller, req, { id }) => {
+  await refuseOldItemSync(caller.orgId);
   const project = await projectFor(caller, parseOrThrow(UuidSchema, id, "project id"), "editor");
   const input = parseOrThrow(PutSchema, await readIntakeJson(req, ITEMS_MAX_JSON_BYTES), "item");
   const key = itemKey(input.kind, input.key);
@@ -109,6 +125,7 @@ export const PUT = memberRoute<{ id: string }>("transfer", async (caller, req, {
 
 /** Delete an item (editors), leaving a tombstone; `ifSha256` only while that is its content. Gone already is fine. */
 export const DELETE = memberRoute<{ id: string }>("transfer", async (caller, req, { id }) => {
+  await refuseOldItemSync(caller.orgId);
   const project = await projectFor(caller, parseOrThrow(UuidSchema, id, "project id"), "editor");
   const search = new URL(req.url).searchParams;
   const kind = parseOrThrow(KindSchema, search.get("kind"), "kind");

@@ -2,12 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { BackOfficeRecordSchema, BackOfficeViewSchema, defaultBackOfficeModel, upgradeBackOfficeModel } from "./schema.js";
 import { BackOfficeStore } from "./store.js";
 import { openSqlite } from "../runtime-db.js";
+import { everyRecord } from "./record-query.test-support.js";
 
 const stores: BackOfficeStore[] = [];
 afterEach(() => { for (const store of stores.splice(0)) store.close(); });
 function legacyModel() {
-  const model = defaultBackOfficeModel();
-  model.templateVersion = 4;
+  const model = defaultBackOfficeModel(4);
   for (const object of model.objects) {
     if (object.id === "companies") {
       object.label = "Company"; object.plural = "Companies"; object.icon = "company";
@@ -45,13 +45,13 @@ test("a stored preview removes redundant client classification atomically withou
     for (const record of [organisation, client]) store.db.run("INSERT INTO bo_records VALUES(?,?,?,?)", ["local", record.id, record.objectId, JSON.stringify(record)]);
     store.db.run("INSERT INTO bo_views VALUES(?,?,?)", ["local", view.id, JSON.stringify(view)]);
   }, { action: "fixture.preview-v4" });
-  expect(store.model("local").templateVersion).toBe(8);
+  expect(store.model("local").templateVersion).toBe(14);
   const actor = { userId: "owner", edit: true, model: true, finance: true };
-  expect(store.records("local", actor).find(record => record.id === client.id)).toMatchObject({ revision: 2, values: { company: organisation.id } });
-  expect(store.records("local", actor).find(record => record.id === client.id)?.values.clientType).toBeUndefined();
-  expect(store.records("local", actor).find(record => record.id === organisation.id)?.revision).toBe(1);
+  expect(everyRecord(store, "local", actor).find(record => record.id === client.id)).toMatchObject({ revision: 2, values: { company: organisation.id } });
+  expect(everyRecord(store, "local", actor).find(record => record.id === client.id)?.values.clientType).toBeUndefined();
+  expect(everyRecord(store, "local", actor).find(record => record.id === organisation.id)?.revision).toBe(1);
   expect(store.views("local")[0].filters).toEqual({});
   expect(store.views("local")[0].columns).toEqual(["name"]);
   expect(store.model("local").revision).toBe(2);
-  expect(store.records("local", actor).find(record => record.id === client.id)?.revision).toBe(2);
+  expect(everyRecord(store, "local", actor).find(record => record.id === client.id)?.revision).toBe(2);
 });

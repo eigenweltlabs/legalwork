@@ -67,11 +67,14 @@ describe("isPublicAddress", () => {
     "10.1.2.3", "172.20.0.1", "192.168.1.1", "127.0.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.251", "255.255.255.255",
     "::", "::1", "fd00::1", "fe80::1", "fe80::1%eth0", "ff02::1",
     "::ffff:127.0.0.1", "::ffff:a9fe:a9fe", "::10.0.0.1", "64:ff9b::192.168.0.1", "not an address",
+    // 6to4, NAT64 for local use, Teredo, IPv4-translated, the 6to4 relay anycast.
+    "2002:7f00:1::", "2002:a9fe:a9fe::", "2002:5db8:d822::1", "64:ff9b:1::a00:1", "64:ff9b:1:ffff::1", "2001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+    "::ffff:0:10.0.0.1", "::ffff:0:127.0.0.1", "::ffff:0:a9fe:a9fe", "192.88.99.1",
   ])("refuses %s", (address) => {
     expect(isPublicAddress(address)).toBe(false);
   });
 
-  it.each(["93.184.216.34", "100.128.0.1", "2606:4700::1111", "::ffff:93.184.216.34"])("allows %s", (address) => {
+  it.each(["93.184.216.34", "100.128.0.1", "2606:4700::1111", "::ffff:93.184.216.34", "2001:4860:4860::8888", "64:ff9b::93.184.216.34", "192.88.100.1"])("allows %s", (address) => {
     expect(isPublicAddress(address)).toBe(true);
   });
 });

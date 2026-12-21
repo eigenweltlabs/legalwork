@@ -13,14 +13,16 @@ import { z } from "zod";
 import { db } from "../db/client.ts";
 import { intakeTaskNotes, intakeTasks, projectCalendars, projectFiles, projectFolders, projectMembers, projects } from "../db/schema.ts";
 import { CalendarItemSchema } from "../calendar/schema.ts";
+import { calendarRecordAttachments } from "../back-office/calendar-records.ts";
 import { type ProjectCaller, projectRoles, projectVisible, requireRole, type SyncResourceKind } from "./access.ts";
 import { loadMembers, type ProjectMember } from "./sharing.ts";
 import type { ProjectRole } from "../db/schema.ts";
 import { deleteAttachmentsOfTasks } from "../tasks/attachment-storage.ts";
 import { dropProjectFiles } from "./storage.ts";
-import { enforcedOrgPolicy } from "../org-policy/service.ts";
+import { getOrgPolicy } from "../org-policy/service.ts";
+import { recordSync } from "../back-office/policy.ts";
 import { IntakeError } from "../http/errors.ts";
-import { loadOrgMembers } from "../host/index.ts";
+import { type DataCaller, loadOrgMembers } from "../host/index.ts";
 
 // --- Shapes -------------------------------------------------------------------
 
@@ -156,7 +158,8 @@ export async function loadVisibleProject(caller: ProjectCaller, id: string, kind
 }
 
 /** A project the caller sees, with at least `role` on it. */
-export async function projectFor(caller: ProjectCaller, id: string, role: ProjectRole): Promise<ProjectRow> {
+export async function projectFor(caller: DataCaller, id: string, role: ProjectRole): Promise<ProjectRow> {
+  await assertProjectSync(caller);
   const project = await loadVisibleProject(caller, id);
   if (project === null) throw new IntakeError(404, "not_found", "no such project");
   if (role !== "viewer") await requireRole(caller, project.id, role, "this project");
@@ -272,6 +275,9 @@ export async function reviewedFor(projectId: string, scope: ProjectScope): Promi
 export async function attachedFor(projectId: string, scope: ProjectScope): Promise<Set<string>> {
   const paths = new Set<string>();
   if (scope.calendar) {
+    // Once the firm's calendar entries are records, theirs (calendar-records.ts).
+    const records = await calendarRecordAttachments(projectId);
+    if (records) return new Set(records.map(pathKey));
     const rows = await db.select({ data: projectCalendars.data }).from(projectCalendars).where(eq(projectCalendars.projectId, projectId));
     for (const row of rows) {
       const item = CalendarItemSchema.parse(row.data);
@@ -333,12 +339,25 @@ export async function checkedMemberIds(orgId: string, ownerUserId: string, ids: 
 /**
  * The firm's `sharing.projects` policy, when a member shares a project, adds
  * people to it or opens it to the whole firm. What is shared already stays
- * shared, and taking people off is always allowed.
+ * shared, and taking people off is always allowed. Once the firm set
+ * `records.sync`, that alone decides (assertProjectSync).
  */
 export async function assertProjectSharing(orgId: string, shares: boolean): Promise<void> {
   if (!shares) return;
-  if ((await enforcedOrgPolicy(orgId, "sharing.projects"))?.allow === false)
+  const { entries } = await getOrgPolicy(orgId);
+  if (!entries["records.sync"] && entries["sharing.projects"]?.value.allow === false)
     throw new IntakeError(403, "org_policy_sharing_disabled", "your firm does not allow sharing projects");
+}
+
+/**
+ * Whether the firm keeps this member's projects at all (`records.sync`): with
+ * sync off no project is stored at the firm or served from it, shared or
+ * private. Its owner may still stop syncing one (DELETE).
+ */
+export async function assertProjectSync(caller: DataCaller): Promise<void> {
+  const state = recordSync((await getOrgPolicy(caller.orgId)).entries, caller.plan.entitled).projects;
+  if (state === "off") throw new IntakeError(403, "org_policy_sharing_disabled", "your firm has turned off sync");
+  if (state === "unsubscribed") throw new IntakeError(403, "not_entitled", "storing projects at the firm requires an active subscription");
 }
 
 export const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/);

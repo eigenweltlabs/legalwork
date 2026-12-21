@@ -9,7 +9,7 @@ Dashboards and reports are saved files in your project or wiki. Project Files an
 3. To revise a preview, keep its tab beside the chat and describe the change. The edit streams into that tab. If you have several dashboards in the chat, you can name the one you want to change.
    LegalWork checks the finished layout and sends any component errors back to the agent so it can correct the same preview.
 4. Choose **Save** to save directly into the originating project or wiki. An update preview saves back to its original file, provided that version has not changed.
-5. Reopen the file from the project's **Files > Dashboards**, the file sidebar or the wiki explorer. Both file explorers refresh after saving.
+5. Reopen the file from the **Dashboards** folder in the project's file sidebar or from the wiki explorer. Both file explorers refresh after saving.
 
 To chart a CSV, attach the file in chat and ask for the comparisons you want. The dashboard keeps a snapshot of the supplied rows. To update it with a newer CSV, attach that file and ask the agent to revise the dashboard.
 

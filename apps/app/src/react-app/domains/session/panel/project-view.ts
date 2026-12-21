@@ -1,12 +1,24 @@
 import { t } from "@/i18n";
 
-export type ProjectView = "home" | "calendar" | "tasks" | "reviews" | "files" | "sessions" | "dashboards" | "back-office";
+const projectViewLabels = {
+  home: "workspace.overview",
+  calendar: "calendar.title",
+  tasks: "projects.tasks",
+  reviews: "projects.tab_review",
+  files: "projects.files",
+  sessions: "projects.sessions",
+  notes: "projects.notes",
+  recordings: "recorder.recordings_title",
+  dashboards: "views.dashboards",
+  "back-office": "sidebar.backOffice",
+} as const;
+
+export type ProjectView = keyof typeof projectViewLabels;
 
 export function isProjectView(value: unknown): value is ProjectView {
-  return value === "back-office" || value === "dashboards" || value === "home" || value === "calendar" || value === "tasks" || value === "reviews" || value === "files" || value === "sessions";
+  return typeof value === "string" && Object.hasOwn(projectViewLabels, value);
 }
 
 export function projectViewLabel(view: ProjectView) {
-  if (view === "back-office") return t("sidebar.backOffice");
-  return t(view === "dashboards" ? "views.dashboards" : view === "home" ? "workspace.overview" : view === "calendar" ? "calendar.title" : view === "tasks" ? "projects.tasks" : view === "files" ? "projects.files" : view === "sessions" ? "projects.sessions" : "projects.tab_review");
+  return t(projectViewLabels[view]);
 }

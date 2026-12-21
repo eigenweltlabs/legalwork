@@ -39,21 +39,6 @@ test("saved status advances the daily chat without initializing and never rolls 
   } finally { cache.clear(); }
 });
 
-test("on-demand Assistant initialization preserves project field defaults", async () => {
-  const cache = new QueryClient();
-  const fields: Parameters<LegalworkServerClient["mainAssistantCurrent"]>[0] = [{ id: "client", label: "Client", type: "text", value: null }];
-  let received: typeof fields;
-  const client = { baseUrl: "http://server", mainAssistantCurrent: async (input?: typeof fields) => { received = input; return current("2026-11-07", "today"); } };
-  try {
-    await resolveAssistantChat(client, cache, new Date(2026, 10, 7), fields);
-    expect(received).toEqual(fields);
-  } finally { cache.clear(); }
-});
-
-function current(date: string, sessionId: string): Awaited<ReturnType<LegalworkServerClient["mainAssistantCurrent"]>> {
-  return { workspace: { id: "assistant", path: "/projects/Assistant", name: "Assistant", preset: "main-assistant", workspaceType: "local" }, day: { date, sessionId }, profile: { name: "Josi", icon: "cat" } };
-}
-
 test("saved Assistant history is available while the online current-day request is unresolved", async () => {
   const cache = new QueryClient();
   const saved = current("2026-10-07", "saved-chat");
@@ -119,3 +104,7 @@ test("a different server cannot reuse the previous server's daily Assistant", as
     expect(requests).toBe(1);
   } finally { cache.clear(); }
 });
+
+function current(date: string, sessionId: string): Awaited<ReturnType<LegalworkServerClient["mainAssistantCurrent"]>> {
+  return { workspace: { id: "assistant", path: "/projects/Assistant", name: "Assistant", preset: "main-assistant", workspaceType: "local" }, day: { date, sessionId }, profile: { name: "Josi", icon: "cat" } };
+}

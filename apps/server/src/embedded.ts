@@ -1,5 +1,5 @@
 import { stopManagedOpencodeService } from "./managed-opencode-service.js";
-import { completeProjectMigrationProgress, localProjectReferenceRoots, localProjectsDirectory, prepareLocalProjects } from "./project-storage.js";
+import { completeProjectMigrationProgress, localProjectReferenceRoots, localProjectsDirectory, moveLocalProjects } from "./project-storage.js";
 import { updateMigrationProgress } from "./migration-progress.js";
 import { projectSessionMovesPending } from "./project-storage-sessions.js";
 import { migrateLegacyProjects } from "./project-legacy-migration.js";
@@ -275,7 +275,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
         managed.lifecycle = await startManagedEngineLifecycle({ config, database, service, legacyMcpAuthPath: legacyMcpAuthPath(),
           ...(storageMigrationPending ? { migrateProjectFolders: async () => {
             await stopConfigRefresh?.(); stopConfigRefresh = null;
-            if (await prepareLocalProjects(config)) await persistServerWorkspaceState(config);
+            await moveLocalProjects(config, () => persistServerWorkspaceState(config));
             await writeLegalworkRuntimeConfigFile(config, workspace.id);
             stopConfigRefresh = keepLegalworkRuntimeConfigFileFresh(config, workspace.id);
           } } : {}), create: async (mode, beforeSpawn) => {

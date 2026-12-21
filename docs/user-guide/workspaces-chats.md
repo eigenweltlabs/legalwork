@@ -28,21 +28,21 @@ On Windows, you can select a project folder through a mapped drive, such as `P:`
 
 Workspace settings include authorized folders. Global settings include model providers and the shared skill library. A remote worker may have different files, credentials, models and permissions from your local computer. Check the selected workspace before diagnosing missing files or tools.
 
-**Projects** and **Project Home** provide matter details, linked folders and separate pages for files, chats, tasks, calendar, reviews and dashboards. See [Projects and sharing](projects-sharing.md). Sharing a project through the firm is different from the remote-worker connection described below.
+In a project, choose **+ > New Chat** in the workspace tab bar to start a chat in the open project. **Project details** (the icon at the top of the project's right edge) lists the project's matters and clients; select one to open it in Back Office. See [Projects and sharing](projects-sharing.md). Sharing a project through the firm is different from the remote-worker connection described below.
 
 Right-click a project in the sidebar to pin it, rename it or open it in another window. Choose **Remove project** and confirm to take a project out of the sidebar. The project shows **Removing…** with a loading indicator while the server responds. Its actions and data loading pause during removal, and the row disappears when the server confirms it. If removal fails, the project remains available and LegalWork reports the failed removal. Its saved chats and files on disk remain preserved. A workspace export is not a backup of every cloud account, secret or remote source.
 
 ## Conversations
 
-Hover over a project or focus it with the keyboard to start a **New chat** or open the **Project overview** tab with the house icon. Click the folder icon to show or hide its chats. If the project has no active chats, choose **New chat** under its name to start one there.
+Click a project, also a pinned one, to return to its tabs as you left them. A project without open tabs shows a chat box, as **Home** does. When you send your first message, the chat opens in a tab. Hover over a project or focus it with the keyboard and click the pen icon (**New Chat**) to start a new chat in it, or the list icon (**All chats**) to open a tab with all of its chats. Click the folder icon to show or hide its chats. If the project has no active chats, choose **New Chat** under its name to start one there.
 
 At the bottom of a project chat, LegalWork follows the reply as it arrives. Scroll up to read an earlier message. The chat holds your place while the assistant continues writing. Scroll back to the bottom or choose **Jump to latest** to follow the reply again.
 
 Long conversations load older messages automatically as you scroll up. LegalWork keeps only nearby messages loaded to limit memory use. The rest stay saved and load again when you scroll back.
 
-In a project, **New Chat** starts a conversation in that project. From the Personal Assistant, it opens a project picker so you can choose where the new conversation belongs. The Assistant conversation stays available. **Cmd/Ctrl+N** follows the same behavior.
+In a project, **Chat** at the top of the chat sidebar starts a new chat in its own tab, as **+ > New Chat** in the tab bar does. The new chat shows suggestions such as **Start a tabular review**, **Redline a contract** and **Summarize documents**. Choose one, or type your message and press **Enter**. Outside a project, **Chat** opens **New Chat**, where you choose a project or create one. The Assistant conversation stays available. **Cmd/Ctrl+N** does the same.
 
-**Home** selects the project you most recently worked in for new messages. Visiting the Personal Assistant or Wiki keeps that project remembered. Use the project picker below the composer to choose another project or explicitly send a message to your Assistant. If the remembered project is no longer available, Home selects an available project; with no projects, it uses the Assistant.
+Open **Home** with the house icon at the top of the navigation rail. It shows **Hello. Let’s get to work.** and a message box. **Home** selects the project you most recently worked in for new messages. Visiting the Personal Assistant or Wiki keeps that project remembered. Use the project picker below the composer to choose another project or explicitly send a message to your Assistant. The message box on **Home** is the same as in a new chat, with files, `@` references, slash commands, the plug menu and the model selector; sending starts the chat. If the remembered project is no longer available, Home selects an available project; with no projects, it uses the Assistant.
 
 Ask “What is in this project?” or “Which files are here?” to get an answer directly in chat. The agent can look up the project’s files, notes, tasks, recordings and chats and summarize what it finds.
 
@@ -104,9 +104,9 @@ Stopped runs and chat errors stay visible. **Worked for…** shows how many acti
 
 Email and calendar drafts, review cards, calculations, dashboard previews and files stay visible with the final reply, even after you reopen the chat. You can edit a draft without expanding **Worked for…**. When the assistant starts a subagent, select its progress row to open the child chat. Filed tasks and LegalMemory sources stay with the final answer.
 
-Chat tabs and the **Sessions** overview show the same indicators as the sidebar: a spinner while the assistant works, a pulsing amber dot when it needs your approval or answer, a red dot after an error, and a blue dot for an unread reply. Select a project's **Sessions** to see these indicators beside its conversations. Browsing the overview keeps unread replies marked; open the chat to read the reply and clear its blue dot. Leaving its tab open in the background does not mark it read.
+Chat tabs and the **Chats** overview show the same indicators as the sidebar: a spinner while the assistant works, a pulsing amber dot when it needs your approval or answer, a red dot after an error, and a blue dot for an unread reply. Select a project's **Chats** to see these indicators beside its conversations. Browsing the overview keeps unread replies marked; open the chat to read the reply and clear its blue dot. Leaving its tab open in the background does not mark it read.
 
-The command palette searches available navigation/actions. File/document tabs keep artifacts beside chat, and the terminal runs commands on the computer running LegalWork. Click the X on a chat tab once to close its view. The conversation remains in Sessions and can be reopened from there. A tab being open does not establish that its unsaved edits are already on disk. When a tool asks for permission or the assistant presents a question, respond in that control; stopping the response does not undo completed file changes.
+The command palette searches available navigation/actions. File/document tabs keep artifacts beside chat, and the terminal runs commands on the computer running LegalWork. Click the X on a chat tab once to close its view. You can reopen the chat from **Chats**. A tab being open does not establish that its unsaved edits are already on disk. When a tool asks for permission or the assistant presents a question, respond in that control; stopping the response does not undo completed file changes.
 
 When asking what was said previously, name the chat or topic and let the assistant read the returned transcript. A chat transcript is a record of that discussion, not independent evidence about a matter. For current matter facts, use the connected source documents.
 
@@ -148,7 +148,7 @@ To switch workspace tabs, press **Cmd+1** through **Cmd+8** on macOS (**Ctrl+1**
 
 In a split workspace, click a tab or its content first; the shortcut switches tabs in that pane. These shortcuts also work while typing in a chat or document, or using the built-in browser. In the desktop app, you can also choose **View > Select Tab > Tab 1–8** or **Last Tab**. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle forward and backward through the current pane's tabs.
 
-Use Command on macOS and Control elsewhere. In the chat shell: `Cmd/Ctrl+K` opens the command palette, `Cmd/Ctrl+F` finds text in the active chat, `Cmd/Ctrl+Shift+F` searches sessions, `Cmd/Ctrl+J` toggles the terminal, and `Cmd/Ctrl+T` / `Cmd/Ctrl+Shift+T` moves between session tabs. `Cmd/Ctrl+N` creates a new chat when focus is not inside an editable field. These shortcuts are context-dependent; they are not Office shortcuts.
+Use Command on macOS and Control elsewhere. In the chat shell: `Cmd/Ctrl+K` opens the command palette, `Cmd/Ctrl+F` finds text in the active chat, `Cmd/Ctrl+Shift+F` searches chats, `Cmd/Ctrl+J` toggles the terminal, and `Cmd/Ctrl+T` / `Cmd/Ctrl+Shift+T` moves between chat tabs. `Cmd/Ctrl+N` opens **Home** for a new chat when focus is not inside an editable field. These shortcuts are context-dependent; they are not Office shortcuts.
 
 Related: [Tasks](tasks-intake.md), [Files](files-documents.md), [Troubleshooting](troubleshooting.md).
 

@@ -4,7 +4,6 @@ import { timePage } from "../domains/back-office/time-routes";
 import { useRequestsAccess } from "../domains/requests/requests-access";
 import { FirmRequestsPage } from "../domains/requests/firm-requests";
 import { BackOfficePage } from "../domains/back-office/back-office-page";
-import { defaultProjectFields, useProjectDefaultsStore } from "@/react-app/domains/workspace/project-defaults-store";
 import {ensureNativeCatalogReady} from "@/app/lib/opencode-catalog-ready";
 import type { Client } from "@/app/types";
 import { snapshotQueuedDraft } from "@/react-app/domains/session/surface/use-session-message-queue";
@@ -21,7 +20,7 @@ import { useDocumentProjectResolver } from "../domains/session/artifacts/documen
 import { registerEmptySession } from "@/react-app/domains/session/sidebar/session-list-visibility";
 import { projectViewFromPath } from "./workspace-routes";
 import { visibleDashboardContext } from "@/react-app/domains/views/view-generation-sync";
-import { openRequestsWorkspaceTab, usePanelTabStore, workspacePanelKey } from "@/react-app/domains/session/panel/panel-tab-store";
+import { chatPanelTab, openRequestsWorkspaceTab, usePanelTabStore, workspacePanelKey } from "@/react-app/domains/session/panel/panel-tab-store";
 import type { QueueInput } from "@legalwork/types/session-queue";
 import { buildFusionDelegationSystemPrompt } from "@/react-app/domains/session/fusion/fusion-prompt";
 import type { AssistantAvatarIcon, AssistantProfile } from "@legalwork/types/main-assistant";
@@ -156,7 +155,9 @@ import { usePlatform } from "@/react-app/kernel/platform";
 import { useCalendarReminderClaims } from "./use-calendar-reminder-claims";
 import { onSyncPoke, useSyncEvents } from "@/react-app/kernel/sync-events";
 import { SessionPage, type OpenSessionTab } from "@/react-app/domains/session/chat/session-page";
-import { AppHome } from "@/react-app/domains/session/home/app-home";
+import { AppHome, type HomeDraftParts } from "@/react-app/domains/session/home/app-home";
+import { buildComposerDraft } from "@/react-app/domains/session/surface/composer/composer-draft";
+import { composerTools } from "@/react-app/domains/session/surface/composer/composer-tools";
 import { submitHomeMessage, type PendingHomeMessage } from "@/react-app/domains/session/home/home-submission";
 import type { HomeDraftAttachment } from "@/react-app/domains/session/home/home-attachments";
 import { seedSubmittedMessage, snapshotKey } from "@/react-app/domains/session/sync/session-sync";
@@ -182,7 +183,6 @@ import { runFusionSend, buildFusionTraceSystemPrompt } from "@/react-app/domains
 import { getFusionSelectedModels, isFusionEnabled } from "@/react-app/domains/session/fusion/fusion-store";
 import { useModelPicker } from "@/react-app/domains/session/modals/use-model-picker";
 import { appMentionInstruction } from "@/react-app/domains/session/surface/composer/app-mentions";
-import { useProjectTemplateCatalog } from "@/react-app/domains/workspace/project-template-catalog";
 import { CreateProjectModal, type CreateProjectInput } from "@/react-app/domains/workspace/create-project-modal";
 import { NewChatDialog } from "@/react-app/domains/session/sidebar/new-chat-dialog";
 import { engineReloadInFlight } from "@/react-app/domains/connections/provider-auth/store";
@@ -433,7 +433,6 @@ export function SessionRoute() {
   const showTasks = mainPage === "tasks";
   const recorderOff = useOrgPolicyForbids("recorder.allow");
   const [recorderProject, setRecorderProject] = useState<{ id: string; name: string } | null>(null);
-  const recordingSessionStarting = useRef(false);
   // A task a notification asked to show: a null id opens the task list.
   // Chat chips open their task in the side panel instead.
   const [openTask, setOpenTask] = useState<{ id: string | null; at: number } | null>(null);
@@ -626,7 +625,7 @@ export function SessionRoute() {
     queryKey: ["assistant-session-info", baseUrl, selectedWorkspaceId, selectedSessionId],
     enabled: Boolean(opencodeClient && selectedWorkspace?.preset === "main-assistant" && selectedSessionId && !selectedSessionInfo && selectedSessionId !== assistant.data?.day.sessionId),
     queryFn: async () => {
-      if (!opencodeClient || !selectedSessionId) throw new Error("Session unavailable");
+      if (!opencodeClient || !selectedSessionId) throw new Error(t("session.load_failed"));
       const info = await readSession(opencodeClient, selectedSessionId);
       seedInteractionSessions(selectedWorkspaceId, [{ id: info.id, parentID: info.parentID ?? undefined, title: info.title }]);
       return info;
@@ -673,7 +672,7 @@ export function SessionRoute() {
     if (!client) return;
     if (!assistantIncluded && !assistant.data) { pendingAssistantOpen.current = true; setAssistantUpgrade("intro"); return; }
     try {
-      const current = await resolveAssistantChat(client, getReactQueryClient(), new Date(), defaultProjectFields(useProjectDefaultsStore.getState()));
+      const current = await resolveAssistantChat(client, getReactQueryClient());
       getReactQueryClient().setQueryData(["main-assistant", client.baseUrl], current);
       const panels = usePanelTabStore.getState();
       panels.setAssistantWorkspace(current.workspace.id);
@@ -706,7 +705,6 @@ export function SessionRoute() {
     cache.setQueryData(savedAssistantQuery(client).queryKey, { ...current, onboarding: state });
   }, [client]);
   // Projects synced with the firm arrive, leave and get renamed in the background.
-  useProjectTemplateCatalog(client);
   useProjectSyncPoller(client, () => void refreshRouteState(), (workspaceIds) => {
     // Sync changed files of these projects here: whatever shows them reloads.
     for (const id of workspaceIds) {
@@ -860,7 +858,7 @@ export function SessionRoute() {
       if (!session.id || isInternalSession(session)) return [];
       const activity = sessionActivityByWorkspaceId[projectId]?.[session.id];
       const running = activity ? ["thinking", "responding", "compacting"].includes(activity) : isActiveSessionStatus(getSessionStatus(session));
-      return running ? [{ projectId, stream: session.id, title: session.title?.slice(0, 500) || t("session.default_title") }] : [];
+      return running ? [{ projectId, stream: session.id, title: getDisplaySessionTitle(session.title).slice(0, 500) }] : [];
     });
   }), [projectPickerWorkspaces, sessionsByWorkspaceId, sessionActivityByWorkspaceId]);
   const sidebarWorkspaces = useMemo(
@@ -1936,6 +1934,7 @@ export function SessionRoute() {
   const [firstProjectChat, setFirstProjectChat] = useState<FirstProjectChat | null>(null);
   const handleCreateChatInWorkspace = useCallback(async (workspaceId: string, options?: {
     initialPrompt?: string; shareRecordingId?: string; paneId?: string; support?: boolean;
+    onCreated?: (sessionId: string) => void;
     onboarding?: { workspace: WorkspaceInfo; project: FirstProjectSuggestion };
   }) => {
     const embedded = Boolean(timeSection && timeChatWorkspace?.id === workspaceId);
@@ -2005,9 +2004,10 @@ export function SessionRoute() {
         );
         if (!shared) toast.error(useRecorderStore.getState().error || t("recorder.live_transcript_failed"));
       }
+      options?.onCreated?.(session.id);
       if (options?.paneId) {
         usePanelTabStore.getState().openTab(workspacePanelKey(workspaceId), {
-          id: `chat:${session.id}`, type: "chat", sessionId: session.id, label: session.title || t("session.default_title"),
+          id: `chat:${session.id}`, type: "chat", sessionId: session.id, label: getDisplaySessionTitle(session.title),
         }, options.paneId);
       }
       if (options?.onboarding) {
@@ -2093,6 +2093,9 @@ export function SessionRoute() {
   const goToNextSessionTab = useCallback(() => goToSessionTabByOffset(1), [goToSessionTabByOffset]);
   const goToPrevSessionTab = useCallback(() => goToSessionTabByOffset(-1), [goToSessionTabByOffset]);
 
+  const homePage = location.pathname === "/home" || (!selectedSessionId && isSessionIndexRoute(location.pathname) && new URLSearchParams(location.search).get("view") !== "workspace");
+  // Home already is a new chat, so New Chat there does nothing.
+  const openNewChat = () => { if (!homePage) setNewChatOpen(true); };
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -2102,7 +2105,7 @@ export function SessionRoute() {
     onCreateChat: () => {
       const openProjectId = routeWorkspaceId || (selectedSessionId ? selectedWorkspaceId : null);
       if (openProjectId) void handleCreateChatInWorkspace(openProjectId);
-      else setNewChatOpen(true);
+      else openNewChat();
     },
     onNextSessionTab: goToNextSessionTab,
     onPrevSessionTab: goToPrevSessionTab,
@@ -2473,31 +2476,12 @@ export function SessionRoute() {
       local.setPrefs((prev) => ({ ...prev, hasCompletedOnboarding: true }));
       showCreatedWorkspace(created);
       setCreateWorkspaceOpen(false);
-      if (selectCreatedProjectForHome && !input.initializeFromFolders) {
+      if (selectCreatedProjectForHome) {
         setHomeProjectId(id);
         pendingHomeMessage.current = null;
         navigate(homeRoute(id), { replace: true });
       } else {
         navigate(workspaceProjectRoute(id));
-      }
-      if (input.initializeFromFolders) {
-        try {
-          if (!baseUrl || !token) throw new Error(t("session_route.create_server_unavailable"));
-          const workspacePath = created.path;
-          const firstClient = createClient(`${(buildLegalworkWorkspaceBaseUrl(baseUrl, id) ?? baseUrl).replace(/\/+$/, "")}/opencode`, workspacePath, { token, hostToken, mode: "legalwork" });
-          const session = unwrap(await createSessionView(firstClient,{ directory: workspacePath }));
-          rememberPendingCreatedSession(id, session.id);
-          writeLastSessionFor(id, session.id);
-          setSessionsByWorkspaceId((current) => {
-            const next = { ...current, [id]: [session, ...(current[id] ?? [])] };
-            sessionsByWorkspaceIdRef.current = next;
-            return next;
-          });
-          navigateToWorkspaceSession(id, session.id, { replace: true });
-          const result = await sendSessionPrompt(firstClient,{ sessionID: session.id, parts: [{ type: "text", text: t("projects.setup.initial_prompt") }], model: local.prefs.defaultModel ?? undefined, agent: selectedAgent ?? undefined });
-        } catch (error) {
-          toast.error(t("projects.setup.session_failed"), { description: error instanceof Error ? error.message : String(error) });
-        }
       }
       captureAnalyticsEvent("workspace_created", { surface: analyticsSurface() });
     } catch (error) {
@@ -2514,7 +2498,6 @@ export function SessionRoute() {
 
   const scheduledPage = mainPage === "scheduled";
   const calendarPage = mainPage === "calendar";
-  const homePage = location.pathname === "/home" || (!selectedSessionId && isSessionIndexRoute(location.pathname) && new URLSearchParams(location.search).get("view") !== "workspace");
   const homeEntryProjectId = routeWorkspaceId || homeProjectIdFromSearch(location.search);
   const homeDefaultProjectId = sidebarWorkspaces.find(workspace => workspace.id === selectedWorkspaceId)?.id
     ?? sidebarWorkspaces.find(workspace => workspace.id === readLastProjectId())?.id
@@ -2532,11 +2515,17 @@ export function SessionRoute() {
     useWorkdayRoute.setState({ mounted: true, workspace: workspaceServerId(observedWorkspace) || null, agents: observedAgents });
   }, [observedWorkspace, observedAgents]);
   useEffect(() => () => useWorkdayRoute.setState({ mounted: false, workspace: null }), []);
-  const homeAssistant = !homeProjectId || workspaces.find(item => item.id === homeProjectId)?.preset === "main-assistant";
-  const homeModel = useChatModelPreferences(homeAssistant, homePage ? providerListQuery.data : undefined);
+  // The global Home picker can point at an entirely different project or assistant.
+  const projectPage = projectViewFromPath(location.pathname);
+  const composerProjectId = homePage ? homeProjectId : selectedWorkspaceId;
+  const homeAssistant = !composerProjectId || workspaces.find(item => item.id === composerProjectId)?.preset === "main-assistant";
+  // A project's workspace without tabs is its New Chat: the same chat box as Home's, for that project.
+  const workspaceNewChat = usePanelTabStore(state => !homePage && Boolean(selectedWorkspaceId) && !state.sessions[workspacePanelKey(selectedWorkspaceId)]?.tabs.length);
+  const homeComposerActive = homePage || workspaceNewChat;
+  const homeModel = useChatModelPreferences(homeAssistant, homeComposerActive ? providerListQuery.data : undefined);
   const { picker: homePicker, startup: homeModelStartup } = useClassPicker({
     client, account: eigenweltEntitlementsQuery, providers: providerListQuery,
-    scope: homePage ? "home:" + (homeProjectId ?? "assistant") : null, previous: homeModel, assistant: homeAssistant,
+    scope: homeComposerActive ? "home:" + (composerProjectId ?? "assistant") : null, previous: homeModel, assistant: homeAssistant,
   });
   const homeSelection = homePicker?.model ?? homeModel.model;
   const homeModelBehavior = useModelBehavior({ providerList: providerListQuery.data, defaultModel: homeSelection,
@@ -2544,13 +2533,16 @@ export function SessionRoute() {
   const homeSending = useRef(false);
   const pendingHomeMessage = useRef<PendingHomeMessage & { workspaceId: string } | null>(null);
   useEffect(() => {
-    if (!homePage) return;
-    setHomeProjectId(homeInitialProjectId);
-    pendingHomeMessage.current = null;
+    if (homePage) setHomeProjectId(homeInitialProjectId);
   }, [homePage, homeInitialProjectId]);
+  // A retry belongs to this composer. A new draft in another Home must not
+  // reuse the failed chat, even if both Homes point at the same project.
+  useEffect(() => {
+    pendingHomeMessage.current = null;
+  }, [homePage, composerProjectId, homeComposerActive]);
 
-  const handleHomeSend = async (text: string, attachments: HomeDraftAttachment[]) => {
-    if (homeSending.current) return;
+  const handleHomeSend = async (text: string, attachments: HomeDraftAttachment[], draftParts: HomeDraftParts, onCreated?: (sessionId: string) => void) => {
+    if (homeSending.current) throw new Error(t("home.sending_message"));
     if (homeModelStartup) throw new Error(t("provider_auth.loading_models"));
     if (homeAssistant && !assistantIncluded) {
       setAssistantUpgrade("intro");
@@ -2564,11 +2556,11 @@ export function SessionRoute() {
     try {
       const files = attachments.flatMap(({ source }) => source instanceof File ? [source] : []);
       const references = attachments.flatMap(({ source }) => source instanceof File ? [] : [source]);
-      let workspace = homeProjectId ? workspaces.find((item) => item.id === homeProjectId) : null;
+      let workspace = composerProjectId ? workspaces.find((item) => item.id === composerProjectId) : null;
       let assistantSessionId: string | null = null;
-      if (homeProjectId && !workspace) throw new Error(t("workspace.not_found"));
+      if (composerProjectId && !workspace) throw new Error(t("workspace.not_found"));
       if (!workspace) {
-        const current = await resolveAssistantChat(client, getReactQueryClient(), new Date(), defaultProjectFields(useProjectDefaultsStore.getState()));
+        const current = await resolveAssistantChat(client, getReactQueryClient());
         workspace = mapDesktopWorkspace(current.workspace);
         assistantSessionId = current.day.sessionId;
         getReactQueryClient().setQueryData(["main-assistant", client.baseUrl], current);
@@ -2612,22 +2604,36 @@ export function SessionRoute() {
           return session;
         },
         sendPrompt: async (sessionId, prompt, fileContext, message) => {
-          const environmentContext = await buildLegalworkEnvSystemContext(endpoint.client, { cacheKey: sessionId });
-          const turnContext = [environmentContext, fileContext].filter(Boolean).join("\n\n");
-          const result = await sendSessionPrompt(workspaceClient,{
-            sessionID: sessionId,
-            messageID: message.id,
-            parts: [{ id: message.partId, type: "text", text: prompt }, ...(turnContext ? [systemReminderPart(turnContext)] : [])],
-            model,
-            agent: selectedAgent ?? undefined,
-            ...(homeModelBehavior.modelVariantValue ? { variant: homeModelBehavior.modelVariantValue } : {}),
-          });
-          seedSubmittedMessage(endpoint.workspaceId, sessionId, {
-            id: message.id,
-            role: "user",
-            metadata: { opencode: { created: message.created } },
-            parts: [{ type: "text", text: prompt, state: "done", providerMetadata: { opencode: { partId: message.partId } } }],
-          });
+          // Commands, skills, connectors, @ mentions and pasted text go as a chat's composer sends them.
+          const draft = buildComposerDraft(prompt, [], draftParts.mentions, draftParts.pasteParts);
+          const variant = homeModelBehavior.modelVariantValue ?? undefined;
+          if (draft.command) {
+            await sendSessionCommand(workspaceClient, { sessionID: sessionId, command: draft.command.name, arguments: draft.command.arguments,
+              model: `${model.providerID}/${model.modelID}`, agent: selectedAgent ?? undefined, variant });
+          } else {
+            const root = targetWorkspace.path || "";
+            const [environmentContext, pluginContext, promptParts] = await Promise.all([
+              buildLegalworkEnvSystemContext(endpoint.client, { cacheKey: sessionId }),
+              loadPluginSelectionContext({ parts: draft.parts, client: endpoint.client, workspaceId: endpoint.workspaceId,
+                readStatuses: () => readMcpStatuses(workspaceClient, root || undefined) }),
+              draftToParts(draft, root, workspaceClient, targetWorkspace.contentPath ?? undefined),
+            ]);
+            const turnContext = [environmentContext, fileContext, draft.modelContext, pluginContext].filter(Boolean).join("\n\n");
+            await sendSessionPrompt(workspaceClient,{
+              sessionID: sessionId,
+              messageID: message.id,
+              parts: [...promptParts, ...(turnContext ? [systemReminderPart(turnContext)] : [])],
+              model,
+              agent: selectedAgent ?? undefined,
+              ...(variant ? { variant } : {}),
+            });
+            seedSubmittedMessage(endpoint.workspaceId, sessionId, {
+              id: message.id,
+              role: "user",
+              metadata: { opencode: { created: message.created } },
+              parts: [{ type: "text", text: promptParts.flatMap(part => part.type === "text" ? [part.text] : []).join("\n"), state: "done", providerMetadata: { opencode: { partId: message.partId } } }],
+            });
+          }
           markTaskRunStart(sessionId);
           captureAnalyticsEvent("task_message_sent", { session_id: sessionId, provider_id: model.providerID, model_id: model.modelID, surface: analyticsSurface() });
         },
@@ -2637,6 +2643,7 @@ export function SessionRoute() {
       setLegacySelectedWorkspaceId(targetWorkspace.id);
       writeActiveWorkspaceId(targetWorkspace.id);
       writeLastSessionFor(targetWorkspace.id, sessionId);
+      onCreated?.(sessionId);
       navigateToWorkspaceSession(targetWorkspace.id, sessionId);
       // The workspace and session lists were already updated above. A full
       // refresh here remounts the just-opened transcript behind loading UI.
@@ -2644,6 +2651,44 @@ export function SessionRoute() {
       homeSending.current = false;
     }
   };
+
+  const homeComposer = {
+    onSend: handleHomeSend,
+    // The composer's / and plug menus and @ mentions list the project's commands, tools and files.
+    tools: selectedWorkspaceEndpoint && composerProjectId === selectedWorkspaceId ? {
+      ...composerTools(selectedWorkspaceEndpoint.client, selectedWorkspaceEndpoint.workspaceId,
+        async () => opencodeClient && selectedWorkspaceRoot ? readMcpStatuses(opencodeClient, selectedWorkspaceRoot) : {}),
+      listCommands: listSlashCommands,
+      searchFiles: surfaceProps?.searchFiles,
+      onOpenSettingsSection: surfaceProps?.onOpenSettingsSection,
+    } : undefined,
+    disabled: effectiveLoading || createWorkspaceBusy || !client,
+    providerConnectedCount: usableProviderCount,
+    onConnect: () => void sessionProviderAuthStore.openProviderAuthModal({ returnFocusTarget: "composer" }),
+    selectedModel: homeSelection,
+    classPicker: homePicker,
+    modelStartup: homeModelStartup,
+    modelLocked: soloEigenweltModel,
+    onModelChange: homeModel.onModelChange,
+    modelVariant: homeModelBehavior.modelVariantValue,
+    modelVariantLabel: homeModelBehavior.modelVariantLabel,
+    modelBehaviorOptions: homeModelBehavior.modelBehaviorOptions,
+    onModelVariantChange: (variant: string | null) => homePicker ? homePicker.select(homePicker.model, variant) : homeModel.onVariantChange(variant),
+  };
+
+  const renderWorkspaceNewChat = (paneId: string) => <AppHome
+    workspaces={sidebarWorkspaces}
+    assistantProfile={assistant.data?.profile}
+    projectId={selectedWorkspaceId}
+    projectFixed
+    onProjectChange={() => undefined}
+    onCreateProject={() => undefined}
+    {...homeComposer}
+    // Sending turns it into a chat tab, in the pane it was typed in.
+    onSend={(text, attachments, parts) => handleHomeSend(text, attachments, parts, sessionId => {
+      usePanelTabStore.getState().openTab(workspacePanelKey(selectedWorkspaceId), chatPanelTab(sessionId, getDisplaySessionTitle(undefined)), paneId);
+    })}
+  />;
 
   const workflowLibraryView = <SettingsSurface embedded singleView active={showWorkflows} initialPath="workflows" workspaceId={selectedWorkspaceId}
     onClose={() => { navigate(workspaceSessionRoute(selectedWorkspaceId, selectedSessionId)); }} />;
@@ -2786,6 +2831,7 @@ export function SessionRoute() {
       </DialogContent>
     </Dialog>
     <SessionPage
+      renderNewChat={renderWorkspaceNewChat}
       selectEmbeddedWorkspace={selectEmbeddedWorkspace}
       timeWorkspaceId={timeChatWorkspace?.id}
       fileWorkspaceGroups={fileWorkspaceGroups}
@@ -2858,21 +2904,8 @@ export function SessionRoute() {
         onClose: () => sessionProviderAuthStore.closeProviderAuthModal(),
       } : null}
       projectsPage={mainPage === "projects"}
-      projectPage={projectViewFromPath(location.pathname)}
+      projectPage={projectPage}
       onRenameProject={(name) => handleRenameWorkspace(selectedWorkspaceId, name)}
-      onCreateProjectSession={async (shareRecording) => {
-        if (recordingSessionStarting.current) return;
-        recordingSessionStarting.current = true;
-        const recorder = useRecorderStore.getState();
-        const recording = recorder.recording;
-        try {
-          await handleCreateChatInWorkspace(selectedWorkspaceId,
-            shareRecording && recording && recording.id !== recorder.dictationRecordingId && !recorder.finalizing
-              ? { shareRecordingId: recording.id }
-              : undefined,
-          );
-        } finally { recordingSessionStarting.current = false; }
-      }}
       projectCalendarView={<ProjectCalendarView
         scoped={{ projectId: selectedWorkspaceId, projectName: selectedWorkspace?.displayNameResolved || selectedWorkspaceId, client: selectedWorkspaceEndpoint?.client ?? client, personalClient: client, workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId }}
         all={{ client, projects: calendarSources, remoteSources: [] }} />}
@@ -2968,19 +3001,7 @@ export function SessionRoute() {
               if (id) setLegacySelectedWorkspaceId(id);
               if (location.pathname === "/home") navigate(id ? homeRoute(id) : "/home?assistant=1", { replace: true });
             }}
-            onSend={handleHomeSend}
-            disabled={effectiveLoading || createWorkspaceBusy || !client}
-            providerConnectedCount={usableProviderCount}
-            onConnect={() => void sessionProviderAuthStore.openProviderAuthModal({ returnFocusTarget: "composer" })}
-            selectedModel={homeSelection}
-            classPicker={homePicker}
-            modelStartup={homeModelStartup}
-            modelLocked={soloEigenweltModel}
-            onModelChange={homeModel.onModelChange}
-            modelVariant={homeModelBehavior.modelVariantValue}
-            modelVariantLabel={homeModelBehavior.modelVariantLabel}
-            modelBehaviorOptions={homeModelBehavior.modelBehaviorOptions}
-            onModelVariantChange={variant => homePicker ? homePicker.select(homePicker.model, variant) : homeModel.onVariantChange(variant)}
+            {...homeComposer}
           />
         ) : mainPage === "apps" ? (
           <AppsPage client={client} workspaceId={selectedWorkspaceId} assistantIcon={assistant.data?.profile.icon}
@@ -3057,7 +3078,7 @@ export function SessionRoute() {
       }}
       sidebar={{
         onOpenSearch: () => setCommandPaletteOpen(true),
-        onNewChat: () => setNewChatOpen(true),
+        onNewChat: openNewChat,
         onOpenAssistant: () => { void openAssistant(); },
         assistantActive,
         assistantGreetingUnread: assistantOnboarding.data?.greetingUnread,

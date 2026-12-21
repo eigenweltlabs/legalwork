@@ -1,39 +1,42 @@
 import { useTimeEntryRemoval } from "./time-entry-removal";
 import { useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { z } from "@legalwork/types/back-office";
 import {
   Archive,
   CalendarDays,
+  ChevronLeft,
   Home,
   History,
   LockKeyhole,
   Maximize2,
-  Pencil,
   MoreVertical,
   RotateCcw,
+  Trash2,
   X,
 } from "lucide-react";
 import { Button } from "twenty-ui/primitives/input";
 import { RecordAvatar as Avatar } from "./record-colors";
 import { Dropdown } from "twenty-ui/components/navigation";
 import { Tabs } from "twenty-ui/primitives/navigation";
-import { Popover } from "twenty-ui/primitives/surfaces";
 import type {
+  BackOfficeHistoryMode,
   BackOfficeObject,
   BackOfficeRecord,
   BackOfficeValue,
 } from "@legalwork/types/back-office";
-import { FieldIcon, ValueDisplay } from "./record-values";
-import { CellEditor } from "./cell-editor";
-import { DirectoryEditorPopup, DirectoryMenu } from "./twenty-controls";
+import { RecordProperty } from "./record-property";
+import { DirectoryDialog, DirectoryMenu } from "./twenty-controls";
 import { HistoryPanel } from "./history-panel";
 import type { LegalworkServerClient } from "@/app/lib/legalwork-server";
+import { eraseFailure, eraseHint } from "./erase-texts";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
 
 export function RecordDetail({
   client,
   team,
-  historyAccessKey, children, nativeHistory, readOnlyFields,
+  historyAccessKey, historyMode = "signed", children, nativeHistory, readOnlyFields, share, page,
   record,
   object,
   records,
@@ -50,7 +53,13 @@ export function RecordDetail({
   client: LegalworkServerClient;
   team: boolean;
   historyAccessKey: string;
+  /** How the record's type keeps its history (backOfficeHistoryMode): `versions` names the tab Version history and may offer Erase. */
+  historyMode?: BackOfficeHistoryMode;
   children?: React.ReactNode;
+  /** Share, with who sees the record, at the panel's foot. */
+  share?: React.ReactNode;
+  /** The record on its own page: it fills the tab, without resizing or expanding, and goes back to its list instead of closing. */
+  page?: boolean;
   readOnlyFields?: readonly string[];
   nativeHistory?: React.ReactNode;
   record: BackOfficeRecord;
@@ -79,9 +88,32 @@ export function RecordDetail({
     try { await onSave(record, {}, !record.archivedAt); }
     catch (error) { setError(error instanceof Error ? error.message : t("back_office.save_failed")); }
   };
-  const [edit, setEdit] = useState<{ field: string; base: BackOfficeRecord } | null>(null),
-    [error, setError] = useState("");
+  const [error, setError] = useState("");
   const [tab, setTab] = useState<"home" | "history">("home");
+  // Erase (docs/back-office.md, "Erase"): offered when the server says this person may erase this item.
+  const cache = useQueryClient();
+  const [erasing, setErasing] = useState<"ask" | "busy" | null>(null);
+  const erasable = useQuery({
+    queryKey: ["back-office", client.baseUrl, "erase", team, record.id, record.revision],
+    queryFn: async () => z.object({ erasable: z.boolean() }).parse(
+      await client.backOffice(`/records/${encodeURIComponent(record.id)}/erase`, { team })).erasable,
+    // A project's record goes with its project: never erased here.
+    enabled: historyMode === "versions" && record.revision > 0 && record.ownerId === userId && !onReviewLocal && record.objectId !== "projects",
+    retry: false,
+  }).data === true;
+  const archivable = !["projects", "notes", "reviews"].includes(record.objectId);
+  const erase = async () => {
+    setErasing("busy");
+    setError("");
+    try {
+      await client.backOffice(`/records/${encodeURIComponent(record.id)}/erase`, { method: "POST", body: {}, team });
+      await cache.invalidateQueries({ queryKey: ["back-office", client.baseUrl] });
+      onClose();
+    } catch (cause) {
+      setError(eraseFailure(cause));
+      setErasing(null);
+    }
+  };
   const cancelName = useRef(false);
   const [nameDraft, setNameDraft] = useState<{ base: BackOfficeRecord; text: string } | null>(null);
   const savingName = useRef(false);
@@ -112,8 +144,8 @@ export function RecordDetail({
       minute: "2-digit",
     });
   return (
-    <aside className="bo-detail" aria-label={t("back_office.record_details", { name: object.label })}>
-      <div
+    <aside className={page ? "bo-detail bo-detail-page" : "bo-detail"} aria-label={t("back_office.record_details", { name: object.label })}>
+      {!page && <div
         className="bo-detail-resize"
         role="separator"
         aria-label={t("back_office.resize_panel")}
@@ -133,8 +165,15 @@ export function RecordDetail({
           target.addEventListener("pointermove", move);
           target.addEventListener("pointerup", end);
         }}
-      />
+      />}
       <div className="bo-detail-toolbar">
+        {page && <Button
+          size="sm"
+          variant="ghost"
+          aria-label={t("back_office.back_to_list", { name: object.plural })}
+          onClick={onClose}
+          startIcon={<ChevronLeft size={16} />}
+        >{object.plural}</Button>}
         <Avatar
           size="xs"
           name={String(record.values.name)}
@@ -177,20 +216,22 @@ export function RecordDetail({
           }}
         />
         {onReviewLocal && <Button size="sm" variant="ghost" onClick={onReviewLocal}>{t("back_office.team_sync")}</Button>}
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={t("back_office.expand_record")}
-          onClick={() => onWidthChange(width === 800 ? 400 : 800)}
-          startIcon={<Maximize2 size={14} />}
-        />
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={t("back_office.close_record")}
-          onClick={onClose}
-          startIcon={<X size={16} />}
-        />
+        {!page && <>
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t("back_office.expand_record")}
+            onClick={() => onWidthChange(width === 800 ? 400 : 800)}
+            startIcon={<Maximize2 size={14} />}
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={t("back_office.close_record")}
+            onClick={onClose}
+            startIcon={<X size={16} />}
+          />
+        </>}
       </div>
       <Tabs.Root
         value={tab}
@@ -208,7 +249,7 @@ export function RecordDetail({
             disabled={record.revision === 0 || !!onReviewLocal}
             startIcon={<History size={14} />}
           >
-            {t("back_office.history.tab")}
+            {t(historyMode === "versions" ? "back_office.history.versions_tab" : "back_office.history.tab")}
           </Tabs.Tab>
           <Tabs.Indicator />
         </Tabs.List>
@@ -254,68 +295,12 @@ export function RecordDetail({
               )
               .map((field) => {
                 const canEdit = editable && !readOnlyFields?.includes(field.id) && !(onReviewLocal && field.type === "file") && (field.visibility !== "private" || record.ownerId === userId);
-                const value = record.values[field.id];
-                const display = (
-                  <ValueDisplay objectId={record.objectId} field={field} value={value} records={records} onOpen={onOpen} />
-                );
-                return <div className="bo-property" key={field.id}>
-                  <label>
-                    <FieldIcon field={field} />
-                    {field.label}{record.revision === 0 && field.required ? " *" : ""}
-                    {field.visibility === "private" && (
-                      <LockKeyhole size={11} />
-                    )}
-                  </label>
-                  <div className="bo-property-value">
-                    {field.type === "linkList" && display}
-                    {field.type === "linkList" && !canEdit ? null : field.type === "relation" && !canEdit ? display : <Popover.Root
-                      open={canEdit && edit?.field === field.id}
-                      onOpenChange={(open) => setEdit(open ? { field: field.id, base: record } : null)}
-                    >
-                      <Popover.Trigger
-                        render={
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            fullWidth
-                            disabled={!canEdit}
-                            aria-label={t("projects.edit_value", { name: field.label })}
-                          />
-                        }
-                      >
-                        {field.type === "linkList" ? <Pencil size={13} /> : display}
-                        {field.type !== "linkList" && (value === null || value === undefined || value === "") && (
-                          <span className="bo-muted">{field.label}</span>
-                        )}
-                      </Popover.Trigger>
-                      <Popover.Portal>
-                        <Popover.Positioner align="start" sideOffset={-28}>
-                          <DirectoryEditorPopup
-                            className="bo-editor-popup"
-                            style={{
-                              width:
-                                field.type === "date"
-                                  ? "max-content"
-                                  : field.type === "select"
-                                    ? 200
-                                    : 260,
-                            }}
-                          >
-                            {edit?.field === field.id && <CellEditor
-                              multiline
-                              record={edit.base}
-                              field={field}
-                              value={field.multiple || field.type === "multiselect" ? record.values[field.id] : edit.base.values[field.id]}
-                              records={records}
-                              onCancel={() => setEdit(null)}
-                              onSave={(value, previous) => onSave(previous ? { ...record, values: { ...record.values, [field.id]: previous } } : edit.base, { [field.id]: value })}
-                            />}
-                          </DirectoryEditorPopup>
-                        </Popover.Positioner>
-                      </Popover.Portal>
-                    </Popover.Root>}
-                  </div>
-                </div>
+                return <RecordProperty key={field.id} field={field} record={record} value={record.values[field.id]}
+                  records={records} canEdit={canEdit} onOpen={onOpen}
+                  onSave={(base, next, previous) => onSave(
+                    previous ? { ...record, values: { ...record.values, [field.id]: previous } } : base,
+                    { [field.id]: next },
+                  )} />;
               })}
             {record.fieldPreviews?.map(field => (
               <div className="bo-property" key={field.id}>
@@ -337,7 +322,9 @@ export function RecordDetail({
             <span className="bo-muted">
               {record.archivedAt ? t("project_browser.archived") : object.label}
             </span>
-            <DirectoryMenu
+            {share}
+            {/* A project's record is archived with its project, a note or review in its project, never here; the menu is shown when it holds an action. */}
+            {(archivable || erasable) && <DirectoryMenu
               trigger={
                 <Button
                   size="sm"
@@ -347,7 +334,7 @@ export function RecordDetail({
                 />
               }
             >
-              <Dropdown.ActionItem
+              {archivable && <Dropdown.ActionItem
                 disabled={!editable || record.revision === 0}
                 startIcon={
                   record.archivedAt ? (
@@ -359,12 +346,23 @@ export function RecordDetail({
                 onClick={() => void archive()}
               >
                 {record.archivedAt ? t("back_office.restore_record") : t("back_office.archive_record")}
-              </Dropdown.ActionItem>
-            </DirectoryMenu>
+              </Dropdown.ActionItem>}
+              {erasable && <Dropdown.ActionItem startIcon={<Trash2 size={14} />} onClick={() => setErasing("ask")}>
+                {t("back_office.erase.action")}
+              </Dropdown.ActionItem>}
+            </DirectoryMenu>}
           </div>
         </>
       )}
       {removal.dialog}
+      {erasing && <DirectoryDialog title={t("back_office.erase.title", { name: String(record.values.name) })} onClose={() => erasing === "ask" && setErasing(null)}>
+        <p>{eraseHint(record.objectId)}</p>
+        <p>{t("back_office.erase.kept")}</p>
+        <div className="bo-modal-footer">
+          <Button size="sm" variant="ghost" autoFocus disabled={erasing === "busy"} onClick={() => setErasing(null)}>{t("common.cancel")}</Button>
+          <Button size="sm" color="danger" variant="solid" disabled={erasing === "busy"} onClick={() => void erase()}>{t("back_office.erase.confirm")}</Button>
+        </div>
+      </DirectoryDialog>}
     </aside>
   );
 }

@@ -2,13 +2,14 @@ import { expect, test } from "bun:test";
 import { openSqlite } from "../runtime-db.js";
 import { BackOfficeStore } from "./store.js";
 import { BackOfficeFieldSchema, BackOfficeRecordSchema, BackOfficeViewSchema, defaultBackOfficeModel, upgradeBackOfficeModel, upgradeBackOfficeRecord } from "./schema.js";
+import { everyRecord } from "./record-query.test-support.js";
 
 const actor = { userId: "owner", edit: true, model: true, finance: true };
 
 test("client preview upgrade retires redundant type and view settings while retaining links and signed history", async () => {
   const store = new BackOfficeStore(await openSqlite(":memory:"));
   try {
-    const model = defaultBackOfficeModel(); model.templateVersion = 6;
+    const model = defaultBackOfficeModel(6);
     const clients = model.objects.find(object => object.id === "clients")!;
     clients.fields.push(BackOfficeFieldSchema.parse({ id: "clientType", label: "Client type", type: "select", protected: true, options: ["Organisation", "Individual"] }));
     clients.fields.push(BackOfficeFieldSchema.parse({ id: "firmReference", label: "Firm reference", type: "text" }));
@@ -21,22 +22,21 @@ test("client preview upgrade retires redundant type and view settings while reta
       store.db.run("INSERT INTO bo_views VALUES(?,?,?)", ["local", view.id, JSON.stringify(view)]);
     }, { action: "fixture.clients-v6" });
     const next = store.model("local");
-    expect(next.templateVersion).toBe(8);
+    expect(next.templateVersion).toBe(14);
     expect(next.objects.find(object => object.id === "clients")?.fields.some(field => field.id === "clientType")).toBe(false);
-    expect(store.records("local", actor)[0].values).toEqual({ name: "Client", company, firmReference: "F-42" });
-    expect(store.records("local", actor)[0].revision).toBe(2);
+    expect(everyRecord(store, "local", actor)[0].values).toEqual({ name: "Client", company, firmReference: "F-42" });
+    expect(everyRecord(store, "local", actor)[0].revision).toBe(2);
     expect(store.views("local")[0]).toMatchObject({ columns: ["name", "company"], filters: { firmReference: "F-42" }, widths: { name: 240 }, sortField: "name", groupField: null, type: "table" });
     expect(store.journal.evidence("local").entries.some(entry => entry.payload.entityId === client.id && JSON.stringify(entry.payload.before).includes('"clientType":"Organisation"'))).toBe(true);
     expect(store.model("local").revision).toBe(next.revision);
-    expect(store.records("local", actor)[0].revision).toBe(2);
+    expect(everyRecord(store, "local", actor)[0].revision).toBe(2);
   } finally { store.close(); }
 });
 
 test("the starter needs only a person or organisation link and preserves a firm's custom client type", () => {
-  const current = defaultBackOfficeModel(), clients = current.objects.find(object => object.id === "clients")!;
+  const current = defaultBackOfficeModel(6), clients = current.objects.find(object => object.id === "clients")!;
   expect(clients.fields.filter(field => field.type === "relation").map(field => field.target)).toEqual(["companies", "people"]);
   expect(clients.fields.some(field => field.id === "clientType")).toBe(false);
-  current.templateVersion = 6;
   clients.fields.push(BackOfficeFieldSchema.parse({ id: "clientType", label: "Firm category", type: "select", options: ["Strategic", "Standard"] }));
   const next = upgradeBackOfficeModel(current);
   expect(next.objects.find(object => object.id === "clients")?.fields.find(field => field.id === "clientType")?.label).toBe("Firm category");

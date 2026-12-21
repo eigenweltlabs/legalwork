@@ -3,7 +3,7 @@ import { backOfficeDirectoryKey } from "./principal.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
 import { attachFile, cachedFile } from "./files.js";
 import { loadAttachedFile } from "./file-sync.js";
-import { BackOfficeFilesSchema, BackOfficeFieldSchema } from "./schema.js";
+import { BACK_OFFICE_BUILT_IN_SINCE, BackOfficeFilesSchema, BackOfficeFieldSchema } from "./schema.js";
 // Run by model-api's Back Office integration test against its disposable HTTP server.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -391,7 +391,9 @@ async function verifyLifecycle() {
 
   // Reopening retains queued work, removes retired fields and keeps firm labels.
   const local = a.store.model("local");
+  // A template 2 model has none of the types later templates bring.
   local.templateVersion = 2;
+  local.objects = local.objects.filter((object) => !Object.hasOwn(BACK_OFFICE_BUILT_IN_SINCE, object.id));
   const clientObject = local.objects.find((object) => object.id === "clients");
   assert.ok(clientObject);
   clientObject.fields.push({

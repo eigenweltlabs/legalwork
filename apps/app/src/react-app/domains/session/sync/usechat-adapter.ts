@@ -62,7 +62,7 @@ export function isSessionAbortError(error: unknown) {
  */
 function withAttachmentRecoveryHint(text: string) {
   if (!text.includes("file part media type") || !text.includes("not supported")) return text;
-  return `${text}\nAn attached file in this conversation uses a format the model can't read. Revert the conversation to before the attachment was sent, or start a new session.`;
+  return `${text}\n${t("chat.error_attachment_format")}`;
 }
 
 function describeErrorText(text: string, provider: string | null = null) {
@@ -72,7 +72,7 @@ function describeErrorText(text: string, provider: string | null = null) {
   return withAttachmentRecoveryHint(text);
 }
 
-export function describeOpencodeSessionError(error: unknown, fallback = "Session failed", providerId?: string) {
+export function describeOpencodeSessionError(error: unknown, fallback = t("session.failed"), providerId?: string) {
   return describeChatError(error, fallback, providerId).text;
 }
 
@@ -87,7 +87,7 @@ function describedText(raw: string, provider: string | null): { text: string; in
   return { text, info: text === raw ? classifyChatError({ message: raw }) : recoveryInfo(text) };
 }
 
-export function describeChatError(error: unknown, fallback = "Session failed", providerId?: string): { text: string; info?: ChatErrorInfo } {
+export function describeChatError(error: unknown, fallback = t("session.failed"), providerId?: string): { text: string; info?: ChatErrorInfo } {
   if (isSessionAbortError(error)) return { text: t("chat.stopped") };
   const limit = providerId === "eigenwelt" ? eigenweltUsageLimitFromError(error) : null;
   if (limit) return { text: providerUsageLimitErrorText("eigenwelt", limit) };
@@ -336,7 +336,7 @@ export function snapshotToUIMessages(snapshot: LegalworkSessionSnapshot): UIMess
     if (!error && !recoveryStops.has(message.info.id)) return [uiMessage];
 
     const providerId = message.info.role === "assistant" ? message.info.providerID : undefined;
-    const described = recoveryStops.has(message.info.id) ? { text: t("chat.stopped_invalid_tool_calls") } : describeChatError(error, "Session failed", providerId);
+    const described = recoveryStops.has(message.info.id) ? { text: t("chat.stopped_invalid_tool_calls") } : describeChatError(error, undefined, providerId);
     const errorMessage = createSessionErrorUIMessage(message.info.id, described.text, { created, stopped: recoveryStops.has(message.info.id) || isSessionAbortError(error), error: described.info });
     return uiMessage.parts.length > 0 ? [uiMessage, errorMessage] : [errorMessage];
   });

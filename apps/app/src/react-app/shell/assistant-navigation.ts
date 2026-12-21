@@ -5,14 +5,14 @@ import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 type AssistantClient = Pick<LegalworkServerClient, "baseUrl" | "mainAssistantCurrent">;
 
 /** Initialization is explicit work, never a background polling or retry job. */
-export function currentAssistantQuery(client: AssistantClient | null, projectFields?: Parameters<AssistantClient["mainAssistantCurrent"]>[0]) {
+export function currentAssistantQuery(client: AssistantClient | null) {
   return queryOptions({
     queryKey: ["main-assistant", client?.baseUrl],
     enabled: false,
     retry: false,
     queryFn: () => {
       if (!client) throw new Error("Server unavailable");
-      return client.mainAssistantCurrent(projectFields);
+      return client.mainAssistantCurrent();
     },
     staleTime: 0,
   });
@@ -50,11 +50,10 @@ export async function resolveAssistantChat(
   client: AssistantClient,
   cache: QueryClient,
   now = new Date(),
-  projectFields?: Parameters<AssistantClient["mainAssistantCurrent"]>[0],
 ) {
   const queryKey = ["main-assistant", client.baseUrl];
   const current = cache.getQueryData<Awaited<ReturnType<LegalworkServerClient["mainAssistantCurrent"]>>>(queryKey);
   const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   if (current?.day.date === date) return current;
-  return cache.fetchQuery(currentAssistantQuery(client, projectFields));
+  return cache.fetchQuery(currentAssistantQuery(client));
 }

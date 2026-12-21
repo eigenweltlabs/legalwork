@@ -1,6 +1,6 @@
 # Apps
 
-The navigation rail starts with **Home**, **Your assistant**, **Files**, **Workflows** and **Back Office**. Select **More apps** (the three dots) for other LegalWork apps and the **App Store**. Your assistant can have a different name if you personalized it.
+The navigation rail starts with **Your assistant**, **Files**, **Workflows** and **Back Office**. Select **More apps** (the three dots) for other LegalWork apps and the **App Store**. Your assistant can have a different name if you personalized it.
 
 Your own apps are small tools for your way of working: a deadline register, an intake form, a conflict-check list, a tracker for a type of matter. You describe what you need and the assistant builds it. Such an app opens inside LegalWork and works with your Back Office records, your tasks and your calendar.
 
@@ -38,7 +38,7 @@ Select the row for the app's own page, which opens inside the library. The arrow
 
 ## Choose what is in your sidebar
 
-Select **More apps** and choose an app by name to open it. Find installed apps with a page under **More apps > Your apps**. Use the pin beside an app or the App Store to move it from the menu to the rail. To return any app to the menu, right-click its icon and select **Unpin from sidebar**. This works for all five default apps too. You can also choose **Add to sidebar** or **Remove from sidebar** on an app's page in the **App library**.
+Select **More apps** and choose an app by name to open it. Find installed apps with a page under **More apps > Your apps**. Use the pin beside an app or the App Store to move it from the menu to the rail. To return any app to the menu, right-click its icon and select **Unpin from sidebar**. This works for all four default apps too. You can also choose **Add to sidebar** or **Remove from sidebar** on an app's page in the **App library**.
 
 Taking one of LegalWork's apps out of the sidebar only hides its page. Everything behind it keeps working: without **Calendar** in the sidebar, deadlines still go into your connected calendar and the assistant still reads and creates appointments there; without **Tasks**, the assistant still files tasks. Open the app from the **App library** whenever you need its page.
 
@@ -50,13 +50,13 @@ Open **More apps > Recorder** to set up recording. With an Eigenwelt account tha
 
 ## Use an app in a project
 
-Every app of yours and of your firm can open as a tab beside the chat: in the workspace tab bar choose **+ > Your apps** and select the app. It then knows which project it is in, and the matter and client that project is assigned to. Most apps also open as a page of their own, from the sidebar or the **App library**; an app made only for projects says **Project tab** on its page there.
+Every app of yours and of your firm can open as a tab beside the chat: choose **+** in the workspace tab bar and select the app under **Your apps**. Choose its pin to keep it at the top of **+**. It then knows which project it is in, and the matter and client that project is assigned to. Most apps also open as a page of their own, from the sidebar or the **App library**; an app made only for projects says **Project tab** on its page there.
 
 ## Let the assistant work in an app
 
 The assistant can use an app that is open beside the chat, the way you would: it reads what the app shows, fills in its fields and presses its buttons.
 
-1. Open the app in the project (**+ > Your apps**).
+1. Open the app in the project (**+ > Your apps** in the workspace tab bar).
 2. Tell the assistant what to do, for example: "Fill in the KYC check from this register extract", with the document added to the chat. Or: "Enter these three deadlines in the deadline app."
 3. The app comes to the front and you see the fields being filled. The assistant tells you which fields it filled, which it left empty because the source said nothing, and anything the app refused.
 

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { backOfficeTestConfig } from "./back-office/config.test-support.js";
+import { matterProjectId } from "./back-office/matter-projects.js";
 import { BackOfficeFieldSchema, BackOfficeModelSchema, BackOfficeRecordSchema } from "./back-office/schema.js";
 import { projectFieldsSchema } from "./project-schema.js";
 import { startServer } from "./server.js";
@@ -37,8 +38,12 @@ async function fixture() {
     const links = context.parse(await (await request(`/workspace/${id}/back-office/context`)).json());
     return { id, ...project, ...links };
   };
-  const directory = async () => z.object({ records, model: BackOfficeModelSchema }).parse(await (await request("/back-office")).json());
-  return { request, create, directory, projectsDirectory, close: async () => {
+  const recordsOf = async (objectId: string) => z.object({ records }).parse(await (await request("/back-office/query", { objectId })).json()).records;
+  const directory = async () => ({
+    ...z.object({ model: BackOfficeModelSchema }).parse(await (await request("/back-office")).json()),
+    records: [...await recordsOf("clients"), ...await recordsOf("matters")],
+  });
+  return { request, create, directory, recordsOf, projectsDirectory, close: async () => {
     await server.stop();
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -57,9 +62,10 @@ test("onboarding links both live Back Office records and keeps matters scoped to
     expect(client.values).toEqual({ name: "Northbank Studio" });
     expect(matter.values).toEqual({ name: "Lease renewal", clients: [client.id] });
     expect(first.fields).toHaveLength(2);
+    expect(first.fields.filter(field => field.type === "backoffice" && field.quickAction).map(field => field.id)).toEqual(["matter"]);
     for (const record of [client, matter]) {
       expect(first.fields).toContainEqual(expect.objectContaining({
-        type: "backoffice", objectId: record.objectId, quickAction: true,
+        type: "backoffice", objectId: record.objectId,
         value: { directoryId: first.directoryId, recordIds: [record.id] },
       }));
     }
@@ -86,6 +92,23 @@ test("onboarding links both live Back Office records and keeps matters scoped to
       const current = context.parse(await (await request(`/workspace/${id}/back-office/context`)).json());
       expect(current.clients[0].values.name).toBe("Northbank Ltd");
     }
+  } finally { await close(); }
+}, 30000);
+
+test("onboarding uses a new matter's automatic project only when it creates that matter", async () => {
+  const { request, create, recordsOf, close } = await fixture();
+  try {
+    const path = "/back-office/objects/matters/access-rule";
+    const { revision } = z.object({ revision: z.number() }).parse(await (await request(path)).json());
+    expect((await request(path, { revision, createProjects: true }, "PUT")).status).toBe(200);
+    const first = await create("Northbank Studio", "Lease renewal");
+    const matter = first.matters[0];
+    expect(await recordsOf("projects")).toMatchObject([{
+      id: matterProjectId(matter.id), values: { name: "Riverside", matters: [matter.id] },
+    }]);
+    const next = await create("Northbank Studio", "Lease renewal");
+    expect(next.matters[0].id).toBe(matter.id);
+    expect(await recordsOf("projects")).toHaveLength(2);
   } finally { await close(); }
 }, 30000);
 

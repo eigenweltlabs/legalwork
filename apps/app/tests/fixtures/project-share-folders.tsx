@@ -18,7 +18,7 @@ const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
-const { ProjectShareButton } = await import("../../src/react-app/domains/workspace/project-sync");
+const { ProjectPermissions } = await import("../../src/react-app/domains/workspace/project-sync");
 const { connectService, FolderStateChip, MissingDriveFolder } = await import("../../src/react-app/domains/workspace/project-folder-connections");
 const { t } = await import("../../src/i18n");
 
@@ -26,6 +26,8 @@ const { t } = await import("../../src/i18n");
 const tresorit: ProjectFolderStatus = { id: crypto.randomUUID(), kind: "local", name: "1001-00002", path: "/Users/anna/Tresorit/demodms/1001-00002", shared: true, state: "ready", location: [] };
 const legal: ProjectFolderStatus = { id: crypto.randomUUID(), kind: "legal-storage", name: "10002", folderId: crypto.randomUUID(), storagePath: "Mandanten/10002", shared: true, state: "ready", location: ["Mandanten", "10002"] };
 const papers: ProjectFolderStatus = { id: crypto.randomUUID(), kind: "local", name: "Unterlagen", path: "/Users/anna/Documents/Unterlagen", shared: false, state: "ready", location: ["Documents", "Unterlagen"] };
+const personal: ProjectFolderStatus = { id: crypto.randomUUID(), kind: "cloud", name: "Working notes", shared: false, state: "online", location: ["Working notes"],
+  remote: { id: crypto.randomUUID(), connectionId: "connector:google-drive:anna-account", connectionName: "Google Drive", connectionFingerprint: "a".repeat(64), folder: { path: "Working notes", name: "Working notes" } } };
 const status: ProjectSyncStatus = {
   workspaceId: "workspace-1", connected: true, mode: "synced", role: "owner", viewerUserId: "anna", ownerUserId: "anna",
   settings: { access: "members", memberIds: ["ben"], scope: { documents: false, notes: true, tasks: true, recordings: false, metadata: true, reviews: true, calendar: true } },
@@ -35,7 +37,7 @@ const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   projectSyncStatus: async () => status,
   listTaskMembers: async () => ({ members: [{ userId: "anna", name: "Anna", email: null, role: "owner" }, { userId: "ben", name: "Ben", email: null, role: "member" }] }),
-  projectFolderConnections: async () => ({ layout: 2 as const, folders: [tresorit, legal, papers] }),
+  projectFolderConnections: async () => ({ layout: 2 as const, folders: [tresorit, legal, papers, personal] }),
   projectFolderAccess: async () => ({ gaps: [{ folderConnectionId: legal.id, folderId: legal.folderId ?? "", name: legal.name, userIds: ["ben"] }] }),
   storageRoots: async () => ({ roots: [{ id: "firm", name: "LegalStorage", kind: "firm" as const, writable: true },
     { id: "disk:tresorit", name: "Tresorit", kind: "disk" as const, service: "Tresorit", writable: true, localPath: "/Users/anna/Tresorit" }] }),
@@ -51,10 +53,10 @@ const byLabel = (label: string) => document.querySelector<HTMLElement>(`[aria-la
 
 try {
   await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter>
-    <ProjectShareButton client={client} workspaceId="workspace-1" projectName="Akte" />
+    <ProjectPermissions client={client} workspaceId="workspace-1" projectName="Akte" />
   </MemoryRouter></QueryClientProvider>));
   await settle();
-  const open = document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]');
+  const open = [...document.querySelectorAll("button")].find(button => button.textContent === t("projects.details.change_permissions"));
   assert.ok(open);
   await act(async () => open.click());
   await settle();
@@ -72,6 +74,9 @@ try {
   assert.ok(byLabel(t("project_folders.include_named", { name: "1001-00002" })));
   assert.ok(byLabel(t("project_folders.include_named", { name: "10002" })));
   assert.equal(byLabel(t("project_folders.include_named", { name: "Unterlagen" })), null, "A folder only here has no connection to share");
+  assert.ok(text().includes(t("filing.device_only")));
+  assert.ok(text().includes(t("filing.personal_only")));
+  assert.equal(byLabel(t("project_folders.include_named", { name: personal.name })), null);
   assert.ok(text().includes("Tresorit › demodms"), "A folder in Tresorit reads from Tresorit");
   // Only the Tresorit folder's access LegalWork can't see: its ⓘ opens the note on click.
   const notes = document.querySelectorAll<HTMLButtonElement>(`[aria-label="${t("project_folders.access_unchecked_label")}"]`);
@@ -112,10 +117,10 @@ try {
   const slow = { ...client, storageRoots: () => new Promise<typeof roots>((resolve) => { release = () => resolve(roots); }) };
   cache.clear();
   await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter>
-    <ProjectShareButton client={slow} workspaceId="workspace-1" projectName="Akte" />
+    <ProjectPermissions client={slow} workspaceId="workspace-1" projectName="Akte" />
   </MemoryRouter></QueryClientProvider>));
   await settle();
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')?.click());
+  await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent === t("projects.details.change_permissions"))?.click());
   await settle();
   assert.ok(byLabel(t("project_folders.include_named", { name: "1001-00002" })), "A shared folder is a connection while drives load");
   assert.ok(!text().includes(t("project_folders.only_here_notice", { name: "1001-00002" })));

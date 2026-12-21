@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
 import { openSqlite } from "../../../server/src/runtime-db";
+import { answerRecordQuery } from "./back-office-query";
 import type { ProjectField } from "@legalwork/types/workspace";
 
 const window = new Window({ url: "http://localhost" });
@@ -37,8 +38,10 @@ let writes = 0, teamSyncIssue = false, replica = "first", retireDuringWrite = fa
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
   backOffice: async (path: string, options?: { body?: unknown }) => {
-    if (path.startsWith("?")) return { scope: teamSyncIssue ? "firm" : "local", directoryId: teamSyncIssue ? "team:fixture" : "local:fixture", ...(teamSyncIssue ? { localRows: path.includes("pendingLocalObject=matters") ? [localMatter] : [], firstSync: { unassigned: 25, waiting: 3, selection: "fixture", firm: "Review firm" } } : {}), model: store.model("local"), records: store.records("local", actor), views: [], permissions: { ...actor, replicaId: replica }, sync: { enabled: teamSyncIssue, cursor: 0, pending: 0, error: teamSyncIssue ? "Back Office sync failed (HTTP 500)." : null } };
-    if (path === "/projects") return { projects: [] };
+    if (path.startsWith("?")) return { scope: teamSyncIssue ? "firm" : "local", directoryId: teamSyncIssue ? "team:fixture" : "local:fixture", ...(teamSyncIssue ? { localRows: path.includes("pendingLocalObject=matters") ? [localMatter] : [], firstSync: { unassigned: 25, waiting: 3, selection: "fixture", firm: "Review firm" } } : {}), model: store.model("local"), views: [], permissions: { ...actor, replicaId: replica }, sync: { enabled: teamSyncIssue, cursor: 0, pending: 0, error: teamSyncIssue ? "Back Office sync failed (HTTP 500)." : null } };
+    if (path === "/projects" || path.startsWith("/linked-projects/")) return { projects: [] };
+    const answer = answerRecordQuery(store, "local", actor, path, options?.body);
+    if (answer) return answer;
     if (path === "/records" && options?.body) {
       if (retireDuringWrite) { retireDuringWrite = false; throw new LegalworkServerError(409, "back_office_replica_changed", "Replica replaced"); }
       assert.equal(Reflect.get(Object(options.body), "expectedUserId"), actor.userId);
@@ -69,8 +72,10 @@ async function render(links = false) {
 }
 function input(label: string) { const element = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`input[aria-label="${label}"], textarea[aria-label="${label}"]`); assert.ok(element, `Missing ${label}: ${document.body.textContent?.slice(-1300)}`); return element; }
 function button(text: string) { const element = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.getAttribute("aria-label") === text || button.textContent?.trim() === text); assert.ok(element, `Missing button ${text}: ${document.body.textContent?.slice(-1300)}`); return element; }
-async function click(label: string) { await act(async () => button(label).click()); }
-async function type(label: string, value: string) { await act(async () => { const element = input(label); element.focus(); const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")?.set; assert.ok(setter); setter.call(element, value); element.dispatchEvent(new window.Event("input", { bubbles: true })); }); }
+async function click(label: string) { await act(async () => button(label).click()); await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); }); }
+// A search waits for typing to pause before it asks: wait past that, and for the answer.
+const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+async function type(label: string, value: string) { await act(async () => { const element = input(label); element.focus(); const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value")?.set; assert.ok(setter); setter.call(element, value); element.dispatchEvent(new window.Event("input", { bubbles: true })); }); await settle(); }
 async function key(label: string, key: string, metaKey = false) { await act(async () => input(label).dispatchEvent(new window.KeyboardEvent("keydown", { key, metaKey, bubbles: true, cancelable: true }))); }
 
 try {
@@ -95,8 +100,11 @@ try {
   replica = "next";
   await act(async () => { await cache.invalidateQueries({ queryKey: ["back-office"] }); });
   assert.equal(input("Search Clients").value, "ABC", "Refreshing the cache preserves the open picker and its search");
+  // A new replica is another identity: its choices are read again, under the same search.
+  const freshOption = [...document.querySelectorAll<HTMLButtonElement>('button[role="option"]')].find(option => option.textContent?.includes("ABC GmbH"));
+  assert.ok(freshOption);
   retireDuringWrite = true;
-  await act(async () => clientOption.click());
+  await act(async () => freshOption.click());
   assert.equal(document.querySelector('button[type="submit"]')?.textContent === "Apply", false);
   await key("Search Clients", "Escape");
   assert.equal(writes, 4);
@@ -130,12 +138,15 @@ try {
   }
   await act(async () => root.render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={["/workspace/example/session/chat"]}><LinkedMatterTab /></MemoryRouter></QueryClientProvider>));
   assert.equal(input("Matter name").value, "Acquisition");
-  await click("Close record");
+  assert.ok(document.querySelector("aside.bo-detail-page"), "In a tab a record fills the tab");
+  assert.equal(document.querySelector(".bo-object-header"), null, "The record's list is not shown beside it");
+  await click("Back to Matters");
   assert.equal(document.querySelector("aside.bo-detail"), null);
+  assert.ok(document.querySelector(".bo-object-header"), "Back shows the list again");
   await click("Open linked record");
   assert.equal(input("Matter name").value, "Acquisition", "Clicking the same saved citation reopens a closed record");
   const tabTitle = document.querySelector('output[aria-label="Back Office tab title"]');
-  assert.equal(tabTitle?.textContent, "Matters");
+  assert.equal(tabTitle?.textContent, "Acquisition", "A record's page names the tab after the record");
   await click("People");
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
   assert.equal(tabTitle?.textContent, "People", "Selecting a table updates the workspace tab title");
@@ -150,9 +161,11 @@ try {
   await key("Search Matters…", "Enter", true);
   assert.equal(projectWrites, 1);
   assert.equal(savedFields[0].value, "Keep me");
-  assert.ok(document.body.textContent?.includes("Clients from linked matters"));
-  assert.ok(document.body.textContent?.includes("via Acquisition"));
-  assert.equal(savedFields.filter(field => field.type === "backoffice" && field.objectId === "clients" && field.value !== null).length, 0, "Inherited clients are displayed, not copied into project data");
+  // The matter's own details show read-only under the project's: its file number and clients.
+  assert.ok(document.body.textContent?.includes("From the linked matters"));
+  assert.ok(document.body.textContent?.includes("File number: 2026/042"));
+  assert.ok(button("ABC GmbH"));
+  assert.equal(savedFields.filter(field => field.type === "backoffice" && field.objectId === "clients" && field.value !== null).length, 0, "The matter's clients are displayed, not copied into project data");
   await click("Edit Lead");
   await type("Search Lead…", "Alice");
   await key("Search Lead…", "Enter");
@@ -170,7 +183,7 @@ try {
   await click("Edit Client: New client");
   await type("Search Client…", "ABC"); await key("Search Client…", "Enter");
   await key("Search Client…", "Enter", true);
-  assert.ok(!document.body.textContent?.includes("Clients from linked matters"), "Directly linked clients do not get a duplicate inherited section");
+  assert.ok(document.body.textContent?.includes("File number: 2026/042"), "A directly linked client leaves the matter's details in place");
 
   await click(t("projects.edit_value", { name: "Witnesses" }));
   await type("Search Witnesses…", "Alice"); await key("Search Witnesses…", "Enter");
@@ -190,7 +203,7 @@ try {
   assert.equal(savedFields.find(field => field.id === "people")?.value, null, "The field definition remains");
   assert.ok(store.records("local", actor, "people").some(record => record.id === bob.id), "Unlinking does not delete the Back Office record");
   await click(t("projects.remove_reference", { name: "ABC GmbH", field: "Client" }));
-  assert.ok(document.body.textContent?.includes("Clients from linked matters"), "Removing the direct link reveals the remaining matter relationship");
+  assert.ok(document.body.textContent?.includes("From the linked matters"), "Removing the direct link keeps the matter relationship");
 
   const model = store.model("local"), object = model.objects.find(object => object.id === "matters"); assert.ok(object);
   store.saveModel("local", actor, { ...model, objects: model.objects.map(item => item.id === "matters" ? { ...item, quickCreateFields: ["subject"] } : item) }, model.revision);

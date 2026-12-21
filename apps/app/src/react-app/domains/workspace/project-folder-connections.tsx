@@ -57,6 +57,7 @@ export function useChangeProjectFolders(client: LegalworkServerClient | null | u
     try {
       queries.setQueryData(connectionsKey(client, workspaceId), { layout: 2, folders: (await operation()).folders });
       void queries.invalidateQueries({ predicate: (query) => Boolean(workspaceId) && query.queryKey.includes(workspaceId) && query.queryKey[0] !== "project-folder-connections" });
+      void queries.invalidateQueries({ queryKey: ["back-office", client?.baseUrl, "folder-fields"] });
       if (done) toast.success(done);
       return true;
     } catch (error) {

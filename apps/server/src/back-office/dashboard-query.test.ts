@@ -42,7 +42,8 @@ test("chat queries built-in and custom models, saves a live workspace dashboard 
     const { directoryId, model } = await discover();
     const binding = { source: "backOffice" as const, directoryId, objectId: "matters", fields: ["name"] };
     const query = async (q: BackOfficeDataQuery) => JSON.parse(await crm.tool.legalwork_back_office_query.execute(q));
-    for (const obj of model.objects.filter(o => !isInternalBackOfficeObject(o.id))) {
+    // Every object starts empty, but projects: startup makes the test's project a record in the background (docs/back-office.md, "Project records").
+    for (const obj of model.objects.filter(o => !isInternalBackOfficeObject(o.id) && o.id !== "projects")) {
       expect((await query({ ...binding, objectId: obj.id })).rows).toEqual([]);
     }
     const custom = { ...model.objects[0], id: "claims", label: "Claim", plural: "Claims", protected: false };
@@ -60,7 +61,17 @@ test("chat queries built-in and custom models, saves a live workspace dashboard 
     const named = await query({ ...binding, objectId: "claims", fields: ["name"], filters: [{ field: "$id", op: "eq", value: first.id }] });
     expect(named.rows).toEqual([{ name: "First", $id: first.id, $archived: false, $url: url }]);
     expect((await query({ ...binding, objectId: "claims", fields: Array(20).fill("name") })).rows[0].$url).toBe(url);
-    await add("Other currency", "USD", 10000);
+    const other = await add("Other currency", "USD", 10000);
+    // The records tool pages: a type-only call is the first page, the cursor continues, search and filters narrow.
+    const listed = async (args: { [key: string]: unknown }) => z.object({ records: z.array(z.object({ id: z.string(), url: z.string() })), total: z.number(), nextCursor: z.string().nullable() })
+      .parse(JSON.parse(await crm.tool.legalwork_back_office_records.execute({ objectId: "claims", ...args })));
+    expect(await listed({})).toMatchObject({ total: 2, nextCursor: null });
+    const firstOne = await listed({ limit: 1 }), secondOne = await listed({ limit: 1, cursor: firstOne.nextCursor });
+    expect([firstOne.records[0].id, secondOne.records[0].id, secondOne.nextCursor]).toEqual([first.id, other.id, null]);
+    expect((await listed({ limit: 1, sortField: "claimValue", sortDirection: "desc" })).records[0].url).toBe(backOfficeRecordUrl(other));
+    expect((await listed({ query: "currency" })).records.map(record => record.id)).toEqual([other.id]);
+    expect((await listed({ filterCriteria: { mode: "all", conditions: [{ fieldId: "claimValue", operator: "is", values: [{ currency: "EUR", amountMinor: 5000 }] }] } })).total).toBe(1);
+    await expect(listed({ sortField: "unknown" })).rejects.toThrow();
     const summary: BackOfficeDataQuery = { ...binding, objectId: "claims", fields: ["count", "value"], currency: "EUR",
       metrics: [{name:"count",op:"count"}, {name:"value",op:"sum",field:"claimValue"}] };
     const page = { ...binding, objectId: "claims", fields: ["$id"], limit: 1 };

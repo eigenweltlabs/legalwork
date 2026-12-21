@@ -7,6 +7,7 @@ import { dataDirSubmissions, intakeTaskNotes, intakeTasks } from "../../../../db
 import { loadVisibleProject, toScope } from "../../../../projects/wire.ts";
 import { mergeText } from "../../../../projects/text-merge.ts";
 import { withTenantRequest, resolveIntakeCaller, loadOrgMembers } from "../../../../host/index.ts";
+import { refuseOldTaskSync } from "../../../../back-office/task-records.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../../../http/errors.ts";
 import { loadTaskNotes, loadVisibleTask, serializeTasks } from "../../../../tasks/wire.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../../http/request.ts";
@@ -27,6 +28,7 @@ async function GETWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
+    await refuseOldTaskSync(caller.orgId);
     const id = parseOrThrow(UuidSchema, (await params).id, "task id");
 
     const task = await loadVisibleTask(caller, id);
@@ -146,6 +148,7 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await refuseOldTaskSync(caller.orgId);
     const id = parseOrThrow(UuidSchema, (await params).id, "task id");
     const body = parseOrThrow(PatchSchema, await readIntakeJson(req), "task patch");
 
@@ -272,6 +275,7 @@ async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
+    await refuseOldTaskSync(caller.orgId);
     const id = parseOrThrow(UuidSchema, (await params).id, "task id");
 
     const task = await loadVisibleTask(caller, id);

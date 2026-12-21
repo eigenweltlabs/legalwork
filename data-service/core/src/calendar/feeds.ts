@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../db/client.ts";
-import { intakeTasks, projects } from "../db/schema.ts";
+import { backOfficeRecords, intakeTasks, projects } from "../db/schema.ts";
 import { CalendarItemSchema, type CalendarItem } from "./schema.ts";
 import type { ProjectCaller } from "../projects/access.ts";
 import { exportCalendar, parseCalendar } from "./ical.ts";
@@ -53,10 +53,12 @@ export async function subscriptionCalendar(caller: ProjectCaller, projectId: str
   if (snapshot) {
     const owned = await ownedProjects(caller, snapshot);
     // A formerly private task may since have been published, reassigned,
-    // withdrawn or deleted. Its live task ACL then replaces the cached copy.
+    // withdrawn or deleted, or become a record. Its live task ACL then replaces the cached copy.
     const taskIds = snapshot.entries.flatMap(entry => entry.items.filter(item => item.uid === `task-${item.id}@legalwork`).map(item => item.id));
     const published = new Set(taskIds.length ? (await db.select({ id: intakeTasks.id }).from(intakeTasks)
-      .where(and(eq(intakeTasks.orgId, caller.orgId), inArray(intakeTasks.id, taskIds)))).map(task => task.id) : []);
+      .where(and(eq(intakeTasks.orgId, caller.orgId), inArray(intakeTasks.id, taskIds)))
+      .union(db.select({ id: backOfficeRecords.id }).from(backOfficeRecords)
+        .where(and(eq(backOfficeRecords.orgId, caller.orgId), eq(backOfficeRecords.objectId, "tasks"), inArray(backOfficeRecords.id, taskIds))))).map(task => task.id) : []);
     for (const entry of snapshot.entries) {
       if (entry.projectId && !owned.has(entry.projectId)) continue;
       for (const item of entry.items) if (!published.has(item.id)) items.set(item.uid, item);

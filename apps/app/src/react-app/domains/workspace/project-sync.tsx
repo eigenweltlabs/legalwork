@@ -6,9 +6,11 @@ import {
   CalendarDays,
   ChevronDown,
   Cloud,
+  CloudAlert,
   CloudOff,
   Folder,
   FolderClosed,
+  Lock,
   LogOut,
   Mic,
   RefreshCw,
@@ -18,13 +20,14 @@ import {
   StickyNote,
   TableProperties,
   UserPlus,
+  UserRound,
   Users,
-  X,
 } from "lucide-react";
 import type {
   ProjectFolderAccessGap,
   ProjectFolderStatus,
   ProjectSyncOverview,
+  ProjectSyncRole,
   ProjectSyncScope,
   ProjectSyncSettings,
   ProjectSyncSkipped,
@@ -36,8 +39,7 @@ import type { StorageRoot } from "@legalwork/types/file-storage";
 import { LegalworkServerError, type LegalworkServerClient, type LegalworkTaskMember, type LegalworkWorkspaceDirectoryEntry } from "@/app/lib/legalwork-server";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, useDialogPage } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { projectFileDisplayName } from "./project-note-title";
@@ -46,14 +48,19 @@ import { WorkspaceIcon } from "@/react-app/design-system/workspace-icon";
 import { useSyncEventsLive } from "@/react-app/kernel/sync-events";
 import { currentLocale, t } from "@/i18n";
 import { formatTaskDateTime } from "../tasks/task-format";
-import { initialsOf, OptionText } from "../tasks/task-glyphs";
 import { useTaskMembers } from "../tasks/tasks-queries";
 import { PROJECT_SYNC_POLL_MS, useProjectSyncStore } from "./project-sync-store";
 import { useOrgPolicy, useOrgPolicyStore } from "../connections/org-policy";
 import { FolderLocationIcon, useAnnounceConnectedFolders, useConnectSharedFolder } from "./connect-folder-menu";
 import { FolderShareDialog } from "../files/folder-share-dialog";
 import { connectionsKey, CopyToLegalStorageDialog, folderPlace, FolderStateChip, HeldDeletions, InfoNote, syncError, UncheckedAccessNote, useProjectFolderConnections, withoutConnections } from "./project-folder-connections";
+import { portableFolderConnection } from "@legalwork/types/workspace";
+import { EmptyFolderConnections, type FolderDraft } from "./empty-folder-connections";
 import { FolderKindIcon, LEGAL_STORAGE, folderDrive, folderProvider, onlyHere, useLegalStorage } from "./project-folder-picker";
+import type { BackOfficeAccessEntry, BackOfficeAccessRole, BackOfficeSharing } from "@legalwork/types/back-office";
+import { followLabel, plainEntry, removesViewer, roleLabel, sameSharing, saveRecordSharing, SharingPeople, sharingNames, useRecordSharing } from "../back-office/record-sharing";
+import { useProjectBackOffice } from "./project-record-field";
+import { DetailsRow, PageSection, useDetailsPage } from "./details-row";
 
 /**
  * Sharing a project with the firm (Eigenwelt Sync), as the member sees it:
@@ -130,10 +137,16 @@ const SCOPE_ROWS: { key: keyof ProjectSyncScope; icon: ReactNode; label: () => s
   { key: "metadata", icon: <SlidersHorizontal />, label: () => t("project_sync.scope_metadata") },
 ];
 
-const SKIPPED_LABELS: Record<ProjectSyncSkipped["reason"], (path: string) => string> = {
+const SKIPPED_LABELS: Record<ProjectSyncSkipped["reason"], (path: string, newPath: string) => string> = {
   too_large: (path) => t("project_sync.skipped_too_large", { path }),
   name_clash: (path) => t("project_sync.skipped_name_clash", { path }),
   failed: (path) => t("project_sync.skipped_failed", { path }),
+  item_too_large: (path) => t("project_sync.skipped_item_too_large", { path }),
+  not_shared: (path) => t("project_sync.skipped_not_shared", { path }),
+  name_taken: (path) => t("project_sync.skipped_name_taken", { path }),
+  erased_renamed: (path, newPath) => t("project_sync.skipped_erased_renamed", { path, newPath }),
+  erase_waiting: (path) => t("project_sync.skipped_erase_waiting", { path }),
+  rename_waiting: (path) => t("project_sync.skipped_rename_waiting", { path }),
 };
 
 function memberName(member: LegalworkTaskMember): string {
@@ -162,71 +175,61 @@ function errorText(error: unknown): string {
   return t("project_sync.failed");
 }
 
-/** A neutral round mark, for a person's initials or an icon. */
-function Mark(props: { children: ReactNode; className?: string }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-xs font-semibold text-foreground/80 [&_svg]:size-4",
-        props.className,
-      )}
-    >
-      {props.children}
-    </span>
-  );
-}
+/** Rows of people the details show before "{count} more". */
+const PERMISSION_ROWS = 5;
 
 /**
- * The Share action on a project. Like a document's share button elsewhere, it
- * reads "Share" until someone else has the project, then "Shared" with their
- * faces; a warning takes their place only when sync needs someone.
+ * Who has a project, in its details: its owner, the firm or each colleague
+ * with their role, as the share dialog lists them, and the button to change it.
  */
-export function ProjectShareButton(props: { client: LegalworkServerClient; workspaceId: string; projectName: string }) {
+export function ProjectPermissions(props: { client: LegalworkServerClient; workspaceId: string; projectName: string }) {
   const [open, setOpen] = useState(false);
-  const status = useProjectSyncStatus(props.client, props.workspaceId);
-  const data = status.data;
-  // Synced is not shared: a project in Legal storage is at the firm, and its owner's alone until someone else has it.
-  const shared = useProjectSyncStore((store) => store.shared[props.workspaceId] === true) && data?.mode === "synced";
+  const openPage = useDetailsPage();
+  const data = useProjectSyncStatus(props.client, props.workspaceId).data;
+  const shared = data?.mode === "synced";
   const members = useTaskMembers({ client: shared ? props.client : null, workspaceId: props.workspaceId });
-  const others = shared && data.settings.access === "members"
-    ? [data.ownerUserId, ...data.settings.memberIds].flatMap((id) => {
-        const member = members.data?.find((entry) => entry.userId === id);
-        return member && id !== data.viewerUserId ? [memberName(member)] : [];
-      })
-    : [];
-  const attention = data && needsAttention(data.state) ? data.state : null;
+  // At the firm with its record: who has it is the record's sharing, as in the dialog.
+  const details = useQuery({ queryKey: ["project", props.workspaceId], queryFn: () => props.client.getProjectDetails(props.workspaceId), enabled: shared });
+  const record = useRecordSharing(props.client, shared ? details.data?.projectId ?? null : null, 0).data;
+  const model = useProjectBackOffice(record?.follows ? props.client : null).data?.model;
+  const sharing: BackOfficeSharing | null = record ? { entries: record.entries.map(plainEntry), follows: record.follows } : data ? settingsSharing(data.settings) : null;
+  const ownerId = record?.owner.id ?? data?.ownerUserId ?? null;
+  const viewerId = data?.viewerUserId ?? null;
+  const names = sharingNames(record);
+  const nameOf = (id: string | null) => {
+    const member = members.data?.find((entry) => entry.userId === id);
+    const name = member ? memberName(member) : (id && names.get(id)) || t("project_sync.owner_unknown");
+    return id !== null && id === viewerId ? t("project_sync.you", { name }) : name;
+  };
+  const others = sharing?.entries.filter((entry) => entry.kind !== "user" || entry.id !== ownerId) ?? [];
+  const alone = !others.length && !sharing?.follows;
+  const rows = others.slice(0, PERMISSION_ROWS);
+  const row = (key: string, icon: ReactNode, name: string, detail?: string) => (
+    <li key={key}><DetailsRow icon={icon} label={name} title={name} detail={detail} /></li>
+  );
   return (
-    <>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="shrink-0 gap-1.5 rounded-[var(--lw-radius-md)] px-2.5 text-xs"
-        aria-haspopup="dialog"
-        aria-label={shared ? t("project_sync.manage_sharing") : t("project_sync.share_project")}
-        title={attention ? STATE_LABELS[attention]() : shared && data.settings.access === "org" ? t("project_sync.access_org") : others.join(", ") || undefined}
-        onClick={() => setOpen(true)}
-      >
-        {attention ? (
-          <AttentionIcon state={attention} />
-        ) : !shared ? (
-          <UserPlus />
-        ) : data.settings.access === "org" ? (
-          <Building2 />
-        ) : others.length > 0 ? (
-          <span className="-ml-1 flex -space-x-1">
-            {others.slice(0, 3).map((name, index) => (
-              <Mark key={`${name}-${index}`} className="size-6 bg-secondary text-[10px] ring-2 ring-background">{initialsOf(name)}</Mark>
-            ))}
-            {others.length > 3 ? <Mark className="size-6 bg-secondary text-[10px] ring-2 ring-background">+{others.length - 3}</Mark> : null}
-          </span>
-        ) : (
-          <Users />
-        )}
-        {attention ? STATE_LABELS[attention]() : shared ? t("project_sync.shared_button") : t("project_sync.share")}
-      </Button>
+    <div className="flex flex-col gap-0.5">
+      {sharing ? (
+        <ul className="flex flex-col gap-0.5">
+          {alone && (!ownerId || ownerId === viewerId)
+            ? row("owner", <Lock />, t("sharing.hint_only_you"), t("project_sync.owner"))
+            : row("owner", <UserRound />, nameOf(ownerId), t("project_sync.owner"))}
+          {rows.map((entry) => entry.kind === "firm"
+            ? row("firm", <Building2 />, t("project_sync.access_org"), roleLabel(entry.role))
+            : entry.kind === "group"
+              ? row(entry.id, <Users />, t("sharing.group"), roleLabel(entry.role))
+              : row(entry.id, <UserRound />, nameOf(entry.id), roleLabel(entry.role)))}
+          {others.length > rows.length ? <li><DetailsRow muted label={t("projects.details.more_people", { count: others.length - rows.length })} /></li> : null}
+          {record?.follows && record.follow
+            ? row("follows", <Users />, t("sharing.follow", { relation: followLabel(model, "projects", record.follow) }))
+            : null}
+        </ul>
+      ) : null}
+      <DetailsRow icon={<UserPlus />} label={t("projects.details.change_permissions")} onClick={() => openPage
+        ? openPage(<ProjectShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => openPage(null)} />)
+        : setOpen(true)} />
       {open ? <ProjectShareDialog client={props.client} workspaceId={props.workspaceId} projectName={props.projectName} onClose={() => setOpen(false)} /> : null}
-    </>
+    </div>
   );
 }
 
@@ -290,6 +293,18 @@ function OfferDecision(props: {
   );
 }
 
+function SyncIssues({ label, children }: { label: string; children: ReactNode }) {
+  return <Dialog>
+    <DialogTrigger render={<Button variant="outline" size="sm" className="min-w-0 shrink gap-2 rounded-full border-amber-6 bg-amber-2 px-3 text-xs font-medium text-amber-11 hover:bg-amber-3" />}>
+      <CloudAlert /><span className="truncate">{label}</span>
+    </DialogTrigger>
+    <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+      <DialogHeader><DialogTitle>{label}</DialogTitle></DialogHeader>
+      {children}
+    </DialogContent>
+  </Dialog>;
+}
+
 /**
  * What only the member can decide, above the project: whether their own
  * folder is their copy of a project shared with them, keep or remove a
@@ -318,11 +333,15 @@ export function ProjectSyncNotice(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const data = status.data;
+  if (status.isError && !data) return <SyncIssues label={t("project_sync.attention")}>
+    <p role="alert" className="text-sm text-destructive">{errorText(status.error)}</p>
+    <Button size="sm" variant="outline" disabled={status.isFetching} onClick={() => void status.refetch()}><RefreshCw />{t("project_sync.retry")}</Button>
+  </SyncIssues>;
   if (data?.offer) {
     return (
-      <div className={NOTICES} aria-live="polite">
+      <SyncIssues label={STATE_LABELS.offered()}>
         <OfferDecision client={props.client} workspaceId={props.workspaceId} offer={data.offer} className={NOTICE_ROW} />
-      </div>
+      </SyncIssues>
     );
   }
   if (!data || data.mode === "local") return null;
@@ -370,6 +389,14 @@ export function ProjectSyncNotice(props: {
       </NoticeRow>,
     );
   }
+  // Signed in, and the notes and Tabular Reviews stay here: the firm's server can't take them yet.
+  if (data.notesPaused) {
+    notices.push(
+      <NoticeRow key="notes-paused" className={NOTICE_ROW} icon={<CloudOff />} tone="quiet" title={t("project_sync.notes_paused_title")}>
+        {data.notesPaused === "blocked" ? t("project_sync.notes_paused_blocked", { object: data.notesBlockedBy ?? "" }) : t("project_sync.notes_paused_server_update")}
+      </NoticeRow>,
+    );
+  }
   if (data.pausedDeletions > 0) {
     notices.push(
       <NoticeRow key="paused" className={NOTICE_ROW} icon={<AlertTriangle />} tone="warning" title={STATE_LABELS.paused()} actions={<>
@@ -399,8 +426,8 @@ export function ProjectSyncNotice(props: {
         <p>{t("project_sync.conflict")}</p>
         {props.onOpenFile ? (
           <p className="flex flex-wrap gap-x-3">
-            <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => open(notePath(conflict.path))}>{t("project_sync.open_theirs")}</button>
-            <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => open(notePath(copyPath))}>{t("project_sync.open_mine")}</button>
+            <DialogClose className="underline underline-offset-2 hover:text-foreground" onClick={() => open(notePath(conflict.path))}>{t("project_sync.open_theirs")}</DialogClose>
+            <DialogClose className="underline underline-offset-2 hover:text-foreground" onClick={() => open(notePath(copyPath))}>{t("project_sync.open_mine")}</DialogClose>
           </p>
         ) : null}
       </NoticeRow>,
@@ -420,12 +447,18 @@ export function ProjectSyncNotice(props: {
       </NoticeRow>,
     );
   }
-  if (notices.length === 0) return null;
+  if (!notices.length && !needsAttention(data.state)) return null;
+  const label = needsAttention(data.state) ? STATE_LABELS[data.state]()
+    : data.conflicts.length ? t(data.conflicts.length === 1 ? "project_sync.one_conflict" : "project_sync.conflict_count", { count: data.conflicts.length })
+    : t("project_sync.attention");
   return (
-    <div className={NOTICES} aria-live="polite">
-      {notices}
-      {error ? <p role="alert" className={cn(NOTICE_ROW, "text-xs text-destructive")}>{error}</p> : null}
-    </div>
+    <SyncIssues label={label}>
+      <div className={NOTICES} aria-live="polite">
+        {notices}
+        {!notices.length && <div className={NOTICE_ROW}><Button size="sm" variant="outline" disabled={busy} onClick={() => void act(() => props.client.runProjectSync())}><RefreshCw />{t("project_sync.retry")}</Button></div>}
+        {error ? <p role="alert" className={cn(NOTICE_ROW, "text-xs text-destructive")}>{error}</p> : null}
+      </div>
+    </SyncIssues>
   );
 }
 
@@ -503,23 +536,29 @@ function SectionTitle(props: { children: ReactNode }) {
   return <h3 className="mb-2 text-sm font-medium">{props.children}</h3>;
 }
 
-function PersonRow(props: { mark: ReactNode; name: string; detail?: string | null; trailing?: ReactNode }) {
-  return (
-    <li className="flex min-h-14 items-center gap-3 px-4 py-2.5">
-      <Mark>{props.mark}</Mark>
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-sm font-medium">{props.name}</span>
-        {props.detail ? <span className="truncate text-xs text-muted-foreground">{props.detail}</span> : null}
-      </span>
-      {props.trailing}
-    </li>
-  );
+const PROJECT_ROLE: Record<BackOfficeAccessRole, ProjectSyncRole> = { view: "viewer", edit: "editor", manage: "manager" };
+const ENTRY_ROLE: Record<ProjectSyncRole, BackOfficeAccessRole> = { viewer: "view", editor: "edit", manager: "manage" };
+
+/** Who has a project as its settings say, as a record's sharing. */
+function settingsSharing(settings: ProjectSyncSettings): BackOfficeSharing {
+  const firm: BackOfficeAccessEntry[] = settings.access === "org" ? [{ kind: "firm", role: ENTRY_ROLE[settings.orgRole ?? "editor"] }] : [];
+  return { entries: [...firm, ...settings.memberIds.map((id): BackOfficeAccessEntry => ({ kind: "user", id, role: ENTRY_ROLE[settings.roles?.[id] ?? "editor"] }))], follows: false };
+}
+
+/** The settings with who has the project as `sharing` says (groups and following are a record's only). */
+function withSharing(settings: ProjectSyncSettings, sharing: BackOfficeSharing): ProjectSyncSettings {
+  const firm = sharing.entries.find((entry) => entry.kind === "firm");
+  const people = sharing.entries.flatMap((entry) => (entry.kind === "user" ? [entry] : []));
+  return { ...settings, access: firm ? "org" : "members", memberIds: people.map((entry) => entry.id), ...(firm ? { orgRole: PROJECT_ROLE[firm.role] } : {}),
+    roles: Object.fromEntries(people.map((entry) => [entry.id, PROJECT_ROLE[entry.role]])) };
 }
 
 /**
  * Who has the project and what they get, the way document sharing works
- * elsewhere: add people at the top, remove them on their row. Sharing is just
- * that list, so it ends when no one else is left; a colleague leaves instead.
+ * elsewhere: add people at the top, each with a role on their row, as on every
+ * Back Office record. A project at the firm with its record shares through the
+ * record (the firm keeps both as one), so following its matters is here too.
+ * Sharing ends when no one else is left; a colleague leaves instead.
  */
 function ProjectShareDialog(props: {
   client: LegalworkServerClient;
@@ -538,45 +577,55 @@ function ProjectShareDialog(props: {
   const connections = useProjectFolderConnections(props.client, props.workspaceId);
   const folders = connections.data?.layout === 2 ? connections.data.folders : null;
   const legalStorage = useLegalStorage(props.client, props.workspaceId);
+  const [newFolder, setNewFolder] = useState<FolderDraft>();
   const [folderDraft, setFolderDraft] = useState<Record<string, boolean>>({});
   const changedFolders = (folders ?? []).filter((folder) => folderDraft[folder.id] !== undefined && folderDraft[folder.id] !== folder.shared);
 
   const data = status.data;
   const shared = data?.mode === "synced";
   const isOwner = !shared || data.role === "owner";
+  // At the firm with its record: who has it is the record's sharing.
+  const details = useQuery({ queryKey: ["project", props.workspaceId], queryFn: () => props.client.getProjectDetails(props.workspaceId), enabled: shared });
+  const recordSharing = useRecordSharing(props.client, shared ? details.data?.projectId ?? null : null, 0);
+  const record = recordSharing.data;
+  const model = useProjectBackOffice(record ? props.client : null).data?.model;
+  const [people, setPeople] = useState<BackOfficeSharing | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const fileBlock = data?.fileSharingDisabledReason;
   const documentsDisabled = fileBlock !== undefined;
-  // Files on a network drive or in a cloud folder stay there for everyone, notes and recordings too.
-  const blocked = (key: keyof ProjectSyncScope) => documentsDisabled && (key === "documents" || key === "notes" || key === "recordings");
-  const settings = draft ?? data?.settings ?? null;
-  const peopleChanged = draft !== null && JSON.stringify(draft) !== JSON.stringify(data?.settings);
-  const dirty = peopleChanged || changedFolders.length > 0;
+  // What is shared is its record's where the firm has one (it keeps the project's the same).
+  const savedSettings = data && record?.scope ? { ...data.settings, scope: record.scope } : data?.settings ?? null;
+  const settings = draft ?? savedSettings;
+  const base: BackOfficeSharing | null = record ? { entries: record.entries.map(plainEntry), follows: record.follows } : data ? settingsSharing(data.settings) : null;
+  const sharingNow = people ?? base;
+  const peopleChanged = people !== null && base !== null && !sameSharing(people, base);
+  const scopeChanged = draft !== null && JSON.stringify(draft.scope) !== JSON.stringify(savedSettings?.scope);
+  const folderChanges = changedFolders.length > 0 || Boolean(newFolder);
+  const dirty = peopleChanged || scopeChanged || folderChanges;
   const everyone = members.data ?? [];
-  const owner = everyone.find((member) => member.userId === data?.ownerUserId);
-  const colleagues = everyone.filter((member) => member.userId !== data?.ownerUserId);
-  const added = settings ? colleagues.filter((member) => settings.memberIds.includes(member.userId)) : [];
-  const addable = settings ? colleagues.filter((member) => !settings.memberIds.includes(member.userId)) : [];
-  const alone = settings?.access === "members" && settings.memberIds.length === 0;
-  // The firm's policy may allow no sharing.
-  const sharingOff = useOrgPolicy("sharing.projects")?.value.allow === false;
+  const ownerId = record?.owner.id ?? data?.ownerUserId ?? null;
+  const canShare = record ? record.canShare : isOwner;
+  const alone = Boolean(sharingNow && !sharingNow.follows && !sharingNow.entries.some((entry) => entry.kind === "firm" || (entry.kind === "user" && entry.id !== ownerId)));
+  const saveFoldersOnly = !shared && alone && folderChanges && !peopleChanged && !scopeChanged;
+  // The firm's policy may allow no sharing, or keep no projects at all (sync off, or no subscription).
+  const projectSync = useOrgPolicyStore((state) => state.view?.recordSync?.projects ?? "on");
+  const sharingOff = useOrgPolicy("sharing.projects")?.value.allow === false || projectSync !== "on";
   const firmName = useOrgPolicyStore((state) => state.view?.orgName) || t("org_policy.your_firm");
-  const nameOf = (member: LegalworkTaskMember | undefined, fallback: string) => {
-    const name = member ? memberName(member) : fallback;
-    return member && member.userId === data?.viewerUserId ? t("project_sync.you", { name }) : name;
-  };
+  const ownerName = everyone.find((member) => member.userId === ownerId)?.name || record?.owner.name || t("project_sync.owner_unknown");
+  const followed = new Map(record?.followed.map((entry) => [entry.id, entry.name]) ?? []);
 
   const update = (next: Partial<ProjectSyncSettings>) => {
     if (settings) setDraft({ ...settings, ...next });
   };
 
   // Who gets the project as chosen now; the firm tells who of them can't open its shared Legal storage folders, before Save.
-  const people = !settings ? [] : settings.access === "org" ? everyone.map((member) => member.userId)
-    : [data?.ownerUserId, ...settings.memberIds].filter((id): id is string => Boolean(id));
+  const peopleIds = !sharingNow ? [] : sharingNow.entries.some((entry) => entry.kind === "firm") ? everyone.map((member) => member.userId)
+    : [ownerId, ...sharingNow.entries.flatMap((entry) => (entry.kind === "user" ? [entry.id] : []))].filter((id): id is string => Boolean(id));
   const sharedNow = (folder: ProjectFolderStatus) => folderDraft[folder.id] ?? folder.shared;
   const access = useQuery({
-    queryKey: ["project-folder-access", props.workspaceId, people.join(",")],
-    queryFn: () => props.client.projectFolderAccess(props.workspaceId, people),
-    enabled: Boolean(data?.connected && people.length && folders?.some((folder) => folder.kind === "legal-storage" && folder.shared)),
+    queryKey: ["project-folder-access", props.workspaceId, peopleIds.join(",")],
+    queryFn: () => props.client.projectFolderAccess(props.workspaceId, peopleIds),
+    enabled: Boolean(data?.connected && peopleIds.length && folders?.some((folder) => folder.kind === "legal-storage" && folder.shared)),
     placeholderData: keepPreviousData,
     retry: false,
   });
@@ -590,7 +639,7 @@ function ProjectShareDialog(props: {
       const next = await action();
       queryClient.setQueryData(["project-sync", props.workspaceId], next);
       useProjectSyncStore.getState().refresh();
-      if (stay()) { setDraft(null); setFolderDraft({}); }
+      if (stay()) { setDraft(null); setPeople(null); setFolderDraft({}); }
       else props.onClose();
     } catch (cause) {
       setError(errorText(cause));
@@ -599,40 +648,59 @@ function ProjectShareDialog(props: {
     }
   };
 
-  // With no one else left, saving ends the sharing: the project stays here. Folders switched go first, so the people get them.
-  const save = (next: ProjectSyncSettings) => {
+  // With no one else left, the owner's save ends the sharing: the project stays here.
+  // Who has it and what is shared go through its record where the firm has one (the firm changes the project with it), else with the project's settings.
+  const save = (scoped: ProjectSyncSettings) => {
+    if (!data || !sharingNow || !base) return;
+    if (!confirming && peopleChanged && removesViewer(base, sharingNow, ownerId, data.viewerUserId)) { setConfirming(true); return; }
+    const stop = shared && isOwner && alone && peopleChanged;
+    // Files in a cloud folder or on a network drive stay there: no documents, notes or recordings go.
+    const scope = documentsDisabled ? { ...scoped.scope, documents: false, notes: false, recordings: false } : scoped.scope;
+    const next = withSharing({ ...scoped, scope }, sharingNow);
     let left = false;
+    const updateFolders = ({ folders }: { folders: ProjectFolderStatus[] }) => {
+      queryClient.setQueryData(connectionsKey(props.client, props.workspaceId), { layout: 2, folders });
+      void queryClient.invalidateQueries({ queryKey: ["back-office", props.client.baseUrl, "folder-fields"] });
+      void queryClient.invalidateQueries({ queryKey: ["storage-children"] });
+    };
+    const changeFolder = async (folder: ProjectFolderStatus) =>
+      updateFolders(await props.client.shareProjectFolderConnection(props.workspaceId, folder.id, !folder.shared));
     return run(async () => {
+      // Withdraw links before adding people. For an existing audience, wait for removals before publishing links.
+      const publishLater = shared && peopleChanged;
       for (const folder of changedFolders) {
-        queryClient.setQueryData(connectionsKey(props.client, props.workspaceId), { layout: 2, folders: (await props.client.shareProjectFolderConnection(props.workspaceId, folder.id, !folder.shared)).folders });
+        if (folder.shared || !publishLater) await changeFolder(folder);
       }
-      const saved = shared && !peopleChanged && data ? data : await (shared && alone ? props.client.stopProjectSync(props.workspaceId) : props.client.saveProjectSync(props.workspaceId,
-        documentsDisabled ? { ...next, scope: { ...next.scope, documents: false, notes: false, recordings: false } } : next));
+      if (record && (peopleChanged || scopeChanged) && !stop) {
+        await saveRecordSharing(props.client, record, { ...sharingNow, ...(scopeChanged ? { scope: { ...scope, calendar: scope.calendar !== false } } : {}) });
+        void queryClient.invalidateQueries({ queryKey: ["back-office-sharing", props.client.baseUrl, record.recordId] });
+      }
+      const saved = saveFoldersOnly ? data : stop ? await props.client.stopProjectSync(props.workspaceId)
+        : !shared || (!record && (scopeChanged || peopleChanged)) ? await props.client.saveProjectSync(props.workspaceId, next)
+        : data;
+      if (publishLater) {
+        for (const folder of changedFolders) if (!folder.shared) await changeFolder(folder);
+      }
+      if (newFolder) {
+        const { folder, shared } = newFolder;
+        updateFolders(await props.client.addProjectFolderConnection(props.workspaceId, shared ? folder.input : { ...folder.input, private: true }));
+        setNewFolder(undefined);
+      }
       // Saved: who still can't open a shared folder keeps the dialog open, with Share folder… beside them.
-      if (folders && !(shared && alone) && people.length) {
-        const check = await props.client.projectFolderAccess(props.workspaceId, people).catch(() => null);
-        if (check) queryClient.setQueryData(["project-folder-access", props.workspaceId, people.join(",")], check);
+      if (folders && !stop && peopleIds.length) {
+        const check = await props.client.projectFolderAccess(props.workspaceId, peopleIds).catch(() => null);
+        if (check) queryClient.setQueryData(["project-folder-access", props.workspaceId, peopleIds.join(",")], check);
         left = Boolean(check?.gaps.some((gap) => gap.userIds.length > 0));
       }
       return saved;
-    }, () => left);
+    }, () => left).finally(() => setConfirming(false));
   };
 
   const lastSync = formatTaskDateTime(data?.lastSyncAt);
-  // A project with folder connections shares them, each with its own switch, instead of documents.
-  const scopeRows = folders ? SCOPE_ROWS.filter((row) => row.key !== "documents") : SCOPE_ROWS;
-  // A folder only on this computer has no connection to share: it shows apart, always, with Copy into LegalStorage.
-  // Until this computer's drives are known, no folder is called only on this computer.
   const drives = legalStorage.loading ? undefined : legalStorage.drives;
-  const connected = (folders ?? []).filter((folder) => !onlyHere(drives, folder));
-  // Without a folder of documents, reviews go alone; a project with folder connections names its calendar plainly.
-  const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && (documentsDisabled || folders)
-    ? t("project_sync.scope_reviews_without_documents") : row.key === "calendar" && folders ? t("calendar.title") : row.label();
-  // One short line for the content, or "all project content" when all of it goes. Folder connections show apart, each with its switch.
-  const contentOn = settings ? scopeRows.filter((row) => settings.scope[row.key] && !blocked(row.key)) : [];
-  const listed = new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format(
-    folders && contentOn.length === scopeRows.length ? [t("project_sync.scope_all_content")] : contentOn.map(scopeLabel));
-  const scopeSummary = !settings ? "" : listed ? listed.charAt(0).toLocaleUpperCase(currentLocale()) + listed.slice(1) : t("project_sync.scope_none");
+  // As a page of the project details sidebar it is drawn like the sidebar: its sections and rows.
+  const compact = useDialogPage();
+  const note = compact ? "rounded-lg bg-muted px-3 py-2.5 text-[13px]" : "rounded-xl bg-muted px-4 py-3 text-sm";
 
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && props.onClose()}>
@@ -666,90 +734,15 @@ function ProjectShareDialog(props: {
           </>
         ) : (
           <>
-            {!data.connected ? <p className="rounded-xl bg-muted px-4 py-3 text-sm">{t("project_sync.sign_in")}</p> : null}
-            {isOwner && sharingOff ? <p className="rounded-xl bg-muted px-4 py-3 text-sm">{t("org_policy.sharing_off", { org: firmName })}</p> : null}
+            {!data.connected ? <p className={note}>{t("project_sync.sign_in")}</p> : null}
+            {canShare && sharingOff ? <p className={note}>
+              {projectSync === "off" ? t("project_sync.sync_off") : projectSync === "unsubscribed" ? t("project_sync.needs_subscription") : t("org_policy.sharing_off", { org: firmName })}
+            </p> : null}
+            {shared && !canShare ? <p className={note}>{t("sharing.read_only", { owner: ownerName })}</p> : null}
 
-            {isOwner ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  disabled={!data.connected || sharingOff || (settings.access === "org" && addable.length === 0)}
-                  render={<Button variant="outline" className="h-11 w-full justify-start gap-2.5 rounded-xl px-4 font-normal text-muted-foreground shadow-none" />}
-                >
-                  <UserPlus />
-                  <span className="flex-1 text-start">{t("project_sync.add_people")}</span>
-                  <ChevronDown />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="max-h-72 w-(--anchor-width) overflow-y-auto">
-                  {settings.access === "members" ? (
-                    <>
-                      <DropdownMenuItem onClick={() => update({ access: "org" })}>
-                        <Mark className="size-6 [&>svg]:size-3.5"><Building2 /></Mark>
-                        <OptionText primary={t("project_sync.access_org")} detail={t("project_sync.access_org_hint")} />
-                      </DropdownMenuItem>
-                      {addable.length > 0 ? <DropdownMenuSeparator /> : null}
-                    </>
-                  ) : null}
-                  {addable.map((member) => (
-                    <DropdownMenuItem key={member.userId} onClick={() => update({ memberIds: [...settings.memberIds, member.userId] })}>
-                      <Mark className="size-6 text-[10px]">{initialsOf(memberName(member))}</Mark>
-                      <OptionText primary={memberName(member)} detail={member.email ?? undefined} />
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
-
-            <section>
-              <SectionTitle>{t("project_sync.people")}</SectionTitle>
-              <ul className="divide-y divide-border rounded-xl border border-border">
-                <PersonRow
-                  mark={initialsOf(owner ? memberName(owner) : "?")}
-                  name={nameOf(owner, t("project_sync.owner_unknown"))}
-                  detail={owner?.email}
-                  trailing={<span className="text-xs text-muted-foreground">{t("project_sync.owner")}</span>}
-                />
-                {settings.access === "org" ? (
-                  <PersonRow
-                    mark={<Building2 />}
-                    name={t("project_sync.access_org")}
-                    trailing={
-                      isOwner ? (
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={t("project_sync.remove_person", { name: t("project_sync.access_org") })}
-                          title={t("project_sync.remove_person", { name: t("project_sync.access_org") })}
-                          onClick={() => update({ access: "members" })}
-                        >
-                          <X />
-                        </Button>
-                      ) : null
-                    }
-                  />
-                ) : null}
-                {added.map((member) => (
-                    <PersonRow
-                      key={member.userId}
-                      mark={initialsOf(memberName(member))}
-                      name={nameOf(member, member.userId)}
-                      detail={member.email}
-                      trailing={
-                        isOwner ? (
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={t("project_sync.remove_person", { name: memberName(member) })}
-                            title={t("project_sync.remove_person", { name: memberName(member) })}
-                            onClick={() => update({ memberIds: settings.memberIds.filter((id) => id !== member.userId) })}
-                          >
-                            <X />
-                          </Button>
-                        ) : null
-                      }
-                    />
-                ))}
-              </ul>
-            </section>
+            {sharingNow ? <SharingPeople members={everyone} ownerId={ownerId} viewerId={data.viewerUserId} sharing={sharingNow} names={sharingNames(record)}
+              onChange={canShare ? (next) => { setPeople(next); setConfirming(false); } : undefined} disabled={!data.connected || sharingOff || busy}
+              follow={record?.follow ? { label: followLabel(model, "projects", record.follow), followers: record.followers, recordName: (id) => followed.get(id) || t("sharing.restricted") } : null} /> : null}
 
             {!folders && !connections.isLoading && connections.error && !withoutConnections(connections.error) ? (
               <section>
@@ -760,63 +753,38 @@ function ProjectShareDialog(props: {
                 </p>
               </section>
             ) : null}
-            {folders || !(connections.isLoading || (connections.error && !withoutConnections(connections.error))) ? <section>
-              <SectionTitle>{t("project_sync.scope_title")}</SectionTitle>
+            {folders || !(connections.isLoading || (connections.error && !withoutConnections(connections.error))) ? <ScopeSection title={t("project_sync.scope_title")}>
               {documentsDisabled ? (
-                <p className="mb-3 flex items-start gap-2 rounded-xl bg-muted px-4 py-3 text-sm text-muted-foreground">
+                <p className={cn(note, "mb-3 flex items-start gap-2 text-muted-foreground")}>
                   {fileBlock === "network_folder" ? <Server className="mt-0.5 size-4 shrink-0" aria-hidden /> : <Cloud className="mt-0.5 size-4 shrink-0" aria-hidden />}
                   {t(fileBlock === "network_folder" ? "project_sync.network_folder_files_disabled" : "project_sync.cloud_folder_files_disabled")}
                 </p>
               ) : null}
-              <div className="rounded-xl border border-border">
+              <div className={compact ? "flex flex-col" : "rounded-xl border border-border"}>
                 {/* Each folder connection with its switch, always in view: one not shared yet is not hidden in a summary. */}
-                {connected.length ? <FolderConnectionRows client={props.client} workspaceId={props.workspaceId} folders={connected} drives={legalStorage.drives} draft={folderDraft} isOwner={isOwner}
-                  disabled={busy || !data.connected} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} /> : null}
-                {connected.length ? <GroupLabel className="border-t border-border">{t("project_sync.scope_content")}</GroupLabel> : null}
-                <Collapsible>
-                  <CollapsibleTrigger className={cn("group flex min-h-12 w-full items-center gap-3 px-4 py-2.5 text-start text-sm outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring",
-                    connected.length ? "rounded-b-xl data-[panel-open]:rounded-b-none" : "rounded-xl")}>
-                    <span className="min-w-0 flex-1 truncate text-muted-foreground" title={scopeSummary}>{scopeSummary}</span>
-                    <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="border-t border-border">
-                    <ul className="divide-y divide-border">
-                      {scopeRows.map((row) => (
-                        <li key={row.key}>
-                          <label className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm">
-                            <RowIcon>{row.icon}</RowIcon>
-                            <span className="min-w-0 flex-1">{scopeLabel(row)}</span>
-                            {isOwner ? (
-                              <Switch
-                                checked={blocked(row.key) ? false : settings.scope[row.key] !== false}
-                                disabled={!data.connected || blocked(row.key)}
-                                onCheckedChange={(checked) => update({ scope: { ...settings.scope, [row.key]: checked } })}
-                              />
-                            ) : (
-                              <span className="text-xs text-muted-foreground">
-                                {t(settings.scope[row.key] ? "project_sync.included" : "project_sync.not_included")}
-                              </span>
-                            )}
-                          </label>
-                        </li>
-                      ))}
-                    </ul>
-                  </CollapsibleContent>
-                </Collapsible>
+                {folders && <>
+                  <FolderConnectionRows client={props.client} workspaceId={props.workspaceId} folders={folders} drives={drives} draft={folderDraft} isOwner={isOwner}
+                    disabled={busy || !data.connected || sharingOff} onChange={(id, on) => setFolderDraft((current) => ({ ...current, [id]: on }))} />
+                  {(!folders.length || newFolder) && <EmptyFolderConnections client={props.client} workspaceId={props.workspaceId}
+                    draft={newFolder} onChange={setNewFolder} disabled={busy || !data.connected || sharingOff} canShare={isOwner} readOnly={!isOwner} />}
+                </>}
+                <ProjectContentSwitches scope={settings.scope} folders={Boolean(folders)} documentsDisabled={documentsDisabled}
+                  canChange={canShare} disabled={!data.connected} onChange={(scope) => update({ scope })} />
               </div>
-            </section> : null}
+            </ScopeSection> : null}
 
             {folders ? <FolderSharingNotices client={props.client} workspaceId={props.workspaceId} folders={folders} drives={drives} canCopy={isOwner && legalStorage.available}
               disabled={busy || !data.connected} members={everyone} gaps={gaps} /> : null}
 
-            {shared && isOwner && alone && dirty ? (
-              <p className="rounded-xl bg-muted px-4 py-3 text-sm leading-relaxed">{t("project_sync.unshare_notice")}</p>
+            {confirming ? <p role="alert" className={note}>{t("sharing.leave_confirm")}</p> : null}
+            {shared && isOwner && alone && peopleChanged ? (
+              <p className={cn(note, "leading-relaxed")}>{t("project_sync.unshare_notice")}</p>
             ) : shared && (lastSync || data.pendingChanges > 0 || data.skipped.length > 0) ? (
               <section className="space-y-1 text-xs text-muted-foreground">
                 {lastSync ? <p>{t("project_sync.last_sync", { time: lastSync })}</p> : null}
                 {data.pendingChanges > 0 ? <p>{t("project_sync.pending", { count: data.pendingChanges })}</p> : null}
                 {data.skipped.map((skip) => (
-                  <p key={`${skip.path}-${skip.reason}`}>{SKIPPED_LABELS[skip.reason](skip.path)}</p>
+                  <p key={`${skip.path}-${skip.reason}`}>{SKIPPED_LABELS[skip.reason](skip.path, skip.newPath ?? "")}</p>
                 ))}
               </section>
             ) : null}
@@ -835,8 +803,8 @@ function ProjectShareDialog(props: {
               <div className="flex gap-3">
                 {!shared || dirty ? <Button variant="ghost" disabled={busy} onClick={props.onClose}>{t("common.cancel")}</Button> : null}
                 {!shared || dirty ? (
-                  <Button disabled={busy || !data.connected || (!shared && alone)} onClick={() => void save(settings)}>
-                    {t(shared ? "common.save" : "project_sync.share")}
+                  <Button disabled={busy || !data.connected || (!shared && alone && !saveFoldersOnly)} onClick={() => void save(settings)}>
+                    {t(confirming ? "sharing.leave_save" : shared || saveFoldersOnly ? "common.save" : "project_sync.share")}
                   </Button>
                 ) : (
                   <Button onClick={props.onClose}>{t("project_sync.done")}</Button>
@@ -850,14 +818,85 @@ function ProjectShareDialog(props: {
   );
 }
 
+/**
+ * What is shared besides folders, in a project's Share dialog and on its Back Office record: one line,
+ * opened to a switch for each kind; whoever may not change it reads Included or Not included. A project
+ * with folder connections (`folders`) has them in place of a folder of documents, under "Content".
+ */
+export function ProjectContentSwitches(props: {
+  scope: ProjectSyncScope;
+  folders: boolean;
+  documentsDisabled?: boolean;
+  canChange: boolean;
+  disabled: boolean;
+  onChange: (scope: ProjectSyncScope) => void;
+}) {
+  const { scope, folders } = props;
+  const compact = useDialogPage();
+  // Files on a network drive or in a cloud folder stay there for everyone, notes and recordings too.
+  const blocked = (key: keyof ProjectSyncScope) => Boolean(props.documentsDisabled) && (key === "documents" || key === "notes" || key === "recordings");
+  // A project with folder connections shares them, each with its own switch, instead of documents.
+  const scopeRows = folders ? SCOPE_ROWS.filter((row) => row.key !== "documents") : SCOPE_ROWS;
+  // Without a folder of documents, reviews go alone; a project with folder connections names its calendar plainly.
+  const scopeLabel = (row: typeof SCOPE_ROWS[number]) => row.key === "reviews" && (props.documentsDisabled || folders)
+    ? t("project_sync.scope_reviews_without_documents") : row.key === "calendar" && folders ? t("calendar.title") : row.label();
+  // One short line for the content, or "all project content" when all of it goes. Folder connections show apart, each with its switch.
+  const contentOn = scopeRows.filter((row) => scope[row.key] && !blocked(row.key));
+  const listed = new Intl.ListFormat(currentLocale(), { type: "conjunction" }).format(
+    folders && contentOn.length === scopeRows.length ? [t("project_sync.scope_all_content")] : contentOn.map(scopeLabel));
+  const scopeSummary = listed ? listed.charAt(0).toLocaleUpperCase(currentLocale()) + listed.slice(1) : t("project_sync.scope_none");
+  return <>
+    {folders && <GroupLabel className={compact ? undefined : "border-t border-border"}>{t("project_sync.scope_content")}</GroupLabel>}
+    <Collapsible>
+      <CollapsibleTrigger className={cn("group flex w-full items-center text-start outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        compact ? "h-8 gap-2.5 rounded-md px-2 text-[13px] hover:bg-muted"
+          : cn("min-h-12 gap-3 px-4 py-2.5 text-sm hover:bg-muted/50", folders ? "rounded-b-xl data-[panel-open]:rounded-b-none" : "rounded-xl"))}>
+        <span className="min-w-0 flex-1 truncate text-muted-foreground" title={scopeSummary}>{scopeSummary}</span>
+        <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]:rotate-180" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className={compact ? undefined : "border-t border-border"}>
+        <ul className={compact ? "flex flex-col gap-0.5" : "divide-y divide-border"}>
+          {scopeRows.map((row) => (
+            <li key={row.key}>
+              <label className={compact ? "flex min-h-8 items-center gap-2.5 px-2 py-1 text-[13px]" : "flex min-h-12 items-center gap-3 px-4 py-2 text-sm"}>
+                <RowIcon>{row.icon}</RowIcon>
+                <span className="min-w-0 flex-1">{scopeLabel(row)}</span>
+                {props.canChange ? (
+                  <Switch
+                    checked={blocked(row.key) ? false : scope[row.key] !== false}
+                    disabled={props.disabled || blocked(row.key)}
+                    onCheckedChange={(checked) => props.onChange({ ...scope, [row.key]: checked })}
+                  />
+                ) : (
+                  <span className="text-xs text-muted-foreground">
+                    {t(scope[row.key] ? "project_sync.included" : "project_sync.not_included")}
+                  </span>
+                )}
+              </label>
+            </li>
+          ))}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
+  </>;
+}
+
 /** A group's name in the What is shared list. */
 function GroupLabel(props: { className?: string; children: ReactNode }) {
-  return <p className={cn("flex items-center gap-1.5 px-4 pb-1 pt-3 text-xs font-medium text-muted-foreground", props.className)}>{props.children}</p>;
+  const compact = useDialogPage();
+  return <p className={cn("flex items-center gap-1.5 pb-1 text-xs font-medium text-muted-foreground", compact ? "px-2 pt-2" : "px-4 pt-3", props.className)}>{props.children}</p>;
+}
+
+/** What is shared: a section of its own, or in a details page one drawn like the sidebar's. */
+function ScopeSection(props: { title: string; children: ReactNode }) {
+  if (useDialogPage()) return <PageSection title={props.title}>{props.children}</PageSection>;
+  return <section><SectionTitle>{props.title}</SectionTitle>{props.children}</section>;
 }
 
 /** A row's mark in the What is shared list, all the same size: a folder's logo, or an item's icon. */
 function RowIcon(props: { children: ReactNode }) {
-  return <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">{props.children}</span>;
+  const compact = useDialogPage();
+  return <span className={cn("flex shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4", compact ? "size-4" : "size-6")}>{props.children}</span>;
 }
 
 /**
@@ -871,21 +910,24 @@ function FolderConnectionRows(props: {
   client: LegalworkServerClient;
   workspaceId: string;
   folders: ProjectFolderStatus[];
-  drives: StorageRoot[];
+  drives: StorageRoot[] | undefined;
   draft: Record<string, boolean>;
   isOwner: boolean;
   disabled: boolean;
   onChange: (id: string, shared: boolean) => void;
 }) {
+  const compact = useDialogPage();
   return (
     <>
       <GroupLabel>{t("project_folders.connections_title")}<InfoNote label={t("project_folders.connections_about")}>{t("project_folders.share_hint")}</InfoNote></GroupLabel>
-      <ul className="divide-y divide-border">
+      <ul className={compact ? "flex flex-col gap-0.5" : "divide-y divide-border"}>
         {props.folders.map((folder) => {
           const on = props.draft[folder.id] ?? folder.shared;
-          const drive = folderDrive(props.drives, folder);
+          const drive = folderDrive(props.drives ?? [], folder);
+          const device = onlyHere(props.drives, folder);
+          const personal = !folder.shared && folder.kind === "cloud" && (!folder.remote || !portableFolderConnection(folder.remote.connectionId));
           return (
-            <li key={folder.id} className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm">
+            <li key={folder.id} className={compact ? "flex min-h-8 items-center gap-2.5 px-2 py-1 text-[13px]" : "flex min-h-12 items-center gap-3 px-4 py-2 text-sm"}>
               <RowIcon><FolderKindIcon kind={folder.kind} drive={drive} provider={folderProvider(folder)} className="size-5" /></RowIcon>
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{folder.name}</span><FolderStateChip folder={folder} />
@@ -893,7 +935,9 @@ function FolderConnectionRows(props: {
                 <span className="truncate text-xs text-muted-foreground">{syncError(folder) ?? folderPlace(folder, drive)}</span>
                 <HeldDeletions client={props.client} workspaceId={props.workspaceId} folder={folder} className="mt-1" />
               </span>
-              {props.isOwner
+              {device || personal
+                ? <span className="shrink-0 text-xs text-muted-foreground">{t(device ? "filing.device_only" : "filing.personal_only")}</span>
+                : props.isOwner
                 ? <Switch checked={on} disabled={props.disabled} aria-label={t("project_folders.include_named", { name: folder.name })} onCheckedChange={(checked) => props.onChange(folder.id, checked)} />
                 : <span className="shrink-0 text-xs text-muted-foreground">{t(on ? "project_folders.included" : "project_folders.not_included")}</span>}
             </li>
@@ -929,11 +973,13 @@ function FolderSharingNotices(props: {
   }));
   const local = props.folders.filter((folder) => onlyHere(props.drives, folder));
   const sharingFolder = sharing ? props.folders.find((folder) => folder.id === sharing.folderConnectionId) : undefined;
+  const compact = useDialogPage();
+  const note = compact ? "flex flex-wrap items-center gap-2.5 rounded-lg bg-muted px-3 py-2.5 text-[13px]" : "flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm";
   if (!local.length && !props.gaps.length) return null;
   return (
     <section className="space-y-3">
       {local.map((folder) => (
-        <div key={folder.id} role="status" className="flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
+        <div key={folder.id} role="status" className={note}>
           <RowIcon><FolderKindIcon kind={folder.kind} className="size-5" /></RowIcon>
           <p className="min-w-40 flex-1">{t("project_folders.only_here_notice", { name: folder.name })}</p>
           {folder.state === "copying" ? <FolderStateChip folder={folder} />
@@ -941,7 +987,7 @@ function FolderSharingNotices(props: {
         </div>
       ))}
       {props.gaps.map((gap) => (
-        <div key={gap.folderConnectionId} role="status" className="flex flex-wrap items-center gap-3 rounded-xl bg-muted px-4 py-3 text-sm">
+        <div key={gap.folderConnectionId} role="status" className={note}>
           <RowIcon><AlertTriangle aria-hidden className="text-warning" /></RowIcon>
           <p className="min-w-40 flex-1">{t("project_folders.access_gap", { count: gap.userIds.length, names: names(gap.userIds), name: gap.name })}</p>
           {props.folders.some((folder) => folder.id === gap.folderConnectionId && folder.storagePath !== undefined)

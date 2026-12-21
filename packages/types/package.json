@@ -86,6 +86,7 @@
     "./timesheet-core": "./src/timesheet-core.ts",
     "./timesheet": "./src/timesheet.ts",
     "./back-office": "./src/back-office.ts",
+    "./back-office-query": "./src/back-office-query.ts",
     "./apps": "./src/apps.ts"
   },
   "files": [

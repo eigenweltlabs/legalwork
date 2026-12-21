@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 /** Shared proportions for tasks and calendar entries. */
 export function ItemDialogContent({ className, ...props }: ComponentProps<typeof DialogContent>) {
-  return <DialogContent className={cn("flex max-h-[85dvh] flex-col gap-0 p-0 sm:max-w-2xl", className)} {...props} />;
+  return <DialogContent className={cn("flex max-h-[85dvh] flex-col gap-0 p-0 sm:max-w-2xl", className)} pageClassName="gap-0 p-0" {...props} />;
 }
 
 export function ItemDetailLabel({ icon, children }: { icon: ReactNode; children: ReactNode }) {

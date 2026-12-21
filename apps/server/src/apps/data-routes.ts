@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { brokerRequest } from "../agent-sandbox/network.js";
 import { announceSyncChange } from "../app-sync-events.js";
-import { projectBackOfficeReferences, projectReferenceDirectory } from "../back-office/project-references.js";
+import { projectBackOfficeReferencesOnline, projectReferenceDirectory } from "../back-office/project-references.js";
 import { DEADLINE_SKILLS } from "../calendar/deadline-rules.js";
 import { repeats } from "../calendar/ical.js";
 import { calendarOccurrences, calendarVisible, globalCalendarOccurrences } from "../calendar/service.js";
@@ -18,7 +18,7 @@ import { projectFieldLabel } from "../project-schema.js";
 import { readProjectDetails } from "../project-store.js";
 import { addRoute, type RequestContext, type Route } from "../routes/registry.js";
 import { taskStore, type Task, type TaskStatus } from "../task-store.js";
-import { scheduleTaskSync } from "../task-sync.js";
+import { scheduleTaskSync } from "../task-records.js";
 import { connectedTaskOrgId, parseTaskCreate, parseTaskPatch, taskActorOf } from "../tasks-api.js";
 import { beginTaskObservation } from "../time-capture/activity-workday.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
@@ -332,7 +332,7 @@ export function registerAppDataRoutes(options: {
   route("GET", "/project-records", null, async (ctx, app) => {
     const workspace = await project(ctx.url.searchParams.get("workspaceId"));
     const details = await readProjectDetails(workspace.path);
-    const references = projectBackOfficeReferences(await projectReferenceDirectory(config), details.fields);
+    const references = await projectBackOfficeReferencesOnline(config, await projectReferenceDirectory(config), details.fields);
     return { records: references.records.filter((record) => !record.archivedAt && app.reads(record.objectId)).map(({ url: _url, ...record }) => record) };
   });
 
@@ -344,7 +344,7 @@ export function registerAppDataRoutes(options: {
     const { fields } = await readProjectDetails(workspace.path);
     // The directory is read only for a project that names records, so a project without any needs no Back Office.
     const named = fields.some((field) => field.type === "backoffice" && field.value)
-      ? projectBackOfficeReferences(await projectReferenceDirectory(config), fields).fields : [];
+      ? (await projectBackOfficeReferencesOnline(config, await projectReferenceDirectory(config), fields)).fields : [];
     const details: AppProjectDetails = {
       id: workspace.id,
       name: projectName(workspace),

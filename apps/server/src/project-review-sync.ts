@@ -91,6 +91,8 @@ export type ReviewSyncOptions = {
   reconcile: boolean;
   /** Whether this computer is running the review now. */
   runningHere: (id: string) => boolean;
+  /** Files here that never sync (by their key in the reviews folder, `<id>.json` or `history/<id>-<run>.json`): an erased review's, waiting to go. */
+  excludes?: (key: string) => boolean;
   /** Who this computer's user is, named on a review it runs. */
   runner: { userId: string; name: string | null };
   now?: () => Date;
@@ -276,6 +278,7 @@ export async function syncProjectReviews(options: ReviewSyncOptions): Promise<Re
   const result: ReviewSyncResult = { uploaded: 0, downloaded: 0, removedRemote: 0, removedLocal: 0, stale: false, pending: 0 };
   const folder = await reviewFolder(options.root);
   const local = await scanLocal(folder);
+  for (const key of local.keys()) if (options.excludes?.(key.slice(REVIEW_SYNC_PREFIX.length + 1))) local.delete(key);
   const bases = base.entries();
   // No review folder at all (it was removed, or the project copied without
   // it) is not everyone deleting every review: what the firm has comes back.

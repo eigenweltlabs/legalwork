@@ -16,7 +16,7 @@ describe("app links in help answers", () => {
       for (const match of (await readFile(new URL(name, docs), "utf8")).matchAll(/\]\((legalwork:\/\/[^)]+)\)/g)) {
         const route = parseAppLink(match[1]);
         expect(route).not.toBeNull();
-        expect(routes.some(path => path === route || path.endsWith("/*") && route?.startsWith(path.slice(0, -1)))).toBe(true);
+        expect(routes.some(path => path === route || path.endsWith("/*") && (route === path.slice(0, -2) || route?.startsWith(path.slice(0, -1))))).toBe(true);
         count++;
       }
     }

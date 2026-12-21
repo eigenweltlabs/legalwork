@@ -28,7 +28,7 @@ For optional team storage, choose **Remove from this workspace** and confirm wit
 ### Work with documents
 
 - **Upload**: select the upload button (arrow up) at the top, or drag files and folders from your computer onto the list or onto a folder.
-- **New folder**: the folder button with a plus at the top adds a folder where you are.
+- Select **New folder** to start in the open folder. Check the full path and choose **Create folder**. If the name already exists, choose **Choose folder** to open it. Use **Create and open** to continue making subfolders in the picker. Folders you create stay in storage if you cancel.
 - **Move**: drag a file or folder onto another folder.
 - **Rename** and **Delete**: right-click a row or open its **…** menu.
 - **Search**: type in **Search files** to find files by name in the current folder and its subfolders.
@@ -37,7 +37,9 @@ For optional team storage, choose **Remove from this workspace** and confirm wit
 
 ### Link a folder to a client or matter
 
-Right-click a folder or open its **…** menu and choose **Link to client…** or **Link to matter…**. Each lists only clients or only matters: search, select one, then select **Link**. The folder shows the client or matter as a badge beside its name. A folder links to one client or matter, so linking a matter replaces the folder's client, and the other way round. To change it, choose the same item again; **Remove link** removes it. Linking doesn't change who can open the folder. This works in LegalStorage and on network drives and in sync folders you added.
+In **Files**, right-click an accessible folder or open its **…** menu. Choose **Link to record…**, **Link to client…** or **Link to matter…**. Select a record type and, if it has several folder fields, the field. Search for the record, select it and choose **Link**. Changing the search clears the selection. **Already linked** means the selected field already contains this folder. New links to shared storage follow the record’s audience. Folders only on your computer and personal connections stay private. To keep a shareable link private from the start, open the record in Back Office and add it under **Share > What is shared > Folder connections** when the field is empty. Turn off the switch before choosing **Save**. A folder can have several record badges, including projects on this computer that have never synced. Select a badge in the list or in the open folder to open that record in Back Office. Manage individual connections in the record's [folder fields](back-office.md#folder-fields).
+
+The storage provider still controls who can open the folder. Older storage links remain visible. To remove an older marker, use its original **Link to client…** or **Link to matter…** action and choose **Remove link**. On a firm still using the earlier model, a single marker can name one client or matter at a time.
 
 ## LegalStorage
 

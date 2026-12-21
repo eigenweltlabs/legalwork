@@ -3,6 +3,7 @@ import { ApiError } from "../errors.js";
 import { backOfficeAuthorKey } from "./principal.js";
 import type { BackOfficeActor, BackOfficeValue } from "./schema.js";
 import type { BackOfficeStore } from "./store.js";
+import { readableRecordsById, readableRecordsOf } from "./record-query.js";
 import {
   backOfficeMoneyFromMajor,
   isOrderedListField,
@@ -68,6 +69,7 @@ const plans = new Map<
     actor: string;
     scope: string;
     objectId: string;
+    mapping: Record<string, string>;
     fingerprint: string;
     rows: PlannedRow[];
     expires: number;
@@ -79,16 +81,14 @@ function fingerprint(
   actor: BackOfficeActor,
   objectId: string,
 ) {
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        store.model(scope).revision,
-        store
-          .records(scope, actor, objectId)
-          .map((record) => [record.id, record.revision]),
-      ]),
-    )
-    .digest("hex");
+  // The JSON of [model revision, [[id, revision], …]], hashed as the type is read a page at a time.
+  const hash = createHash("sha256").update(`[${JSON.stringify(store.model(scope).revision)},[`);
+  let first = true;
+  for (const record of readableRecordsOf(store, scope, actor, objectId)) {
+    hash.update(`${first ? "" : ","}${JSON.stringify([record.id, record.revision])}`);
+    first = false;
+  }
+  return hash.update("]]").digest("hex");
 }
 export function previewImport(
   store: BackOfficeStore,
@@ -98,20 +98,39 @@ export function previewImport(
   csv: string,
   mapping: Record<string, string>,
 ) {
-  const object = store
-    .model(scope)
-    .objects.find((object) => object.id === objectId && !object.archived);
-  if (!object || isInternalBackOfficeObject(objectId) || !actor.edit)
+  const model = store.model(scope), object = model.objects.find((object) => object.id === objectId && !object.archived);
+  // Tasks are created through the task store (task-store.ts), one at a time; calendar entries in the Calendar.
+  if (!object || isInternalBackOfficeObject(objectId, model) || objectId === "tasks" || objectId === "calendarEntries" || !actor.edit)
     throw new ApiError(
       403,
       "back_office_import",
       "This object cannot be imported.",
     );
-  const [headers, ...records] = parseCsv(csv),
-    existing = store.records(scope, actor, objectId);
+  const [headers, ...records] = parseCsv(csv);
+  // Of the type's records only what the rows are checked against: their source IDs and names.
+  const existing = { sources: new Map<string, { id: string; revision: number }[]>(), names: new Set<string>() };
+  for (const record of readableRecordsOf(store, scope, actor, objectId)) {
+    if (record.sourceId) existing.sources.set(record.sourceId, [...existing.sources.get(record.sourceId) ?? [], { id: record.id, revision: record.revision }]);
+    existing.names.add(String(record.values.name).toLocaleLowerCase());
+  }
   const seenSources = new Set<string>(),
     seenNames = new Set<string>();
-  const directory = store.records(scope, actor);
+  // A linked record by its id, or the first of its type with that source ID (each type read once, when a row names one).
+  const bySource = new Map<string, Map<string, string>>();
+  const linked = (target: string | undefined, value: unknown) => {
+    if (!target || typeof value !== "string") return undefined;
+    if (value.startsWith("source:")) {
+      let sources = bySource.get(target);
+      if (!sources) {
+        sources = new Map();
+        for (const record of readableRecordsOf(store, scope, actor, target)) if (typeof record.sourceId === "string" && !sources.has(record.sourceId)) sources.set(record.sourceId, record.id);
+        bySource.set(target, sources);
+      }
+      const found = sources.get(value.slice(7));
+      if (found) return found;
+    }
+    return readableRecordsById(store, scope, actor, [value]).find(record => record.objectId === target)?.id;
+  };
   const rows: PlannedRow[] = records.map((cells, index) => {
     const values: Record<string, BackOfficeValue> = {};
     try {
@@ -151,19 +170,12 @@ export function previewImport(
         const raw = values[field.id];
         if (!raw) continue;
         const resolved = (Array.isArray(raw) ? raw : [raw]).map((value) => {
-          const target = directory.find(
-            (record) =>
-              record.objectId === field.target &&
-              (record.id === value ||
-                (typeof value === "string" &&
-                  value.startsWith("source:") &&
-                  record.sourceId === value.slice(7))),
-          );
+          const target = linked(field.target, value);
           if (!target)
             throw new Error(
               `Use an accessible record ID or source:source-ID for ${field.label}.`,
             );
-          return target.id;
+          return target;
         });
         values[field.id] = field.multiple ? resolved : resolved[0];
       }
@@ -171,9 +183,7 @@ export function previewImport(
         throw new Error("This source ID occurs more than once in the CSV.");
       if (sourceId) seenSources.add(sourceId);
       validateBackOfficeValues(object, values);
-      const matches = sourceId
-        ? existing.filter((record) => record.sourceId === sourceId)
-        : [];
+      const matches = sourceId ? existing.sources.get(sourceId) ?? [] : [];
       if (matches.length > 1)
         throw new Error(
           "Several records have this source ID. Resolve them before importing.",
@@ -184,11 +194,7 @@ export function previewImport(
       seenNames.add(String(values.name).toLocaleLowerCase());
       const duplicateName =
         duplicateInFile ||
-        existing.some(
-          (record) =>
-            String(record.values.name).toLocaleLowerCase() ===
-            String(values.name).toLocaleLowerCase(),
-        );
+        existing.names.has(String(values.name).toLocaleLowerCase());
       return {
         row: index + 2,
         values,
@@ -223,11 +229,17 @@ export function previewImport(
     actor: backOfficeAuthorKey(actor),
     scope,
     objectId,
+    mapping,
     fingerprint: fingerprint(store, scope, actor, objectId),
     rows,
     expires: Date.now() + 600_000,
   });
   return { planId, rows, valid: rows.every((row) => !row.error) };
+}
+/** What a plan was previewed for (billing read online reads the firm again for it before the import). */
+export function importPlanOf(planId: string) {
+  const plan = plans.get(planId);
+  return plan && { objectId: plan.objectId, mapping: plan.mapping };
 }
 export function applyImport(
   store: BackOfficeStore,

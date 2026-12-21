@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { ApiError } from "./errors.js";
-import { TaskStore, type RemoteTask, type TaskActor } from "./task-store.js";
+import { TaskStore, type TaskActor } from "./task-store.js";
+import { writeOwnTypeDirectory } from "./back-office/own-type-move.test-support.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -22,50 +23,11 @@ async function makeStore(): Promise<{ store: TaskStore; dir: string }> {
 const ADA: TaskActor = { userId: "user_ada", name: "Ada", email: "ada@kanzlei.test" };
 const ANON: TaskActor = { userId: null, name: null, email: null };
 
-function remoteTask(overrides: Partial<RemoteTask> = {}): RemoteTask {
-  return {
-    id: "11111111-1111-4111-8111-111111111111",
-    origin: "intake",
-    projectId: null,
-    title: "Fristverlängerung Meier",
-    description: "Bis Freitag.",
-    status: "open",
-    priority: 1,
-    dueDate: "2026-09-18T22:00:00.000Z",
-    assigneeUserId: "user_ada",
-    assigneeName: "Ada",
-    createdByUserId: null,
-    endpointId: "ep-1",
-    endpointName: "Posteingang",
-    submissionId: "sub-1",
-    assignmentNote: "Aktenzeichen passt zu Ada.",
-    workflowHubItemId: null,
-    workflowVersion: null,
-    cloudRunId: null,
-    lastLocalRunAt: null,
-    attachments: [{ id: "att-1", filename: "Klage.pdf", contentType: "application/pdf", size: 10 }],
-    notes: [
-      {
-        id: "note-1",
-        body: "Rückruf erledigt.",
-        source: "member",
-        authorUserId: "user_bob",
-        authorName: "Bob",
-        authorEmail: null,
-        createdAt: "2026-09-02T09:00:00.000Z",
-      },
-    ],
-    submission: { rawPayload: { subject: "WG: Frist" } },
-    createdAt: "2026-09-01T08:00:00.000Z",
-    updatedAt: "2026-09-02T09:00:00.000Z",
-    deletedAt: null,
-    ...overrides,
-    tags: overrides.tags ?? [],
-  };
-}
+/** The task's record in this computer's own directory. */
+const recordOf = (store: TaskStore, id: string) => store.records.raw("local", id);
 
 describe("task-store: local tasks", () => {
-  test("creates a desktop task, lists it, and records the create for the push", async () => {
+  test("creates a desktop task as a record of this computer's directory, and lists it", async () => {
     const { store } = await makeStore();
     const task = store.createTask({ title: "  Vollmacht einholen  ", description: "Für Meier." }, ADA, 1_000);
 
@@ -75,13 +37,14 @@ describe("task-store: local tasks", () => {
     expect(task.priority).toBe(2);
     expect(task.createdByUserId).toBe("user_ada");
     expect(task.createdAt).toBe(new Date(1_000).toISOString());
-    expect(task.sync).toEqual({ orgId: null, syncedAt: null, pending: true, error: null });
+    // Nothing to send: the task is this computer's own.
+    expect(task.sync).toEqual({ orgId: null, syncedAt: null, pending: false, error: null });
 
     expect(store.listTasks().tasks.map((row) => row.id)).toEqual([task.id]);
-    expect(store.listOutbox().map((entry) => entry.op.kind)).toEqual(["create"]);
+    expect(recordOf(store, task.id)).toMatchObject({ objectId: "tasks", revision: 1, values: { name: "Vollmacht einholen", status: "Open", priority: "High", origin: "Desktop" } });
   });
 
-  test("remembers the agent session a task was filed from; a pulled task has none", async () => {
+  test("remembers the agent session a task was filed from", async () => {
     const { store } = await makeStore();
     const filed = store.createTask({ title: "Vom Agenten", createdInSession: { sessionId: "ses_1", workspaceId: "ws-1" } }, ADA, 1_000);
     const created = { sessionId: "ses_1", workspaceId: "ws-1", kind: "created" as const, workflowName: null, startedAt: "1970-01-01T00:00:01.000Z" };
@@ -90,15 +53,6 @@ describe("task-store: local tasks", () => {
     const byHand = store.createTask({ title: "Von Hand" }, ADA);
     expect(byHand.createdSession).toBeNull();
     expect(byHand.sessions).toEqual([]);
-    expect(store.applyRemoteTask(remoteTask(), "org_a").createdSession).toBeNull();
-    // A pull of the filed task keeps the link: the platform never knew it.
-    store.discardOutbox(filed.id);
-    expect(store.applyRemoteTask(remoteTask({ id: filed.id, origin: "desktop" }), "org_a").createdSession).toEqual(created);
-    // …and so does a sign-out: the link names only ids, so it stays behind
-    // and is back when the task is pulled again after the next sign-in.
-    await store.forgetFirm("org_a");
-    expect(store.getTask(filed.id)).toBeNull();
-    expect(store.applyRemoteTask(remoteTask({ id: filed.id, origin: "desktop" }), "org_a").createdSession).toEqual(created);
   });
 
   test("carries the first cut's one-link-per-task table over as filing sessions", async () => {
@@ -132,32 +86,28 @@ describe("task-store: local tasks", () => {
     // The same session again is the same link, not a second row.
     store.recordTaskSession(task.id, { sessionId: "ses_2", workspaceId: "ws-2", kind: "workflow", workflowName: "Akte anlegen" }, 4_000);
     expect(store.getTask(task.id)?.sessions).toHaveLength(3);
-    // Linking is not a change of the task: nothing goes to the platform.
-    expect(store.listOutbox().filter((entry) => entry.taskId === task.id)).toHaveLength(1);
+    // Linking is not a change of the task: its record stays as it was.
+    expect(recordOf(store, task.id)?.revision).toBe(1);
     expect(() => store.recordTaskSession("missing", { sessionId: "ses_9", workspaceId: "ws-2", kind: "session" })).toThrow(ApiError);
-    // The links outlive a sign-out, like the filing session does.
-    store.discardOutbox(task.id);
-    store.applyRemoteTask(remoteTask({ id: task.id, origin: "desktop" }), "org_a");
-    await store.forgetFirm("org_a");
-    expect(store.applyRemoteTask(remoteTask({ id: task.id, origin: "desktop" }), "org_a").sessions).toHaveLength(3);
   });
 
   test("refuses an empty title and never writes a row for it", async () => {
     const { store } = await makeStore();
     expect(() => store.createTask({ title: "   " }, ANON)).toThrow(ApiError);
     expect(store.listTasks().tasks).toHaveLength(0);
-    expect(store.outboxSize()).toBe(0);
+    expect(store.records.db.get("SELECT COUNT(1) AS n FROM bo_records WHERE object_id = 'tasks'")?.n).toBe(0);
   });
 
   test("a retried create with the same id is the same task", async () => {
     const { store } = await makeStore();
-    const first = store.createTask({ id: "same-id", title: "Once" }, ANON, 1_000);
-    const second = store.createTask({ id: "same-id", title: "Twice" }, ANON, 2_000);
+    const id = "22222222-2222-4222-8222-222222222222";
+    const first = store.createTask({ id, title: "Once" }, ANON, 1_000);
+    const second = store.createTask({ id, title: "Twice" }, ANON, 2_000);
     expect(second).toEqual(first);
-    expect(store.outboxSize()).toBe(1);
+    expect(recordOf(store, id)?.revision).toBe(1);
   });
 
-  test("patches only the fields sent and queues exactly those", async () => {
+  test("patches only the fields sent and writes exactly those", async () => {
     const { store } = await makeStore();
     const task = store.createTask({ title: "Akte anlegen" }, ADA, 1_000);
     const updated = store.patchTask(task.id, { status: "in_progress", priority: 1, dueDate: "2026-09-20T22:00:00.000Z" }, ADA, 2_000);
@@ -168,12 +118,10 @@ describe("task-store: local tasks", () => {
     expect(updated.title).toBe("Akte anlegen");
     expect(updated.updatedAt).toBe(new Date(2_000).toISOString());
 
-    const ops = store.listOutbox().map((entry) => entry.op);
-    expect(ops).toHaveLength(2);
-    expect(ops[1]).toEqual({
-      kind: "patch",
-      fields: { status: "in_progress", priority: 1, dueDate: "2026-09-20T22:00:00.000Z" },
-      changedAt: new Date(2_000).toISOString(),
+    expect(recordOf(store, task.id)).toMatchObject({
+      revision: 2,
+      updatedAt: new Date(2_000).toISOString(),
+      values: { name: "Akte anlegen", status: "In progress", priority: "Urgent", dueDate: "2026-09-20T22:00:00.000Z" },
     });
   });
 
@@ -189,11 +137,7 @@ describe("task-store: local tasks", () => {
 
     const updated = store.patchTask(first.id, { tags: ["Urgent", "Client"] }, ANON, 3_000);
     expect(updated.tags).toEqual(["Urgent", "Client"]);
-    expect(store.listOutbox().at(-1)?.op).toEqual({
-      kind: "patch",
-      fields: { tags: ["Urgent", "Client"] },
-      changedAt: new Date(3_000).toISOString(),
-    });
+    expect(recordOf(store, first.id)?.values.tags).toEqual(["Urgent", "Client"]);
   });
 
   test("an empty patch is refused", async () => {
@@ -214,7 +158,9 @@ describe("task-store: local tasks", () => {
       ["Entwurf liegt vor.", "agent", "Ada"],
     ]);
     expect(store.getTask(task.id)?.updatedAt).toBe(new Date(3_000).toISOString());
-    expect(store.listOutbox().map((entry) => entry.op.kind)).toEqual(["create", "note", "note"]);
+    // Notes are kept beside the record, not in it; the record holds how many there are.
+    expect(recordOf(store, task.id)?.values).not.toHaveProperty("notes");
+    expect(recordOf(store, task.id)?.values.noteCount).toBe(2);
   });
 
   test("refuses an empty or oversized note", async () => {
@@ -238,7 +184,7 @@ describe("task-store: local tasks", () => {
     const restored = store.restoreTask(task.id, 3_000);
     expect(restored.deletedAt).toBeNull();
     expect(store.listTasks().tasks).toHaveLength(1);
-    expect(store.listOutbox().map((entry) => entry.op.kind)).toEqual(["create", "delete", "restore"]);
+    expect(recordOf(store, task.id)).toMatchObject({ revision: 3, archivedAt: null });
   });
 
   test("a missing task is a 404, not a crash", async () => {
@@ -285,21 +231,10 @@ describe("task-store: listing", () => {
     // An unknown cursor is an empty page, not an error.
     expect(store.listTasks({ limit: 2, cursor: "gone" }).tasks).toEqual([]);
   });
-
-  test("shows another firm's intake tasks only while that firm is connected", async () => {
-    const { store } = await makeStore();
-    store.applyRemoteTask(remoteTask({ id: "a-task", endpointId: "ep-a", endpointName: "A intake" }), "org_a");
-    store.applyRemoteTask(remoteTask({ id: "b-task", endpointId: "ep-b", endpointName: "B intake" }), "org_b");
-    const local = store.createTask({ title: "mine" }, ANON);
-
-    expect(store.listTasks({}, "org_a").tasks.map((row) => row.id).sort()).toEqual(["a-task", local.id].sort());
-    expect(store.listEndpoints("org_a")).toEqual([{ id: "ep-a", name: "A intake" }]);
-    expect(store.listTasks({}, null).tasks).toHaveLength(3);
-  });
 });
 
 describe("task-store: attachments", () => {
-  test("stores the bytes as a file, lists the attachment, and queues the upload", async () => {
+  test("stores the bytes as a file and lists the attachment", async () => {
     const { store, dir } = await makeStore();
     const task = store.createTask({ title: "Mit Anhang" }, ANON, 1_000);
     const bytes = new TextEncoder().encode("%PDF-1.4 fake");
@@ -311,144 +246,32 @@ describe("task-store: attachments", () => {
     const onDisk = await readFile(join(dir, "task-attachments", task.id, "att-local"));
     expect(new TextDecoder().decode(onDisk)).toBe("%PDF-1.4 fake");
     expect(new TextDecoder().decode((await store.readAttachment(task.id, "att-local"))!)).toBe("%PDF-1.4 fake");
-    expect(store.listOutbox().map((entry) => entry.op)).toContainEqual({ kind: "attachment_add", attachmentId: "att-local" });
   });
 
-  test("deleting an attachment that never reached the platform withdraws its upload instead of queueing a delete", async () => {
+  test("deleting an attachment removes it and its file", async () => {
     const { store, dir } = await makeStore();
     const task = store.createTask({ title: "Mit Anhang" }, ANON);
     await store.addAttachment(task.id, { filename: "a.txt", contentType: "text/plain", bytes: new Uint8Array([1]) }, { id: "att-1" });
     const after = await store.deleteAttachment(task.id, "att-1");
 
     expect(after.attachments).toEqual([]);
-    expect(store.listOutbox().map((entry) => entry.op.kind)).toEqual(["create"]);
     await expect(stat(join(dir, "task-attachments", task.id, "att-1"))).rejects.toThrow();
   });
 
-  test("deleting a synced attachment queues the delete for the platform", async () => {
+  test("in this computer's own directory the task's counts follow its notes and attachments", async () => {
     const { store } = await makeStore();
-    store.applyRemoteTask(remoteTask(), "org_a");
-    await store.deleteAttachment(remoteTask().id, "att-1");
-    expect(store.listOutbox().map((entry) => entry.op)).toEqual([{ kind: "attachment_delete", attachmentId: "att-1" }]);
-  });
-
-  test("an intake attachment is not cached until its bytes arrive", async () => {
-    const { store } = await makeStore();
-    const task = store.applyRemoteTask(remoteTask(), "org_a");
-    expect(task.attachments[0]!.cached).toBe(false);
-    expect(await store.readAttachment(task.id, "att-1")).toBeNull();
-
-    await store.cacheAttachment(task.id, "att-1", new Uint8Array([1, 2, 3]));
-    expect(store.getAttachment(task.id, "att-1")).toMatchObject({ cached: true, size: 3 });
-    expect(await store.readAttachment(task.id, "att-1")).toEqual(new Uint8Array([1, 2, 3]));
+    const task = store.createTask({ title: "Zählen" }, ADA);
+    const counts = () => ({ notes: recordOf(store, task.id)?.values.noteCount ?? 0, attachments: recordOf(store, task.id)?.values.attachmentCount ?? 0 });
+    store.patchTask(task.id, { note: "Erste Notiz" }, ADA);
+    store.patchTask(task.id, { note: "Zweite Notiz" }, ADA);
+    await store.addAttachment(task.id, { filename: "a.txt", contentType: "text/plain", bytes: new Uint8Array([1]) }, { id: "att-1" });
+    expect(counts()).toEqual({ notes: 2, attachments: 1 });
+    await store.deleteAttachment(task.id, "att-1");
+    expect(counts()).toEqual({ notes: 2, attachments: 0 });
   });
 });
 
-describe("task-store: taking the platform's version", () => {
-  test("mirrors an intake task with its notes, attachments and submission", async () => {
-    const { store } = await makeStore();
-    const task = store.applyRemoteTask(remoteTask(), "org_a", 5_000);
-
-    expect(task.origin).toBe("intake");
-    expect(task.endpointName).toBe("Posteingang");
-    expect(task.assignmentNote).toBe("Aktenzeichen passt zu Ada.");
-    expect(task.sync).toEqual({ orgId: "org_a", syncedAt: new Date(5_000).toISOString(), pending: false, error: null });
-    expect(store.listNotes(task.id).map((note) => note.id)).toEqual(["note-1"]);
-    expect(store.getSubmission(task.id)).toEqual({ rawPayload: { subject: "WG: Frist" } });
-    expect(store.listEndpoints()).toEqual([{ id: "ep-1", name: "Posteingang" }]);
-    expect(store.outboxSize()).toBe(0);
-  });
-
-  test("keeps a field whose local change is still waiting to be pushed, and follows the platform elsewhere", async () => {
-    const { store } = await makeStore();
-    store.applyRemoteTask(remoteTask(), "org_a");
-    store.patchTask(remoteTask().id, { status: "done" }, ADA, 2_000);
-
-    const merged = store.applyRemoteTask(
-      remoteTask({ status: "in_progress", priority: 3, title: "Umbenannt", updatedAt: "2026-09-03T09:00:00.000Z" }),
-      "org_a",
-    );
-    expect(merged.status).toBe("done");
-    expect(merged.priority).toBe(3);
-    expect(merged.title).toBe("Umbenannt");
-    expect(merged.sync.pending).toBe(true);
-  });
-
-  test("drops an attachment the platform no longer has, but never one still waiting to upload", async () => {
-    const { store } = await makeStore();
-    const id = remoteTask().id;
-    store.applyRemoteTask(remoteTask(), "org_a");
-    await store.addAttachment(id, { filename: "neu.txt", contentType: "text/plain", bytes: new Uint8Array([1]) }, { id: "att-new" });
-
-    const merged = store.applyRemoteTask(remoteTask({ attachments: [] }), "org_a");
-    expect(merged.attachments.map((attachment) => attachment.id)).toEqual(["att-new"]);
-  });
-
-  test("a pending local delete survives the pull; a platform delete lands in the trash", async () => {
-    const { store } = await makeStore();
-    const id = remoteTask().id;
-    store.applyRemoteTask(remoteTask(), "org_a");
-    store.deleteTask(id, 2_000);
-    expect(store.applyRemoteTask(remoteTask({ updatedAt: "2026-09-03T09:00:00.000Z" }), "org_a").deletedAt).not.toBeNull();
-
-    store.completeOutbox(store.listOutbox()[0]!.seq);
-    const remoteDeleted = store.applyRemoteTask(remoteTask({ deletedAt: "2026-09-04T09:00:00.000Z" }), "org_a");
-    expect(remoteDeleted.deletedAt).toBe("2026-09-04T09:00:00.000Z");
-    expect(store.listTasks().tasks).toHaveLength(0);
-  });
-
-  test("removeTask forgets the task, its notes, attachments, files and pending writes", async () => {
-    const { store, dir } = await makeStore();
-    const id = remoteTask().id;
-    store.applyRemoteTask(remoteTask(), "org_a");
-    await store.cacheAttachment(id, "att-1", new Uint8Array([1]));
-    store.patchTask(id, { status: "done" }, ANON);
-
-    await store.removeTask(id);
-    expect(store.getTask(id)).toBeNull();
-    expect(store.listNotes(id)).toEqual([]);
-    expect(store.outboxSize()).toBe(0);
-    await expect(stat(join(dir, "task-attachments", id))).rejects.toThrow();
-  });
-});
-
-describe("task-store: outbox and sync state", () => {
-  test("completes, fails and discards pending writes", async () => {
-    const { store } = await makeStore();
-    const task = store.createTask({ title: "a" }, ANON);
-    store.patchTask(task.id, { status: "done" }, ANON);
-    const [create, patch] = store.listOutbox();
-
-    store.failOutbox(create!.seq, "offline");
-    expect(store.listOutbox()[0]).toMatchObject({ attempts: 1, lastError: "offline" });
-    expect(store.getTask(task.id)?.sync.error).toBe("offline");
-
-    store.completeOutbox(create!.seq);
-    expect(store.listOutbox().map((entry) => entry.seq)).toEqual([patch!.seq]);
-
-    store.discardOutbox(task.id);
-    expect(store.outboxSize()).toBe(0);
-    expect(store.getTask(task.id)?.sync.pending).toBe(false);
-  });
-
-  test("markSynced records the firm and clears the error", async () => {
-    const { store } = await makeStore();
-    const task = store.createTask({ title: "a" }, ANON);
-    store.setSyncError(task.id, "boom");
-    expect(store.getTask(task.id)?.sync.error).toBe("boom");
-    store.markSynced(task.id, "org_a", "2026-09-05T00:00:00.000Z", 9_000);
-    store.discardOutbox(task.id);
-    expect(store.getTask(task.id)?.sync).toEqual({ orgId: "org_a", syncedAt: new Date(9_000).toISOString(), pending: false, error: null });
-  });
-
-  test("keeps a pull cursor per firm", async () => {
-    const { store } = await makeStore();
-    expect(store.getSyncState("org_a")).toEqual({ orgId: "org_a", pullCursor: null, lastPullAt: null, lastPushAt: null, lastError: null });
-    store.setSyncState({ ...store.getSyncState("org_a"), pullCursor: "2026-09-05T00:00:00.000Z", lastPullAt: 1, lastPushAt: 2 });
-    expect(store.getSyncState("org_a").pullCursor).toBe("2026-09-05T00:00:00.000Z");
-    expect(store.getSyncState("org_b").pullCursor).toBeNull();
-  });
-
+describe("task-store: members", () => {
   test("the member list names assignees, even ones chosen before it arrived", async () => {
     const { store } = await makeStore();
     const task = store.createTask({ title: "a", assigneeUserId: "user_bob" }, ANON);
@@ -461,60 +284,6 @@ describe("task-store: outbox and sync state", () => {
 
     const reassigned = store.patchTask(task.id, { assigneeUserId: "user_bob" }, ANON);
     expect(reassigned.assigneeName).toBe("Bob");
-  });
-});
-
-describe("task-store: signing out of a firm", () => {
-  test("counts the pending writes that would go to the firm — never another firm's", async () => {
-    const { store } = await makeStore();
-    const mine = store.createTask({ title: "mine, never synced" }, ANON);
-    store.patchTask(mine.id, { status: "done" }, ANON);
-    const theirs = store.createTask({ title: "synced elsewhere" }, ANON);
-    store.discardOutbox(theirs.id);
-    store.markSynced(theirs.id, "org_other", null);
-    store.patchTask(theirs.id, { status: "done" }, ANON);
-    store.applyRemoteTask(remoteTask(), "org_a");
-    store.patchTask(remoteTask().id, { priority: 1 }, ANON);
-
-    expect(store.pendingFor("org_a")).toBe(3);
-    expect(store.pendingFor("org_other")).toBe(3);
-  });
-
-  test("forgets everything synced with the firm, files included, and keeps what never synced", async () => {
-    const { store, dir } = await makeStore();
-    const pulled = store.applyRemoteTask(remoteTask(), "org_a");
-    await store.cacheAttachment(pulled.id, "att-1", new Uint8Array([1]));
-    const pushed = store.createTask({ title: "filed here, pushed" }, ADA);
-    store.discardOutbox(pushed.id);
-    store.markSynced(pushed.id, "org_a", null);
-    store.patchTask(pushed.id, { note: "pending" }, ADA);
-    const local = store.createTask({ title: "never synced" }, ADA);
-    const other = store.applyRemoteTask(remoteTask({ id: "other-firm" }), "org_b");
-    store.replaceMembers("org_a", [{ userId: "user_bob", name: "Bob", email: null, role: "org:member" }]);
-    store.setSyncState({ ...store.getSyncState("org_a"), pullCursor: "2026-09-16T00:00:00.000Z", lastPullAt: 1, lastPushAt: 1 });
-
-    expect(await store.forgetFirm("org_a", 9_000)).toEqual({ tasks: 2 });
-
-    expect(store.getTask(pulled.id)).toBeNull();
-    expect(store.getTask(pushed.id)).toBeNull();
-    expect(store.listNotes(pushed.id)).toEqual([]);
-    await expect(stat(join(dir, "task-attachments", pulled.id))).rejects.toThrow();
-    expect(store.listTasks({}, null).tasks.map((row) => row.id).sort()).toEqual([local.id, other.id].sort());
-    expect(store.outboxSize()).toBe(1); // the local task's own create
-    expect(store.listMembers("org_a")).toEqual([]);
-    // The cursor is gone (the next sign-in pulls everything again). All that
-    // stays is that a sign-out happened — nothing about the firm or the count.
-    expect(store.getSyncState("org_a").pullCursor).toBeNull();
-    expect(store.signedOutBefore()).toBe(true);
-  });
-
-  test("the sign-out flag is set by the wipe and cleared by the next sync", async () => {
-    const { store } = await makeStore();
-    expect(store.signedOutBefore()).toBe(false);
-    await store.forgetFirm("org_a", 5_000);
-    expect(store.signedOutBefore()).toBe(true);
-    store.clearSignedOut();
-    expect(store.signedOutBefore()).toBe(false);
   });
 });
 
@@ -535,9 +304,6 @@ describe("task-store: project links", () => {
     reopened.patchTask(first.id, { projectId: null }, ANON, 5000);
     expect(reopened.getTask(first.id)?.projectId).toBeNull();
     expect(reopened.listTasks().tasks).toHaveLength(3);
-    // Tasks of projects that stay on this machine are not queued for the firm;
-    // the one moved out of every project now is, whole.
-    expect(store.listOutbox().map((item) => [item.taskId, item.op.kind])).toEqual([[first.id, "create"]]);
   });
 });
 
@@ -560,4 +326,94 @@ test("completed tasks remain searchable and follow active tasks even when more r
   const results = store.searchTasks("escrow", null, "a");
   expect(results.map(task => task.id)).toEqual([active.id, done.id]);
   expect(results.map(task => task.completed)).toEqual([false, true]);
+});
+
+describe("task-store: tasks of the old tables become records", () => {
+  /** A runtime DB as the task sync left it: tasks, a link, a note, a queued change. */
+  async function oldDatabase() {
+    const dir = await mkdtemp(join(tmpdir(), "legalwork-tasks-old-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const raw = new Database(join(dir, "runtime.sqlite"));
+    raw.exec(`CREATE TABLE tasks (id TEXT PRIMARY KEY NOT NULL, origin TEXT NOT NULL DEFAULT 'desktop', title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open', priority INTEGER NOT NULL DEFAULT 2,
+      tags_json TEXT NOT NULL DEFAULT '[]', due_date TEXT, assignee_user_id TEXT, assignee_name TEXT, created_by_user_id TEXT,
+      endpoint_id TEXT, endpoint_name TEXT, submission_id TEXT, submission_json TEXT, assignment_note TEXT, workflow_hub_item_id TEXT,
+      workflow_version INTEGER, cloud_run_id TEXT, last_local_run_at TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+      deleted_at INTEGER, remote_org_id TEXT, remote_updated_at TEXT, synced_at INTEGER, sync_error TEXT, remote_project_id TEXT)`);
+    raw.exec("CREATE TABLE task_projects (task_id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL)");
+    raw.exec(`CREATE TABLE task_notes (id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'member',
+      author_user_id TEXT, author_name TEXT, author_email TEXT, created_at INTEGER NOT NULL, synced_at INTEGER)`);
+    raw.exec(`CREATE TABLE task_sync_outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, op_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT)`);
+    const insert = raw.prepare(`INSERT INTO tasks (id, title, description, status, priority, tags_json, due_date, created_by_user_id,
+      created_at, updated_at, deleted_at, remote_org_id, remote_updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    insert.run(OPEN, "Vollmacht einholen", "Für Meier.", "in_progress", 1, '["Frist"]', "2026-09-20", "user_ada", 1_000, 2_000, null, null, null);
+    insert.run(LONG, "Lang", "x".repeat(20_000), "open", 0, "[]", null, null, 3_000, 3_000, null, null, null);
+    insert.run(TRASHED, "Versehentlich", "", "open", 2, "[]", null, null, 4_000, 5_000, 5_000, null, null);
+    insert.run(FIRMS, "Der Kanzlei", "", "open", 2, "[]", null, null, 6_000, 6_000, null, "org_a", "2026-09-01T00:00:00.000Z");
+    raw.run("INSERT INTO task_projects VALUES (?, ?)", [OPEN, "ws_meier"]);
+    raw.run("INSERT INTO task_notes (id, task_id, body, author_user_id, author_name, created_at) VALUES (?, ?, ?, ?, ?, ?)", ["note-1", OPEN, "Angerufen.", "user_ada", "Ada", 1_500]);
+    raw.run("INSERT INTO task_sync_outbox (task_id, op_json, created_at) VALUES (?, ?, ?)", [OPEN, '{"kind":"create","changedAt":"1970-01-01T00:00:01.000Z"}', 1_000]);
+    raw.close();
+    return dir;
+  }
+  const OPEN = "33333333-3333-4333-8333-333333333331";
+  const LONG = "33333333-3333-4333-8333-333333333332";
+  const TRASHED = "33333333-3333-4333-8333-333333333333";
+  const FIRMS = "33333333-3333-4333-8333-333333333334";
+  const open = (dir: string) => TaskStore.open(join(dir, "runtime.sqlite"), join(dir, "task-attachments"));
+
+  test("this computer's own tasks keep their ids, values, times, links and notes; a firm's waits for its firm", async () => {
+    const dir = await oldDatabase();
+    const store = await open(dir);
+    const task = store.getTask(OPEN)!;
+    expect(task).toMatchObject({
+      title: "Vollmacht einholen", description: "Für Meier.", status: "in_progress", priority: 1, tags: ["Frist"], dueDate: "2026-09-20",
+      projectId: "ws_meier", createdByUserId: "user_ada", createdAt: new Date(1_000).toISOString(), updatedAt: new Date(2_000).toISOString(),
+      deletedAt: null, sync: { orgId: null, pending: false, error: null },
+    });
+    expect(store.listNotes(OPEN).map((note) => note.body)).toEqual(["Angerufen."]);
+    expect(store.getTask(TRASHED)?.deletedAt).toBe(new Date(5_000).toISOString());
+    expect(store.listTasks({ deleted: "only" }).tasks.map((row) => row.id)).toEqual([TRASHED]);
+    expect(store.getTask(FIRMS)).toBeNull();
+    // The old rows are read, never changed.
+    const check = new Database(join(dir, "runtime.sqlite"));
+    expect(check.query("SELECT COUNT(1) AS n FROM tasks").get()).toEqual({ n: 4 });
+    expect(check.query("SELECT COUNT(1) AS n FROM task_sync_outbox").get()).toEqual({ n: 1 });
+    check.close();
+  });
+
+  test("a description over the limit is cut in the record and kept whole as an attachment", async () => {
+    const dir = await oldDatabase();
+    const store = await open(dir);
+    const task = store.getTask(LONG)!;
+    expect(task.description).toHaveLength(16_000);
+    expect(task.attachments.map((attachment) => [attachment.filename, attachment.size])).toEqual([["Description (full).md", 20_000]]);
+    expect(new TextDecoder().decode((await store.readAttachment(LONG, task.attachments[0]!.id))!)).toBe("x".repeat(20_000));
+  });
+
+  test("the user's own tasks type gets a new ID first: the old rows become LegalWork's tasks, the user's record stays theirs", async () => {
+    const dir = await oldDatabase();
+    const db = new Database(join(dir, "runtime.sqlite"));
+    const mine = writeOwnTypeDirectory(db, 9, "tasks");
+    db.close();
+    const store = await open(dir);
+    const [move] = store.records.objectMoves("local");
+    expect(move?.fromId).toBe("tasks");
+    expect(store.records.raw("local", mine.id)).toMatchObject({ objectId: move?.toId, values: mine.values });
+    expect(store.records.raw("local", OPEN)?.objectId).toBe("tasks");
+    expect(store.listTasks({ deleted: "include" }).tasks.map((row) => row.id).sort()).toEqual([OPEN, LONG, TRASHED].sort());
+  });
+
+  test("a second run, or one after an interruption, adds nothing", async () => {
+    const dir = await oldDatabase();
+    const first = await open(dir);
+    const before = first.listTasks({ deleted: "include" }).tasks;
+    // Interrupted after a record was written but before its guard row.
+    first.records.db.run("DELETE FROM task_record_migration WHERE item_id = ?", [LONG]);
+    const again = await open(dir);
+    expect(again.listTasks({ deleted: "include" }).tasks).toEqual(before);
+    expect(again.getTask(LONG)?.attachments).toHaveLength(1);
+    expect(again.records.db.get("SELECT COUNT(1) AS n FROM task_record_migration")?.n).toBe(3);
+  });
 });

@@ -1,3 +1,4 @@
+import { followRenamedNote, noteErased } from "./note-save";
 import { ViewHostProvider } from "../../views/view-host";
 import { useMarkdownStreams } from "./markdown-stream";
 import { useDocumentAgentControl, useDocumentRuntimeEntry } from "./document-runtime";
@@ -121,6 +122,8 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
   const pendingSave = useRef<Promise<boolean> | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [clash, setClash] = useState<{ content: string; updatedAt: number } | null>(null);
+  // The note was erased while open: nothing more is saved.
+  const [erased, setErased] = useState(false);
   const autosaveKey = JSON.stringify([workspaceId, target.value]);
   const canAutosave = !sourceReadOnly && !saveActions && target.kind === "file";
   const autosave = useDocumentPreferences(state => canAutosave && state.autosave[autosaveKey] !== false);
@@ -164,7 +167,7 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
     drain: async () => { await pendingSave.current; },
   });
   const streamingPreview = stream && (stream.status !== "complete" || !draft);
-  const localReadOnly = sourceReadOnly || Boolean(streamingPreview) || !access.ownsFile;
+  const localReadOnly = sourceReadOnly || Boolean(streamingPreview) || !access.ownsFile || erased;
   useEffect(() => {
     if (stream?.status === "complete") void query.refetch();
   }, [stream?.id, stream?.status]);
@@ -221,6 +224,8 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
       void queryClient.invalidateQueries({ queryKey: ["artifact-panel", workspaceId, target.id] });
       void queryClient.invalidateQueries({ queryKey: ["project-notes", workspaceId] });
       if (result.merged) toast.info(t("markdown.merged_changes"));
+      // An erased note had its name: it is under its new name now, and its tab follows.
+      followRenamedNote(target.value, result.path);
       access.saved();
       automaticSave.saved();
       setSaveError(null);
@@ -230,6 +235,13 @@ function ArtifactMarkdownContent({ sessionId, client, workspaceId, workspaceRoot
       const overlap = error instanceof LegalworkServerError && error.status === 409 ? overlapOf(error.details) : null;
       if (overlap) {
         setClash(overlap);
+        return false;
+      }
+      if (noteErased(error)) {
+        setErased(true);
+        update((current) => current ? { ...current, baseline: current.content } : current);
+        setSaveError(t("markdown.note_erased"));
+        toast.error(t("markdown.note_erased"));
         return false;
       }
       const message = error instanceof Error ? error.message : t("markdown.save_failed");

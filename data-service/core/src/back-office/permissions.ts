@@ -8,7 +8,9 @@ import {
   backOfficeProjectAllowed,
   readableBackOfficeRecord,
   withStoredTimeProject,
-  visibleBackOfficeRecord,
+  backOfficeRecordLinks,
+  backOfficeRecordRole,
+  type BackOfficeAccessRole,
   type BackOfficeActor,
   type BackOfficeField,
   type BackOfficeModel,
@@ -26,20 +28,31 @@ export async function directoryProjectIds(reader: Pick<Tx, "select">, caller: Da
   return new Set(rows.map(project => project.id));
 }
 
+/**
+ * The actor's role on a record (null: not readable), decided with the records at
+ * hand: its matter and what it follows must be among them (accessRecords).
+ */
+export function directoryRole(
+  record: BackOfficeRecord,
+  records: BackOfficeRecord[] | ReadonlyMap<string, BackOfficeRecord>,
+  actor: BackOfficeActor,
+  model: Pick<BackOfficeModel, "objects">,
+): BackOfficeAccessRole | null {
+  if (isInternalBillingObject(record.objectId)) return null;
+  return backOfficeRecordRole(record, actor, model, {
+    record: id => Array.isArray(records) ? records.find(item => item.id === id) : records.get(id),
+    linking: (objectId, fieldId, id) => (Array.isArray(records) ? records : [...records.values()])
+      .filter(item => backOfficeRecordLinks(item, objectId, fieldId, id)),
+  });
+}
+
 export function canReadDirectoryRecord(
   record: BackOfficeRecord,
   records: BackOfficeRecord[] | ReadonlyMap<string, BackOfficeRecord>,
   actor: BackOfficeActor,
+  model: Pick<BackOfficeModel, "objects">,
 ): boolean {
-  if (isInternalBillingObject(record.objectId) || !visibleBackOfficeRecord(record, actor)) return false;
-  if (
-    typeof record.values.matter === "string" &&
-    record.values.matter !== record.id
-  ) {
-    const matter = Array.isArray(records) ? records.find(parent => parent.id === record.values.matter) : records.get(record.values.matter);
-    return Boolean(matter && visibleBackOfficeRecord(matter, actor));
-  }
-  return true;
+  return directoryRole(record, records, actor, model) !== null;
 }
 
 export function directorySnapshotRecords(
@@ -52,7 +65,7 @@ export function directorySnapshotRecords(
 ): BackOfficeSyncRecord[] {
   const byId = new Map([...records, ...parents].map(record => [record.id, record]));
   return records.flatMap((record) => {
-    if (!canReadDirectoryRecord(record, byId, actor)) return [];
+    if (!canReadDirectoryRecord(record, byId, actor, model)) return [];
     if (!backOfficeProjectAllowed(record, projectIds)) return [];
     const object = model.objects.find(
       (object) => object.id === record.objectId,

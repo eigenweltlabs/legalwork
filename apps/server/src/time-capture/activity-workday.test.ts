@@ -13,6 +13,7 @@ import {
 } from "./activity-workday.js";
 import { eigenweltPlatformUrl } from "../eigenwelt-auth.js";
 import { writeEigenweltConnection } from "../eigenwelt-connection-store.js";
+import { FirmCopy } from "../task-records.test-support.js";
 import { taskStore } from "../task-store.js";
 import { saveWorkdayLog } from "./day-log.js";
 import { digest } from "./private-workday.js";
@@ -121,14 +122,18 @@ test("a synchronized firm's task contributes only notes written by this member o
     await writeEigenweltConnection(config, { platformURL: eigenweltPlatformUrl(),
       account: { userId: "worker", orgId: "firm", orgName: "Fixture", orgRole: "org:member", userName: null, userEmail: null } });
     const owner = await currentActivityProfile(config), tasks = await taskStore(config);
-    const seed = tasks.createTask({ title: "Synthetic review" }, { userId: null, name: null, email: null });
     const note = { id: "worker-note", authorUserId: "worker", authorName: null, authorEmail: null, source: "member" as const, createdAt: at, body: "private text" };
-    const remote = { ...seed, id: crypto.randomUUID(), projectId: null, submission: null, attachments: [], notes: [
-      note, { ...note, id: "colleague", authorUserId: "other" }, { ...note, id: "agent", source: "agent" as const },
-      { ...note, id: "older", createdAt: "2026-11-20T10:00:00Z" },
-    ] };
-    tasks.applyRemoteTask(remote, "firm");
-    tasks.applyRemoteTask({ ...remote, id: crypto.randomUUID(), title: "Different firm", notes: [{ ...note, id: "other-firm" }] }, "other");
+    // Each firm's task as its directory on this computer has it, with the notes it holds.
+    for (const [orgId, title, notes] of [
+      ["other", "Different firm", [{ ...note, id: "other-firm" }]],
+      ["firm", "Synthetic review", [note, { ...note, id: "colleague", authorUserId: "other" }, { ...note, id: "agent", source: "agent" as const },
+        { ...note, id: "older", createdAt: "2026-11-20T10:00:00Z" }]],
+    ] as const) {
+      const copy = new FirmCopy(orgId, "worker"), id = crypto.randomUUID();
+      copy.write(id, "tasks", { name: title, status: "Open", priority: "High", origin: "Desktop" });
+      copy.deliver(tasks);
+      tasks.applyNotes(id, [...notes]);
+    }
     const rows = await readActivityEvidence(config, owner, "2026-11-22", "UTC");
     expect(rows).toHaveLength(1);
     expect(rows[0].proposal).toMatchObject({ narrative: "Synthetic review", changeSummary: "Added note", observedAt: at, workedMinutes: null });

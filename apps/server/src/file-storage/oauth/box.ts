@@ -19,7 +19,7 @@ const invalid = () => new ApiError(502, "storage_invalid_response", "Box returne
 const missing = () => new ApiError(404, "storage_not_found", "This file or folder is no longer available.");
 const fileInfo = (file: BoxItem) => ({ size: file.size, version: file.etag ?? "", contentType: "application/octet-stream" });
 function entry(file: BoxItem, path: string): StorageEntry {
-  return { path: storagePath(path, false), name: file.name, kind: file.type === "folder" ? "folder" : "file", size: file.size, modifiedAt: file.modified_at ?? null };
+  return { ...(file.type === "folder" ? {id:file.id} : {}), path: storagePath(path, false), name: file.name, kind: file.type === "folder" ? "folder" : "file", size: file.size, modifiedAt: file.modified_at ?? null };
 }
 function rootId(value: string) {
   if (!value) return "0";

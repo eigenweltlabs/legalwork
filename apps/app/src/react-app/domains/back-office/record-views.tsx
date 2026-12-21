@@ -1,5 +1,8 @@
 import { useRecordDrag } from "./use-record-drag";
-import { memo, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { billingErrorText } from "./billing-errors";
+import { recordsPrefix, useRecordPages, type RecordQueryInput, type RecordSource } from "./record-pages";
 import {
   CalendarDays,
   ChevronDown,
@@ -21,7 +24,7 @@ import type {
 } from "@legalwork/types/back-office";
 import { t } from "@/i18n";
 import { useLocale } from "@/i18n/use-locale";
-import { FieldIcon, ValueDisplay } from "./record-values";
+import { FieldIcon, useUnavailableLinks, ValueDisplay } from "./record-values";
 import { CellEditor } from "./cell-editor";
 import { DirectorySelect, DirectoryEditorPopup } from "./twenty-controls";
 import { backOfficeOptionLabel } from "./labels";
@@ -32,6 +35,7 @@ import {
   groupViewRecords,
   moveCalendarDate,
   recordDay,
+  type BackOfficeFilterCondition,
 } from "@legalwork/types/back-office";
 
 type Props = {
@@ -49,8 +53,40 @@ type Props = {
     record: BackOfficeRecord,
     values: Record<string, BackOfficeValue>,
   ) => Promise<void>;
-  onCreate: (values?: Record<string, BackOfficeValue>) => void;
+  onCreate?: (values?: Record<string, BackOfficeValue>) => void;
+  /** By query (the Back Office page): the board's columns and the calendar's range read their own pages. */
+  source?: RecordSource;
+  request?: RecordQueryInput;
+  paged?: Paged;
 };
+type Paged = ReturnType<typeof useRecordPages>;
+/** Why records did not load: billing read online without the firm, or that they could not. */
+export const recordsFailed = (error: unknown) => billingErrorText(error) ?? t("back_office.load_failed");
+
+/** The end of a paged list: loads the next page when it comes into view, shows that it loads, or why it did not. */
+export function RecordPageEnd({ paged, manual = false }: { paged: Paged; manual?: boolean }) {
+  const end = useRef<HTMLDivElement>(null);
+  const load = useRef(paged.loadMore);
+  load.current = paged.loadMore;
+  const ready = !manual && paged.hasMore && !paged.error && !paged.fetchingMore;
+  useEffect(() => {
+    const element = end.current;
+    if (!element || !ready || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void load.current(); },
+      { root: element.parentElement?.closest(".bo-grid-scroll, .bo-record-list, .bo-kanban, .bo-calendar-grid"), rootMargin: "0px 0px 600px 0px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ready, paged.rows.length]);
+  if (paged.error) return <div className="bo-page-end" role="alert">
+    <span>{recordsFailed(paged.error)}</span>
+    <Button size="sm" variant="ghost" onClick={() => void paged.retry()}>{t("timesheets.retry")}</Button>
+  </div>;
+  if (paged.pending || paged.fetchingMore) return <div className="bo-page-end" role="status">{t("back_office.loading_more")}</div>;
+  if (!paged.hasMore) return null;
+  return <div className="bo-page-end" ref={end}>
+    <Button size="sm" variant="ghost" onClick={() => void paged.loadMore()}>{t("back_office.show_more")}</Button>
+  </div>;
+}
 
 function Property({
   record,
@@ -211,7 +247,7 @@ function RecordCard({
 
 export function RecordList(props: Props) {
   return (
-    <div className="bo-record-list" role="list">
+    <div className="bo-record-list" role="list" aria-busy={props.paged?.pending || undefined}>
       {props.rows.map((record) => (
         <ListItem
           key={record.id}
@@ -236,8 +272,9 @@ export function RecordList(props: Props) {
           <Title record={record} onOpen={props.onOpen} localOnly={props.localIds?.has(record.id)} />
         </ListItem>
       ))}
-      {props.editable && (
-        <button className="bo-add-row" onClick={() => props.onCreate()}>
+      {props.source && props.paged && <RecordPageEnd paged={props.paged} />}
+      {props.editable && props.onCreate && (
+        <button className="bo-add-row" onClick={() => props.onCreate?.()}>
           <Plus size={14} />
           {t("back_office.add_new")}
         </button>
@@ -246,7 +283,76 @@ export function RecordList(props: Props) {
   );
 }
 
+const groupValue = (value: BackOfficeValue | undefined) => typeof value === "string" && value ? value : null;
+const columnCondition = (fieldId: string, value: string | null): BackOfficeFilterCondition =>
+  value === null ? { fieldId, operator: "empty", values: [] } : { fieldId, operator: "is", values: [value] };
+
+/** A board by query: one count per column (`groupField`), and each column's cards a query of their own. */
+function QueriedKanban(props: Props & { field: BackOfficeField; source: RecordSource; request: RecordQueryInput }) {
+  const { field, source, request } = props;
+  const cache = useQueryClient();
+  const [error, setError] = useState("");
+  const [move, setMove] = useState<{ record: BackOfficeRecord; value: string | null } | null>(null);
+  const counts = useRecordPages(source, { ...request, groupField: field.id, limit: 1 });
+  const groups = counts.groups ?? [];
+  const values = [...new Set([...(field.type === "select" ? field.options : []), ...groups.flatMap(group => group.value === null ? [] : [group.value]), null])];
+  const unavailable = useUnavailableLinks();
+  // A column of a billing record the firm could not be asked for: not available offline.
+  const label = (value: string) => field.type === "select" ? backOfficeOptionLabel(field, value)
+    : String(props.records.find(record => record.id === value)?.values.name ?? (unavailable(value) ? t("back_office.unavailable_offline") : ""));
+  const drag = useRecordDrag((record, target) => {
+    const value: unknown = JSON.parse(target);
+    if (!props.editable || props.canEditRecord?.(record) === false || props.readOnlyFields?.includes(field.id) || move ||
+      !(value === null || typeof value === "string") || !values.includes(value) || groupValue(record.values[field.id]) === value) return;
+    setMove({ record, value });
+    setError("");
+    // Saved, then the columns read again; until then the card shows where it was dropped.
+    void props.onSave(record, { [field.id]: value })
+      .then(() => cache.invalidateQueries({ queryKey: recordsPrefix(source) }))
+      .catch(error => setError(error.message))
+      .finally(() => setMove(null));
+  });
+  return (
+    <div className="bo-kanban-wrap">
+      {(error || counts.error) && <p role="alert" className="bo-error">{error || recordsFailed(counts.error)}</p>}
+      <div {...drag.surfaceProps} className="bo-kanban" aria-label={field.label} aria-busy={Boolean(move) || counts.pending}>
+        {values.map(value => <QueriedColumn key={value ?? "__empty"} {...props} value={value} label={value === null ? "" : label(value)}
+          count={groups.find(group => group.value === value)?.count ?? 0} move={move} drag={drag} />)}
+      </div>
+    </div>
+  );
+}
+function QueriedColumn(props: Props & { field: BackOfficeField; source: RecordSource; request: RecordQueryInput; value: string | null; label: string; count: number;
+  move: { record: BackOfficeRecord; value: string | null } | null; drag: ReturnType<typeof useRecordDrag> }) {
+  const { field, value, move } = props;
+  const cards = useRecordPages(props.source, { ...props.request, and: [...props.request.and ?? [], columnCondition(field.id, value)], limit: 20 });
+  // A card saved into another column leaves this one at once; the dropped card shows here until the columns are read again.
+  const rows = [...move?.value === value ? [{ ...move.record, values: { ...move.record.values, [field.id]: value } }] : [],
+    ...cards.rows.filter(row => row.id !== move?.record.id && groupValue(row.values[field.id]) === value)];
+  return (
+    <section className="bo-kanban-column" data-bo-drop={props.editable ? JSON.stringify(value) : undefined}
+      aria-label={value === null ? t("back_office.no_value") : props.label || t("back_office.unavailable")}>
+      <header>
+        {value === null ? <span className="bo-no-value">{t("back_office.no_value")}</span>
+          : field.type === "select" ? <Tag color={selectColor(value)}>{props.label}</Tag>
+            : <span>{props.label || t("back_office.unavailable")}</span>}
+        <span className="bo-muted">{props.count}</span>
+      </header>
+      {rows.map(record => <RecordCard key={record.id} record={record} props={props}
+        draggable={props.editable && !move && props.canEditRecord?.(record) !== false} drag={props.drag} />)}
+      <RecordPageEnd paged={cards} />
+      {props.editable && props.onCreate && (
+        <button className="bo-add-row" onClick={() => props.onCreate?.({ [field.id]: value })}>
+          <Plus size={14} />
+          {t("back_office.new")}
+        </button>
+      )}
+    </section>
+  );
+}
+
 export function RecordKanban(props: Props & { field: BackOfficeField }) {
+  if (props.source && props.request) return <QueriedKanban {...props} source={props.source} request={props.request} />;
   const { field } = props;
   const [error, setError] = useState("");
   const [move, setMove] = useState<{
@@ -315,10 +421,10 @@ export function RecordKanban(props: Props & { field: BackOfficeField }) {
                 drag={drag}
               />
             ))}
-            {props.editable && (
+            {props.editable && props.onCreate && (
               <button
                 className="bo-add-row"
-                onClick={() => props.onCreate({ [field.id]: group.value })}
+                onClick={() => props.onCreate?.({ [field.id]: group.value })}
               >
                 <Plus size={14} />
                 {t("back_office.new")}
@@ -350,6 +456,7 @@ export function RecordCalendar({
   const [error, setError] = useState("");
   const [moving, setMoving] = useState(false);
   const field = allFields.find((field) => field.id === dateField);
+  const rowsRef = useRef(props.rows);
   const dateEditable =
     props.editable &&
     field &&
@@ -359,7 +466,7 @@ export function RecordCalendar({
       !dateEditable || props.canEditRecord?.(record) === false ||
       !field ||
       moving ||
-      !props.rows.some((row) => row.id === record.id) ||
+      !rowsRef.current.some((row) => row.id === record.id) ||
       !/^\d{4}-\d{2}-\d{2}$/.test(key)
     )
       return;
@@ -374,6 +481,9 @@ export function RecordCalendar({
   });
   const days = calendarDays(anchor, mode, locale === "de" ? 1 : 0),
     today = dayKey(new Date());
+  const range = useCalendarRange(props, dateField, field, days);
+  const rows = range ? range.rows : props.rows;
+  rowsRef.current = rows;
   const step = (direction: number) => {
     const next = new Date(anchor);
     if (mode === "month") {
@@ -472,6 +582,9 @@ export function RecordCalendar({
           {error}
         </p>
       )}
+      {range?.error && <p role="alert" className="bo-error">{recordsFailed(range.error)}</p>}
+      {range?.billingOffline && <p role="status" className="bo-page-end">{t(range.billingUnavailable ? "back_office.billing_unavailable" : "back_office.billing_offline")}</p>}
+      {range?.capped && <p role="status" className="bo-muted">{t("back_office.calendar_limit", { count: CALENDAR_LIMIT.toLocaleString(locale) })}</p>}
       <div
         className="bo-calendar-weekdays"
         style={{
@@ -502,12 +615,12 @@ export function RecordCalendar({
               aria-label={day.toLocaleDateString(locale)}
             >
               <header>
-                {dateEditable && (
+                {dateEditable && props.onCreate && (
                   <button
                     aria-label={t("back_office.create_on_date", { date: key })}
                     onClick={() =>
                       field &&
-                      props.onCreate({
+                      props.onCreate?.({
                         [dateField]: moveCalendarDate(null, field, key),
                       })
                     }
@@ -519,7 +632,7 @@ export function RecordCalendar({
                   {day.getDate()}
                 </span>
               </header>
-              {props.rows
+              {rows
                 .filter((record) => recordDay(record, dateField) === key)
                 .map((record) => (
                   <RecordCard
@@ -536,4 +649,23 @@ export function RecordCalendar({
       </div>
     </div>
   );
+}
+
+export const CALENDAR_LIMIT = 1000;
+const localDay = (day: Date, offset: number) => new Date(day.getFullYear(), day.getMonth(), day.getDate() + offset).toISOString();
+/**
+ * By query: the entries of the days shown (a day more on each side, for times near midnight
+ * elsewhere), page after page up to CALENDAR_LIMIT. Null without a query.
+ */
+function useCalendarRange(props: Props, dateField: string, field: BackOfficeField | undefined, days: Date[]) {
+  const first = days[0], last = days[days.length - 1];
+  const own = !field && (dateField === "createdAt" || dateField === "updatedAt");
+  const and: BackOfficeFilterCondition[] = field?.type === "date"
+    ? [{ fieldId: dateField, operator: "gte", values: [dayKey(first)] }, { fieldId: dateField, operator: "lte", values: [dayKey(last)] }]
+    : own || field?.type === "datetime" ? [{ fieldId: dateField, operator: "gte", values: [localDay(first, -1)] }, { fieldId: dateField, operator: "lt", values: [localDay(last, 2)] }] : [];
+  const pages = useRecordPages(props.source, { ...props.request ?? { objectId: "" }, and: [...props.request?.and ?? [], ...and], limit: 200 }, Boolean(props.request && and.length));
+  const more = pages.hasMore && !pages.fetchingMore && !pages.error && pages.rows.length < CALENDAR_LIMIT;
+  useEffect(() => { if (more) void pages.loadMore(); }, [more, pages.rows.length]);
+  if (!props.source || !props.request) return null;
+  return { rows: and.length ? pages.rows.slice(0, CALENDAR_LIMIT) : [], error: pages.error, billingOffline: pages.billingOffline, billingUnavailable: pages.billingUnavailable, capped: pages.rows.length >= CALENDAR_LIMIT && (pages.hasMore || pages.rows.length > CALENDAR_LIMIT) };
 }

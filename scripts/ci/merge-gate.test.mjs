@@ -113,8 +113,8 @@ test('queue payload preserves protection and fails closed on unexpected branch c
 
 test('affected test selection follows a dependency and preserves the owning suite for a deleted file', async () => {
   const { affectedTests } = await import('./affected-tests.mjs');
-  const selected = affectedTests('server', ['apps/server/src/project-templates.ts']);
-  assert.ok(selected.some(file => file.endsWith('/project-templates.e2e.test.ts')));
+  const selected = affectedTests('server', ['apps/server/src/back-office/project-record-fields.ts']);
+  assert.ok(selected.some(file => file.endsWith('/back-office/project-records.test.ts')));
   assert.ok(selected.every(file => file.startsWith(path.resolve('apps/server/'))));
   assert.equal(affectedTests('server', ['apps/server/src/deleted-source.ts']), null);
 });

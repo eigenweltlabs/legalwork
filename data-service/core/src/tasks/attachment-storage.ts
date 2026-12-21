@@ -6,7 +6,7 @@
 // `intake_attachments` query inside it.
 
 import { createHash, randomUUID } from "node:crypto";
-import { asc, eq, inArray } from "drizzle-orm";
+import { asc, count, eq, inArray } from "drizzle-orm";
 
 import { db } from "../db/client.ts";
 import { intakeAttachments, intakeTasks } from "../db/schema.ts";
@@ -97,6 +97,24 @@ export async function listAttachments(taskId: string): Promise<AttachmentMeta[]>
     .orderBy(asc(intakeAttachments.filename));
 }
 
+/** How many attachments each of these tasks has. */
+export async function countAttachments(taskIds: string[]): Promise<Map<string, number>> {
+  if (taskIds.length === 0) return new Map();
+  const rows = await db.select({ taskId: intakeAttachments.taskId, count: count() }).from(intakeAttachments)
+    .where(inArray(intakeAttachments.taskId, taskIds)).groupBy(intakeAttachments.taskId);
+  return new Map(rows.map((row) => [row.taskId, row.count]));
+}
+
+/**
+ * Store a small attachment in its row, in the caller's transaction (so it goes
+ * if that rolls back, and needs no object storage); nothing if `id` exists.
+ */
+export async function putAttachmentInRow(input: { id: string; taskId: string; filename: string; contentType: string; bytes: Buffer }): Promise<void> {
+  const { bytes, ...meta } = input;
+  await db.insert(intakeAttachments).values({ ...meta, size: bytes.byteLength, sha256: createHash("sha256").update(bytes).digest("hex"), legacyBytes: bytes })
+    .onConflictDoNothing();
+}
+
 const DROPPED = { objectKey: intakeAttachments.objectKey };
 
 /** Remove one attachment. Deleting a task cascades, so this is the manual case. */
@@ -115,7 +133,10 @@ export async function deleteAttachmentsOfTasks(taskIds: string[]): Promise<void>
  * before the endpoint is deleted: its cascade would drop these rows too, but
  * leave their objects in storage behind.
  */
-export async function deleteAttachmentsOfEndpoint(endpointId: string): Promise<void> {
-  const tasks = db.select({ id: intakeTasks.id }).from(intakeTasks).where(eq(intakeTasks.endpointId, endpointId));
-  await dropObjects(await db.delete(intakeAttachments).where(inArray(intakeAttachments.taskId, tasks)).returning(DROPPED));
+export async function deleteAttachmentsOfEndpoint(endpointId: string): Promise<{ orgId: string; taskId: string }[]> {
+  const tasks = await db.select({ orgId: intakeTasks.orgId, taskId: intakeTasks.id }).from(intakeTasks).where(eq(intakeTasks.endpointId, endpointId));
+  const dropped = await db.delete(intakeAttachments).where(inArray(intakeAttachments.taskId, tasks.map(task => task.taskId)))
+    .returning({ ...DROPPED, taskId: intakeAttachments.taskId });
+  await dropObjects(dropped);
+  return tasks.filter(task => dropped.some(row => row.taskId === task.taskId));
 }

@@ -20,12 +20,15 @@ For an ordinary how-to question, read the matching page with `legalwork_skill_re
 | Calendar, deadlines, reminders, subscriptions, Google Meet and Microsoft Teams links, or creating, dragging, editing and deleting Google or Outlook events | [calendar.md](references/calendar.md) |
 | Transcription models, recording setup, dictation shortcut, meeting detection or Meeting Summarisation | [recorder-settings.md](references/recorder-settings.md) |
 | Record, import, edit or summarize a transcript; speaker names; Voice Mode | [audio.md](references/audio.md) |
-| Projects, matter/client links, field names/types/content, More and Customize fields, templates, linked folders or sharing | [projects-sharing.md](references/projects-sharing.md) |
+| Create a project, project name suggestions, connect or create a matter or client, project-only clients, suggested matter folders, project folders, matter/client links, field names/types/content, More and Customize fields, templates, linked folders or sharing a project | [projects-sharing.md](references/projects-sharing.md) |
 | Time tracking, hourly or daily suggestions, enabled mail and calendar sources, unchecked intervals, live suggestions, date and range history, table options, timekeeping project and private chat, matter stopwatch, saved client or matter billing guidelines, billing settings, approvals and the Invoices tab for invoice records or Word/PDF | [time-tracking.md](references/time-tracking.md) |
-| Back Office, clients, matters, people, companies, short creation forms, data models, ordered text lists, named web links, record history, signed exports or history verification | [back-office.md](references/back-office.md) |
+| Private folder connections, folder fields, default filing paths, client and matter hierarchy, linking a folder to a record | [back-office.md](references/back-office.md), [files-documents.md](references/files-documents.md) |
+| Who sees a record, Share on a Back Office record, Can view / Can edit / Can manage, following a matter, who sees new records of a type, Apply to existing, what a firm administrator may do | [back-office.md](references/back-office.md#who-sees-what) |
+| Back Office, clients, matters, people, companies, the Projects table, a matter's projects, Open project for a project not on this computer, a project with every new matter, Add another matter?, fields added to projects, short creation forms, data models, ordered text lists, named web links, record history, signed exports or history verification | [back-office.md](references/back-office.md) |
 | Chats, Find in chat, prompt previews, history, workspace tabs, keyboard shortcuts, folders or remote workers | [workspaces-chats.md](references/workspaces-chats.md) |
 | Model picker, dial, slider, thinking levels, automatic prices, providers, Fusion, OCR, cloud OCR through the Eigenwelt subscription or JEV | [models-fusion.md](references/models-fusion.md) |
 | Web search, AWS versus Exa, search costs, query length or search processing location | [models-fusion.md](references/models-fusion.md) |
+| Project details, the + menu, recent chats, Folders & files or the project overview | [projects-sharing.md](references/projects-sharing.md) |
 | Tabular Review or review prompt sets | [reviews.md](references/reviews.md) |
 | Schedules that run the assistant | [scheduled-tasks.md](references/scheduled-tasks.md) |
 | Tasks, client requests, inbox or notifications | [tasks-intake.md](references/tasks-intake.md) |

@@ -1,21 +1,22 @@
 import { canonicalFilePath } from "./file-write-lock.js";
+import { onSyncWorkStop, syncWork, syncWorkSignal } from "./sync-work.js";
 import { isSigningOut, syncDownloadSignal, syncUploadSignal } from "./signout-sync.js";
 import { retainDownloadedCopyOwnership } from "./project-sync-ownership.js";
 import { workspaceContentPath, projectHome } from "./project-storage.js";
-import { syncProjectCalendar } from "./calendar/sync.js";
 import { calendarStore } from "./calendar/store.js";
 import { updateProjectRemote } from "./project-store.js";
+import { syncProjectRecord } from "./back-office/project-records.js";
 import { randomUUID } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readdir, realpath, rm, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
 import type {
   ProjectDetails,
-  ProjectFolder,
   ProjectField,
   ProjectSyncOverview,
   ProjectSyncScope,
   ProjectSyncSettings,
+  ProjectSyncSkipped,
   ProjectSyncState,
   ProjectSyncStatus,
 } from "@legalwork/types/workspace";
@@ -25,9 +26,10 @@ import { announceSyncChange } from "./app-sync-events.js";
 import { isCloudFolder } from "./cloud-folder.js";
 import { isNetworkFolder } from "./folder-location.js";
 import { stopMirrors } from "./legal-storage/mirrors.js";
-import { connectionsChanged, layoutTwo, reviewDocumentPaths, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
-import { projectItemsStorage, type ProjectItemsIndex, type ReviewPaths } from "./project-items-storage.js";
-import { driveReference, findSharedProjectFolder, joinProjectRemote, markSharedFolder, shareProjectFolders, splitProjectRemote, toRemoteFolder } from "./shared-folders.js";
+import { layoutTwo, refreshMirrorDemand, resumeCopies, settleProjects } from "./project-connections.js";
+import { ITEM_NAME_TAKEN, ITEM_NOT_SHARED, itemSyncReport, scheduleProjectItemSync, syncProjectItemRecords, unsentItemChanges } from "./project-item-records.js";
+import { taskStore } from "./task-store.js";
+import { findSharedProjectFolder, joinProjectRemote, markSharedFolder, shareProjectFolders, splitProjectRemote } from "./shared-folders.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { requireIntakeClient, type IntakeClient } from "./eigenwelt-intake.js";
 import { hashInWorker } from "./file-hash-worker.js";
@@ -36,14 +38,10 @@ import { eigenweltProjectStorage, type RemoteFileIndex } from "./eigenwelt-proje
 import {
   createRemoteProject,
   deleteRemoteProject,
-  deleteRemoteProjectConnection,
-  listRemoteProjectConnections,
   listRemoteProjects,
-  putRemoteProjectConnection,
   patchRemoteProject,
   PROJECT_MAX_FILE_BYTES,
   type RemoteProject,
-  type RemoteProjectConnection,
   type RemoteProjectCreate,
 } from "./eigenwelt-projects.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
@@ -56,6 +54,7 @@ import { projectSyncV2, projectSyncV2Limits } from "./project-sync-v2.js";
 import { pendingReviewChanges, reviewDocumentKeys, syncProjectReviews } from "./project-review-sync.js";
 import {
   defaultProjectRoot,
+  ensureProjectId,
   readProjectDetails,
   setProjectSyncId,
   updateProjectDetails,
@@ -73,11 +72,10 @@ import {
 } from "./project-sync-store.js";
 import { reviewRunActive } from "./reviews/service.js";
 import { createLocalProjectFolder, registerLocalProject, renameRegisteredWorkspace, unregisterWorkspaces } from "./routes/workspaces.js";
-import { taskStore } from "./task-store.js";
-import { scheduleTaskSync } from "./task-sync.js";
 import { connectedTaskOrgId } from "./tasks-api.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 import { acknowledgeFirmDataset, newFirmDataset } from "./firm-dataset.js";
+import { recordSyncState } from "./org-policy.js";
 
 /**
  * Eigenwelt Sync for projects (Akten). A project is local until its owner
@@ -94,12 +92,13 @@ import { acknowledgeFirmDataset, newFirmDataset } from "./firm-dataset.js";
  *      removed — or, if changes made here had not reached the firm, kept
  *      back until the member decides;
  *   3. sync each project's Tabular Reviews (project-review-sync.ts), then its
- *      documents (project-file-sync.ts).
+ *      documents (project-file-sync.ts). A layout 2 project's notes and
+ *      reviews are Back Office records instead (project-item-records.ts).
  *
  * What a project carries is its scope: documents, notes, tasks, recordings,
  * details, and Tabular Reviews with the documents they review. Tasks go through the task sync (task-sync.ts), which asks
  * project_links whether a task's project syncs its tasks. Chats never go
- * with a project: each chat is shared on its own, by its own sharing.
+ * anywhere: they stay on the computer where they were written.
  */
 
 /** The platform calls a round makes; injectable so a test can stand in for the platform. */
@@ -112,10 +111,6 @@ export type ProjectSyncPlatform = {
   storage: (client: IntakeClient, projectId: string, index: RemoteFileIndex) => StorageAdapter;
   /** The firm's batch protocol for a project's uploads and deletions, when its server offers one (null: one file at a time). */
   batch?: (client: IntakeClient, projectId: string) => Promise<BatchRemote | null>;
-  /** A layout 2 project's notes and Tabular Reviews at the firm (project-items-storage.ts). */
-  items: (client: IntakeClient, projectId: string, index?: ProjectItemsIndex, reviews?: () => Promise<ReviewPaths>) => StorageAdapter;
-  /** A layout 2 project's shared folder connections at the firm. */
-  connections: { list: typeof listRemoteProjectConnections; put: typeof putRemoteProjectConnection; delete: typeof deleteRemoteProjectConnection };
 };
 
 const REAL_PLATFORM: ProjectSyncPlatform = {
@@ -128,8 +123,6 @@ const REAL_PLATFORM: ProjectSyncPlatform = {
     const limits = await projectSyncV2Limits(client, projectId);
     return limits && projectSyncV2(client, projectId, limits);
   },
-  items: projectItemsStorage,
-  connections: { list: listRemoteProjectConnections, put: putRemoteProjectConnection, delete: deleteRemoteProjectConnection },
 };
 
 export const DEFAULT_PROJECT_SCOPE: ProjectSyncScope = {
@@ -149,8 +142,6 @@ export const DEFAULT_PROJECT_SCOPE: ProjectSyncScope = {
  */
 const layoutTwoScope = (scope: ProjectSyncScope): ProjectSyncScope => ({ ...scope, documents: false });
 const LAYOUT_TWO_SCOPE = layoutTwoScope(DEFAULT_PROJECT_SCOPE);
-/** A layout 2 project's notes, in its own folder. */
-const isNote = (path: string) => /^[^/]+\.md$/i.test(path);
 
 /** Pushes this long after a local change, so a burst is one round; a little longer than a file needs to settle. */
 const CHANGE_DEBOUNCE_MS = 450;
@@ -203,6 +194,8 @@ const pendingRounds = new Map<string, ReturnType<typeof setTimeout>>();
  */
 const roundsAgain = new Map<string, ReadonlySet<string> | null>();
 const watchers = new Map<string, Map<string, FSWatcher>>();
+/** Watchers of layout 2 projects (`<key>\n<workspace>`): their notes and reviews are records. */
+const layoutTwoWatched = new Set<string>();
 /** Per project, its folder as change tracking knows it. */
 const trees = new Map<string, Map<string, LocalTree>>();
 /** The round waiting to start was asked for by local file changes only: it pushes them, nothing else. */
@@ -238,6 +231,9 @@ export function setProjectSyncPoked(config: ServerConfig, live: boolean): void {
 export function configureProjectSync(config: ServerConfig, host: Host): void {
   hosts.set(keyOf(config), host);
 }
+
+/** A project was set up here from its record (Open project): the app reloads its list. */
+export const noteProjectArrived = (config: ServerConfig) => workspacesChanged(config);
 
 /** The project list changed (a project arrived, left or was renamed): the app reloads it. */
 function workspacesChanged(config: ServerConfig): void {
@@ -355,6 +351,8 @@ async function pushOutbox(
       store.completeOutbox(entry.seq);
       pushed += 1;
     } catch (error) {
+      // Cut off by the round's end (the server's run ending, sharing stopped): not a failed attempt; it stays as it was.
+      if (client.signal?.aborted) throw error;
       if (roundStopper(error)) {
         store.failOutbox(entry.seq, messageOf(error));
         throw error;
@@ -407,8 +405,7 @@ async function pushOne(
         ...(link.settings.scope.metadata ? { personalizationPrompt: details.personalizationPrompt ?? "" } : {}),
         ...(folders ? { remote: folders } : {}),
         scope: { ...link.settings.scope, calendar: link.settings.scope.calendar !== false },
-        access: link.settings.access,
-        memberIds: link.settings.memberIds,
+        ...sharingOf(link.settings),
       });
       if (folders && remote.remote === null) {
         const repaired = await platform.patchProject(client, link.projectId, { remote: folders });
@@ -425,21 +422,8 @@ async function pushOne(
         remoteUpdatedAt: remote.updatedAt,
         lastError: null,
       });
-      // Each connection on its own: one the firm refuses does not keep the others back.
-      for (const folder of details.folders ?? []) {
-        if (folder.shared) await pushConnection(config, platform, client, link, folder.id).catch((error: unknown) => {
-          if (roundStopper(error)) throw error;
-          store.enqueue(link.projectId, { kind: "connection", id: folder.id });
-        });
-      }
       return;
     }
-    case "connection":
-      await pushConnection(config, platform, client, link, op.id);
-      return;
-    case "connection-removed":
-      await platform.connections.delete(client, projectId, op.id);
-      return;
     case "remote": {
       const result = await platform.patchProject(client, projectId, { remote: op.remote, changedAt: op.changedAt });
       if (result.project && result.project.remote == null) throw new ApiError(503, "project_remote_upgrade_required", "The team service needs an update before folder mappings can sync.");
@@ -459,20 +443,15 @@ async function pushOne(
       });
       return;
     case "settings":
+      // What it syncs is the owner's alone; who has it goes only when it changed.
       await platform.patchProject(client, projectId, {
-        access: op.settings.access,
-        memberIds: op.settings.memberIds,
-        scope: op.settings.scope,
+        ...(op.sharing === false ? {} : sharingOf(op.settings)),
+        ...(link.role === "owner" ? { scope: op.settings.scope } : {}),
       });
       return;
   }
 }
 
-/**
- * A shared connection goes to the firm as it is now, at its place in the
- * list. Gone or shared no more meanwhile, nothing goes: its own change
- * follows. Refused (not this member's to share), it stays on this computer.
- */
 /**
  * This computer's own folders that a synced project shares from a drive or a
  * sync app carry its marker, for colleagues' computers to know them by
@@ -489,53 +468,6 @@ async function markSharedFolders(config: ServerConfig, link: ProjectLink): Promi
   }
 }
 
-async function pushConnection(config: ServerConfig, platform: ProjectSyncPlatform, client: IntakeClient, link: ProjectLink, id: string): Promise<void> {
-  const workspace = workspaceOf(config, link.workspaceId);
-  const folders = workspace ? (await readProjectDetails(workspace.path)).folders ?? [] : [];
-  const position = folders.findIndex((folder) => folder.id === id);
-  const folder = folders[position];
-  if (!workspace || !folder?.shared) return;
-  // A folder on a network drive or in a sync app goes as where it is, never its files: colleagues open it there.
-  const reference = folder.kind === "local" && folder.path ? await driveReference(folder.path, id, position === 0) : undefined;
-  const connection: RemoteProjectConnection | undefined = folder.kind !== "local"
-    ? { id, position, kind: folder.kind, name: folder.name, folderId: folder.folderId ?? null, remote: folder.remote ?? null }
-    : reference ? { id, position, kind: "cloud", name: folder.name, folderId: null, remote: toRemoteFolder(reference) } : undefined;
-  if (!connection) return;
-  try {
-    await platform.connections.put(client, link.projectId, connection);
-  } catch (error) {
-    if (!(error instanceof ApiError && error.status === 403)) throw error;
-    await updateProjectFolders(workspace.path, (current) => current.map((entry) => entry.id === id ? { ...entry, shared: false } : entry));
-  }
-}
-
-/**
- * The connections the firm has for a layout 2 project: this computer's
- * folders, plus those shared with the project, without those taken off here.
- * A connection shared no more leaves; its own folders stay where they are.
- */
-async function pullConnections(config: ServerConfig, platform: ProjectSyncPlatform, client: IntakeClient, store: ProjectSyncStore, link: ProjectLink, workspace: WorkspaceInfo): Promise<void> {
-  if (store.pendingOps(link.projectId).some((op) => op.kind === "connection" || op.kind === "connection-removed" || op.kind === "create")) return;
-  const details = await readProjectDetails(workspace.path);
-  const removed = new Set(details.removedSharedFolders ?? []);
-  const firm = (await platform.connections.list(client, link.projectId)).sort((a, b) => a.position - b.position).flatMap((connection): ProjectFolder[] =>
-    removed.has(connection.id) ? [] : [{ id: connection.id, kind: connection.kind, name: connection.name, ...(connection.folderId ? { folderId: connection.folderId } : {}), ...(connection.remote ? { remote: connection.remote } : {}), shared: true }]);
-  const current = details.folders ?? [];
-  const next = [
-    ...current.flatMap((folder) => {
-      if (!folder.shared) return [folder];
-      const theirs = firm.find((entry) => entry.id === folder.id);
-      // This computer's own folder on a drive stays as it is here; no longer at the firm, it is shared no more.
-      if (folder.kind === "local") return [theirs ? folder : { ...folder, shared: false }];
-      return theirs ? [{ ...theirs, ...(folder.path ? { path: folder.path } : {}) }] : [];
-    }),
-    ...firm.filter((entry) => !current.some((folder) => folder.id === entry.id)),
-  ];
-  if (JSON.stringify(next) === JSON.stringify(current)) return;
-  await updateProjectFolders(workspace.path, () => next);
-  await connectionsChanged(config, workspace);
-}
-
 async function pushPersonalization(platform: ProjectSyncPlatform, client: IntakeClient, projectId: string, prompt: string, changedAt?: string): Promise<void> {
   const result = await platform.patchProject(client, projectId, { personalizationPrompt: prompt, changedAt });
   if (result.project && (result.project.personalizationPrompt === undefined || (result.project.scope.metadata && result.project.personalizationPrompt === null))) {
@@ -546,11 +478,12 @@ async function pushPersonalization(platform: ProjectSyncPlatform, client: Intake
 // --- Pull ------------------------------------------------------------------------
 
 /** A registered local project whose folder already carries this firm project's id. */
-async function registeredCopy(config: ServerConfig, store: ProjectSyncStore, projectId: string, sharedFolder?: string): Promise<WorkspaceInfo | null> {
+async function registeredCopy(config: ServerConfig, store: ProjectSyncStore, projectId: string, sharedFolder?: string, owner = false): Promise<WorkspaceInfo | null> {
   for (const workspace of config.workspaces) {
     if (store.linkByWorkspace(workspace.id)) continue;
     const details = await readProjectDetails(workspace.path).catch(() => null);
-    if (details?.syncProjectId === projectId) return workspace;
+    // Also the owner's own project of this id that is not at the firm yet (a colleague opened its record first).
+    if (details?.syncProjectId === projectId || (owner && details?.projectId === projectId)) return workspace;
     // One of the member's own projects already is the project's shared folder.
     if (sharedFolder && resolve(workspaceContentPath(workspace)) === resolve(sharedFolder)) return workspace;
   }
@@ -604,6 +537,16 @@ async function applyRemoteDetails(config: ServerConfig, store: ProjectSyncStore,
 }
 
 /**
+ * The firm's details, then the project's record brought to them: what an older
+ * LegalWork version wrote to the firm's `projects.fields` goes into the record,
+ * and what the record has goes back (docs/project-sync.md, "Project records").
+ */
+async function applyRemoteProjectDetails(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink, workspace: WorkspaceInfo, remote: RemoteProject): Promise<void> {
+  await applyRemoteDetails(config, store, link, workspace, remote);
+  await syncProjectRecord(config, workspace).catch(() => undefined);
+}
+
+/**
  * A project of the firm this machine does not have yet. It is recognised in a
  * folder that already carries its id before a new folder is made for it, so
  * an interrupted arrival or a reinstall never leaves two copies of one Akte.
@@ -616,7 +559,7 @@ async function applyRemoteDetails(config: ServerConfig, store: ProjectSyncStore,
 async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: string, remote: RemoteProject): Promise<boolean> {
   // The project's folder on a network drive or in a cloud service, when this computer has it too.
   const shared = remote.remote && remote.layout !== 2 ? await findSharedProjectFolder(remote.remote).catch(() => undefined) : undefined;
-  let registered = await registeredCopy(config, store, remote.id, shared);
+  let registered = await registeredCopy(config, store, remote.id, shared, remote.role === "owner");
   if (registered && remote.role !== "owner") {
     if (store.isRemoved(remote.id)) return false;
     const offer = store.offer(remote.id);
@@ -670,7 +613,7 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
     origin,
     role: remote.role,
     ownerUserId: remote.ownerUserId,
-    settings: { access: remote.access, memberIds: remote.memberIds, scope: remote.scope },
+    settings: remoteSettings(remote),
     confirmed: true,
     remoteUpdatedAt: remote.updatedAt,
     filesReconciledAt: null,
@@ -681,14 +624,13 @@ async function arrive(config: ServerConfig, store: ProjectSyncStore, orgId: stri
     report: null,
   };
   store.saveLink(link);
+  // The member's own folder used as their copy: from now on it is this project, with its id.
+  if (registered) await ensureProjectId(workspace.path, remote.id);
   if (remote.layout === 2) await updateProjectFolders(workspace.path, (folders) => folders);
   // A layout 2 copy is its own folder only: that is what sync made, and may take away again.
   if (origin === "remote") store.ownCopy(workspace.id, remote.id, await canonicalFilePath(remote.layout === 2 ? workspace.path : workspaceContentPath(workspace)));
-  if (remote.scope.metadata) await applyRemoteDetails(config, store, link, workspace, remote);
+  if (remote.scope.metadata) await applyRemoteProjectDetails(config, store, link, workspace, remote);
   if (remote.remote && remote.layout !== 2) await applyRemoteFolders(workspace, remote.remote);
-  const tasks = await taskStore(config);
-  tasks.linkRemoteProjectTasks(remote.id, workspace.id);
-  if (remote.scope.tasks) tasks.publishProjectTasks(workspace.id);
   return true;
 }
 
@@ -711,9 +653,7 @@ async function applyRemote(config: ServerConfig, store: ProjectSyncStore, link: 
   const pending = store.pendingOps(link.projectId);
   const settings = pending.some((op) => op.kind === "settings")
     ? link.settings
-    : { access: remote.access, memberIds: remote.memberIds, scope: remote.scope };
-  const tasks = await taskStore(config);
-  if (settings.scope.tasks && !link.settings.scope.tasks) tasks.publishProjectTasks(link.workspaceId);
+    : remoteSettings(remote);
   if (link.state === "revoked") {
     // Given access again after a while without it (its owner may have stopped
     // syncing it, which empties the firm's copy): what both sides last agreed
@@ -742,7 +682,7 @@ async function applyRemote(config: ServerConfig, store: ProjectSyncStore, link: 
     await applyRemoteFolders(workspace, remote.remote);
   }
   if (settings.scope.metadata && (await folderAvailable(workspace.path))) {
-    await applyRemoteDetails(config, store, { ...link, settings }, workspace, remote);
+    await applyRemoteProjectDetails(config, store, { ...link, settings }, workspace, remote);
   }
 }
 
@@ -758,19 +698,24 @@ async function localChanges(config: ServerConfig, store: ProjectSyncStore, link:
   const items = workspace ? await layoutTwo(workspace) !== null : false;
   root = workspace ? filesRoot(workspace, items) : root;
   const supportAvailable = await folderAvailable(stateRoot);
-  const pending = store.pendingOps(link.projectId).length + (await calendarStore(config)).pending(link.workspaceId).length
-    + (supportAvailable && link.settings.scope.reviews ? await pendingReviewChanges(stateRoot, store.reviewBase(link.projectId)) : 0);
+  const pending = store.pendingOps(link.projectId).length
+    + (supportAvailable && !items && link.settings.scope.reviews ? await pendingReviewChanges(stateRoot, store.reviewBase(link.projectId)) : 0);
   const owned = store.ownedCopy(link.workspaceId);
   // After a successful content deletion, missing files are the completed cleanup
   // phase, not an offline drive. Retain any newly queued support changes.
   if (link.origin === "remote" && owned?.projectId === link.projectId && owned.contentRemoved) return { pending, available: true };
   if (!supportAvailable || (!items && !await folderAvailable(root))) return { pending, available: false };
+  // A layout 2 project: what of its notes and reviews the firm lacks, and its own folder, which never syncs.
+  if (items && workspace) {
+    const own = (await readdir(join(workspace.path, "files"), { recursive: true, withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile() && !syncExcluded(entry.name)).length;
+    return { pending: pending + await unsentItemChanges(config, workspace, link.orgId) + own, available: true };
+  }
   const block = workspace ? await fileSharingBlock(workspace) : await isCloudFolder(root) ? "cloud_folder" : undefined;
   const scope = folderSettings(link.settings, block).scope;
   const base = store.fileBase(link.projectId).entries();
-  const reviewed = block || items ? undefined : await reviewedDocuments(scope, stateRoot);
-  const attached = block || items ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
-  const includes = (path: string) => items ? isNote(path) : scopeIncludes(scope, path, reviewed, attached);
+  const reviewed = block ? undefined : await reviewedDocuments(scope, stateRoot);
+  const attached = block ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
+  const includes = (path: string) => scopeIncludes(scope, path, reviewed, attached);
   const seen = new Set<string>();
   let changed = 0;
   const folders = [root];
@@ -779,7 +724,7 @@ async function localChanges(config: ServerConfig, store: ProjectSyncStore, link:
     for (const item of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
       if (syncExcluded(item.name)) continue;
       const abs = join(folder, item.name);
-      if (item.isDirectory() && !items) folders.push(abs);
+      if (item.isDirectory()) folders.push(abs);
       if (!item.isFile()) continue;
       const path = abs.slice(root.length + 1).split(sep).join("/").normalize("NFC");
       if (!includes(path)) continue;
@@ -792,19 +737,18 @@ async function localChanges(config: ServerConfig, store: ProjectSyncStore, link:
     }
   }
   for (const key of base.keys()) if (!seen.has(key)) changed += 1;
-  // A layout 2 copy's own folder never syncs: what is in it is only here.
-  if (items && workspace) changed += (await readdir(join(workspace.path, "files"), { recursive: true, withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile() && !syncExcluded(entry.name)).length;
   return { pending: changed + pending, available: true };
 }
 
 /** The project stays here as a local project: nothing about it syncs any more. */
 async function keepAsLocal(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink): Promise<void> {
   const workspace = workspaceOf(config, link.workspaceId);
-  (await taskStore(config)).keepProjectTasksLocal(link.workspaceId);
-  (await calendarStore(config)).withdraw(link.workspaceId, true);
+  (await calendarStore(config)).keepAsOwn(link.workspaceId);
   // A member's own folder may be the owner's too (a shared drive): its id is not the member's to clear.
   const ownFolder = link.origin === "local" && link.role !== "owner";
-  if (workspace && !ownFolder && (await folderAvailable(workspace.path))) await setProjectSyncId(workspace.path, null);
+  if (workspace && !ownFolder && (await folderAvailable(workspace.path))) await setProjectSyncId(workspace.path, null, link.role !== "owner");
+  // A colleague's copy kept here is a project of its own now, with an id (and record) of its own.
+  else if (workspace && ownFolder && (await folderAvailable(workspace.path))) await ensureProjectId(workspace.path, randomUUID());
   store.discardOutbox(link.projectId);
   store.removeLink(link.workspaceId);
   workspacesChanged(config);
@@ -847,7 +791,6 @@ async function removeCopies(config: ServerConfig, store: ProjectSyncStore, links
 /** The copy's folder goes; its workspace, still listed, is returned. */
 async function removeCopyFolder(config: ServerConfig, store: ProjectSyncStore, link: ProjectLink, preserveUnowned: boolean): Promise<WorkspaceInfo | null> {
   const workspace = workspaceOf(config, link.workspaceId);
-  (await calendarStore(config)).withdraw(link.workspaceId, false);
   if (workspace && await layoutTwo(workspace)) {
     // A layout 2 copy is its own folder only; its connections' folders are never its to delete. It goes only when
     // sync made it and nothing in it is only here (files in its own folder, notes not synced yet); else it stays, as unowned folders do.
@@ -1027,29 +970,53 @@ async function syncDocuments(
   // A project leaves sync only when it is removed from the list (noteProjectRemoved),
   // never because a server with another project list does not know it.
   const workspace = workspaceOf(config, link.workspaceId);
-  // A layout 2 project syncs its notes and reviews as items, and its shared connections.
+  // A layout 2 project syncs its recordings; its notes, reviews and folder connections are records (project-item-records.ts).
   const items = workspace ? await layoutTwo(workspace) !== null : false;
   if (!workspace || !(await folderAvailable(items ? workspace.path : workspaceContentPath(workspace)))) return settled;
+  /** The firm no longer has it for us (the next pull says how: `hidden`), or its server no longer offers the batch protocol (the next round asks again). */
+  const failed = (error: unknown) => {
+    if (roundStopper(error)) throw error;
+    if (error instanceof ApiError && error.status === 404) {
+      store.updateLink(link.workspaceId, { filesReconciledAt: null, lastError: messageOf(error) });
+      settled.stale = true;
+      return settled;
+    }
+    store.updateLink(link.workspaceId, { lastError: messageOf(error) });
+    return settled;
+  };
+  if (items) {
+    try {
+      // Its recordings go as its own, through the firm's project storage: never through a folder.
+      const recordings = link.settings.scope.recordings ? await syncRecordings(config, platform, client, store, link, workspace, runner, uploadOnly) : null;
+      for (const conflict of recordings?.conflicts ?? []) store.addConflict(link.projectId, conflict.path, conflict.copyPath);
+      if (recordings && recordings.downloaded + recordings.removedLocal + recordings.conflicts.length > 0) contentChanged(config, link.workspaceId);
+      settled.stale = Boolean(recordings && (recordings.stale || recordings.conflicts.length > 0));
+      settled.waiting = recordings?.waiting ?? false;
+      store.updateLink(link.workspaceId, {
+        allowDeletions: recordings && recordings.heldDeletions > 0 ? link.allowDeletions : false,
+        lastSyncAt: Date.now(),
+        lastError: null,
+        report: { pending: recordings?.pending ?? 0, skipped: recordings?.skipped.map(({ path, reason }) => ({ path, reason })) ?? [], heldDeletions: recordings?.heldDeletions ?? 0 },
+      });
+    } catch (error) {
+      return failed(error);
+    }
+    return settled;
+  }
   const block = await fileSharingBlock(workspace);
-  const scope = items ? layoutTwoScope(link.settings.scope) : folderSettings(link.settings, block).scope;
-  // A layout 2 project's connections come along even when nothing else does.
-  if (!items && !scope.documents && !scope.notes && !scope.recordings && !scope.reviews && scope.calendar === false) {
+  const scope = folderSettings(link.settings, block).scope;
+  if (!scope.documents && !scope.notes && !scope.recordings && !scope.reviews && scope.calendar === false) {
     store.updateLink(link.workspaceId, { lastSyncAt: Date.now(), lastError: null, report: null });
     return settled;
   }
-  // Items are listed whole each round: nothing says when they changed.
-  const reconcile = !uploadOnly && (items || link.filesReconciledAt === null || link.filesReconciledAt !== link.remoteUpdatedAt);
-  if (scope.recordings && !items) await exportRecordings(config, store, link, workspaceContentPath(workspace));
+  const reconcile = !uploadOnly && (link.filesReconciledAt === null || link.filesReconciledAt !== link.remoteUpdatedAt);
+  if (scope.recordings) await exportRecordings(config, store, link, workspaceContentPath(workspace));
   if (!scope.reviews) store.clearReviewBase(link.projectId);
   let rewound = false;
   const index: RemoteFileIndex = { ...store.remoteIndex(link.projectId), rewound: () => { rewound = true; } };
   // One listing for the round: its reviews and its documents.
-  const remote = items
-    ? platform.items(client, link.projectId, { ...store.itemsIndex(link.projectId), rewound: () => { rewound = true; } }, () => reviewDocumentPaths(config, workspaceOf(config, link.workspaceId) ?? workspace))
-    : platform.storage(client, link.projectId, index);
+  const remote = platform.storage(client, link.projectId, index);
   try {
-    if (items && !uploadOnly) await pullConnections(config, platform, client, store, link, workspace);
-    if (items) await mkdir(join(workspace.path, "Notes"), { recursive: true });
     if (reconcile && remote.listFiles) {
       // Listed first: if the firm's server went back in time (an older backup restored), what both
       // sides agreed before no longer holds there. Forgotten, its older versions become conflicts
@@ -1074,13 +1041,12 @@ async function syncDocuments(
         })
       : null;
     // Reviews and calendar attachments must not re-enable document copying.
-    const reviewed = block || items ? undefined : await reviewedDocuments(scope, workspace.path);
-    const attached = block || items ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
-    const root = resolve(filesRoot(workspace, items));
-    // Change tracking and the batch protocol serve a folder of documents; a layout 2 project's notes are a handful of items.
-    const tree = items ? null : localTree(config, link, workspace, root);
+    const reviewed = block ? undefined : await reviewedDocuments(scope, workspace.path);
+    const attached = block ? undefined : new Set((await calendarStore(config)).list(link.workspaceId).flatMap(item => item.attachmentPaths.map(fileKey)));
+    const root = resolve(workspaceContentPath(workspace));
+    const tree = localTree(config, link, workspace, root);
     const quietKey = `${keyOf(config)}\n${link.workspaceId}`;
-    const seen = () => JSON.stringify([tree?.version, link.settings, link.filesReconciledAt, link.allowDeletions, scope, reviewed && [...reviewed].sort(), attached && [...attached].sort()]);
+    const seen = () => JSON.stringify([tree.version, link.settings, link.filesReconciledAt, link.allowDeletions, scope, reviewed && [...reviewed].sort(), attached && [...attached].sort()]);
     const reviewsIdle = reviews === null || (reviews.uploaded + reviews.downloaded + reviews.removedLocal + reviews.removedRemote === 0 && !reviews.stale && reviews.pending === 0);
     if (tracked && !reconcile && reviewsIdle && quiet.get(quietKey) === seen()) {
       store.updateLink(link.workspaceId, { lastSyncAt: Date.now() });
@@ -1088,39 +1054,28 @@ async function syncDocuments(
     }
     const files = await syncProjectFiles({
       enabled: block === undefined || scope.notes || scope.recordings,
-      batch: !items && platform.batch ? await platform.batch(client, link.projectId) : null,
-      ...(tree ? {
-        localFiles: () => tree.entries(!tracked),
-        hash: async (file: LocalEntry) => {
-          const sha256 = tree.knownHash(file) ?? (await hashInWorker(file.abs, client.signal));
-          tree.rememberHash(file, sha256);
-          return sha256;
-        },
-        onWrite: (path: string, after: { size: number; mtimeMs: number } | null) => tree.wrote(path, after),
-      } : {}),
+      batch: platform.batch ? await platform.batch(client, link.projectId) : null,
+      localFiles: () => tree.entries(!tracked),
+      hash: async (file: LocalEntry) => {
+        const sha256 = tree.knownHash(file) ?? (await hashInWorker(file.abs, client.signal));
+        tree.rememberHash(file, sha256);
+        return sha256;
+      },
+      onWrite: (path: string, after: { size: number; mtimeMs: number } | null) => tree.wrote(path, after),
       settleMs: SETTLE_MS,
       root,
       stateRoot: workspace.path,
       remote,
       base: store.fileBase(link.projectId),
-      includes: (path) => items ? scope.notes && isNote(path) : scopeIncludes(scope, path, reviewed, attached),
-      shallow: items,
+      includes: (path) => scopeIncludes(scope, path, reviewed, attached),
       reconcile,
       signal: client.signal,
       allowDeletions: link.allowDeletions,
       label,
       maxFileBytes: PROJECT_MAX_FILE_BYTES,
     });
-    // A layout 2 project's recordings go as its own, through the firm's project storage: never through a folder.
-    const recordings = items && scope.recordings ? await syncRecordings(config, platform, client, store, link, workspace, runner, uploadOnly) : null;
-    for (const conflict of [...files.conflicts, ...recordings?.conflicts ?? []]) store.addConflict(link.projectId, conflict.path, conflict.copyPath);
-    const arrivedHere = files.downloaded + files.removedLocal + files.conflicts.length + (reviews ? reviews.downloaded + reviews.removedLocal : 0)
-      + (recordings ? recordings.downloaded + recordings.removedLocal : 0);
-    if (arrivedHere > 0) {
-      const counts = contentRevisions.get(keyOf(config)) ?? new Map<string, number>();
-      counts.set(link.workspaceId, (counts.get(link.workspaceId) ?? 0) + 1);
-      contentRevisions.set(keyOf(config), counts);
-    }
+    for (const conflict of files.conflicts) store.addConflict(link.projectId, conflict.path, conflict.copyPath);
+    if (files.downloaded + files.removedLocal + files.conflicts.length + (reviews ? reviews.downloaded + reviews.removedLocal : 0) > 0) contentChanged(config, link.workspaceId);
     const moved = (result: { uploaded: number; downloaded: number; removedLocal: number; removedRemote: number } | null) =>
       result !== null && result.uploaded + result.downloaded + result.removedLocal + result.removedRemote > 0;
     const stale = files.stale || (reviews?.stale ?? false);
@@ -1137,27 +1092,32 @@ async function syncDocuments(
       lastSyncAt: Date.now(),
       lastError: null,
       report: {
-        pending: files.pending + (reviews?.pending ?? 0) + (recordings?.pending ?? 0),
-        skipped: [...files.skipped, ...recordings?.skipped ?? []].map(({ path, reason }) => ({ path, reason })),
-        heldDeletions: files.heldDeletions + (recordings?.heldDeletions ?? 0),
+        pending: files.pending + (reviews?.pending ?? 0),
+        skipped: files.skipped.map(({ path, reason }) => ({ path, reason })),
+        heldDeletions: files.heldDeletions,
       },
     });
     if (moved(reviews)) scheduleProjectSync(config);
     const after = store.linkByWorkspace(link.workspaceId);
-    if (nothingLeft && after) quiet.set(quietKey, JSON.stringify([tree?.version, after.settings, after.filesReconciledAt, after.allowDeletions, scope, reviewed && [...reviewed].sort(), attached && [...attached].sort()]));
+    if (nothingLeft && after) quiet.set(quietKey, JSON.stringify([tree.version, after.settings, after.filesReconciledAt, after.allowDeletions, scope, reviewed && [...reviewed].sort(), attached && [...attached].sort()]));
     else quiet.delete(quietKey);
   } catch (error) {
-    if (roundStopper(error)) throw error;
-    if (error instanceof ApiError && error.status === 404) {
-      // The firm no longer has it for us (the next pull says how: `hidden`), or
-      // its server no longer offers the batch protocol (the next round asks again).
-      store.updateLink(link.workspaceId, { filesReconciledAt: null, lastError: messageOf(error) });
-      settled.stale = true;
-      return settled;
-    }
-    store.updateLink(link.workspaceId, { lastError: messageOf(error) });
+    return failed(error);
   }
   return settled;
+}
+
+/** Sync changed a project's files here: the app reloads what shows them. */
+function contentChanged(config: ServerConfig, workspaceId: string): void {
+  const counts = contentRevisions.get(keyOf(config)) ?? new Map<string, number>();
+  counts.set(workspaceId, (counts.get(workspaceId) ?? 0) + 1);
+  contentRevisions.set(keyOf(config), counts);
+}
+
+/** A pass of a layout 2 project's notes and reviews changed them here (project-item-records.ts), or what it reports: the app hears of it now. */
+export function noteProjectItemsSynced(config: ServerConfig, workspaceId: string, changedHere: boolean): void {
+  if (changedHere) contentChanged(config, workspaceId);
+  announceSyncChange(config, "projects");
 }
 
 /** The project's folder as change tracking knows it, with its watcher running before it is read. */
@@ -1181,9 +1141,12 @@ function localTree(config: ServerConfig, link: ProjectLink, workspace: Workspace
 /** One full round, now. Concurrent callers share the round in flight. */
 export function runProjectSync(
   config: ServerConfig,
-  options: { platform?: ProjectSyncPlatform; uploadOnly?: boolean; push?: boolean; tracked?: boolean; only?: ReadonlySet<string>; changed?: boolean } = {},
+  options: { platform?: ProjectSyncPlatform; uploadOnly?: boolean; push?: boolean; tracked?: boolean; only?: ReadonlySet<string>; changed?: boolean; signal?: AbortSignal } = {},
 ): Promise<ProjectSyncResult> {
   const key = keyOf(config);
+  // The server run it belongs to (sync-work.ts): once it ended, no round starts.
+  const run = syncWorkSignal(config, options.signal);
+  if (run.aborted) return Promise.resolve({ ran: false, pushed: 0, pulled: 0, arrived: 0, removed: 0, error: null });
   const inFlight = rounds.get(key);
   if (isSigningOut(config) && !options.uploadOnly) return inFlight?.promise ?? Promise.resolve({ ran: false, pushed: 0, pulled: 0, arrived: 0, removed: 0, error: null });
   if (inFlight) {
@@ -1198,16 +1161,17 @@ export function runProjectSync(
   if (pending) clearTimeout(pending);
   pendingRounds.delete(key);
   const controller = new AbortController(), uploadOnly = options.uploadOnly === true;
-  const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config)]);
+  // The server stopping ends it too, uploads and downloads in flight included.
+  const signal = AbortSignal.any([controller.signal, uploadOnly ? syncUploadSignal(config) : syncDownloadSignal(config), run]);
   const round = runRound(config, options.platform ?? REAL_PLATFORM, uploadOnly, signal, options.push === true, options.tracked === true, options.only, options.changed === true).finally(() => {
     if (rounds.get(key)?.promise === round) rounds.delete(key);
     const again = roundsAgain.get(key);
     roundsAgain.delete(key);
-    if (again) scheduleProjectSync(config, 0, false, again, true);
-    else if (again === null) scheduleProjectSync(config, 0);
+    if (again) scheduleProjectSync(config, 0, false, again, true, run);
+    else if (again === null) scheduleProjectSync(config, 0, false, undefined, false, run);
   });
   rounds.set(key, { promise: round, controller, uploadOnly });
-  return round;
+  return syncWork(config, "project sync round", round);
 }
 
 /**
@@ -1219,14 +1183,11 @@ export function runProjectSync(
 async function refillNewDataset(config: ServerConfig, store: ProjectSyncStore, orgId: string): Promise<void> {
   const dataset = await newFirmDataset(config, "projects");
   if (dataset?.orgId !== orgId) return;
-  const calendar = await calendarStore(config);
   for (const link of store.links(orgId)) {
     store.clearFileBase(link.projectId);
     store.clearReviewBase(link.projectId);
     store.remoteIndex(link.projectId).clear();
-    store.itemsIndex(link.projectId).clear();
     store.updateLink(link.workspaceId, { filesReconciledAt: null });
-    calendar.resendAll(link.workspaceId);
     if (link.role === "owner" && link.state === "active" && link.confirmed && !store.pendingOps(link.projectId).some((op) => op.kind === "create"))
       store.enqueue(link.projectId, { kind: "create" });
   }
@@ -1241,12 +1202,16 @@ async function refillNewDataset(config: ServerConfig, store: ProjectSyncStore, o
  * settled where their mirrors are. A problem here leaves
  * the projects' own sync be.
  */
-async function syncLegalStorage(config: ServerConfig): Promise<void> {
+async function syncLegalStorage(config: ServerConfig, signal: AbortSignal): Promise<void> {
   try {
     // The mirrors sync on their own timer; a round keeps what they are for, and where projects find them.
+    // The server's run ended: the steps left are the next start's.
+    if (signal.aborted) return;
     await refreshMirrorDemand(config);
+    if (signal.aborted) return;
     await settleProjects(config);
-    await resumeCopies(config);
+    if (signal.aborted) return;
+    await resumeCopies(config, signal);
   } catch (error) {
     console.warn("[legal-storage] LegalStorage could not sync this round.", messageOf(error));
   }
@@ -1275,6 +1240,7 @@ async function runRound(
   const store = await projectSyncStore(config);
   const followUp = { stale: false, waiting: false, links: new Set<string>() };
   const local = uploadOnly || push;
+  const held = await syncHeld(config);
   try {
     const client: IntakeClient = { ...requireIntakeClient(connection), signal };
     addresses.set(key, client.platformURL);
@@ -1285,10 +1251,10 @@ async function runRound(
       return target.platformURL === client.platformURL ? target.platformToken : null;
     };
     signal.throwIfAborted();
-    if (!local) await refillNewDataset(config, store, orgId);
+    if (!local && !held) await refillNewDataset(config, store, orgId);
     if (!local) for (const workspace of config.workspaces) await recordProject(config, workspace);
-    result.pushed = await pushOutbox(config, platform, client, store);
-    if (!local) {
+    if (!held) result.pushed = await pushOutbox(config, platform, client, store);
+    if (!local && !held) {
       const pull = await pullChanges(config, platform, client, store, orgId);
       result.pulled = pull.pulled;
       result.arrived = pull.arrived;
@@ -1302,14 +1268,10 @@ async function runRound(
     const scope = only && changed && !local
       ? new Set([...only, ...store.links(orgId).filter(moved).map((link) => link.workspaceId)])
       : only;
-    for (const link of store.links(orgId)) {
+    for (const link of held ? [] : store.links(orgId)) {
       signal.throwIfAborted();
       if (link.state !== "active" || !link.confirmed) continue;
       if (scope && !scope.has(link.workspaceId)) continue;
-      if (platform === REAL_PLATFORM) {
-        try { await syncProjectCalendar(config, client, link, local); }
-        catch (error) { if (!(error instanceof ApiError && error.status === 404)) throw error; /* An older platform may not have the calendar API yet. Keep the outbox and continue document sync. */ }
-      }
       await markSharedFolders(config, link);
       const settled = await syncDocuments(config, platform, client, store, link, runner, local, tracked);
       followUp.stale ||= settled.stale;
@@ -1317,19 +1279,10 @@ async function runRound(
       if (settled.stale || settled.waiting) followUp.links.add(link.workspaceId);
       // Gone through as the firm's list had it: a poke's round leaves it alone until that moves.
       else if (!local && store.linkByWorkspace(link.workspaceId)?.lastError === null) walked.set(`${key}\n${link.workspaceId}`, link.remoteUpdatedAt);
-      if (platform === REAL_PLATFORM) {
-        const pendingCalendar = (await calendarStore(config)).pending(link.workspaceId).length;
-        const report = store.linkByWorkspace(link.workspaceId)?.report;
-        if (pendingCalendar > 0) store.updateLink(link.workspaceId, { report: { pending: (report?.pending ?? 0) + pendingCalendar, skipped: report?.skipped ?? [], heldDeletions: report?.heldDeletions ?? 0 } });
-      }
     }
     signal.throwIfAborted();
     roundStates.set(key, { offline: false, error: null, at: Date.now() });
     if (!local && !only) wholeAt.set(key, Date.now());
-    // Tasks published this round go up with the task sync (which waits for a
-    // project's first upload before sending its tasks); a project that
-    // arrived brings its tasks down with it.
-    if (!uploadOnly && (result.arrived > 0 || (await taskStore(config)).outboxSize() > 0)) scheduleTaskSync(config);
   } catch (error) {
     result.error = messageOf(error);
     roundStates.set(key, { offline: unreachable(error), error: result.error, at: Date.now() });
@@ -1341,7 +1294,7 @@ async function runRound(
     }
   }
   // Last, so the folders of projects that arrived this round are there already; also when the round failed.
-  if (!local && !only && !signal.aborted) await syncLegalStorage(config);
+  if (!local && !only && !signal.aborted) await syncLegalStorage(config, signal);
   if (platform === REAL_PLATFORM && !local && !only && !signal.aborted) {
     try { await syncCalendarSubscriptions(config); }
     catch (error) { result.error ??= messageOf(error); }
@@ -1384,8 +1337,22 @@ async function runRound(
  * `changed`: the firm poked; the round takes the projects its list says
  * changed. Any other reason pending makes it a round for all of them.
  */
-export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHANGE_DEBOUNCE_MS, push = false, only?: ReadonlySet<string>, changed = false): void {
+/** The firm rounds in the background go to: the real one, unless the timer was started with another (a test's). */
+const backgroundPlatforms = new Map<string, ProjectSyncPlatform>();
+
+/** Rounds waiting to start for this computer do not start (its work stops: sync-work.ts). */
+function cancelScheduledProjectSync(config: ServerConfig): void {
   const key = keyOf(config);
+  clearTimeout(pendingRounds.get(key));
+  for (const waiting of [pendingRounds, roundsAgain, pushOnly, retryOnly]) waiting.delete(key);
+  changedToo.delete(key);
+}
+onSyncWorkStop(cancelScheduledProjectSync);
+
+export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHANGE_DEBOUNCE_MS, push = false, only?: ReadonlySet<string>, changed = false, signal?: AbortSignal): void {
+  const key = keyOf(config);
+  // The run of the work that asks (sync-work.ts) ended: no timer.
+  if (syncWorkSignal(config, signal).aborted) return;
   const pending = pendingRounds.get(key);
   if (pending) clearTimeout(pending);
   pushOnly.set(key, push && (!pending || pushOnly.get(key) === true));
@@ -1410,7 +1377,7 @@ export function scheduleProjectSync(config: ServerConfig, delayMs: number = CHAN
       roundsAgain.set(key, scope && byPoke && before !== null ? new Set([...before ?? [], ...scope]) : null);
       return;
     }
-    void runProjectSync(config, { push: pushing, tracked: true, only: scope, changed: byPoke }).catch(() => undefined);
+    void runProjectSync(config, { platform: backgroundPlatforms.get(key), push: pushing, tracked: true, only: scope, changed: byPoke }).catch(() => undefined);
   // The firm said it is busy (429): no background round before the time it named.
   }, Math.max(delayMs, busyMs(key)));
   timer.unref?.();
@@ -1425,11 +1392,14 @@ function refreshWatchers(config: ServerConfig, links: ProjectLink[], layouts: Ma
   const wanted = new Map<string, string>();
   for (const link of links) {
     const workspace = link.state === "active" ? workspaceOf(config, link.workspaceId) : null;
-    // A layout 2 project's notes and reviews are in its own folder; its connections' mirrors watch themselves.
-    if (workspace && layouts.get(workspace.id)) wanted.set(link.workspaceId, workspace.path);
-    else if (workspace) {
+    // A layout 2 project's notes, reviews and recordings are in its own folder; its connections' mirrors watch themselves.
+    if (workspace && layouts.get(workspace.id)) {
+      wanted.set(link.workspaceId, workspace.path);
+      layoutTwoWatched.add(`${key}\n${link.workspaceId}`);
+    } else if (workspace) {
       wanted.set(link.workspaceId, workspaceContentPath(workspace));
       if (workspace.contentPath) wanted.set(`${link.workspaceId}:support`, workspace.path);
+      layoutTwoWatched.delete(`${key}\n${link.workspaceId}`);
     }
   }
   for (const [workspaceId, watcher] of current) {
@@ -1452,22 +1422,7 @@ function watchFolder(config: ServerConfig, current: Map<string, FSWatcher>, id: 
   const key = keyOf(config);
   const tree = () => trees.get(key)?.get(id);
   try {
-    const watcher = watch(path, { recursive: true }, (_event, name) => {
-      if (!name) {
-        // The system could not say what changed (too many changes at once, say).
-        tree()?.lost();
-        scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true);
-        return;
-      }
-      // Sync's own bookkeeping and hidden files are not changes to carry; reviews are.
-      const parts = name.split(/[\\/]/);
-      if (parts[0] && !syncExcluded(parts[0])) {
-        const folder = tree();
-        folder?.changed(name);
-        if (!folder) scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true);
-        else void folder.ownWrite(name).then((own) => { if (!own) scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true); });
-      } else if (parts.slice(0, 3).join("/") === ".opencode/legalwork/reviews") scheduleProjectSync(config, REVIEW_DEBOUNCE_MS);
-    });
+    const watcher = watch(path, { recursive: true }, (_event, name) => projectFolderChanged(config, id, name));
     watcher.on("error", () => {
       watcher.close();
       current.delete(id);
@@ -1482,25 +1437,60 @@ function watchFolder(config: ServerConfig, current: Map<string, FSWatcher>, id: 
   }
 }
 
+/**
+ * What changed in a watched folder of a synced project (`id`: its workspace,
+ * or `<workspace>:support`; `name` relative to it, null when the system could
+ * not say) starts a round that pushes it, unless sync made the change itself
+ * (a download, a move, a file put into the trash). In a layout 2 project a
+ * note or review starts a pass of its records instead (project-item-records.ts).
+ */
+export function projectFolderChanged(config: ServerConfig, id: string, name: string | null): void {
+  const key = keyOf(config);
+  const parts = name?.split(/[\\/]/) ?? [];
+  if (layoutTwoWatched.has(`${key}\n${id}`)) {
+    if (!name || parts[0] === "Notes" || parts.slice(0, 3).join("/") === ".opencode/legalwork/reviews") scheduleProjectItemSync(config);
+    if (name && parts[0] !== "recordings") return;
+  }
+  const tree = trees.get(key)?.get(id);
+  if (!name) {
+    // The system could not say what changed (too many changes at once, say).
+    tree?.lost();
+    scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true);
+    return;
+  }
+  // Sync's own bookkeeping and hidden files are not changes to carry; reviews are.
+  if (parts[0] && !syncExcluded(parts[0])) {
+    tree?.changed(name);
+    if (!tree) scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true);
+    else void tree.ownWrite(name).then((own) => { if (!own) scheduleProjectSync(config, CHANGE_DEBOUNCE_MS, true); });
+  } else if (parts.slice(0, 3).join("/") === ".opencode/legalwork/reviews") scheduleProjectSync(config, REVIEW_DEBOUNCE_MS);
+}
+
 /** Rounds in the background while the server is up. Returns the stop function. */
 export function startProjectSyncTimer(
   config: ServerConfig,
   intervalMs: number = TIMER_INTERVAL_MS,
   firstRoundDelayMs = 4_000,
+  platform?: ProjectSyncPlatform,
 ): () => void {
   const key = keyOf(config);
+  if (platform) backgroundPlatforms.set(key, platform);
+  else backgroundPlatforms.delete(key);
   const timer = setInterval(() => {
+    // Every layout 2 project's notes and reviews, linked or not: an edit no watcher saw (an agent's, a project not synced) goes too.
+    void syncProjectItemRecords(config).catch(() => undefined);
     // While pokes come the timer is a safety net; a round that failed is tried again at the usual pace.
     const last = roundStates.get(key);
     // Counted from the last round through every project: a poke's round, or one that only pushed, is not one.
     if (poked.get(key) && last?.error === null && Date.now() - (wholeAt.get(key) ?? 0) < POKED_INTERVAL_MS) return;
     if (busyMs(key) > 0) return;
-    void runProjectSync(config, { tracked: true }).catch(() => undefined);
+    void runProjectSync(config, { platform: backgroundPlatforms.get(key), tracked: true }).catch(() => undefined);
   }, intervalMs);
   timer.unref?.();
   scheduleProjectSync(config, firstRoundDelayMs);
   // The mirrors projects here connect start with the server, whether or not a round gets through.
-  void syncLegalStorage(config);
+  const run = syncWorkSignal(config);
+  if (!run.aborted) void syncWork(config, "Legal storage", syncLegalStorage(config, run));
   return () => {
     clearInterval(timer);
     const pending = pendingRounds.get(key);
@@ -1509,12 +1499,23 @@ export function startProjectSyncTimer(
     roundsAgain.delete(key);
     for (const watcher of watchers.get(key)?.values() ?? []) watcher.close();
     watchers.delete(key);
+    for (const watched of layoutTwoWatched) if (watched.startsWith(`${key}\n`)) layoutTwoWatched.delete(watched);
     trees.delete(key);
+    backgroundPlatforms.delete(key);
     stopMirrors(config);
   };
 }
 
 // --- What the app sees and does ----------------------------------------------------
+
+/**
+ * The firm keeps no projects of this member now (`records.sync` off, or no
+ * subscription): every project stays here as it is, nothing goes up or comes
+ * down, and nothing counts as a sync problem. Turned on again, sync resumes.
+ */
+async function syncHeld(config: ServerConfig): Promise<boolean> {
+  return (await recordSyncState(config, "projects")) !== "on";
+}
 
 async function connectedOrg(config: ServerConfig): Promise<{ orgId: string | null; userId: string | null }> {
   const connection = await readEigenweltConnection(config);
@@ -1527,8 +1528,10 @@ function stateOf(
   connected: boolean,
   round: RoundState | undefined,
   pendingChanges: number,
+  held: boolean,
 ): ProjectSyncState {
   if (link.state === "revoked") return "revoked";
+  if (held) return "local";
   if (!available) return "unavailable";
   if (!connected || round?.offline) return "offline";
   if ((link.report?.heldDeletions ?? 0) > 0) return "paused";
@@ -1564,19 +1567,29 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
       pendingChanges: 0,
       conflicts: [],
       skipped: [],
+      notesPaused: null,
+      notesBlockedBy: null,
       pausedDeletions: 0,
       ownFolder: false,
       offer: offer ? { projectId: offer.projectId, name: offer.name, ownerUserId: offer.ownerUserId } : null,
     };
   }
   const round = roundStates.get(keyOf(config));
+  const held = await syncHeld(config);
   const conflicts = store.conflicts(link.projectId);
   const available = await folderAvailable(workspaceContentPath(workspace));
+  // A layout 2 project's notes, reviews and folder connections: what the last pass of their records left (project-item-records.ts),
+  // and whether the firm can take them all (folder connections came last).
+  const layout = await layoutTwo(workspace) !== null;
+  const items = layout ? itemSyncReport(config, workspace.id) : { pending: 0, skipped: [], renamed: [], waiting: [] };
+  const tasks = layout && orgId !== null ? await taskStore(config) : null;
+  const notesBlock = tasks && orgId !== null ? tasks.firmBlock(orgId, "folderConnections") : null;
+  const notesPaused = !tasks || orgId === null ? null : notesBlock ? "blocked" : tasks.firmModel(orgId, "folderConnections") === "without-tasks" ? "server_update" : null;
   // A copy held back no longer syncs, so no round reports on it: count what it is held for.
   const pendingChanges =
     link.state === "revoked"
       ? (await localChanges(config, store, link, workspace.path)).pending
-      : store.pendingOps(link.projectId).length + (link.report?.pending ?? 0);
+      : store.pendingOps(link.projectId).length + (link.report?.pending ?? 0) + items.pending;
   return {
     workspaceId: workspace.id,
     connected: orgId !== null,
@@ -1586,12 +1599,17 @@ export async function projectSyncStatus(config: ServerConfig, workspace: Workspa
     ownerUserId: link.ownerUserId,
     settings: folderSettings(link.settings, fileSharingDisabledReason),
     fileSharingDisabledReason,
-    state: stateOf(link, available, orgId !== null, round, pendingChanges),
+    state: stateOf(link, available, orgId !== null, round, pendingChanges, held),
     lastSyncAt: link.lastSyncAt === null ? null : new Date(link.lastSyncAt).toISOString(),
-    error: link.lastError ?? round?.error ?? null,
+    error: held ? null : link.lastError ?? round?.error ?? null,
     pendingChanges,
     conflicts,
-    skipped: link.report?.skipped ?? [],
+    skipped: [...link.report?.skipped ?? [], ...items.skipped.map(({ path, reason, detail }): ProjectSyncSkipped => ({ path,
+      reason: reason === "too_large" ? "item_too_large" : detail === ITEM_NOT_SHARED ? "not_shared" : detail === ITEM_NAME_TAKEN ? "name_taken" : reason })),
+      ...items.renamed.map(({ from, to }): ProjectSyncSkipped => ({ path: from, reason: "erased_renamed", newPath: to })),
+      ...items.waiting.map(({ path, reason }): ProjectSyncSkipped => ({ path, reason }))],
+    notesPaused,
+    notesBlockedBy: notesBlock?.plural ?? null,
     pausedDeletions: link.report?.heldDeletions ?? 0,
     ownFolder: link.origin === "local" && link.role === "member",
     offer: null,
@@ -1602,6 +1620,7 @@ export async function projectSyncOverview(config: ServerConfig): Promise<Project
   const store = await projectSyncStore(config);
   const { orgId } = await connectedOrg(config);
   const round = roundStates.get(keyOf(config));
+  const held = await syncHeld(config);
   const states: Record<string, ProjectSyncState> = {};
   const roles: Record<string, "owner" | "member"> = {};
   const shared: Record<string, boolean> = {};
@@ -1617,6 +1636,7 @@ export async function projectSyncOverview(config: ServerConfig): Promise<Project
       orgId !== null,
       round,
       pendingChanges,
+      held,
     );
   }
   if (orgId !== null) {
@@ -1641,20 +1661,43 @@ export async function projectSyncOverview(config: ServerConfig): Promise<Project
  * they share it. Without a firm it waits here, and goes up once signed in.
  * One its owner stopped syncing stays here.
  */
-export async function recordProject(config: ServerConfig, workspace: WorkspaceInfo): Promise<void> {
+export async function recordProject(config: ServerConfig, workspace: WorkspaceInfo, sharing: Omit<ProjectSyncSettings, "scope"> = { access: "members", memberIds: [] }): Promise<void> {
   const { orgId } = await connectedOrg(config);
-  if (orgId === null || workspace.preset === "wiki" || workspace.preset === "main-assistant") return;
+  if (orgId === null || workspace.preset === "wiki" || workspace.preset === "main-assistant" || await syncHeld(config)) return;
   const store = await projectSyncStore(config);
   if (store.linkByWorkspace(workspace.id) || store.isStopped(workspace.id, orgId) || store.pendingOffers(orgId).some((offer) => offer.workspaceId === workspace.id) || !await layoutTwo(workspace)) return;
-  await saveProjectSyncSettings(config, workspace, { access: "members", memberIds: [], scope: LAYOUT_TWO_SCOPE })
+  await saveProjectSyncSettings(config, workspace, { ...sharing, scope: LAYOUT_TWO_SCOPE })
     .catch((error: unknown) => console.warn("[project-sync] A project could not be recorded at the firm yet.", messageOf(error)));
 }
 
-/** A synced project's settings are its owner's to change; a local one's are whoever has it. */
+/** What a synced project syncs, and stopping it, are its owner's; a local one's are whoever has it. */
 function requireOwner(link: ProjectLink | null): void {
   if (link && link.role !== "owner") {
-    throw new ApiError(403, "project_sync_not_owner", "Only the project's owner can change who sees it and what it syncs.");
+    throw new ApiError(403, "project_sync_not_owner", "Only the project's owner can change what it syncs.");
   }
+}
+
+/** Who has the project with which role, as the firm takes it; roles only once known (firms from before send none). */
+function sharingOf(settings: ProjectSyncSettings) {
+  return {
+    access: settings.access,
+    memberIds: settings.memberIds,
+    ...(settings.orgRole ? { orgRole: settings.orgRole } : {}),
+    ...(settings.roles ? { members: settings.memberIds.map((userId) => ({ userId, role: settings.roles?.[userId] ?? "editor" as const })) } : {}),
+  };
+}
+
+function sameSharing(a: ProjectSyncSettings, b: ProjectSyncSettings): boolean {
+  return JSON.stringify(sharingOf({ ...a, memberIds: [...a.memberIds].sort() })) === JSON.stringify(sharingOf({ ...b, memberIds: [...b.memberIds].sort() }));
+}
+
+/** A project's settings as the firm has them, roles included where it sends them. */
+function remoteSettings(remote: RemoteProject): ProjectSyncSettings {
+  return {
+    access: remote.access, memberIds: remote.memberIds, scope: remote.scope,
+    ...(remote.orgRole ? { orgRole: remote.orgRole } : {}),
+    ...(remote.members ? { roles: Object.fromEntries(remote.members.map((member) => [member.userId, member.role])) } : {}),
+  };
 }
 
 /**
@@ -1671,6 +1714,23 @@ export async function saveProjectSyncSettings(
   if (orgId === null) {
     throw new ApiError(409, "project_sync_not_connected", "Sign in with Eigenwelt to sync this project with your firm.");
   }
+  const sync = await recordSyncState(config, "projects");
+  if (sync !== "on") {
+    throw new ApiError(403, "org_policy_sharing_disabled", sync === "off" ? "Your firm has turned off sync." : "Sharing needs a subscription.");
+  }
+  const store = await projectSyncStore(config);
+  const link = store.linkByWorkspace(workspace.id);
+  // Someone else's project: who has it goes to the firm, which decides whether they may (its managers, a firm admin).
+  if (link && link.role !== "owner") {
+    if (JSON.stringify(settings.scope) !== JSON.stringify(link.settings.scope)) requireOwner(link);
+    const next = { ...settings, scope: link.settings.scope };
+    if (!sameSharing(link.settings, next)) {
+      store.updateLink(workspace.id, { settings: next, lastError: null });
+      store.enqueue(link.projectId, { kind: "settings", settings: { ...next, scope: { ...next.scope, calendar: next.scope.calendar !== false } } });
+      scheduleProjectSync(config, 500);
+    }
+    return projectSyncStatus(config, workspace);
+  }
   // Ask the OS again: a remembered "no" must never be what turns document sharing on.
   const block = await fileSharingBlock(workspace, { fresh: true });
   if (settings.scope.documents && block === "cloud_folder") {
@@ -1680,16 +1740,13 @@ export async function saveProjectSyncSettings(
     throw new ApiError(409, "project_sync_network_folder", "Files on a network drive are not uploaded: colleagues open them from the same drive.");
   }
   settings = await layoutTwo(workspace) ? { ...settings, scope: layoutTwoScope(settings.scope) } : folderSettings(settings, block);
-  const store = await projectSyncStore(config);
-  const tasks = await taskStore(config);
-  const link = store.linkByWorkspace(workspace.id);
-  requireOwner(link);
   if (!link && store.pendingOffers(orgId).some((offer) => offer.workspaceId === workspace.id)) {
     throw new ApiError(409, "project_sync_offer_pending", "This folder is already a project shared with you: decide first whether to use it as your copy.");
   }
   if (!link) {
     // Shared again after its owner stopped: the same project at the firm, not a second one.
-    const projectId = store.takeStopped(workspace.id, orgId) ?? randomUUID();
+    // The project's own id (its record's), so the firm's project and its record are one.
+    const projectId = store.takeStopped(workspace.id, orgId) ?? (await ensureProjectId(workspace.path)).projectId ?? randomUUID();
     await setProjectSyncId(workspace.path, projectId);
     store.saveLink({
       workspaceId: workspace.id,
@@ -1709,18 +1766,18 @@ export async function saveProjectSyncSettings(
       report: null,
     });
     store.enqueue(projectId, { kind: "create" });
-    if (settings.scope.tasks) tasks.publishProjectTasks(workspace.id);
   } else {
     store.updateLink(workspace.id, { settings, lastError: null });
-    store.enqueue(link.projectId, { kind: "settings", settings: { ...settings, scope: { ...settings.scope, calendar: settings.scope.calendar !== false } } });
+    store.enqueue(link.projectId, { kind: "settings", settings: { ...settings, scope: { ...settings.scope, calendar: settings.scope.calendar !== false } },
+      ...(sameSharing(link.settings, settings) ? { sharing: false } : {}) });
     if (!link.settings.scope.metadata && settings.scope.metadata && await folderAvailable(workspace.path)) {
       const details = await readProjectDetails(workspace.path);
       store.enqueue(link.projectId, { kind: "personalization", prompt: details.personalizationPrompt ?? "", changedAt: new Date().toISOString() });
     }
-    if (link.settings.scope.tasks && !settings.scope.tasks) tasks.keepProjectTasksLocal(workspace.id);
-    if (!link.settings.scope.tasks && settings.scope.tasks) tasks.publishProjectTasks(workspace.id);
   }
   scheduleProjectSync(config, 500);
+  // The project gets its record, if it has none yet; the firm shares it as the project.
+  await syncProjectRecord(config, workspace).catch(() => undefined);
   return projectSyncStatus(config, workspace);
 }
 
@@ -1743,6 +1800,8 @@ export async function stopProjectSync(config: ServerConfig, workspace: Workspace
   const inFlight = rounds.get(keyOf(config));
   if (inFlight && !inFlight.uploadOnly) inFlight.controller.abort();
   scheduleProjectSync(config, 500);
+  // Its record stays (the firm makes it its owner's alone when the stop arrives).
+  await syncProjectRecord(config, workspace).catch(() => undefined);
   return projectSyncStatus(config, workspace);
 }
 
@@ -1849,6 +1908,8 @@ export async function resolveProjectSync(
     }
   }
   scheduleProjectSync(config, 500);
+  // A conflict put away or a version kept: a layout 2 project's notes take it at once.
+  scheduleProjectItemSync(config, 0);
   return projectSyncStatus(config, workspace);
 }
 
@@ -1960,16 +2021,6 @@ export async function noteProjectFoldersChanged(config: ServerConfig, workspaceI
   // A layout 2 project's links are its cloud connections, which go as connections.
   if (!remote || details.layout === 2) return;
   store.enqueue(link.projectId, { kind: "remote", remote, changedAt: new Date().toISOString() });
-  scheduleProjectSync(config);
-}
-
-/** A layout 2 project's shared connections changed (`put`) or were taken off the project (`removed`): the firm hears of each. */
-export async function noteConnectionChanges(config: ServerConfig, workspaceId: string, put: string[], removed: string[]): Promise<void> {
-  const store = await projectSyncStore(config);
-  const link = store.linkByWorkspace(workspaceId);
-  if (!link || link.state !== "active" || put.length + removed.length === 0) return;
-  for (const id of put) store.enqueue(link.projectId, { kind: "connection", id });
-  for (const id of removed) store.enqueue(link.projectId, { kind: "connection-removed", id });
   scheduleProjectSync(config);
 }
 

@@ -1,6 +1,6 @@
 import { t } from "../../i18n";
 
-/** Raw English string — used for prefix matching against stored titles. */
+/** The engine still sends this prefix. Compare it before localizing the display title. */
 export const DEFAULT_SESSION_TITLE = "New session";
 
 const GENERATED_SESSION_TITLE_PREFIX = `${DEFAULT_SESSION_TITLE} - `;
@@ -17,6 +17,6 @@ export function getDisplaySessionTitle(
   fallback?: string,
 ) {
   const trimmed = title?.trim() ?? "";
-  if (!trimmed || isGeneratedSessionTitle(trimmed)) return fallback ?? t("session.default_title");
+  if (!trimmed || trimmed === DEFAULT_SESSION_TITLE || trimmed === "Neue Session" || isGeneratedSessionTitle(trimmed)) return fallback ?? t("session.default_title");
   return trimmed;
 }

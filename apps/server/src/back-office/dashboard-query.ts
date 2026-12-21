@@ -6,9 +6,17 @@ import { ApiError } from "../errors.js";
 import { queryIndexedRows } from "../wiki/data-query.js";
 
 /** Records have already passed the directory's record and field access checks. */
-export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeActor, readRecords: (objectId: string) => BackOfficeRecord[], query: BackOfficeDataQuery, recordLinks = false) {
+/** A linked record the reader cannot see reads as this, never by its name. */
+export const RESTRICTED_LINK = "Restricted";
+/** A linked billing record not read because the firm could not be reached (billing read online). */
+export const UNAVAILABLE_OFFLINE_LINK = "Not available offline";
+
+/** `readRecords`: every record of a type the actor reads; `readLinked`: those of a type among these ids (by default from readRecords). */
+export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeActor, readRecords: (objectId: string) => BackOfficeRecord[], query: BackOfficeDataQuery, recordLinks = false, restricted: (id: string) => boolean = () => false,
+  readLinked = (objectId: string, ids: ReadonlySet<string>) => readRecords(objectId).filter(record => ids.has(record.id)),
+  unavailable: (id: string) => boolean = () => false) {
   const object = model.objects.find(o => o.id === query.objectId && !o.archived);
-  if (!object || isInternalBackOfficeObject(object.id) || (!actor.finance && ["invoices", "billingItems", "feeAgreements"].includes(object.id)))
+  if (!object || isInternalBackOfficeObject(object.id, model) || (!actor.finance && ["invoices", "billingItems", "feeAgreements"].includes(object.id)))
     throw new ApiError(403, "directory_object_unavailable", "This Back Office model is unavailable.");
   const fields = new Map(object.fields.filter(f => actor.finance || f.visibility !== "finance").map(f => [f.id, f]));
   for (const metric of query.metrics ?? []) {
@@ -24,8 +32,12 @@ export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeA
   const related = new Map<string, Map<string, BackOfficeRecord>>();
   for (const key of requested) {
     const target = fields.get(key)?.target;
-    if (target && !isInternalBackOfficeObject(target) && !related.has(target)) {
-      const rows = target === object.id ? records : readRecords(target);
+    if (target && !isInternalBackOfficeObject(target, model) && !related.has(target)) {
+      // Only the linked records (and those a filter names), not the whole target type.
+      const keys = [...requested].filter(field => fields.get(field)?.target === target);
+      const ids = new Set([...records.flatMap(record => keys.flatMap(field => [record.values[field]].flat())),
+        ...(query.filters ?? []).filter(filter => keys.includes(filter.field)).flatMap(filter => [filter.value].flat())].filter(id => typeof id === "string"));
+      const rows = target === object.id ? records.filter(record => ids.has(record.id)) : readLinked(target, ids);
       related.set(target, new Map(rows.map(row => [row.id, row])));
     }
   }
@@ -40,7 +52,9 @@ export function queryDirectoryRecords(model: BackOfficeModel, actor: BackOfficeA
           const linked = f.target && typeof id === "string" ? related.get(f.target)?.get(id) : undefined;
           return linked && typeof linked.values.name === "string" ? [{ id: linked.id, name: linked.values.name }] : [];
         });
-        const names = links.map(link => link.name);
+        // Links to records the reader cannot see still count, as Restricted.
+        const hidden = (Array.isArray(v) ? v : [v]).filter(id => typeof id === "string" && !links.some(link => link.id === id) && restricted(id));
+        const names = [...links.map(link => link.name), ...hidden.map(id => typeof id === "string" && unavailable(id) ? UNAVAILABLE_OFFLINE_LINK : RESTRICTED_LINK)];
         values[key] = f.multiple ? names : names[0] ?? null;
         if (filterFields.has(key)) relationIds.set(key, links.map(link => link.id));
       } else if (typeof v === "object" && !Array.isArray(v)) {

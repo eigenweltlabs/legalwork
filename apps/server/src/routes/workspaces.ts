@@ -5,12 +5,12 @@ import { localProjectIdForContent, markLocalProjectPublished, prepareLocalProjec
 import { prepareManagedCoreLibrary } from "../managed-core-library.js";
 import { firstProjectFields, firstProjectSchema } from "../back-office/first-project.js";
 import { validateProjectReferences, projectReferenceOptions } from "../back-office/project-references.js";
+import { archiveProjectRecord, projectFieldsOutsideType, projectForNewMatter, projectToOpen, saveProjectRecordEdit, syncProjectRecord } from "../back-office/project-records.js";
 import type { registerProjectFolderRoutes } from "./project-folders.js";
 import { mkdir, readdir, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { canonicalFilePath, withFileWriteLock } from "../file-write-lock.js";
 import { recordAudit } from "../audit.js";
-import { readProjectTemplates, saveProjectTemplates, localizeProjectTemplates, projectFieldsFromTemplate } from "../project-templates.js";
 import { projectRecordReferenceSchema, withProjectMatters } from "../project-schema.js";
 import { ApiError } from "../errors.js";
 import { inheritWorkspaceOpencodeConnection } from "../opencode-connection.js";
@@ -24,11 +24,11 @@ import { ensureDir, exists, shortId } from "../utils.js";
 import { ensureWorkspaceFiles } from "../workspace-init.js";
 import { workspaceIdForPath } from "../workspaces.js";
 import { addRoute, type RequestContext, type Route } from "./registry.js";
-import { initializeProjectFields, parseProjectFields, createDefaultProjectFolder, defaultProjectRoot, readProjectDetails, updateProjectDetails, updateProjectFieldValues } from "../project-store.js";
+import { initializeProjectFields, parseProjectFields, createDefaultProjectFolder, defaultProjectRoot, ensureProjectId, readProjectDetails, updateProjectDetails, updateProjectFieldValues } from "../project-store.js";
 import { WikiStore } from "../wiki/store.js";
 import { createProjectConnections } from "../project-connections.js";
 import { migrateLegacyProject } from "../project-legacy-migration.js";
-import { recordProject } from "../project-sync.js";
+import { noteProjectArrived, recordProject } from "../project-sync.js";
 import { revokeWikiProjectEverywhere } from "../wiki/project-access.js";
 import { assertProjectFolderIndependent } from "../wiki/workspace-safety.js";
 
@@ -318,19 +318,16 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     return jsonResponse({ folderPath: defaultProjectRoot(config.projectsDirectory) });
   });
 
-  addRoute(routes, "GET", "/workspaces/project-templates", "client", async (ctx) => {
-    const language = new URL(ctx.request.url).searchParams.get("language") === "de" ? "de" : "en";
-    return jsonResponse(localizeProjectTemplates(await readProjectTemplates(config), language));
-  });
-
-  addRoute(routes, "PUT", "/workspaces/project-templates", "host", async (ctx) => {
-    ensureWritable(config);
-    return jsonResponse(await saveProjectTemplates(config, await readJsonBodyLimited(ctx.request, 2 * 1024 * 1024), (before, after) => validateProjectReferences(config, before, after)));
-  });
+  // A details edit is checked, then goes into the project's record before project.json takes it.
+  const projectRecordEdit = async (workspace: WorkspaceInfo, before: ProjectField[], after: ProjectField[]) => {
+    await validateProjectReferences(config, before, after);
+    await saveProjectRecordEdit(config, workspace, before, after);
+  };
 
   addRoute(routes, "GET", "/workspace/:id/project", "client", async (ctx) => {
     const workspace = await resolveWorkspace(config, ctx.params.id);
-    return jsonResponse(await readProjectDetails(workspace.path));
+    // The details as the project's record has them (docs/back-office.md, "Project records").
+    return jsonResponse(config.readOnly ? await readProjectDetails(workspace.path) : await syncProjectRecord(config, workspace));
   });
 
   addRoute(routes, "PATCH", "/workspace/:id/project", "client", async (ctx) => {
@@ -338,9 +335,9 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const workspace = await resolveWorkspace(config, ctx.params.id);
     requireClientScope(ctx, "collaborator");
     const before = await readProjectDetails(workspace.path);
-    const updated = await updateProjectDetails(workspace.path, await readJsonBodyLimited(ctx.request, 512 * 1024), (before, after) => validateProjectReferences(config, before, after));
+    const updated = await updateProjectDetails(workspace.path, await readJsonBodyLimited(ctx.request, 512 * 1024), (before, after) => projectRecordEdit(workspace, before, after));
     await onProjectDetailsSaved(workspace.id, before.fields, updated.fields);
-    return jsonResponse(updated);
+    return jsonResponse(await syncProjectRecord(config, workspace));
   });
 
   addRoute(routes, "PATCH", "/workspace/:id/project/metadata", "client", async (ctx) => {
@@ -348,9 +345,9 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     requireClientScope(ctx, "collaborator");
     const workspace = await resolveWorkspace(config, ctx.params.id);
     const before = await readProjectDetails(workspace.path);
-    const updated = await updateProjectFieldValues(workspace.path, await readJsonBodyLimited(ctx.request, 256 * 1024), (before, after) => validateProjectReferences(config, before, after));
+    const updated = await updateProjectFieldValues(workspace.path, await readJsonBodyLimited(ctx.request, 256 * 1024), (before, after) => projectRecordEdit(workspace, before, after));
     await onProjectDetailsSaved(workspace.id, before.fields, updated.fields);
-    return jsonResponse(updated);
+    return jsonResponse(await syncProjectRecord(config, workspace));
   });
 
   addRoute(routes, "GET", "/workspace/:id/project/metadata/:fieldId/options", "client", async ctx => {
@@ -362,13 +359,14 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     return jsonResponse(await projectReferenceOptions(config, field, query));
   });
 
-  const createLocalWorkspace = async (ctx: RequestContext, newProjectOnly = false) => {
+  /** `opened`: a project that so far is only its record, set up here under its id (POST /workspaces/open-project). */
+  const createLocalWorkspace = async (ctx: RequestContext, newProjectOnly = false, opened?: { projectId: string; body: Record<string, unknown>; sharing: Parameters<typeof recordProject>[2] }) => {
     ensureWritable(config);
-    const body = await readJsonBody(ctx.request);
+    const body = opened?.body ?? await readJsonBody(ctx.request);
     if (newProjectOnly) {
       requireClientScope(ctx, "collaborator");
-      if (Object.keys(body).some((key) => !["name", "templateId", "templateLanguage", "projectFields", "matters"].includes(key)))
-        throw new ApiError(400, "invalid_payload", "This endpoint creates a new project folder. Only name, templateId, templateLanguage, projectFields and matters are supported.");
+      if (Object.keys(body).some((key) => !["name", "templateLanguage", "projectFields", "matters"].includes(key)))
+        throw new ApiError(400, "invalid_payload", "This endpoint creates a new project folder. Only name, templateLanguage, projectFields and matters are supported.");
       body.folderMode = "default";
       body.preset = "starter";
     }
@@ -391,13 +389,20 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     await Promise.all(Array.from(selected, checkFolderConnection));
     const preparedFolders = await options.projectFolders?.prepare(body.remoteFolders, ctx);
     if (body.fromRemoteFolder && !preparedFolders?.length) throw new ApiError(400, "project_folder_required", "Select a remote folder first.");
-    if (body.projectFields !== undefined && body.templateId !== undefined)
-      throw new ApiError(400, "invalid_project_template", "Choose either a template or explicit fields.");
-    let projectFields = first ? [] : body.projectFields === undefined
-      ? await projectFieldsFromTemplate(config, body) : parseProjectFields(body.projectFields);
+    // Details filled in at creation come as projectFields; the project's record has a field for each.
+    if (body.templateLanguage !== undefined && body.templateLanguage !== "en" && body.templateLanguage !== "de")
+      throw new ApiError(400, "invalid_project_language", "The language must be en or de.");
+    let projectFields = body.projectFields === undefined ? [] : parseProjectFields(body.projectFields);
+    // Its Matters and Clients and fields of the projects type, nothing that only project.json would keep.
+    const outside = await projectFieldsOutsideType(config, projectFields);
+    if (outside.length) throw new ApiError(400, "project_field_outside_type", `Not a field of the Back Office projects type: ${outside.map(field => field.label).join(", ")}. `
+      + "A new project takes its Matters and Clients and values for fields of the projects type. Put a matter's details on the matter; add another field to the projects type in Data model first.");
+    let forMatter: Awaited<ReturnType<typeof projectForNewMatter>>;
     if (body.matters !== undefined) {
       const matters = projectRecordReferenceSchema.safeParse(body.matters);
       if (!matters.success) throw new ApiError(400, "invalid_project_metadata", "Choose available matters for the project.");
+      if (body.useMatterProject === true && layoutTwo && !opened && !newProjectOnly)
+        forMatter = await projectForNewMatter(config, matters.data);
       projectFields = parseProjectFields(withProjectMatters(projectFields, matters.data, body.templateLanguage === "de" ? "de" : "en"));
     }
     await validateProjectReferences(config, [], projectFields);
@@ -431,8 +436,10 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       // Only after the new project has a folder. On a directory error remove
       // just the empty folders we reserved and leave the setup form open.
       try {
-        projectFields = await firstProjectFields(config, first.data);
+        const onboarding = await firstProjectFields(config, first.data);
+        projectFields = onboarding.fields;
         await validateProjectReferences(config, [], projectFields);
+        if (onboarding.newMatter) forMatter = await projectForNewMatter(config, onboarding.newMatter);
       } catch (error) {
         await rmdir(folderPath).catch(() => undefined);
         if (newProjectId) await rmdir(projectHome(config, newProjectId)).catch(() => undefined);
@@ -442,6 +449,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
 
     const registeredBefore = new Set(config.workspaces.map((entry) => entry.id));
     let { workspace, persisted } = await registerLocalProject(config, { folderPath, id: newProjectId, name, preset, projectFields });
+    const existingId = opened?.projectId ?? forMatter?.automatic.id;
+    if (existingId) await ensureProjectId(workspace.path, existingId);
     if (layoutTwo) {
       const cloud = options.projectFolders?.reference;
       workspace = await createProjectConnections(config, workspace, folderInputs.data ?? [], cloud && ((target, connectionId, path) => cloud(target, connectionId, path, ctx)))
@@ -450,8 +459,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
           if (newProjectId) await rm(projectHome(config, newProjectId), { recursive: true, force: true });
           throw error;
         });
-      // At the firm from the start, private to its owner: its notes and reviews live there too.
-      await recordProject(config, workspace);
+      // At the firm from the start, private to its owner: its notes and reviews live there too. Opened: as its record is shared.
+      await recordProject(config, workspace, opened?.sharing ?? forMatter?.sharing);
     }
     if (preparedFolders?.length || initializeFromFolders)
       await options.projectFolders?.attach(workspace, preparedFolders ?? [], initializeFromFolders);
@@ -467,6 +476,10 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       }
     }
     onWorkspacesChanged();
+    // The app's project list takes it up as it takes up one that arrived from the firm.
+    if (opened) noteProjectArrived(config);
+    // Its record, with the details it was made with.
+    await syncProjectRecord(config, workspace, { automatic: forMatter?.automatic });
 
     await recordAudit(workspace.path, {
       id: shortId(),
@@ -490,6 +503,16 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     }, 201);
   };
   addRoute(routes, "POST", "/workspaces/local", "host", (ctx) => createLocalWorkspace(ctx));
+  // Open project: a project that is only its record so far (a matter's automatic project) is set up here as
+  // Create project sets one up, in its own folder, with the record's id, name and matters (docs/back-office.md, "Automatic projects").
+  addRoute(routes, "POST", "/workspaces/open-project", "host", async (ctx) => {
+    const input = z.object({ projectId: z.string().uuid(), templateLanguage: z.enum(["en", "de"]).default("en") }).parse(await readJsonBody(ctx.request));
+    const record = await projectToOpen(config, input.projectId);
+    return createLocalWorkspace(ctx, false, { projectId: input.projectId, sharing: record.sharing, body: {
+      name: record.name, folderMode: "default", preset: "starter", templateLanguage: input.templateLanguage,
+      ...(record.matters ? { matters: record.matters } : {}),
+    } });
+  });
   // Agents can create a fresh project using collaborator permissions, without host folder-registration access.
   addRoute(routes, "POST", "/workspaces/projects", "client", (ctx) => createLocalWorkspace(ctx, true));
 
@@ -504,6 +527,8 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const persisted = await renameRegisteredWorkspace(config, workspace.id, nextDisplayName);
     onWorkspacesChanged();
     if (nextDisplayName) await onProjectRenamed(workspace.id, nextDisplayName);
+    const renamed = config.workspaces.find(entry => entry.id === workspace.id);
+    if (renamed?.workspaceType === "local") await syncProjectRecord(config, renamed).catch(() => undefined);
 
     await recordAudit(workspace.path, {
       id: shortId(),
@@ -561,6 +586,7 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     if (workspace.preset === "main-assistant") throw new ApiError(400, "assistant_required", "The main assistant cannot be removed from the project registry.");
     const { deleted, persisted } = await unregisterWorkspace(config, workspace);
     onWorkspacesChanged();
+    if (deleted) await archiveProjectRecord(config, workspace);
     if (deleted) await onProjectRemoved(workspace.id);
 
     await recordAudit(workspace.path, {

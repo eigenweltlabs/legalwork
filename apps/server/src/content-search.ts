@@ -47,7 +47,7 @@ export async function searchSessionContents(
 ): Promise<ContentSearchResponse> {
   const dbPath = localSessionDatabasePath(config);
   if (!existsSync(dbPath))
-    throw new Error("The local session database is unavailable.");
+    throw new Error("The local chat database is unavailable.");
   const db = await openSqliteReadonly(dbPath);
   try {
     const root =
@@ -141,6 +141,14 @@ type FileEntry = {
   retryRequested?: boolean;
 };
 const caches = new WeakMap<DocumentPreparation, Map<string, FileEntry>>();
+/** Every cache above, so that an erased file's text leaves them all (forgetSearchText). */
+const allCaches = new Set<Map<string, FileEntry>>();
+
+/** An erased note's or review's files (absolute paths): their text is no longer kept for search. */
+export function forgetSearchText(paths: string[]) {
+  for (const cache of allCaches) for (const path of paths) cache.delete(path);
+  indexes.clear();
+}
 const SKIP_DIRECTORIES = new Set([
   "node_modules",
   "vendor",
@@ -212,6 +220,7 @@ function documentEntry(
   if (!cache) {
     cache = new Map();
     caches.set(preparation, cache);
+    allCaches.add(cache);
   }
   const key = resolveWorkspaceFile(workspace, path).path;
   const prior = cache.get(key);
@@ -282,6 +291,7 @@ async function readInline(
   if (!cache) {
     cache = new Map();
     caches.set(preparation, cache);
+    allCaches.add(cache);
   }
   const entry: FileEntry = { revision, pending: false, touched: Date.now() };
   try {

@@ -8,29 +8,39 @@ A project is not a folder. It is connected to one or more folders: in **LegalSto
 
 ## Create and set up a project
 
-Choose **Link Matter** to search by matter name, client or file number. Each result shows its clients and file number below the matter name. Recently selected matters appear first when you open the picker; other matches are alphabetical. These local preferences are separate for each account and directory. Use the arrow keys and Enter to select a result, or click it. Select several matters when the template allows it; selections are applied immediately to the project draft. Remove one with its small remove button.
+Choose **+** beside **Projects**, type the **Project name** at the top of the dialog and choose **Create project**. The name alone is enough unless your firm requires a matter. To add details, click the **Matter**, **Client** or **Folders** field below the name and type. Each field's suggestions open in a list right below it.
 
-If a matter is missing, choose **Create a new matter** in the search results. Your search supplies its starting name. The compact form initially shows **Name**, **Clients**, **File number**, any additional required fields and fields constrained by selection rules. It uses the same field configuration as **Create** in Back Office, which a model editor can adjust under **Back Office > Data model > Matters > Settings**. **More details** reveals the remaining fields. Choose clients with search, arrow keys and Enter; their selection applies immediately without an Apply step. A missing client can be created from that picker without losing the matter draft. Use **Create and select**, or **⌘Enter** on macOS (**Ctrl+Enter** elsewhere), to save the record you are creating. Plain Enter in the name or file number does not save the form. The form explains that the matter remains in Back Office if you later cancel the project. The new matter is selected automatically, and the chosen folder and other inputs stay in place. Finish with **Create project**.
+Press **Enter** in a search field to choose the first suggestion, including **Create** when it appears first. Use **↑** or **↓** to highlight a different suggestion. Press **⌘Enter** on Mac or **Ctrl+Enter** on Windows or Linux to create the project immediately with your current selections. With focus on the dialog background, **Enter** also creates the project.
 
-For a direct client link, choose **Link Client**, search by name and select a result. Choose **Create Client** to create a missing client. Escape closes the picker. Remove a selection with its ×. Each quick action fills its named field and uses that field’s selection rules.
+As you type the name, the first suggestion is the name exactly as you typed it: press **Enter** to keep it. Matching matters follow, then clients and folders. If a matter, client or folder has exactly the name you typed, it comes first instead. The icon identifies the type of result. Client names, file numbers and folder locations help distinguish similar matches. Choose **Connect** on a result. Connecting the first matter from these suggestions fills in the project name. Adding more matters keeps that name. If the matter already has a project, the suggested name ends in **– Project 2**, and so on. You can edit the name. Connecting a client or folder leaves the name you typed in place.
 
-All links are optional. Existing records can be selected with read access; creating a new one requires Back Office editing permission. The template's selection rules remain in effect. Unavailable or archived records cannot be newly assigned. If project creation fails, its selections stay in the dialog. A matter explicitly created with **Create and select** remains in Back Office if you later cancel the project. For an already initialized project folder, change its linked records from **Project Home** instead.
+### Create a matter or client along the way
 
-To create a project, choose **New project**, enter the **Project name** and, if you like, a template and linked records. The project's name and its folders are independent of each other.
+Click **Matter** to search without changing the project name you entered. To start a new matter, choose **Create** beside the suggested name or type a different name and choose **Create**. Fill in any extra fields your firm requires. Choose **+** in the field to connect or create more matters.
 
-Under **Folders**, choose the folders the project works with. If you choose none, the dialog says **No folder chosen**, and LegalWork makes a plain folder for the project's documents on this computer. You can add more folders to the project later, or copy that folder into LegalStorage.
+In **Client**, search for a client and choose **Connect**, or enter a new name and choose **Create**. You can link clients directly to the project without a matter.
 
-To add a folder, choose **Add folder…**, and for each further one **Add another folder…**. With LegalStorage or a connected storage, both open **Choose a folder**:
+- Clients from all selected matters appear automatically. Choose **+** in the **Client** field to include more clients.
+- Use **×** beside any matter or client to remove it from this project. Removing a client leaves the matter’s own client links intact.
+- The first client you add yourself also links to each selected matter without a client. Clients brought in automatically from another matter stay with their original matter. Additional clients link only to the project.
 
-1. Select **LegalStorage**. Click a folder to select it and choose **Use “…”**. To go into a folder, double-click it or choose the arrow at its end; **Use this folder** then takes the folder you are in. A folder you can only view can be used too: it shows **View only**, and the assistant only reads it. To make a new folder, choose **New folder** (at the top of LegalStorage or in a folder you can add to), enter its name and choose **Create**. The new folder is selected: use it, or open it to make another folder inside it.
-2. Or select a sync folder or network drive on this computer, such as Nextcloud, OneDrive or iCloud Drive, or a connected storage, such as SharePoint or Google Drive, and choose a folder the same way. **New folder** works there too. For a drive you haven't added yet, LegalWork asks whether to add it as a global integration: choose **Add integration**, so it shows in **Files** and Memory Drive and agents in every chat can use it, or **Not now**. The project uses the folder you chose either way.
-3. For a local folder, network drive or another sync service, select **Choose a folder on this computer…**. If the folder is under **LegalStorage** in Finder or File Explorer, select **LegalStorage** in the picker. It appears once, even when it is also on this computer.
+Only selected suggestions count. **Create project** saves your choices. If a later step fails, retry in the same dialog to reuse records or folders already saved. Closing the dialog discards unsaved changes.
 
-Files in a folder show greyed below its folders, so you can tell which folder you are in. Only a folder can be chosen.
+### Choose project folders
 
-On a computer without LegalStorage or connected storage, **Add folder…** opens your computer's own folder window straight away.
+Folders from your selected matters appear in **Folders**. Shared folders appear once and private links stay private. Use **×** to leave a folder out of this project. The original folder and its matter link stay intact. **Restore matter folders** brings back omitted links. If folders fail to load, retry or choose **Continue without matter folders**.
 
-Each folder shows where it is. With several folders, the first is marked **Main**: new files go there. Remove a folder with its ×. Finish with **Create project**. If the main folder in LegalStorage is linked to a client or matter, the project's **Matter** and **Client** are filled in from it unless you chose them yourself.
+When a selected matter has no folder yet, a greyed-out suggestion appears inside the **Folders** field, for example **Lease** with a **Create** button. Point at it to see the full path, such as **New folder · LegalStorage / ABC GmbH / Lease**. It follows your firm's [filing settings](back-office.md#configure-folder-creation). Nothing is created until you choose **Create**: the folder then joins the field marked **New**, and LegalWork creates it when you choose **Create project**. To change its name or location first, click the suggested folder. If a folder of that name exists already, the suggestion has **Add** instead; choose it to use the folder.
+
+If no folder can be suggested, the line says why. **Add a client to get a folder suggestion** means your firm files matter folders under the client: add a client in **Client**, or pick a folder yourself in **Folders**. If the location can't be checked, the reason shows with **Choose location** and **Retry**. For a matter with several clients, choose the **Filing client** first.
+
+To add folders, click **Find or add a folder…** (or **+** once the field shows a folder) in the **Folders** field, or type a folder or storage name. Each chosen folder shows by name; point at it to see where it is. A list opens right below the field. You can also choose a suggested client folder here.
+
+- Select a storage location, such as **LegalStorage** or **Nextcloud**. Click a folder name or its arrow to see subfolders and use the path at the top to go back. Click **✓** beside a folder to add it, or open it and choose **Use this folder**. **This computer** opens your computer's folder chooser. If the folder is under **LegalStorage** in Finder or File Explorer, select **LegalStorage** in the list instead.
+- Type at least two characters to search unopened folders. Search checks a limited number of folders at a time. Choose **Show more** to continue or open a location to narrow the search.
+- In a writable location, choose **New folder**, enter the name and select **Use this location**. If the folder exists, select **Choose folder** to use it. To put new folders inside it, select **Open** instead, add the next folder the same way and finish with **Use this location** or **Use this folder**. New folders show **New** and are created with the project. Escape closes the list and discards any unconfirmed path edit.
+
+The first folder is the main folder, where new files go. With two or more folders it is marked **Main**. To change it, click another folder and select **Make main**. If you leave the list empty, LegalWork uses a private folder on this computer.
 
 LegalWork keeps its engine files and project state in its own local application-data folder. Your documents stay in the folders you chose. Downloads, saved recordings and exported images go to the main folder; temporary processing files stay in local project storage.
 
@@ -38,53 +48,63 @@ Upgrading moves the existing `.opencode` and `.legalwork` folders, including sav
 
 During migration, the startup screen shows the current stage and project, with actual file, byte or chat counts. The progress bar measures the current stage; it is not an estimate of time remaining. While LegalWork is still finding the total, the bar shows activity and the amount already processed. Keep LegalWork open until migration finishes. If migration reports an error, restart LegalWork to resume; do not delete its data or recovery copies. An unavailable document folder remains pending until it is reconnected.
 
-**Set up from existing files**, when selected, starts an assistant chat to inspect the chosen material and establish the project. It can fill supported project details, identify concrete tasks and add useful source notes. It needs an existing folder among the project's folders. Leave it off to create the project without starting that work. Review any extracted details and dates against their sources.
+In **Project details** (the icon at the top of the project's right edge), choose **⋯ > Edit project**. The project's record opens in Back Office, in a tab of its own. Click **Not set** beside a record field or click a linked record’s name to open its dropdown. Search for a record or choose **Create** to add one. A single selection saves immediately. For a field that allows several records, each click saves the link and leaves the picker open. A project can link several matters, and a matter can belong to several projects.
 
-On **Project Home**, open **Project details**. Click **Not set** beside a record field or click a linked record’s name to open its dropdown. Search for a record or choose **Create** to add one. A single selection saves immediately. For a field that allows several records, each click saves the link and leaves the picker open. Clients from linked matters appear with **via [matter name]** unless already linked directly.
+Below the fields, **From the linked matters** shows each linked matter with its file number and clients. These belong to the matter: click the matter's or a client's name to open and change it in Back Office.
 
-In **Customize fields**, choose **Add field**, enter its **Field name** and choose its **Field type**. For a selection field, enter its comma-separated options. For a record field, choose the Back Office object it links to. Save the fields, then enter values in **Project details**. During project creation, you can also use the template’s quick actions to link records.
+Every project is also a record in **Back Office > More > Projects**. Fields your firm adds to the Projects type under **Data model** appear in **Edit project** of every project, where you fill them in as usual. A matter or client linked to the project in Back Office appears there too. See [Back Office](back-office.md#projects-in-back-office).
 
-In **Customize fields**, a record field's optional **Selection settings** hold single/multiple cardinality and selection rules. Its name applies only in this project: a People field called Witnesses still selects People records. Choose the witnesses in **Project details**. Click a linked name to change the selection or its arrow to open the record in Back Office. Each × removes only that link, leaving the record and other links intact. Unavailable records are marked without showing copied names. Links from another directory cannot silently be reassigned to the current one.
+A project has no fields of its own. To add, rename or remove a project field, change the **Projects** type in Back Office **Data model**: every project then has it, and you enter its values in **Edit project** (see [Back Office](back-office.md#projects-in-back-office)).
 
-During project creation, **Template: …** supplies the starting fields; Add selects actual records. Changing the template keeps entered values and custom fields and replaces empty suggested fields. **No template** starts without suggested fields and does not erase your entries. On Home, the selector inside Customize says **Choose a template to apply…** because it applies fields without claiming which template the project previously used.
+In **Edit project**, a matter you create starts with the project's name unless you searched for another. Click a linked name to change the selection or its arrow to open the record in Back Office. Each × removes only that link, leaving the record and other links intact. Unavailable records are marked without showing copied names. Links from another directory cannot silently be reassigned to the current one.
 
-Project edits keep the starting version while an editor is open. If another window changes the project, saving keeps your draft and reports the conflict instead of overwriting newer data. **Load latest fields** (or **Load latest value** for an inline value) replaces the draft with current data so you can edit again. Cancel leaves the saved project unchanged.
+A value you edit keeps its starting version. If another window changes the project meanwhile, saving keeps your draft and reports the conflict instead of overwriting newer data. **Load latest value** replaces the draft with current data so you can edit again.
 
 
-In **Settings > Customization > Projects**, edit a template. For each Back Office field, open **Selection settings**, enable **Show as a quick action**, and save. This works for named roles and custom objects. Legal Matter offers **Link Matter** and **Link Client**. Internal Project and Research & Analysis offer **Add Project owner** to assign someone on the firm’s team. Contract & Deal offers **Add Counterparty** for the organisation on the other side and **Add Project owner** for the person handling the work. Linking a matter already makes its clients available. Use the direct Client field for a separate project assignment. Template changes apply to new projects. To change an existing project, use **Project Home > Project details > Customize fields**.
+Linking a matter already makes its clients available. Use the direct Client field for a separate project assignment.
 
-On **Projects**, use **Filter** to choose a metadata field. Record fields offer searchable record names, **Is**, **Is not**, **Is empty** and **Is not empty**. Several selected records match any of the selected choices. Saved filters follow record identities, so renaming a client does not break them. Only records available in the current directory are offered.
-
-### Filter a record field's choices
-
-Open **Project Home > Project details > Customize fields** and choose a Back Office object as a field's type. Under **Selection rules**, choose **Add rule**. Each row reads from **Field** to **Condition** to **Value**, for example, Organisation type | is | Court or Public authority. The value button opens the searchable picker. With several rules, choose **All rules** or **Any rule** after **A record must match**. The count below previews how many current records will be available in the project picker; it does not select or assign any records. The value picker uses the current model options, including user-created types and custom objects. Search and edit choices without losing your position in the field editor. Remove all conditions to allow all accessible records. Save the rules, then choose the records in **Project details**.
-
-The starter Responsible and project-owner fields require Active people with one of the initial team-member types. A new person of an allowed type becomes selectable automatically. After adding another team type, add it to the field's Type filter or remove that restriction as appropriate. Court / authority accepts organisations typed Court or Public authority. A responsible-partner field can target People with Type Partner and Active Yes. Choose multiple records for a matter-team field.
-
-Filters constrain new selections. If someone later becomes inactive, changes type, or falls outside a changed filter, their existing assignment stays attached and can be opened or removed. Removing a selection and saving means adding it back requires matching the current filter. The assistant's eligible-record search and metadata writes use the same rules. Filters are saved with the field definition and travel with project metadata sync. Project-list filters remain available to find projects by their selected records.
+On **Projects**, use **Filter** to choose a metadata field. Record fields offer the records your listed projects name, searchable by name, with **Is**, **Is not**, **Is empty** and **Is not empty**. Several selected records match any of the selected choices. Saved filters follow record identities, so renaming a client does not break them. Only records available in the current directory are offered.
 
 ## Use the project pages
 
 | Page or section | How to use it |
 | --- | --- |
-| Home | Start a chat, inspect project details, notes, linked folders, recordings and upcoming deadlines. |
-| Files | Browse every folder connected to the project, connect more folders and open supported editors. Linked storage keeps its own connection and save rules. |
-| Chats | Find and reopen this project's conversations. |
+| Project details | The icon at the top of the project's right edge. See the project's linked matters and clients, who has it, its next deadline and its instructions, change its permissions and open its **⋯** menu. |
+| Folders & files | Opens **Project Files** in the right sidebar: browse every folder connected to the project, connect more folders and open supported editors. Linked storage keeps its own connection and save rules. |
+| Chats | Find and reopen this project's conversations, including archived chats. |
 | Tasks | Track and assign work belonging to the project; open a task to change its status or attach a result. |
 | Calendar | Review dates and supporting deadline records. |
 | Tabular Review | Create or reopen a saved document-comparison table. |
 | Dashboards | Open saved live dashboards or snapshot reports. |
-| Back Office tab | Choose **+ > Back Office** in the workspace tab bar to use the directory in your workspace. |
+| Back Office tab | Choose **+ > Back Office** in the workspace tab bar to use the directory in a workspace tab. |
 
-On **Project Home**, expand **Scheduled tasks** below **Project details**. Select a task to open its schedule and run history in **Scheduled**.
+Choose **+** in the workspace tab bar to open something in the project. **New Chat** starts a chat in a tab of its own. Below it come your pinned entries, at first **Browser**, **Back Office** and **Tabular Review**. **More** holds everything else: **Folders & files**, **Calendar**, **Tasks**, **Notes**, **Recordings**, **Dashboards** and, if you use wikis, **Wiki page…**. **Your apps** holds your own apps and your firm's, with the **App Store** at the end to add more. Choose an entry to open it. A tab that is open already is selected instead. A project with no open tab, also after you close the last one, shows a chat box. Type your message and send it: the chat then opens in a tab.
 
-On **Project Home**, open **Personalization** to review the project's instructions. When you ask the assistant to change them, it saves the update directly. Clearing the project instructions restores the global defaults.
+Every entry has a pin. Choose it to put the entry at the top of **+**, below **New Chat**, in every project. Choose the filled pin to move the entry back to **More** or **Your apps**.
 
-Open **Project Home > Notes** to see saved project notes, including ones created by the assistant. The list refreshes after a note is added. Notes provide reusable project context. A new chat does not automatically treat details from earlier chats as established facts.
+- Choose **+ > More > Calendar** to see the project calendar or **+ > More > Tasks** to review work.
+- Choose **+ > More > Folders & files** to browse the connected folders in the **Project Files** sidebar on the right. A file you choose there opens in a tab.
+- Choose **+ > Tabular Review** to reopen a review. To start one directly, choose **Project details > ⋯ > New Tabular Review**, enter a name and choose **Create review**. See [Tabular Review](reviews.md#create-and-run-a-review).
+- Choose **+ > More > Notes** or **+ > More > Recordings** to browse saved work. Select a note or recording to open it.
+
+Choose **Project details** (the icon at the top of the project's right edge, above **Project Files**) to see the project in the right sidebar. You can also right-click the project in the sidebar and choose **Project overview**. Below the project's name, the sidebar shows:
+
+- **Back Office**: the project's matters and clients. Choose the arrow icon beside **Back Office** to open the project's own record in Back Office in a new tab. Select a matter or client to open it in Back Office, full screen in a tab named after the record. Choose the list name at the top left of the record, such as **‹ Matters**, to see the list in that tab.
+- **Permissions**: who has the project. The owner comes first, then **Everyone in your firm** or each colleague with their role, such as **Can edit**. **Only you** means nobody else has it. Choose **Change permissions** to share the project or change who has it.
+- **Next deadline**: the next deadline in the coming 90 days. Select it to open it.
+- **Personalization**: choose **Instructions for this project** to review the project's instructions. When you ask the assistant to change them, it saves the update directly. Clearing the project instructions restores the global defaults.
+
+What you open here, such as **Change permissions**, **Instructions for this project**, the next deadline or an item of the **⋯** menu, opens in the same sidebar. Choose **Back** to return to the project details.
+
+Use the pin beside the project's name to keep the project in the sidebar. If a sync warning appears at the top, select it to inspect the affected items and the available actions.
+
+Choose **⋯ > Edit project** to open the project's record in Back Office, where you rename the project or change its linked records and field values. Choose **⋯ > Scheduled tasks** and select a task to open its schedule and run history in **Scheduled**. The **⋯** menu also has **Billing settings**, **New Tabular Review**, **Add note**, **New task** and **Record**.
+
+Open **+ > More > Notes** to see saved project notes, including ones created by the assistant. The list refreshes after a note is added. Notes provide reusable project context. A new chat does not automatically treat details from earlier chats as established facts.
 
 ## Project folders
 
-Open the project's **Files** page to see **Folders**: every folder connected to the project, main folder first. The **Project Files** panel beside a chat shows the same list. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage with its logo (such as Google Drive's), the sync folder or network drive with its logo and the folders above it (for example **Nextcloud › Mandate**), or **Only on this computer** and the folders above it for any other folder on this computer. The main folder is marked **Main** when the project has more than one folder. It opens on this list, also with only one folder; choose a folder to open it, and **Folders** at the top to go back.
+Choose **Project Files** (the folder icon at the right edge of the project), or **+ > More > Folders & files** in the workspace tab bar, to see **Folders** in the right sidebar: every folder connected to the project, main folder first. Each row shows the folder's name and where it is: **LegalStorage** with the folders above it, the connected storage with its logo (such as Google Drive's), the sync folder or network drive with its logo and the folders above it (for example **Nextcloud › Mandate**), or **Only on this computer** and the folders above it for any other folder on this computer. The main folder is marked **Main** when the project has more than one folder. It opens on this list, also with only one folder; choose a folder to open it, and **Folders** at the top to go back.
 
 Select a folder to browse its files. If the list can't be loaded, choose **Try again**. A folder in connected storage, such as SharePoint or Google Drive, stays there: it is not copied to this computer, and the assistant reads and saves its files through the connection. A row can also show what is happening with the folder:
 
@@ -101,7 +121,7 @@ Select a folder to browse its files. If the list can't be loaded, choose **Try a
 
 The assistant works with the files of every connected folder. A folder in LegalStorage is kept in sync on this computer while a project connects it, so the assistant can read it and your changes go back to LegalStorage. A folder in connected storage, such as SharePoint or Google Drive, stays online: the assistant reads it through the connection, works on a copy in the project, and saves the result back into that folder. To have its files on this computer, install the service's own sync app and connect the synced folder instead.
 
-To add a folder, choose **Add folder** in **Folders** and pick one in **Choose a folder**, as when creating a project.
+To add a folder, choose **Add folder** (the folder with a plus at the top of the sidebar, also while a folder is open) and pick one in **Choose a folder**, as when creating a project. The sidebar then shows **Folders** with the new folder.
 
 Open a folder's **…** menu (or right-click it) for more:
 
@@ -121,7 +141,7 @@ To open the main folder from the sidebar, open the project's **…** menu and ch
 
 ### Copy a folder into LegalStorage
 
-A folder only on this computer stays there: it is never shared with the project. To share its files, copy it into LegalStorage. A folder in a sync folder or on a network drive, such as Nextcloud or OneDrive, or in connected storage has no copy option: it goes with the project as a folder connection (see [Share with colleagues](#share-with-colleagues)).
+A folder only on this computer stays here. To share its files, copy it into LegalStorage. LegalStorage, recognized sync folders, network drives and storage connections provided by your firm can share a link with the project. A personal storage connection stays private. See [Share with colleagues](#share-with-colleagues).
 
 To copy a folder:
 
@@ -130,7 +150,7 @@ To copy a folder:
 3. Check **Name of the new folder**. It starts with the folder's own name.
 4. Choose **Copy**.
 
-The folder shows **Copying into LegalStorage…** right away and until all its files are uploaded; hidden and temporary files are left out. Then the project works with the new LegalStorage folder in its place, and **“…” is now in LegalStorage** confirms it. The new folder is included in the project's sharing right away; turn it off under **Folder connections** if it should stay with you. The original folder stays as it is. If copying stops, choose **Copy into LegalStorage…** again: files already copied are skipped.
+The folder shows **Copying into LegalStorage…** right away and until all its files are uploaded; hidden and temporary files are left out. Then the project works with the new LegalStorage folder in its place, and **“…” is now in LegalStorage** confirms it. Copying keeps the link's current sharing setting. To share the new link, open **Share > What is shared > Folder connections**, turn it on and save. The original folder stays as it is. If copying stops, choose **Copy into LegalStorage…** again: files already copied are skipped.
 
 ### Projects made before folders
 
@@ -167,12 +187,12 @@ In projects made before folders, use **Linked folders** on Home to add or remove
 
 ## Share with colleagues
 
-1. Select **Share** beside the project name on Home, or choose **Share project** in the project's **…** menu in the sidebar.
-2. Choose **Add people** and add named colleagues or **Everyone in your firm**. The latter also covers people who join the firm later.
-3. Under **What is shared**, **Folder connections** always shows each folder of the project in LegalStorage, in connected storage, in a sync folder or on a network drive, with its switch: all are on unless you turn one off. Colleagues get a connection to the folder, not a copy: who can open it stays as set where the folder is. Click **ⓘ** beside **Folder connections** to read what colleagues get. Under **Project content**, check the summary, such as **All project content**, or expand it to choose whether Tabular Reviews, notes, recordings, the calendar, tasks and project details go with the project.
+1. Choose **Change permissions** under **Permissions** in **Project details**, or choose **Share project** in the project's **…** menu in the sidebar.
+2. Choose **Add people** and add named colleagues or **Everyone in your firm**. The latter also covers people who join the firm later. Each has a role: **Can view**, **Can edit** or **Can manage**; open it to change it or choose **Remove**. With **Also the people of its matters**, everyone who sees one of the project's matters gets the project too; they are listed below with the matter they come from. This is the same as **Share** on any Back Office record (see [Who sees what](back-office.md#who-sees-what)).
+3. Under **What is shared > Folder connections**, review which links the project's members will see. Shareable connections start on unless they came from a private matter link. Existing switches keep their settings. If there are no folders, choose **Link or create folder…** to add one. Turn off a switch before saving to keep the link private. Colleagues get a link and still need permission to open the folder in its storage. Turning a link off keeps it private on your own computers. A colleague who turns one of the project's folders off keeps it only on their own computer; for everyone else it stays shared. Click **ⓘ** beside **Folder connections** to read what colleagues get. Under **Project content**, check the summary, such as **All project content**, or expand it to choose whether Tabular Reviews, notes, recordings, the calendar, tasks and project details go with the project. With **Notes** or **Tabular Reviews** off, each note or review stays with the person who wrote it, on all their computers; colleagues don't get it.
 4. Select **Share** (or **Save**) and check the displayed sharing/sync status. Colleagues with access receive the project on their computers through the firm's service.
 
-A folder only on this computer has no connection others could use, so it isn't in the list. Below **What is shared**, the dialog always shows **“…” is only on this computer, so it isn't shared.** To share its files, choose **Copy into LegalStorage…** there (see [Copy a folder into LegalStorage](#copy-a-folder-into-legalstorage)); the new LegalStorage folder is then a folder connection, included right away.
+A folder labeled **Only on this computer** has no switch. Choose **Copy into LegalStorage…** to make its files available there (see [Copy a folder into LegalStorage](#copy-a-folder-into-legalstorage)). The copy keeps the original link’s sharing setting. Turn on the LegalStorage connection and save to share the link.
 
 A folder in a sync folder or on a network drive, such as Nextcloud, OneDrive, Tresorit or a server volume, is a folder connection too. LegalWork shares only where the folder is, never its files: the service and the path inside it, or the server, the shared drive and the path. On a colleague's computer the project opens the same folder in their own sync folder or on their own drive, in the same service only. LegalWork opens it by itself only when it is surely that folder: on the same server share, in a SharePoint library or a Google shared drive (whatever language their Google Drive uses), or when the folder carries LegalWork's marker. When you share such a folder, LegalWork puts a small hidden file, `.legalwork-folder.json`, into it; the sync app or drive carries it to your colleagues, so their computers recognize the folder wherever it is and under any name. Leave it in place. Some sync apps don't sync hidden files, such as Box Drive and Synology Drive, and a folder you can only read gets no marker; the folder is then found by where it is.
 
@@ -186,9 +206,19 @@ Sharing a project does not change who can open its LegalStorage folders: LegalSt
 
 For projects made before folders, **What is shared** has no folder connections: review the switches for documents and folders, reviews, notes, tasks, calendars, recordings and project details.
 
-Only the owner changes the audience and sharing scope. Members can edit shared project content and can **Leave project**. Sharing Tabular Reviews includes their referenced documents even if general document sharing is off; calendar attachments have a similar exception. Chats are shared separately and do not sync merely because their project is shared.
+The owner, colleagues with **Can manage** and a firm administrator change who has the project and **What is shared**, and **Save** saves both together. For everyone else the dialog is read only and says who can change it. **Share** on the project's record in **Back Office** opens this same dialog. Members with **Can edit** or **Can manage** edit shared project content; with **Can view**, their changes don't reach the firm. Members can **Leave project**. Sharing Tabular Reviews includes their referenced documents even if general document sharing is off; calendar attachments have a similar exception. Chats are never shared: they stay on your computer, even when their project is shared.
 
 To stop sharing, the owner removes every person and the whole-firm audience, then saves. Read the confirmation: the owner's local project remains, while members lose the shared copy subject to the app's handling of unsent edits and pre-existing folders. Leaving a project is different from deleting source documents in connected storage.
+
+### A matter's project that isn't on this computer yet
+
+When your firm has a project made with every new matter (see [A project with every new matter](back-office.md#a-project-with-every-new-matter)), a matter you can see may have a project that is not on your computer. Open the matter in Back Office and select the name in **Projects**. In the project's record, choose **Open project**. LegalWork sets it up in your projects folder with the matter's name and link, then opens it. Whoever opens it first creates it at the firm, owned by whoever created the matter; colleagues who open it later get the same project with the same content. Older LegalWork versions can't open it until someone has; then they are offered it like any shared project. Ask the assistant to create a project for such a matter and it points you to **Open project** instead of making a second one.
+
+When a project follows its matters (**Also the people of its matters** in **Share**) and you link another matter in Back Office or in **Project details > ⋯ > Edit project**, LegalWork asks **Add another matter?** first, because that matter's people get the project too.
+
+### When your firm has turned off sync
+
+Sharing, and keeping your projects at your firm, needs your firm's sync switch on and an active subscription. Your firm's administrator sets the switch under **Policies > Sharing** on the platform. While it is off, or the subscription has ended, the Share dialog says **Your firm has turned off sync** or **Sharing needs a subscription**, and **Add people** is unavailable. Every project stays on this computer and works as before: nothing is deleted, and projects you shared earlier show **Only on this computer**, on your computer and on your colleagues'. Their copies stay too, but changes no longer travel between computers, and new projects don't reach your other computers. When sync is on again, everything waiting goes to the firm and sharing works as before.
 
 Removing a downloaded shared copy removes its LegalWork-created document folder and local project data. A folder you connected yourself remains yours. If the downloaded document folder is unavailable, reconnect it and retry removal; LegalWork keeps the project while cleanup is pending.
 
@@ -197,6 +227,8 @@ Removing a downloaded shared copy removes its LegalWork-created document folder 
 For projects in cloud-synced folders, LegalWork requests **Keep Downloaded** for the hidden `.opencode` and `.legalwork` folders when the storage client supports it. These contain project configuration, project details and custom capability files. The request covers existing files; new files inherit the folder's offline setting. Documents outside these two folders keep their current storage settings. Files still sync between devices, and the initial download or updates from another device can take time.
 
 If project setup still waits for cloud files, open the project's folder in Finder or File Explorer and check both folders in the storage client's menu. On Mac, press **Command–Shift–.** to show hidden folders, then choose **Keep Downloaded**, **Always keep on this device**, or the provider's offline action. On Windows, right-click each folder and choose **Always keep on this device** where offered. Google Drive uses **Offline access > Available offline**. The storage client must be connected, and the computer needs enough disk space. Older clients and streaming drives may require this manual step.
+
+In a project with folders, notes, Tabular Reviews and folder connections go to your firm on their own, a moment after you change them. A folder you connect, remove or make the main folder reaches your other computers and, when it is shared, your colleagues' too; where each computer has the folder stays on that computer. If your firm can't take a folder connection, for example a LegalStorage folder you can't open, it stays on this computer, not shared. Home counts the changes that haven't reached your firm yet and lists what doesn't sync, with why: a note larger than 10 MB, one **Not shared with you any more**, or one whose name a colleague's note already has (**A note of this name belongs to someone else. Rename it to share it.**). While you are signed out, sync is off, or your firm's server needs an update (Home says **Your firm's server needs an update to sync notes, Tabular Reviews and folder connections.**), your notes, reviews and folder connections stay on this computer and keep working; they go to the firm once it can take them. If a colleague changed the same note meanwhile, both changes are merged. A note or review moves to the sync trash only when it was deleted for everyone. Your notes and reviews also show in **Back Office > More > Notes** and **More > Tabular Reviews** (see [Back Office](back-office.md)). Before you sign out, changes waiting to be sent go first; if something can't be sent, the sign-out stops and says so.
 
 Offline edits remain pending until the service accepts them. A missing folder pauses sync instead of treating all its documents as deleted. Sync errors or an older firm service can leave changes pending; inspect the Home banner rather than assuming sharing succeeded.
 

@@ -71,7 +71,7 @@ import { createOpenComputerUseIntegration } from "./open-computer-use.mjs";
 import { assistantRecorderLibrary } from "./audio/assistant-recorder.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
 import { windowAppearanceOptions, windowsTitleBarOverlay } from "./window-chrome.mjs";
-import { createStartupGate, keepStorageFlushed, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
+import { clearAppHttpCache, createStartupGate, keepStorageFlushed, rendererLoadedOrTimeout, startupMark } from "./startup-sequence.mjs";
 import { createHttpRequests } from "./http-requests.mjs";
 import { createEventStreams } from "./event-streams.mjs";
 import { BROWSER_PRELOAD_CHANNELS, createBrowserPanel } from "./browser-panel.mjs";
@@ -1774,7 +1774,7 @@ async function openDetachedSessionWindow(event, input = {}) {
   const workspaceId = String(input?.workspaceId ?? "").trim();
   const sessionId = String(input?.sessionId ?? "").trim();
   if (!workspaceId || !sessionId) {
-    throw new Error("A workspace and chat session are required to open a new window.");
+    throw new Error("A workspace and a chat are required to open a new window.");
   }
 
   return openAppWindow(event, sessionWindowRoute(workspaceId, sessionId), input.title);
@@ -3417,6 +3417,8 @@ if (!app.requestSingleInstanceLock()) {
     // On Windows the window is shown on creation, in the colour of its title bar,
     // instead of after the renderer's first frame; the renderer paints into it.
     // The saved start view (renderer localStorage) must survive an app that is ended from outside.
+    // The app windows use the default session; the built-in browser has its own.
+    void clearAppHttpCache(session.defaultSession);
     const flushStorage = keepStorageFlushed(session.defaultSession, 30_000);
     app.on("before-quit", flushStorage);
     const earlyWindow = startHiddenPending ? null : createMainWindow({ showAtOnce: process.platform === "win32" });

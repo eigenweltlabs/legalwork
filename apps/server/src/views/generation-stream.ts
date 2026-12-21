@@ -49,7 +49,7 @@ export function viewGenerationStreams() {
         },
         cancel() { stop(true); },
       });
-      return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform" } });
+      return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform" } });
     },
   };
 }

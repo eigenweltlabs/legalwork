@@ -34,3 +34,10 @@ export const TimesheetApprovalCommandSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("createInvoice"), requestId: z.uuid(), invoice: InvoiceDraftInputSchema }),
 ]);
 export type TimesheetApprovalCommand = z.infer<typeof TimesheetApprovalCommandSchema>;
+
+/**
+ * The part of the timesheet an answer holds: LegalWork's window (timesheet-schema.ts, copied), cut by
+ * inTimesheetWindow. The firm matches a window of bookings only by the keys the answer shows the
+ * caller (firmTimesheet), and refuses a window part given more than once (the route).
+ */
+export { TimesheetWindowSchema, inTimesheetWindow, type TimesheetWindow } from "./timesheet-schema.ts";

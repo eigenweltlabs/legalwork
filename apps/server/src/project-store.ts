@@ -9,7 +9,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import type { ProjectDetails, ProjectField, ProjectFolder, ProjectLocalFolder, ProjectSharedFolder, ProjectRemote, ProjectRemoteFolder } from "@legalwork/types/workspace";
 import { projectFolderSchema, SHARED_FOLDER_CONNECTION } from "./project-schema.js";
@@ -23,15 +23,16 @@ export function parseProjectFields(input: unknown) {
   if (!parsed.success) throw new ApiError(400, "invalid_project_metadata", parsed.error.issues[0]?.message ?? "Invalid project fields.");
   return parsed.data;
 }
-export function parseProjectFieldDefaults(input: unknown) {
-  return parseProjectFields(input).map((field) => ({ ...field, value: null }));
-}
 
 export async function initializeProjectFields(root: string, fields: ReturnType<typeof parseProjectFields>) {
   const current = await readProjectDetails(root);
   // Reattaching a folder must preserve its existing schema and values, even if empty.
   if (current.revision > 0) return current;
-  return updateProjectDetails(root, { revision: 0, fields });
+  // A new project has no details from before records to move (back-office/project-details.ts).
+  return writeProjectDetails(root, (latest) => {
+    if (latest.revision !== 0) throw new ApiError(409, "project_changed", "This project changed in another window. Reload before saving.");
+    return { ...latest, fields, detailsMoved: true };
+  });
 }
 
 const detailsSchema = z.object({
@@ -40,18 +41,75 @@ const detailsSchema = z.object({
   fields: projectFieldsSchema,
   personalizationPrompt: z.string().max(MAX_CUSTOM_INSTRUCTIONS_LENGTH).optional(),
   syncProjectId: z.string().uuid().optional(),
+  projectId: z.string().uuid().optional(),
   remote: projectRemoteSchema.optional(),
   localFolders: z.array(projectLocalFolderSchema).max(30).optional(),
   sharedFolders: z.array(projectSharedFolderSchema).max(30).optional(),
   removedSharedFolders: z.array(z.string().uuid()).max(30).optional(),
   layout: z.literal(2).optional(),
   folders: z.array(projectFolderSchema).max(30).optional(),
+  detailsMoved: z.literal(true).optional(),
 });
 const patchSchema = z.object({
   revision: z.number().int().nonnegative(),
   fields: projectFieldsSchema,
 });
 const writes = new Map<string, Promise<unknown>>();
+
+/**
+ * Projects whose support data moves to local storage now (project-storage.ts), by folder: how many
+ * moves hold it, when it is free again, and the passes that left it alone meanwhile (asked again then).
+ */
+const moving = new Map<string, { holders: number; free: Promise<void>; release: () => void; again: Map<string, () => void> }>();
+
+/**
+ * Projects that moved, by their old folder: a write asked for with the old folder, during the move or
+ * after it, goes to the new one. Their details live in their own home from then on, never in that folder.
+ */
+const movedTo = new Map<string, string>();
+export function projectStorageMovedTo(from: string, to: string): void {
+  if (resolve(from) !== resolve(to)) movedTo.set(resolve(from), resolve(to));
+}
+
+/**
+ * Whether a move holds the project in `root`. A background pass leaves it alone then: with `again`,
+ * under its `pass` name, it is asked again once the move lets go of the project.
+ */
+export function projectStorageMoving(root: string, pass?: string, again?: () => void): boolean {
+  const held = moving.get(resolve(root));
+  if (held && pass && again) held.again.set(pass, again);
+  return held !== undefined;
+}
+
+/**
+ * While `move` runs, nothing writes these folders' project details: a write under way ends first, one
+ * asked for meanwhile is written after it (project.json, writeProjectDetails), and background passes
+ * leave the projects alone (projectStorageMoving). Moves of the same folders may overlap.
+ */
+export async function whileProjectStorageMoves<T>(roots: string[], move: () => Promise<T>): Promise<T> {
+  const keys = [...new Set(roots.map((root) => resolve(root)))];
+  for (const key of keys) {
+    const held = moving.get(key);
+    if (held) held.holders += 1;
+    else {
+      let release = () => {};
+      const free = new Promise<void>((done) => { release = done; });
+      moving.set(key, { holders: 1, free, release, again: new Map() });
+    }
+  }
+  try {
+    await Promise.all(keys.map((key) => writes.get(key)?.catch(() => undefined)));
+    return await move();
+  } finally {
+    for (const key of keys) {
+      const held = moving.get(key);
+      if (!held || --held.holders > 0) continue;
+      moving.delete(key);
+      held.release();
+      for (const again of held.again.values()) again();
+    }
+  }
+}
 
 function missing(error: unknown) {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -107,7 +165,8 @@ export async function readProjectDetails(
     if (!parsed.success) throw new Error(parsed.error.message);
     return parsed.data;
   } catch (error) {
-    if (missing(error)) return { version: 1, revision: 0, fields: [] };
+    // No project.json yet: nothing from before project records to move (back-office/project-details.ts).
+    if (missing(error)) return { version: 1, revision: 0, fields: [], detailsMoved: true };
     throw new ApiError(
       422,
       "invalid_project_metadata",
@@ -140,6 +199,14 @@ export async function updateProjectDetails(
     }
     await validate?.(current.fields, parsed.data.fields);
     return { ...current, fields: parsed.data.fields };
+  });
+}
+
+/** The details left once the earlier ones moved (back-office/project-details.ts). Changed meanwhile: `409 project_changed`, and the next pass tries again. */
+export function finishProjectDetailsMove(root: string, revision: number, fields: ProjectField[]): Promise<ProjectDetails> {
+  return writeProjectDetails(root, (current) => {
+    if (current.revision !== revision) throw new ApiError(409, "project_changed", "This project changed in another window. Reload before saving.");
+    return { ...current, fields, detailsMoved: true };
   });
 }
 
@@ -179,24 +246,56 @@ export async function updateProjectFieldValues(root: string, input: unknown, val
   });
 }
 
-/** Record (or clear) the firm's id for the project, beside its details. */
-export async function setProjectSyncId(root: string, syncProjectId: string | null): Promise<ProjectDetails> {
+/**
+ * Record (or clear) the firm's id for the project, beside its details. The
+ * firm's id is the project's own id too; cleared with `renew`, the project
+ * becomes another one (a colleague's copy kept as their own project).
+ */
+export async function setProjectSyncId(root: string, syncProjectId: string | null, renew = false): Promise<ProjectDetails> {
   return writeProjectDetails(root, (current) =>
-    syncProjectId === null ? { ...current, syncProjectId: undefined } : { ...current, syncProjectId },
+    syncProjectId === null
+      ? { ...current, syncProjectId: undefined, ...(renew ? { projectId: randomUUID() } : {}) }
+      : { ...current, syncProjectId, projectId: syncProjectId },
   );
+}
+
+/** The project's one id (ProjectDetails.projectId), given once: the firm's id when it has one already. */
+export async function ensureProjectId(root: string, id?: string): Promise<ProjectDetails> {
+  const current = await readProjectDetails(root);
+  if (current.projectId && (!id || current.projectId === id)) return current;
+  // Its details are as they were: a project without saved details still shows the current defaults (revision 0).
+  return writeProjectDetails(root, (latest) => latest.projectId && (!id || latest.projectId === id) ? latest
+    : { ...latest, projectId: id ?? latest.syncProjectId ?? randomUUID() }, false);
+}
+
+/** Back Office fields into this directory that name a type by an old id name it by its new one (followObjectMoves). */
+export async function renameProjectFieldObjects(root: string, directoryId: string, renames: Readonly<Record<string, string>>) {
+  const rename = (field: ProjectField): ProjectField => field.type === "backoffice" && field.value?.directoryId === directoryId && Object.hasOwn(renames, field.objectId)
+    ? { ...field, objectId: renames[field.objectId] } : field;
+  if ((await readProjectDetails(root)).fields.every(field => rename(field) === field)) return;
+  await writeProjectDetails(root, current => ({ ...current, fields: current.fields.map(rename) }));
 }
 
 /** One write at a time per folder, each against the details as they stand. */
 async function writeProjectDetails(
   root: string,
   change: (current: ProjectDetails) => ProjectDetails | Promise<ProjectDetails>,
+  bump = true,
 ): Promise<ProjectDetails> {
-  const previous = writes.get(root) ?? Promise.resolve();
+  let key = resolve(root);
+  // Not while its storage moves: written once the move let go (it never waits for this write), in its new place.
+  for (;;) {
+    for (let to = movedTo.get(key); to; to = movedTo.get(key)) key = root = to;
+    const held = moving.get(key);
+    if (!held) break;
+    await held.free;
+  }
+  const previous = writes.get(key) ?? Promise.resolve();
   const next = previous
     .catch(() => undefined)
     .then(async () => {
       const current = await readProjectDetails(root);
-      const updated: ProjectDetails = { ...await change(current), version: 1, revision: current.revision + 1 };
+      const updated: ProjectDetails = { ...await change(current), version: 1, revision: current.revision + (bump ? 1 : 0) };
       const path = await metadataPath(root, true);
       const temporary = `${path}.${randomUUID()}.tmp`;
       try {
@@ -209,11 +308,11 @@ async function writeProjectDetails(
       }
       return updated;
     });
-  writes.set(root, next);
+  writes.set(key, next);
   try {
     return await next;
   } finally {
-    if (writes.get(root) === next) writes.delete(root);
+    if (writes.get(key) === next) writes.delete(key);
   }
 }
 

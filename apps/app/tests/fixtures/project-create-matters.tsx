@@ -1,6 +1,8 @@
+import { answerRecordQuery } from "./back-office-query";
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import type { CreateProjectInput } from "../../src/react-app/domains/workspace/create-project-modal";
+import type { FolderFieldRequest, FolderLink, RecordFolder } from "@legalwork/types/file-storage";
 import { BackOfficeStore } from "../../../server/src/back-office/store";
 import { openSqlite } from "../../../server/src/runtime-db";
 
@@ -19,44 +21,63 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router-dom");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { defaultProjectTemplates } = await import("@legalwork/types/workspace");
-const { BackOfficeFieldSchema, BackOfficeObjectSchema } = await import("@legalwork/types/back-office");
+const { BackOfficeFieldSchema, BackOfficeCreateBatchSchema, z } = await import("@legalwork/types/back-office");
 const { createLegalworkServerClient } = await import("../../src/app/lib/legalwork-server");
 const { CreateProjectModal } = await import("../../src/react-app/domains/workspace/create-project-modal");
-const { useProjectDefaultsStore } = await import("../../src/react-app/domains/workspace/project-defaults-store");
 const { t, setLocale } = await import("../../src/i18n");
 const store = new BackOfficeStore(await openSqlite(":memory:"));
 const actor = { userId: "owner", model: true, edit: true, finance: true };
 const model = store.model("local");
 store.saveModel("local", actor, { ...model, objects: model.objects.map(object => object.id === "matters" ? {
   ...object, fields: [...object.fields, BackOfficeFieldSchema.parse({ id: "requiredDetail", label: "Required detail", type: "text", required: true })],
-} : object).concat(BackOfficeObjectSchema.parse({ id: "offices", label: "Office", plural: "Offices", fields: [{ id: "name", label: "Name", type: "text", required: true }] })) }, model.revision);
-const office = store.saveRecord("local", actor, { objectId: "offices", revision: 0, values: { name: "Vienna Office" } });
+} : object) }, model.revision);
 const abc = store.saveRecord("local", actor, { objectId: "clients", revision: 0, values: { name: "ABC GmbH" } });
-const organisation = store.saveRecord("local", actor, { objectId: "companies", revision: 0, values: { name: "Acme Ltd" } });
 const alpha = store.saveRecord("local", actor, { objectId: "matters", revision: 0, values: { name: "Alpha", clients: [abc.id], fileNumber: "2026/042", requiredDetail: "Legal" } });
 const beta = store.saveRecord("local", actor, { objectId: "matters", revision: 0, values: { name: "Beta", requiredDetail: "Legal" } });
 store.saveRecord("local", actor, { objectId: "matters", revision: 0, archived: true, values: { name: "Archived case", requiredDetail: "Legal" } });
-const catalog = { revision: 1, templates: defaultProjectTemplates(), defaultTemplateId: "legal_matter" };
-catalog.templates[0].fields.push({ id: "internal_note", label: "Internal note", labelSource: "custom", type: "text", value: null });
-catalog.templates[0].fields.push(
-  { id: "lead", label: "Lead", type: "backoffice", objectId: "people", multiple: false, quickAction: true, value: null },
-  { id: "supplier", label: "Supplier", type: "backoffice", objectId: "companies", multiple: true, quickAction: true, value: null },
-  { id: "venue", label: "Offices", type: "backoffice", objectId: "offices", multiple: true, value: null },
-);
 let recordWrites = 0;
 const clientsFolderId = crypto.randomUUID();
 /** Folders made in the picker, by the path of the folder they are in. */
 const madeFolders = new Map<string, { path: string; name: string; kind: "folder"; size: null; modifiedAt: null; id: string }[]>();
+/** The folders that name a matter, by its id. */
+const recordFolders = new Map<string, RecordFolder[]>();
+let modern = true;
+let automatic = true;
+let required = false;
+const filing: FolderFieldRequest[] = [];
+const madeFolderId = crypto.randomUUID();
+const legacyLinks: FolderLink[] = [];
+let exists = false;
+let rejectProject = false;
+let folderLoadError = false;
 const client = {
   ...createLegalworkServerClient({ baseUrl: "http://localhost" }),
-  getProjectTemplates: async () => catalog,
+  folderFields: async (_id: string, request: FolderFieldRequest) => {
+    if (request.action === "list") return { entries: [] };
+    if (request.action === "preview") {
+      const location = request.destination ?? {storageId:"firm",path:request.draftMatter ? [request.draftMatter.client?.name ?? "ABC GmbH",request.draftMatter.name].join("/") : "ABC/Alpha"};
+      return { entries:[], preview:{ status:exists ? "folder" as const : "new" as const, locations:[location],targetIndex:0,
+        pendingParents:[],token:"b".repeat(64) } };
+    }
+    filing.push(request);
+    if (rejectProject) recordFolders.set(request.recordId, [{ kind:"legal-storage", name:"Alpha", path:"ABC/Alpha", folderId:madeFolderId }]);
+    return {entries:[{fieldId:"folders",linkId:crypto.randomUUID(),owned:true,revision:1,primary:true,visibility:"inherited" as const,folder:{kind:"legal-storage" as const,name:"Alpha",path:"ABC/Alpha",folderId:madeFolderId}}]};
+  },
+  setStorageFolderLink: async (_workspace: string, _storage: string, _path: string, link: FolderLink | null) => {
+    if (link) legacyLinks.push(link);
+    return {};
+  },
+  recordFolders: async (_workspaceId: string, record: FolderLink) => {
+    if (folderLoadError) throw new Error("Storage unavailable");
+    return { folders: recordFolders.get(record.recordId) ?? [] };
+  },
   projectFolderSources: async () => ({ sources: [] }),
   listWorkspaces: async () => ({ items: [] }),
   storageRoots: async () => ({ roots: [{ id: "firm", name: "Legal storage", kind: "firm" as const, writable: true },
     { id: "disk:nextcloud", name: "Nextcloud", kind: "disk" as const, service: "Nextcloud", writable: true, localPath: "/Users/test/Nextcloud" }] }),
   storageChildren: async (_workspaceId: string, id: string, path: string) => id === "disk:nextcloud"
-    ? { entries: path ? [] : [{ path: "Akten", name: "Akten", kind: "folder" as const, size: null, modifiedAt: null }, { path: "Vollmacht.pdf", name: "Vollmacht.pdf", kind: "file" as const, size: 10, modifiedAt: null }], folder: {} }
+    ? { entries: path === "Akten" ? [{ path: "Akten/Invoices", name: "Invoices", kind: "folder" as const, size: null, modifiedAt: null }]
+      : path ? [] : [{ path: "Akten", name: "Akten", kind: "folder" as const, size: null, modifiedAt: null }, { path: "Vollmacht.pdf", name: "Vollmacht.pdf", kind: "file" as const, size: 10, modifiedAt: null }, ...madeFolders.get(path) ?? []], folder: {} }
     : ({ entries: [...(path ? [] : [{ path: "Clients", name: "Clients", kind: "folder" as const, size: null, modifiedAt: null, id: clientsFolderId }]), ...madeFolders.get(path) ?? []], folder: { permission: "manager" as const } }),
   createStorageFolder: async (_workspaceId: string, _id: string, path: string) => {
     const parent = path.split("/").slice(0, -1).join("/");
@@ -64,23 +85,34 @@ const client = {
     return { ok: true as const };
   },
   backOffice: async (path: string, options?: { body?: unknown }) => {
-    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: store.model("local"),
-      records: store.records("local", actor), views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    if (path.startsWith("?")) return { scope: "local", directoryId: "local:fixture", model: modern ? { ...store.model("local"), objects: store.model("local").objects.map(object =>
+      !automatic && object.id === "matters" ? { ...object, folderFields: [{ id: "folders", label: "Folders", automatic: false }] } :
+      required && object.id === "projects" ? { ...object, folderFields: [{ id: "folders", label: "Folders", requireMatter: true }] } : object) } : {...store.model("local"),templateVersion:13},
+      views: [], permissions: actor, sync: { enabled: false, cursor: 0, pending: 0, error: null } };
+    const answer = answerRecordQuery(store, "local", actor, path, options?.body);
+    if (answer) return answer;
+    if (path === "/records/batch") {
+      const { records } = BackOfficeCreateBatchSchema.extend({ expectedUserId: z.literal(actor.userId), expectedPrincipalKey: z.string().optional() }).parse(options?.body);
+      store.transaction(() => {
+        for (const record of records) store.saveRecord("local",actor,{ ...record, revision: 0, create: true });
+      });
+      recordWrites += records.length;
+      return { processed: records.length };
+    }
     if (path === "/projects") return { projects: [] };
     if (path === "/records" && options?.body) { recordWrites++; return { record: store.saveRecord("local", actor, options.body) }; }
     throw new Error(`Unexpected request ${path}`);
   },
 };
-useProjectDefaultsStore.setState({ ...catalog, migrated: true, hasLegacyDefaults: false, serverKey: client.baseUrl });
-const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1000 } } });
 const host = document.createElement("div"); document.body.append(host);
 const root = createRoot(host);
 const submissions: CreateProjectInput[] = [];
 let closeRequests = 0;
-async function render(open = true, error: string | null = null, workspaceId?: string) {
+async function render(open = true, error: string | null = null, workspaceId = "workspace-1") {
   await act(async () => {
     root.render(<QueryClientProvider client={cache}><MemoryRouter><CreateProjectModal open={open} client={client} workspaceId={workspaceId} submitting={false} error={error}
-      onClose={() => { closeRequests++; }} onConfirm={async input => { submissions.push(input); }} /></MemoryRouter></QueryClientProvider>);
+      onClose={() => { closeRequests++; }} onConfirm={async input => { if (rejectProject) throw new Error("Workspace unavailable"); submissions.push(input); }} /></MemoryRouter></QueryClientProvider>);
   });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
 }
@@ -97,267 +129,379 @@ async function type(label: string, value: string) {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set; assert.ok(setter); setter.call(element, value);
     element.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
+  // Searches go to the record query once typing stops, and their answer comes after.
+  for (const ms of [300, 20]) await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
 }
-async function enter(label: string, modifier?: "metaKey" | "ctrlKey") {
-  await act(async () => input(label).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...(modifier ? { [modifier]: true } : {}) })));
+const text = () => document.body.textContent ?? "";
+async function settle(ms = 20) {
+  for (const delay of [ms, 10]) await act(async () => { await new Promise(resolve => setTimeout(resolve, delay)); });
 }
+async function click(element: HTMLElement | string) {
+  const target = typeof element === "string" ? button(element) : element;
+  assert.ok(!target.hasAttribute("disabled"), `Disabled ${target.textContent}: ${text().slice(-800)}`);
+  await act(async () => target.click());
+  await settle();
+}
+async function press(target: HTMLElement, key: string, metaKey = false) {
+  const event = new window.KeyboardEvent("keydown", { key, metaKey, bubbles: true, cancelable: true });
+  await act(async () => { target.dispatchEvent(event); });
+  await settle();
+  if (key === "Enter") assert.ok(event.defaultPrevented, "Enter must not implicitly submit the form");
+}
+async function reopen() {
+  await render(false); cache.clear(); await render(); await settle();
+}
+const create = async () => {
+  const count = submissions.length;
+  await click(t("projects.create"));
+  if (!rejectProject) assert.equal(submissions.length, count + 1, text().slice(-800));
+};
+const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+const choose = async (label: string, match: string, cta = "Connect") => {
+  await type(label, match);
+  const el = options().find(item => item.textContent?.includes(match) && item.textContent.includes(cta));
+  assert.ok(el, `${match} / ${cta}: ${text().slice(-800)}`);
+  await click(el); await settle(260);
+};
+const select = async (matter: string) => choose("Matter name", matter);
+const byLabel = (label: string) => {
+  const el = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(el => el.getAttribute("aria-label") === label);
+  assert.ok(el, label + ": " + text().slice(-600)); return el;
+};
+const folderChips = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="listbox"]'));
+/** A folder chip shows its name and its full path on hover. */
+const folderPaths = () => folderChips().map(chip => chip.title);
+const editFolder = (index = 0) => {
+  const chip = folderChips().at(index);
+  assert.ok(chip, "folder chip: " + text().slice(-600)); return click(chip);
+};
+const addFolder = (name: string) => click(byLabel(t("projects.new.add_folder", { name })));
+const editSuggestion = () => click(byLabel(t("projects.new.edit_path")));
+/** A suggested folder is a chip with its full path on hover. */
+const suggestion = () => document.querySelector<HTMLButtonElement>(`button[aria-label="${t("projects.new.edit_path")}"]`)?.title ?? "";
+const removeFolder = (name: string) => click(byLabel(t("projects.new.remove_folder", { name })));
+const openFolders = async () => {
+  await click(input("Folders"));
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
+  const list = document.getElementById(input("Folders").getAttribute("aria-controls") ?? "");
+  assert.ok(list && !list.closest("form"), "The dropdown floats outside the project form");
+  assert.equal(input("Folders").getAttribute("aria-expanded"), "true");
+};
 try {
   setLocale("en");
-  await render();
-  const officesTrigger = document.querySelector('button[aria-label="Edit Offices"]');
-  assert.ok(officesTrigger?.closest("details:not([open])"), "Optional template fields start inside collapsed project details");
-  assert.ok(!document.body.textContent?.includes("Add Person"));
-  assert.ok(!document.body.textContent?.includes("Add Organisation"));
-  assert.ok(button(t("projects.customize_connections")));
-  assert.ok(document.body.textContent?.includes("Template: Legal Matter"), "The active template is visible without expanding Advanced");
-  await type(t("projects.name"), "My project draft");
-  for (const name of ["Link Matter", "Link Client", "Add Lead", "Add Supplier"]) assert.ok(button(name));
-  assert.equal(document.querySelector('input[aria-label="Search Clients…"]'), null, "Optional pickers start closed");
-  assert.equal(button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).disabled, false);
-  await act(async () => button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).click());
-  assert.ok(!document.body.textContent?.includes("Archived case"));
-  await type(t("projects.matters.search"), "ABC");
-  assert.ok(document.body.textContent?.includes("ABC GmbH · Ref. 2026/042"));
-  await act(async () => input(t("projects.matters.search")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })));
-  await act(async () => input(t("projects.matters.search")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })));
-  await enter(t("projects.matters.search"));
-  assert.ok(document.querySelector('button[aria-label="Remove: Alpha"]'));
-  assert.equal(input(t("projects.matters.search")).value, "ABC");
-  await type(t("projects.matters.search"), "Beta");
-  await enter(t("projects.matters.search"));
-  assert.ok(document.querySelector('button[aria-label="Remove: Beta"]'));
-  await act(async () => input(t("projects.matters.search")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-  assert.equal(closeRequests, 0, "Escape closes the picker, not the project dialog");
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Remove: Alpha"]')?.click());
-  await act(async () => button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).click());
-  assert.ok(document.querySelector('[role="option"]')?.textContent?.includes("Beta"), "Recently selected matter precedes alphabetical matches on reopening");
-  await type(t("projects.matters.search"), "New case");
-  await enter(t("projects.matters.search"));
-  assert.equal(input("Matter name").value, "New case");
-  assert.equal(button(t("projects.create")).disabled, true);
-  assert.ok(input("File number"));
-  assert.ok(input("Required detail"), "Custom required fields remain visible");
-  assert.ok(button(t("back_office.create.more_details")));
-  assert.ok(!document.querySelector('button[aria-label="Edit Status"]'), "Optional fields start collapsed");
-  assert.ok(document.body.textContent?.includes(t("projects.matters.saved_separately")));
-  await enter("Matter name");
-  assert.equal(recordWrites, 0, "Plain Enter must not create a partially completed matter");
-  await enter("Matter name", "metaKey");
-  assert.equal(recordWrites, 0, "Required custom fields prevent saving");
-  await type("Required detail", "Litigation");
-  await type("File number", "2026/043");
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit Clients"]')?.click());
-  await type(t("back_office.create.search", { name: "Clients" }), "ABC");
-  await enter(t("back_office.create.search", { name: "Clients" }));
-  assert.ok(document.querySelector('button[aria-label="Remove: ABC GmbH"]'), "Client selection applies immediately without an Apply step");
-  await act(async () => input(t("back_office.create.search", { name: "Clients" })).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-  assert.equal(closeRequests, 0, "Escape in the nested picker must not close the project");
-  assert.equal(input("Matter name").value, "New case");
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit Clients"]')?.click());
-  await type(t("back_office.create.search", { name: "Clients" }), "New client");
-  await enter(t("back_office.create.search", { name: "Clients" }));
-  assert.equal(input("Client name").value, "New client");
-  await enter("Client name", "ctrlKey");
-  assert.equal(recordWrites, 1, "Nested shortcut creates only the client");
-  assert.equal(store.records("local", actor, "matters").some(record => record.values.name === "New case"), false);
-  assert.equal(input("Matter name").value, "New case");
-  assert.equal(input("File number").value, "2026/043");
-  await act(async () => button(t("back_office.create.more_details")).click());
-  assert.ok(document.querySelector('button[aria-label="Edit Status"]'), "More details reveals optional fields");
-  await type("Subject", "Keep this optional description");
-  await act(async () => input("File number").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, repeat: true, bubbles: true, cancelable: true })));
-  assert.equal(recordWrites, 1, "Holding the creation shortcut must not create duplicate records");
-  await enter("File number", "metaKey");
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  assert.equal(recordWrites, 2);
-  assert.equal(submissions.length, 0, "Nested creation must not submit the outer project form");
-  assert.equal(input(t("projects.name")).value, "My project draft");
-  const created = store.records("local", actor, "matters").find(record => record.values.name === "New case"); assert.ok(created);
-  const newClient = store.records("local", actor, "clients").find(record => record.values.name === "New client"); assert.ok(newClient);
-  assert.deepEqual(created.values.clients, [newClient.id, abc.id]);
-  assert.equal(created.values.requiredDetail, "Litigation");
-  assert.equal(created.values.fileNumber, "2026/043");
-  assert.equal(created.values.subject, "Keep this optional description");
-  assert.ok(document.querySelector('button[aria-label="Remove: New case"]'));
-  await act(async () => button("Link Client").click());
-  await type("Search Clients…", "ABC"); await enter("Search Clients…");
-  await act(async () => input("Search Clients…").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-  await act(async () => button("Add Lead").click());
-  await type("Search People…", "New colleague"); await enter("Search People…");
-  assert.equal(button(t("projects.create")).disabled, true);
-  await enter("Person name", "metaKey");
-  assert.equal(submissions.length, 0, "Creating a direct person link must not submit the project");
-  const person = store.records("local", actor, "people").find(record => record.values.name === "New colleague"); assert.ok(person);
-  await act(async () => button("Add Supplier").click());
-  await type("Search Organisations…", "Acme"); await enter("Search Organisations…");
-  await act(async () => input("Search Organisations…").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit Internal note"]')?.click());
-  await type("Internal note", "Preserve this template value");
-  await enter("Internal note");
-  assert.ok(document.body.textContent?.includes("Preserve this template value"));
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit Offices"]')?.click());
-  await type("Search Offices…", "Vienna"); await enter("Search Offices…");
-  await enter("Search Offices…", "metaKey");
-  await act(async () => button(t("projects.customize_connections")).click());
-  await act(async () => button(t("projects.add_field")).click());
-  const newField = document.querySelectorAll<HTMLInputElement>(`input[aria-label="${t("projects.field_name")}"]`);
-  await act(async () => {
-    const el = newField[newField.length - 1];
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(el, "Intake note");
-    el.dispatchEvent(new window.Event("input", { bubbles: true }));
-  });
-  await act(async () => button(t("projects.save")).click());
-  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit Intake note"]')?.click());
-  await type("Intake note", "Waiting for signatures");
-  await enter("Intake note");
-  for (const name of ["No template", "Legal Matter"]) {
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Metadata template"]')?.click());
-    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.trim() === name);
-    assert.ok(option, `Missing template ${name}`);
-    await act(async () => option.focus());
-    await act(async () => option.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
-    assert.ok(document.body.textContent?.includes(`Template: ${name}`));
-    assert.ok(document.body.textContent?.includes("Waiting for signatures"));
-    assert.ok(document.body.textContent?.includes("New case"));
-    assert.equal([...document.querySelectorAll("button")].some(item => item.textContent?.trim() === "Link Matter"), name === "Legal Matter");
+  await reopen();
+  const title = () => document.querySelector('[data-slot="dialog-title"]')?.textContent;
+  assert.equal(title(), "Create a project");
+  assert.ok(input("Project name"));
+  for (const [label, field] of [["Matter", "Matter name"], ["Client", "Client name"], ["Folders", "Folders"]]) {
+    const row = Array.from(document.querySelectorAll("label")).find(item => item.textContent === label);
+    assert.ok(row, `Missing ${label} row`);
+    assert.equal(row.control, input(field), `Clicking ${label} targets the inline search`);
   }
-  await act(async () => button(t("projects.customize_connections")).click());
-  await act(async () => button(t("projects.save")).click());
-  assert.equal(submissions.length, 0, "Adding fields and saving field settings must not create the project");
-  assert.ok(document.body.textContent?.includes("Preserve this template value"));
-  assert.ok(document.body.textContent?.includes("Vienna Office"));
-  await act(async () => button(t("projects.create")).click());
-  assert.equal(submissions.length, 1);
-  for (const [objectId, id] of [["clients", abc.id], ["people", person.id], ["companies", organisation.id], ["offices", office.id]]) {
-    const field = submissions[0].projectFields?.find(field => field.type === "backoffice" && field.objectId === objectId);
-    assert.deepEqual(field?.value, { directoryId: "local:fixture", recordIds: [id] });
-  }
-  assert.ok(submissions[0].projectFields?.some(field => field.id === "matter"), "Template fields are preserved with additional links");
-  assert.deepEqual(submissions[0].projectFields?.find(field => field.id === "matter")?.value, { directoryId: "local:fixture", recordIds: [created.id, beta.id] });
-  assert.equal(submissions[0].projectFields?.find(field => field.label === "Intake note")?.value, "Waiting for signatures");
-  assert.equal(submissions[0].projectFields?.find(field => field.id === "internal_note")?.value, "Preserve this template value");
-  assert.equal(submissions[0].templateId, undefined, "Explicit fields are not combined with templateId");
-  await render(true, "Project could not be saved");
-  assert.equal(input(t("projects.name")).value, "My project draft");
-  assert.ok(document.querySelector('button[aria-label="Remove: New case"]'));
-  await render(false);
-  assert.ok(store.records("local", actor, "matters").some(record => record.id === created.id), "Created matters survive closing the project draft");
-  setLocale("de");
-  await render();
-  assert.equal(input(t("projects.name")).value, "");
-  assert.equal(document.querySelector('button[aria-label="Remove: New case"]'), null);
-  assert.ok(button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })));
-  await act(async () => button(t("projects.connections.link_record", { name: t("back_office.matters.singular") })).click());
-  assert.ok(document.querySelector('[role="option"]')?.textContent?.includes("New case"), "Recents survive reopening the project dialog");
-  await type(t("projects.matters.search"), "ABC 2026/043");
-  assert.ok(document.body.textContent?.includes("New client, ABC GmbH · AZ 2026/043"));
-  await act(async () => input(t("projects.matters.search")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
-  await type(t("projects.name"), "Ohne Mandat");
-  await act(async () => button(t("projects.create")).click());
-  assert.equal(submissions[1].matters, undefined);
-  assert.equal(submissions[1].projectFields, undefined, "Unselected options add no empty fields");
-  assert.equal(submissions[1].templateId, "legal_matter");
-  assert.equal(document.querySelector('button[aria-label="Remove: ABC GmbH"]'), null);
-  await render(false);
-  setLocale("en");
-  const limitedFields = Array.from({ length: 49 }, (_, index) => ({ id: `custom_${index}`, label: `Custom ${index}`, type: "text", value: null }));
-  const { projectFieldsSchema } = await import("@legalwork/types/workspace");
-  catalog.templates[0].fields = projectFieldsSchema.parse([...limitedFields, { id: "approved_matter", label: "Approved matter", labelSource: "custom", type: "backoffice", objectId: "matters", multiple: false, value: null }]);
-  useProjectDefaultsStore.setState({ templates: [...catalog.templates] });
-  await render();
-  assert.ok(document.body.textContent?.includes("Approved matter"), "A named matter role remains visible rather than becoming the generic Add Matter field");
-  assert.ok(document.querySelector('button[aria-label="Edit Approved matter"]'));
-  assert.ok(![...document.querySelectorAll("button")].some(item => ["Link Matter", "Link Client"].includes(item.textContent?.trim() ?? "")));
-  // Folders: none until the user adds one (the project then gets its own folder on this computer); the first added is the main folder.
-  await render(false);
-  await render(true, null, "workspace-1");
-  await type(t("projects.name"), "Acme: claim");
-  assert.ok(document.body.textContent?.includes(t("project_folders.none_chosen")), "No folder is shown before one is added");
-  assert.equal(document.querySelector("fieldset ul"), null);
-  await act(async () => button(t("projects.create")).click());
-  assert.equal(submissions.at(-1)?.folders, undefined, "Without a folder, the server makes the project's own");
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
+  assert.ok(button("Create project").disabled);
+  await type("Project name", "Internal");
+  assert.equal(input("Matter name").placeholder, "Create “Internal”");
+  await press(input("Project name"), "Enter");
+  assert.equal(submissions.length, 0);
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(dialog);
+  await act(async () => { dialog.focus(); });
+  await press(dialog, "Enter");
+  assert.deepEqual(submissions.at(-1), { name: "Internal", templateLanguage: "en", folderMode: "default" });
+
+  await reopen(); await type("Project name", "ABC");
+  await press(input("Project name"), "Enter", true);
+  assert.deepEqual(submissions.at(-1), { name: "ABC", templateLanguage: "en", folderMode: "default" });
+
+  await reopen(); await type("Project name", "ABC");
+  await press(input("Project name"), "ArrowDown");
+  await press(input("Project name"), "ArrowDown");
+  await press(input("Project name"), "Enter");
+  assert.ok(byLabel(t("project_folders.remove_named", { name: "ABC GmbH" })));
+  assert.equal(input("Project name").value, "ABC");
+  assert.equal(submissions.length, 2);
+
+  // Without an exact match, the name as typed comes first. Enter keeps it.
+  await reopen(); await type("Project name", "ABC");
+  const [typedOption, matterOption, clientOption] = options();
+  assert.equal(typedOption.textContent, "ABC");
+  await press(input("Project name"), "Enter");
+  assert.equal(input("Project name").value, "ABC");
+  assert.equal(input("Project name").getAttribute("aria-expanded"), "false", text().slice(-300));
+  assert.equal(submissions.length, 2);
+  // An exact match comes first instead.
+  await type("Project name", "Alpha");
+  assert.ok(options()[0]?.textContent?.startsWith("Alpha"), text().slice(-400));
+  assert.ok(!options().some(option => option.textContent === "Alpha"));
+  await type("Project name", "ABC");
+  assert.ok(matterOption.textContent?.includes("ABC GmbH · 2026/042"));
+  assert.ok(!matterOption.textContent?.includes("Matter"));
+  assert.ok(clientOption.textContent?.includes("ABC GmbH") && !clientOption.textContent.includes("Client"));
+  assert.equal(clientOption.querySelector('[role="img"]')?.getAttribute("aria-label"), "Client");
+  await press(input("Project name"), "ArrowDown");
+  await press(input("Project name"), "Enter"); await settle(260);
+  assert.equal(input("Project name").value, "Alpha");
+  assert.ok(text().includes("ABC GmbH"));
+  // A field holding a record shows only a plus for the next one.
+  assert.equal(input("Client name").placeholder, "");
+  assert.equal(input("Matter name").placeholder, "");
+  const removeRecord = (name: string) => byLabel(t("project_folders.remove_named", { name }));
+  assert.ok(removeRecord("ABC GmbH"));
+  // A missing matter folder is only suggested. It is planned once chosen and created with the project.
+  assert.equal(suggestion(), `${t("projects.new.suggested_new")} · Legal storage / ABC / Alpha`, text().slice(-500));
+  assert.equal(byLabel(t("projects.new.add_folder", { name: "Alpha" })).textContent, t("projects.new.create"));
+  assert.equal(input("Folders").placeholder, "");
+  await addFolder("Alpha");
+  assert.equal(input("Folders").placeholder, "");
+  assert.equal(suggestion(), "");
+  await editFolder();
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
+  await act(async () => { input("Folders").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  await settle();
+  await removeFolder("Alpha");
+  await create();
+  assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id]);
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
+  assert.equal(recordWrites, 0); assert.equal(filing.length, 0);
+
+  await reopen(); await select("Beta");
+  assert.equal(input("Project name").value, "Beta");
+  await create();
   assert.equal(submissions.at(-1)?.folderMode, "default");
-  await render(false);
-  await render(true, null, "workspace-1");
-  await type(t("projects.name"), "Acme: claim");
-  const openLegalStorage = async (label: string) => {
-    await act(async () => button(label).click());
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-    const legalStorage = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === `${t("files.legalwork_storage")}${t("project_folders.legal_storage_hint")}`);
-    assert.ok(legalStorage, "The folder dialog offers Legal storage");
-    await act(async () => legalStorage.click());
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  };
-  await openLegalStorage(t("project_folders.add_first"));
-  assert.equal(button(t("folders.use_folder")).disabled, true, "The top of Legal storage is no folder");
-  await act(async () => button("Clients").click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  await act(async () => button(t("folders.use_named", { name: "Clients" })).click());
-  assert.ok(!document.body.textContent?.includes(t("project_folders.none_chosen")));
-  assert.ok(!document.body.textContent?.includes(t("project_folders.main_hint")), "One folder needs no word on the main folder");
-  await act(async () => button(t("projects.create")).click());
+  assert.equal(recordWrites, 0); assert.equal(filing.length, 0);
+  const firstFolder: RecordFolder = { kind: "legal-storage", name: "Clients", path: "Clients", folderId: clientsFolderId };
+  recordFolders.set(abc.id, [firstFolder]);
+  await reopen(); await type("Project name", "ABC");
+  await click(options().find(item => item.textContent?.startsWith("ABC GmbH"))!); await settle();
+  assert.equal(input("Project name").value, "ABC");
+  await openFolders();
+  assert.ok(text().includes("Client folder"));
+  await create();
+  assert.equal(submissions.at(-1)?.matters, undefined);
+  assert.equal(submissions.at(-1)?.folderMode, "default", "A suggested client folder requires an explicit connection");
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
+
+  await reopen(); await type("Project name", "Advisory"); await choose("Client name", "ABC GmbH");
+  await openFolders(); await addFolder("Clients"); await create();
   assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: clientsFolderId }]);
-  assert.equal(submissions.at(-1)?.name, "Acme: claim");
-  // Change… replaces the main folder; removing the last folder brings back the project's own.
-  await render(false);
-  await render(true, null, "workspace-1");
-  await type(t("projects.name"), "Beta");
-  await openLegalStorage(t("project_folders.add_first"));
-  await act(async () => button("Clients").click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  await act(async () => button(t("folders.use_named", { name: "Clients" })).click());
-  assert.ok(![...document.querySelectorAll("button")].some(item => item.textContent?.trim() === "Change…"), "A folder is removed with its ×, not changed in place");
-  const removeClients = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("project_folders.remove_named", { name: "Clients" })}"]`);
-  assert.ok(removeClients);
-  await act(async () => removeClients.click());
-  assert.ok(document.body.textContent?.includes(t("project_folders.none_chosen")));
-  await act(async () => button(t("projects.create")).click());
-  assert.equal(submissions.at(-1)?.folders, undefined);
-  // New folder makes the folder and selects it; opened, it takes the next one, which is then used.
-  await render(false);
-  await render(true, null, "workspace-1");
-  await type(t("projects.name"), "Gamma");
-  await openLegalStorage(t("project_folders.add_first"));
-  const makeFolder = async (name: string) => {
-    await act(async () => button(t("files.new_folder")).click());
-    await type(t("folders.new_folder_name"), name);
-    await act(async () => button(t("files.create")).click());
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  };
-  await makeFolder("Acme");
-  assert.ok(button(t("folders.use_named", { name: "Acme" })), "The new folder is selected, to use it straight away");
-  const openAcme = document.querySelector<HTMLButtonElement>(`button[aria-label="${t("folders.open_named", { name: "Acme" })}"]`);
-  assert.ok(openAcme);
-  await act(async () => openAcme.click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  assert.ok(document.querySelector(`[role="group"][aria-label="${t("files.legalwork_storage")} › Acme"]`), "The new folder opens");
-  await makeFolder("Klage");
-  await act(async () => button(t("folders.use_named", { name: "Klage" })).click());
-  assert.ok(document.body.textContent?.includes(`${t("files.legalwork_storage")} › Acme`), "The folder shows where it is");
-  await act(async () => button(t("projects.create")).click());
-  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Acme/Klage" }]);
-  // A sync app's folder on this computer is a place too: its folder is linked where it is here.
-  await render(false);
-  await render(true, null, "workspace-1");
-  await type(t("projects.name"), "Delta");
-  await act(async () => button(t("project_folders.add_first")).click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  const nextcloud = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === `Nextcloud${t("files.sync_folder_hint", { service: "Nextcloud" })}`);
-  assert.ok(nextcloud, "The folder dialog offers the Nextcloud folder");
-  await act(async () => nextcloud.click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  // Files show what is there, greyed: only a folder can be chosen.
-  const file = [...document.querySelectorAll("[aria-disabled=true]")].find(item => item.textContent === "Vollmacht.pdf");
-  assert.ok(file && !file.closest("button"), "A file shows but can't be chosen");
-  await act(async () => button("Akten").click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-  await act(async () => button(t("folders.use_named", { name: "Akten" })).click());
-  // A drive found here, not added yet: offered for every project first; the folder is used either way.
-  assert.ok(document.body.textContent?.includes(t("project_folders.add_drive_title", { name: "Nextcloud" })), "The drive is offered for every project");
-  await act(async () => button(t("project_folders.add_drive_no")).click());
-  assert.ok(document.body.textContent?.includes("Nextcloud"), "The folder shows where it is");
-  await act(async () => button(t("projects.create")).click());
-  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten" }]);
+  assert.equal(submissions.at(-1)?.name, "Advisory");
+  recordFolders.clear();
+
+  await reopen(); await choose("Project name", "Clients");
+  assert.equal(input("Project name").value, "Clients");
+  await type("Folders", "Akten"); await addFolder("Akten");
+  await editFolder(-1);
+  await click(t("filing.make_main")); await create();
+  assert.deepEqual(submissions.at(-1)?.folders, [
+    { kind:"local", path:"/Users/test/Nextcloud/Akten" }, { kind:"legal-storage", folderId:clientsFolderId },
+  ]);
+  assert.equal(recordWrites, 0);
+
+  const other = store.saveRecord("local", actor, { objectId: "clients", revision: 0, values: { name: "Another client" } });
+  // Matter clients can be removed from this project, without editing the source matter.
+  await reopen(); await select("Alpha"); await select("Beta");
+  assert.equal(input("Project name").value, "Alpha");
+  await click(removeRecord("ABC GmbH"));
+  // A matter without a client gets no folder suggestion and says why.
+  assert.ok(text().includes(t("projects.new.folder_needs_client", { name: "Beta" })), text().slice(-500));
+  await create();
+  assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [alpha.id, beta.id]);
+  assert.equal(submissions.at(-1)?.projectFields, undefined);
+  assert.deepEqual(store.raw("local", alpha.id)?.values.clients, [abc.id]);
+  assert.equal(recordWrites, 0);
+
+  const gamma = store.saveRecord("local", actor, { objectId: "matters", revision: 0,
+    values: { name: "Gamma", clients: [abc.id, other.id], requiredDetail: "Legal" } });
+  recordFolders.set(gamma.id, [firstFolder]);
+  recordFolders.set(alpha.id, [firstFolder]);
+  await reopen(); await select("Alpha"); await select("Gamma");
+  assert.equal(document.querySelectorAll('[title="ABC GmbH"]').length, 1);
+  await click(removeRecord("ABC GmbH")); await choose("Client name", "ABC GmbH");
+  await click(removeRecord("Alpha")); await settle(260);
+  await create();
+  assert.deepEqual(submissions.at(-1)?.matters?.recordIds, [gamma.id]);
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id, other.id] });
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind:"legal-storage", folderId:clientsFolderId }]);
+  assert.equal(recordWrites, 0);
+  recordFolders.clear();
+
+  recordFolders.set(alpha.id, [firstFolder, { kind:"local", path:"/Users/test/Nextcloud/Akten/Alpha", name:"Alpha", private:true }]);
+  await reopen(); await select("Alpha"); await choose("Client name", "Another client");
+  assert.ok(text().includes("Clients"));
+  await create();
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id, other.id] });
+  assert.deepEqual(store.raw("local", alpha.id)?.values.clients, [abc.id]);
+  assert.equal(recordWrites, 0);
+  assert.deepEqual(submissions.at(-1)?.folders, [
+    { kind:"legal-storage", folderId:clientsFolderId }, { kind:"local", path:"/Users/test/Nextcloud/Akten/Alpha", private:true },
+  ]);
+  recordFolders.clear();
+  store.saveRecord("local", actor, { objectId: "projects", revision: 0, values: { name: "Beta's project", matters: [beta.id] } });
+  await reopen(); await choose("Project name", "Beta");
+  assert.equal(input("Project name").value, "Beta – Project 2");
+  await type("Project name", "Second project");
+  await choose("Client name", "ABC GmbH");
+  assert.equal(recordWrites, 0); assert.equal(filing.length, 0);
+  assert.ok(!folderChips().length, "A client does not add a new folder by itself");
+  await addFolder("Alpha"); // The fixture suggests ABC/Alpha for every saved matter.
+  assert.ok(folderChips().length);
+  await create();
+  assert.deepEqual(store.raw("local", beta.id)?.values.clients, [abc.id]);
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: [abc.id] });
+  assert.equal(submissions.at(-1)?.name, "Second project");
+  assert.equal(filing.at(-1)?.action, "provision");
+  const before = recordWrites;
+
+  await reopen(); await type("Project name", "Appeal");
+  await act(async () => { input("Matter name").focus(); }); await settle(260); await settle();
+  assert.ok(options()[0]?.textContent?.includes("Appeal"), text().slice(-440));
+  await press(input("Matter name"), "Enter"); await type("Required detail", "Civil");
+  // The firm's folders need a client, so a new matter without one says so instead of suggesting nothing.
+  assert.ok(text().includes(t("projects.new.folder_needs_client", { name: "Appeal" })), text().slice(-500));
+  await type("Client name", "Forest GmbH"); await press(input("Client name"), "Enter"); await settle(260);
+  assert.equal(suggestion(), `${t("projects.new.suggested_new")} · Legal storage / Forest GmbH / Appeal`, text().slice(-500));
+  assert.ok(!folderChips().length);
+  assert.equal(recordWrites, before); assert.equal(filing.length, 1);
+  await create();
+  const id = submissions.at(-1)?.matters?.recordIds[0]; assert.ok(id);
+  const row = store.raw("local", id);
+  assert.equal(row?.values.name, "Appeal"); assert.equal(row?.values.requiredDetail, "Civil");
+  const ids = row?.values.clients;
+  assert.ok(Array.isArray(ids) && typeof ids[0] === "string");
+  assert.equal(store.raw("local", ids[0])?.values.name, "Forest GmbH");
+  assert.equal(recordWrites, before + 2); assert.equal(filing.length, 1);
+  assert.equal(submissions.at(-1)?.folderMode, "default");
+  assert.deepEqual(submissions.at(-1)?.projectFields?.[0].value, { directoryId: "local:fixture", recordIds: ids });
+
+  await reopen(); await type("Project name", "Draft"); await choose("Matter name", "Draft", "Create");
+  await choose("Client name", "New group", "Create"); await click(t("common.close"));
+  assert.equal(closeRequests, 1); assert.equal(recordWrites, before + 2); assert.equal(filing.length, 1);
+
+  // A suggested path for a new matter can be edited before any record or folder exists.
+  await reopen(); await choose("Matter name", "Original", "Create"); await type("Required detail", "Civil");
+  await choose("Client name", "ABC GmbH");
+  assert.ok(suggestion().includes("ABC GmbH / Original"), suggestion());
+  await editSuggestion(); await settle(260);
+  await type(t("folders.new_folder_name"), "Different");
+  await click(t("projects.new.use_path")); await settle(270);
+  assert.ok(text().includes("Different"), text().slice(-440));
+  await editFolder(); await settle(260);
+  assert.equal(input(t("folders.new_folder_name")).value, "Different");
+  await act(async () => { input(t("folders.new_folder_name")).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  await settle();
+  assert.equal(input("Folders").getAttribute("aria-expanded"), "false");
+  assert.equal(closeRequests, 1);
+  assert.equal(recordWrites, before + 2); assert.equal(filing.length, 1);
+  await create();
+  const provision = filing.at(-1);
+  assert.ok(provision?.action === "provision");
+  assert.deepEqual(provision.destination, { storageId: "firm", path: "ABC GmbH/Different" });
+  assert.equal(recordWrites, before + 3);
+
+  await reopen(); await type("Project name", "Project only"); await openFolders();
+  await click(t("files.legalwork_storage"));
+  await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Project only");
+  await click(t("projects.new.use_path")); assert.equal(madeFolders.size, 0);
+  await create();
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Project only" }]);
+
+  // A new folder can be opened to add more new folders inside. The project creates all of them, outermost first.
+  await reopen(); await type("Project name", "Nested"); await openFolders();
+  await click(t("files.legalwork_storage"));
+  await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Outer");
+  await click(byLabel(t("folders.open_named", { name: "Outer" })));
+  assert.ok(text().includes(t("projects.new.new_folder_here")), text().slice(-400));
+  await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Inner");
+  await click(byLabel(t("folders.open_named", { name: "Inner" })));
+  await click(t("folders.use_folder"));
+  assert.deepEqual(folderPaths(), ["Legal storage / Outer / Inner"]);
+  assert.equal(madeFolders.has("Outer"), false);
+  await create();
+  assert.ok(madeFolders.get("")?.some(folder => folder.path === "Outer"));
+  assert.deepEqual(madeFolders.get("Outer")?.map(folder => folder.path), ["Outer/Inner"]);
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: "made:Outer/Inner" }]);
+
+  // A suggested matter folder can move into a new folder too.
+  await reopen(); await choose("Matter name", "Lease", "Create"); await type("Required detail", "Civil");
+  await choose("Client name", "ABC GmbH");
+  await editSuggestion(); await settle(260);
+  await type(t("folders.new_folder_name"), "2026");
+  await click(byLabel(t("folders.open_named", { name: "2026" }))); await settle(260);
+  await click(t("files.new_folder")); await type(t("folders.new_folder_name"), "Lease"); await settle(260);
+  await click(t("projects.new.use_path")); await settle(270);
+  assert.deepEqual(folderPaths(), ["Legal storage / ABC GmbH / 2026 / Lease"]);
+  await create();
+  assert.deepEqual(filing.at(-1)?.destination, { storageId: "firm", path: "ABC GmbH/2026/Lease" });
+
+  exists = true;
+  await reopen(); await select("Alpha");
+  assert.equal(suggestion(), `${t("projects.new.suggested_existing")} · Legal storage / ABC / Alpha`, text().slice(-400));
+  await addFolder("Alpha"); await create();
+  assert.equal(filing.at(-1)?.action, "attach");
+  exists = false; rejectProject = true;
+  await reopen(); await select("Alpha"); await settle(260); await addFolder("Alpha");
+  const count = filing.length;
+  await create(); await settle();
+  assert.ok(text().includes("Workspace unavailable"), text().slice(-500));
+  rejectProject = false;
+  await create();
+  assert.equal(filing.length, count + 1);
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "legal-storage", folderId: madeFolderId }]);
+
+  recordFolders.clear();
+  folderLoadError = true;
+  await reopen(); await select("Alpha");
+  assert.ok(text().includes(t("projects.new.load_folders")));
+  await click(t("projects.new.skip_folders")); await create();
+  assert.equal(submissions.at(-1)?.folderMode, "default");
+  folderLoadError = false; required = true;
+  await reopen(); await type("Project name", "Title"); assert.ok(button("Create project").disabled);
+  await select("Alpha"); assert.equal(input("Project name").value, "Title"); await create();
+  required = false; modern = false; await reopen(); await select("Alpha");
+  assert.ok(text().includes(t("filing.create_for", { name: "Alpha" })));
+  await click(t("projects.new.choose_location"));
+  await click("Nextcloud");
+  await settle(260);
+  assert.equal(input(t("folders.new_folder_name")).value, "Alpha");
+  await click(t("projects.new.use_path"));
+  assert.deepEqual(legacyLinks, []);
+  await create();
+  assert.deepEqual(legacyLinks, [{ directoryId: "local:fixture", objectId: "matters", recordId: alpha.id }]);
+  modern = true;
+  await reopen(); await choose("Matter name", "Purchase", "Create"); await choose("Matter name", "Sale", "Create");
+  await type("Purchase · Required detail", "Buyer"); await type("Sale · Required detail", "Seller");
+  await choose("Client name", "ABC GmbH"); await create();
+  const drafts = submissions.at(-1)?.matters?.recordIds.map(id => store.raw("local", id)?.values);
+  assert.deepEqual(drafts?.map(row => [row?.name, row?.requiredDetail, row?.clients]), [
+    ["Purchase", "Buyer", [abc.id]], ["Sale", "Seller", [abc.id]],
+  ]);
+  await reopen(); await type("Project name", "Billing"); await type("Folders", "Nextcloud");
+  await click("Nextcloud");
+  const folder = byLabel(t("folders.open_named", { name: "Akten" }));
+  assert.equal(folder.closest('[role="option"]')?.textContent, "Akten");
+  assert.ok(folder.querySelector(".lucide-chevron-right"));
+  await click(folder);
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 1);
+  assert.equal(input("Folders").getAttribute("aria-expanded"), "true");
+  await addFolder("Invoices");
+  // Without a search, the list offers the locations only, not folders opened before.
+  await openFolders();
+  assert.ok(!options().some(option => option.textContent?.includes("Akten")), text().slice(-300));
+  await create();
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten/Invoices" }]);
+  await reopen(); await type("Project name", "Billing"); await type("Folders", "Invoices"); await settle(100);
+  await press(input("Folders"), "Enter"); await create();
+  assert.deepEqual(submissions.at(-1)?.folders, [{ kind: "local", path: "/Users/test/Nextcloud/Akten/Invoices" }]);
+  automatic = false;
+  const beforeManual = filing.length;
+  await reopen(); await select("Alpha"); await create();
+  assert.equal(submissions.at(-1)?.folderMode, "default");
+  assert.equal(filing.length, beforeManual, "Disabling automatic filing keeps a suggestion optional");
+  await reopen(); await select("Alpha"); await editSuggestion();
+  await settle(260); await click(t("projects.new.use_path")); await settle(260);
+  assert.equal(filing.length, beforeManual, "An inline edit only stages the choice");
+  await create(); assert.equal(filing.length, beforeManual + 1);
   console.log("Project matter flow passed");
 } finally {
   await act(async () => root.unmount());

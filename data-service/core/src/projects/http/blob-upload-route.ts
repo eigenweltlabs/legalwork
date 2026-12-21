@@ -2,7 +2,7 @@ import { type SyncResourceKind, requireRole } from "../access.ts";
 import { z } from "zod";
 
 import { chunkUploadLinks, PROJECT_MAX_FILE_BYTES } from "../storage.ts";
-import { loadVisibleProject, Sha256Schema } from "../wire.ts";
+import { assertProjectSync, loadVisibleProject, Sha256Schema } from "../wire.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../http/errors.ts";
 import { resolveIntakeCaller } from "../../host/index.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../http/request.ts";
@@ -23,6 +23,7 @@ async function handlePOST(req: Request, { params }: RouteParams, kind: SyncResou
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "transfer");
+    if (kind === "project") await assertProjectSync(caller);
     const route = await params;
     const project = await loadVisibleProject(caller, parseOrThrow(UuidSchema, route.id, `${kind} id`), kind);
     if (project === null) throw new IntakeError(404, "not_found", `no such ${kind}`);

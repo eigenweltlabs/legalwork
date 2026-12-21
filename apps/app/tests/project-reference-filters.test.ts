@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { BackOfficeRecordSchema, defaultBackOfficeModel, validateBackOfficeValues } from "@legalwork/types/back-office";
-import { defaultProjectTemplates, internalPeopleFilters, matchesProjectReferenceFilters, projectReferenceFilterError, projectReferenceFiltersSchema } from "@legalwork/types/workspace";
+import { internalPeopleFilters, matchesProjectReferenceFilters, projectReferenceFilterError, projectReferenceFiltersSchema } from "@legalwork/types/workspace";
 
 const people = defaultBackOfficeModel().objects.find(object => object.id === "people")!;
 function person(personType: string, active = true) {
@@ -33,11 +33,4 @@ test("generic filters support custom object fields, typed comparisons and unavai
   expect(projectReferenceFilterError(people, condition("taxNumber", "is", ["secret"]))).not.toBeNull();
   expect(projectReferenceFilterError(people, condition("active", "is", ["true"]))).not.toBeNull();
   expect(projectReferenceFiltersSchema.safeParse({ mode: "all", conditions: [{ fieldId: "name", operator: "is", values: [] }] }).success).toBe(false);
-});
-
-test("project-owner filters remain on non-matter templates without duplicating matter responsibilities", () => {
-  const templates = defaultProjectTemplates();
-  const legal = templates.find(template => template.id === "legal_matter")!;
-  expect(legal.fields.map(field => field.id)).toEqual(["matter", "client"]);
-  for (const template of templates.filter(template => template.id !== "legal_matter")) expect(template.fields.find(field => field.id === "project_owner")).toMatchObject({ filters: internalPeopleFilters() });
 });

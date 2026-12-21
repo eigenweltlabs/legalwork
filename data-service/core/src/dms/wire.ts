@@ -57,6 +57,8 @@ export type DmsAuditEntry = {
   details: Record<string, unknown>;
 };
 export type DmsListing = { folder?: DmsFolder | DmsLimitedFolder; path: DmsCrumb[]; folders: (DmsFolder | DmsLimitedFolder)[]; files: DmsFile[] };
+/** The live folders that name a client or matter and that the caller may open, each with its path from the top. */
+export type DmsRecordFolders = { record: DmsRecord; folders: { folder: DmsFolder; path: DmsCrumb[] }[] };
 
 export type FolderRow = typeof dmsFolders.$inferSelect;
 export type FileRow = typeof dmsFiles.$inferSelect;
