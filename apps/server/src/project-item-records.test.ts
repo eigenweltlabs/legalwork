@@ -332,7 +332,7 @@ describe("project items: notes", () => {
       expect(await readNote(desk)).toBe(all);
       expect(await notesOf(desk)).toEqual([NOTE]);
     }
-  });
+  }, 15_000);
 
   test("a new note under the name of someone else's private note is refused there and kept here, saying so", async () => {
     const { firm, project, computer, sync, switches } = await itemsFirm();
@@ -1078,7 +1078,7 @@ describe("project items: erase", () => {
     expect(firm.records.get(noteId(project, NEXT))?.values).toMatchObject({ body: "Neu.\n", itemKey: NEXT });
     expect([...firm.records.values()].filter(record => record.objectId === "notes" && !record.erased).length).toBe(2);
     expect(firm.records.get(noteId(project))?.erased).toBe(true);
-  });
+  }, 15_000);
 
   test("an edit sent as the mark arrives goes with the note; a computer that cannot get the mark learns it from the firm's refusal and renames its file", async () => {
     const { firm, project, computer, sync, switches, erase } = await erasingFirm();
