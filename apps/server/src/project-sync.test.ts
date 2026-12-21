@@ -2702,6 +2702,8 @@ describe("projects with folder connections (layout 2)", () => {
     expect(projectsOf(member.config)).toEqual([]);
     expect((await projectSyncOverview(owner.config)).shared).toEqual({ [akte.id]: false });
 
+    // A first round longer than 500 ms is followed by another in the background: a round asked for during it would only share it.
+    await settleSyncWork(owner.config);
     // Sharing it changes only who sees it: the same record reaches Ben.
     await saveProjectSyncSettings(owner.config, akte, settings({ memberIds: [member.userId] }));
     await runProjectSync(owner.config, { platform });
