@@ -28,7 +28,9 @@ import type { ServerConfig } from "../types.js";
 
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
-const settings = z.object({ url: z.string().url(), orgId: z.string(), admin: z.string(), member: z.string(), third: z.string(), tokens: z.record(z.string(), z.string()) })
+// `projects`: how many matters (each with its automatic project) the last step imports; 3,000 in a large run.
+const settings = z.object({ url: z.string().url(), orgId: z.string(), admin: z.string(), member: z.string(), third: z.string(), tokens: z.record(z.string(), z.string()),
+  projects: z.number().int().positive().default(300) })
   .parse(JSON.parse(input));
 process.env.EIGENWELT_PLATFORM_URL = settings.url;
 delete process.env.LEGALWORK_RUNTIME_DB;
@@ -402,18 +404,19 @@ async function run() {
   requests = await check("a model change after the copy", all);
   for (const each of all) assert.ok(only(requests.get(each.user)).some(request => request.resets.includes("core")) && !behind(each.user) && !each.store.rebaseState(scope));
 
-  // Thousands of project containers (a matter import with automatic projects): every request stays
+  // Many project containers (a matter import with automatic projects): every request stays
   // within the firm's 2 MiB, a sync with nothing new is one request.
-  for (let index = 0; index < 3000; index += 100)
-    await send(member, Array.from({ length: 100 }, (_, offset) => create(member, model, "matters", { name: `Import ${index + offset}` })));
-  requests = await check("thousands of projects", all);
+  for (let index = 0; index < settings.projects; index += 100)
+    await send(member, Array.from({ length: Math.min(100, settings.projects - index) }, (_, offset) => create(member, model, "matters", { name: `Import ${index + offset}` })));
+  requests = await check("many projects", all);
   for (const each of all) {
-    assert.ok((each.store.heldContainers(scope, await actorOf(each))?.flatMap(group => group.containers).length ?? 0) > 3000);
+    assert.ok((each.store.heldContainers(scope, await actorOf(each))?.flatMap(group => group.containers).length ?? 0) > settings.projects);
     assert.ok(only(requests.get(each.user)).every(request => request.bytes < 2 * 1024 * 1024));
     assert.equal((await sync(each)).length, 1);
   }
   const largest = Math.max(...sent.map(request => request.bytes));
-  assert.ok(largest > 100_000, "the containers held go with every request");
+  // About 45 bytes a container held.
+  assert.ok(largest > settings.projects * 30, "the containers held go with every request");
 
   // Pokes: containers this computer does not hold ask nothing; the core it holds does.
   // Where a request is expected, wait for it up to 30 s; where none is, 1.6 s shows none is sent.

@@ -74,6 +74,8 @@ const admin = "user_admin";
 const member = "user_member";
 const inbox = randomUUID();
 /** The connect token a firm admin created, as the data service names it. */
+/** Large runs (LEGALWORK_RECORD_QUERY_MEASURE=1) give the scale tests their full size; the merge gate runs them small. */
+const large = process.env.LEGALWORK_RECORD_QUERY_MEASURE === "1";
 const CONNECT_TOKEN = "lwdc_test_connect_token";
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 
@@ -3148,8 +3150,10 @@ describe("Back Office access at the firm", () => {
       }
     }, 300_000);
 
-    it("the record query of billing types: 5,000 rows walked by cursor while rows are written, its total, group counts and sums against a row-by-row recount, with and without finance", async () => {
+    it("the record query of billing types: rows walked by cursor while rows are written (5,000 in a large run), its total, group counts and sums against a row-by-row recount, with and without finance", async () => {
       const { adminToken, memberToken, matter } = await firm();
+      // Over two pages of 200 also in the merge gate.
+      const items = large ? 5000 : 600;
       let cursor = (await sync(adminToken)).cursor;
       /** Changes as LegalWork sends them, 100 a request, from the firm's cursor on (a small answer). */
       const push = async (bearer: string, changes: unknown[]) => {
@@ -3166,7 +3170,7 @@ describe("Back Office access at the firm", () => {
       const kinds = ["Flat fee", "RVG", "Own expense", "Third-party expense"];
       const item = (n: number) => create("billingItems", { name: `Posten ${String(n).padStart(5, "0")}`, kind: kinds[n % 4], matter: matter.id,
         netAmount: { amountMinor: 100 + (n * 7919) % 100_000, currency: n % 3 ? "EUR" : "USD" } });
-      await push(adminToken, Array.from({ length: 5000 }, (_, n) => item(n)));
+      await push(adminToken, Array.from({ length: items }, (_, n) => item(n)));
       const statuses = ["Draft", "Submitted", "Approved", "Invoiced"];
       const entry = (n: number, owner: string) => create("timeEntries", { name: `Zeit ${n}`, matter: matter.id, status: statuses[n % 4], billableMinutes: n },
         { ownerId: owner });
@@ -3206,7 +3210,7 @@ describe("Back Office access at the firm", () => {
 
       // With finance: the total, before any row is read, and the first page's groups and sums are the recount of every row.
       const head: Page = await query(adminToken, { objectId: "billingItems", limit: 1, groupField: "kind", sumFields: ["netAmount"] });
-      expect(head.total).toBe(5001);
+      expect(head.total).toBe(items + 1);
       const stored = await owner<{ data: { values: Record["values"] } }>(`SELECT data FROM back_office_records WHERE org_id = $1 AND object_id = 'billingItems'`, [orgId]);
       const rows = stored.map((row) => ({ values: row.data.values }) as Record);
       expect(sorted(head.groups)).toEqual(counts(rows, "kind"));
@@ -3214,7 +3218,7 @@ describe("Back Office access at the firm", () => {
         .toEqual(sums(rows));
       // Walked by name while rows are written: new ones, and existing ones changed (not their name), one at the same time as a page is read.
       const before = new Set(stored.map((row) => z.object({ id: z.string() }).passthrough().parse(row.data).id));
-      expect(before.size).toBe(5001);
+      expect(before.size).toBe(items + 1);
       const written: string[] = [];
       let counter = 6000;
       const pages = await walk(adminToken, { objectId: "billingItems", sortField: "name" }, async (n) => {
@@ -3229,7 +3233,7 @@ describe("Back Office access at the firm", () => {
       expect(new Set(walked).size).toBe(walked.length);
       for (const id of before) expect(walked).toContain(id);
       expect(walked.every((id) => before.has(id) || written.includes(id))).toBe(true);
-      expect(pages.length).toBeGreaterThanOrEqual(26);
+      expect(pages.length).toBeGreaterThanOrEqual(Math.ceil((items + 1) / 200));
 
       // Time entries, with and without finance: total, groups and the rows themselves agree.
       const entriesOf = async (bearer: string) => {
@@ -3259,7 +3263,7 @@ describe("Back Office access at the firm", () => {
       const { revision: now } = await members(adminToken);
       await members(adminToken, { revision: now, members: [] });
       await query(memberToken, { objectId: "timeEntries", limit: 1, cursor: started.nextCursor }, 400);
-      expect((await query(adminToken, { objectId: "billingItems", limit: 1 })).total).toBe(5001 + written.length);
+      expect((await query(adminToken, { objectId: "billingItems", limit: 1 })).total).toBe(items + 1 + written.length);
     }, 900_000);
   });
 
@@ -3430,13 +3434,14 @@ describe("Back Office access at the firm", () => {
       expect(last.get(third)?.resets).toEqual(["core"]);
     });
 
-    it("sends a sharing change on one matter to who it concerns, and nothing to anyone else, in a directory of thousands", async () => {
+    it("sends a sharing change on one matter to who it concerns, and nothing to anyone else, in a directory of many pages", async () => {
       const [adminToken, memberToken, thirdToken] = await withThird();
       expect((await sync(adminToken, [modelChange({ ...switched(false), objects: [...model.objects, memos] })])).conflicts).toEqual([]);
       const team: Sharing = { entries: [{ kind: "user", id: third, role: "edit" }], follows: false };
       const matter = await saved(memberToken, create("matters", { name: "Akte" }, { access: "members", sharing: team }));
       const named = Array.from({ length: 50 }, (_, index) => create("memos", { name: `Vermerk ${index}`, matter: matter.id }));
-      const others = Array.from({ length: 3000 }, (_, index) => create("clients", { name: `Mandant ${index}` }));
+      // More than a page of 512 also in the merge gate; 3,000 in a large run.
+      const others = Array.from({ length: large ? 3000 : 600 }, (_, index) => create("clients", { name: `Mandant ${index}` }));
       for (let index = 0; index < named.length + others.length; index += 100) {
         resetIntakeRateLimits();
         expect((await sync(memberToken, [...named, ...others].slice(index, index + 100))).conflicts).toEqual([]);
@@ -3445,10 +3450,10 @@ describe("Back Office access at the firm", () => {
       const [ada, max, tim] = [computer(adminToken), computer(memberToken), computer(thirdToken)];
       for (const device of [ada, max, tim]) {
         const first = await device.pull();
-        expect(first.pages).toBeGreaterThan(5);
+        expect(first.pages).toBeGreaterThan(1);
       }
-      expect(tim.records.size).toBe(3051);
-      expect(ada.records.size).toBe(3000);
+      expect(tim.records.size).toBe(others.length + 51);
+      expect(ada.records.size).toBe(others.length);
 
       // The third is taken off the matter: it loses the matter and its 50 memos, and gets nothing else.
       const current = (await sync(memberToken)).records.find((row) => row.id === matter.id);
@@ -5614,15 +5619,15 @@ describe("Back Office access at the firm", () => {
     };
 
     it("keeps LegalWork's desktops, by protocol 2 and by 1, as the firm serves each user (apps/server container-sync.fixture.ts)", async () => {
-      await runFixture("container-sync.fixture.ts");
+      await runFixture("container-sync.fixture.ts", { projects: large ? 3000 : 300 });
     }, 600_000);
 
     it("answers the record query, page by page, as LegalWork's table shows what the firm serves each member (apps/server record-query.fixture.ts)", async () => {
-      await runFixture("record-query.fixture.ts", { seeds: 4 });
+      await runFixture("record-query.fixture.ts", { seeds: large ? 4 : 1 });
     }, 600_000);
 
     it("answers `and` and totals, page by page, as LegalWork's table does (record-query-and.fixture.ts)", async () => {
-      await runFixture("./record-query-and.fixture.ts", { seeds: 2 });
+      await runFixture("./record-query-and.fixture.ts", { seeds: large ? 2 : 1 });
     }, 600_000);
 
     // About 100,000 records (RECORD_QUERY_SCALE scales them); only when asked for.
