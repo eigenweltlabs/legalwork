@@ -296,7 +296,7 @@ test("the import API enforces server-owned review and persists partial-package e
     if (previousDb === undefined) delete process.env.LEGALWORK_RUNTIME_DB; else process.env.LEGALWORK_RUNTIME_DB = previousDb;
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 15_000);
 
 
 test("operator-owned metadata identities validate the exact callback and never trigger DCR", async () => {

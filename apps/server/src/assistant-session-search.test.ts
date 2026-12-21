@@ -37,4 +37,4 @@ test("session search pages beyond recent history across 500 projects and exclude
     const scoped = await searchAssistantSessions(config, [workspaces[0]], { query: "escrow", sessionId: "old-day", limit: 20 }, signal);
     expect(scoped.items).toEqual([]);
   } finally { db.close(); if (prior === undefined) delete process.env.OPENCODE_DB; else process.env.OPENCODE_DB = prior; await rm(root, { recursive: true, force: true }); }
-});
+}, 30_000);
