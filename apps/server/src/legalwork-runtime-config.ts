@@ -629,7 +629,12 @@ export async function writeLegalworkRuntimeConfigFile(config: ServerConfig, work
     // trusted authored document removes plugins. The command adapter enforces
     // shell permissions; the agent adapter excludes verified old bundled copies
     // while preserving the native declaration fold. Native MCP loading remains.
-    await writeGeneratedConfigFile(mandatoryRuntimeConfigFilePath(config), JSON.stringify({ plugins: [...mandatoryPlugins, "-opencode.config.command", "-opencode.config.agent"] }));
+    // The native LM Studio plugin probes port 1234 every 30s even without a
+    // connection. It cannot read our stored key. Leave discovery to LegalWork's
+    // provider form and opt-in refresh, which use the chosen endpoint and key.
+    await writeGeneratedConfigFile(mandatoryRuntimeConfigFilePath(config), JSON.stringify({
+      plugins: [...mandatoryPlugins, "-opencode.config.command", "-opencode.config.agent", "-opencode.provider.lmstudio"],
+    }));
     await writeOrgPolicyEngineLayer(config, await buildOrgPolicyEngineLayerFor(config, workspaceId));
     // The shared document lives outside the native configuration directory.
     // Signal the completed publication inside its recursive watch as well: an
