@@ -2,7 +2,7 @@
 
 Every version is released from `dev` with the tag `data-service-core-v<version>` (data-service/RELEASING.md). A version with a migration needs the same change as a platform migration where the platform takes it (model-api `docs/data-service.md`, "Taking a new version").
 
-## Unreleased
+## 0.4.0
 
 ### What a project shares, in its record
 
