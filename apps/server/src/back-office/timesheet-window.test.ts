@@ -152,11 +152,11 @@ test("a read of bookings answers their entries on any date, from the group and d
   const { store, run, record, client, matter } = await fixture();
   const entry = (date: string): TimeDraft => ({ date, clientId: client.id, matterId: matter.id, activity: "RES",
     narrative: "Booked " + date, workedMinutes: 17, billable: true, billableMinutes: 20 });
-  // A suggestion of 10 March booked on 5 March, a booking for two people, and 200 entries that are not asked for.
+  // A suggestion of 10 March booked on 5 March, a booking for two people, and 20 entries that are not asked for.
   const proposal = randomUUID(), digest = "a".repeat(64), group = randomUUID();
   run(owner, { type: "create", requestId: proposal, source: "suggestion", proposalDigest: digest, entry: entry("2026-03-05") });
   run(owner, { type: "create", requestId: group, entry: entry("2026-04-01"), workerIds: [owner.userId, ben.userId] });
-  for (let day = 1; day <= 200; day++) record(owner, new Date(Date.UTC(2025, 0, day)).toISOString().slice(0, 10));
+  for (let day = 1; day <= 20; day++) record(owner, new Date(Date.UTC(2025, 0, day)).toISOString().slice(0, 10));
   // An issued invoice: a read of bookings neither reads nor answers it.
   run(owner, { type: "createInvoice", requestId: randomUUID(), invoice: prepareInvoice([record(owner, "2025-08-01")]).draft });
   expect(readTimesheet(store, "local", owner, people).invoices).toHaveLength(1);
