@@ -22,7 +22,6 @@ import { backOfficeBackfills, backOfficeFiles, backOfficeRecords, nativeRecordLi
 import { CalendarItemSchema, type CalendarItem } from "../calendar/schema.ts";
 import { dayInZone } from "../calendar/dates.ts";
 import { objectStore } from "../storage/object-store.ts";
-import { IntakeError } from "../http/errors.ts";
 import { directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
 import { accessRecords, recordsById } from "./sync-page.ts";
 import { verifiedTimekeeper } from "./timesheet-storage.ts";
@@ -55,8 +54,9 @@ function icalFileId(recordId: string, sha256: string) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-/** An iCal longer than a record's text as the record's `icalFile`, stored as an uploaded record file by `userId`. */
-async function storeIcal(tx: Tx, orgId: string, recordId: string, ical: string, userId: string): Promise<BackOfficeFile> {
+/** An iCal longer than a record's text as the record's `icalFile`, stored as an uploaded record file by `userId`; null for a shorter one. */
+export async function storeIcal(tx: Tx, orgId: string, recordId: string, ical: string, userId: string): Promise<BackOfficeFile | null> {
+  if (ical.length <= TEXT_MAX) return null;
   const bytes = Buffer.from(ical);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const file: BackOfficeFile = { id: icalFileId(recordId, sha256), recordId, fieldId: "icalFile", name: "calendar.ics", size: bytes.byteLength, sha256, contentType: "text/plain" };
@@ -69,25 +69,28 @@ async function storeIcal(tx: Tx, orgId: string, recordId: string, ical: string, 
 
 type Backfilled = { item: CalendarItem; project: string; shared: boolean; ownerId: string; assignee: { contactId: string; userId: string } | null; tasks: string[]; links: { fieldId: string; id: string }[]; icalFile: BackOfficeFile | null };
 
-/** One `project_calendars` entry as a calendar entry record (same id), as LegalWork's calendar store writes one. */
-export function backfilledEntry(model: BackOfficeModel, entry: Backfilled): BackOfficeRecord {
-  const object = model.objects.find(item => item.id === OBJECT && !item.archived);
-  if (!object) throw new Error("The model has no calendar entries.");
-  const { item } = entry, provenance = item.provenance;
-  const links: Record<string, string[]> = {};
-  for (const link of entry.links) links[link.fieldId] = [...new Set([...links[link.fieldId] ?? [], link.id])];
-  const calculation = provenance.kind === "calculated" ? JSON.stringify(provenance.calculation) : null;
-  const all: Record<string, BackOfficeValue | null> = {
+/** An entry's own values as its record has them (null: none); its project, assignee, tasks and links need the firm's records. */
+export function entryValues(item: CalendarItem, icalFile: BackOfficeFile | null) {
+  const { provenance } = item, calculation = provenance.kind === "calculated" ? JSON.stringify(provenance.calculation) : null;
+  return {
     name: item.title, description: item.description.slice(0, TEXT_MAX) || null, kind: KIND[item.kind], status: STATUS[item.status],
     start: item.start, end: item.end, day: startDay(item), timeZone: item.timeZone, verified: item.verified,
-    assignee: entry.assignee?.contactId ?? null, project: entry.project, ...links, tasks: entry.tasks,
     reminders: item.reminders.map(String), attachmentPaths: item.attachmentPaths.join("\n") || null,
     provenance: PROVENANCE[provenance.kind], provenanceSource: provenance.kind === "calculated" ? null : provenance.source || null,
     overrideReason: provenance.kind === "manual" ? provenance.reason || null : null,
     // A receipt longer than a record's text is left out: LegalWork then reads the entry as set by hand.
     calculation: calculation && calculation.length <= TEXT_MAX ? calculation : null,
-    uid: item.uid, ical: entry.icalFile ? null : item.ical, icalFile: entry.icalFile ? [entry.icalFile] : null,
+    uid: item.uid, ical: icalFile ? null : item.ical, icalFile: icalFile ? [icalFile] : null,
   };
+}
+
+/** One `project_calendars` entry as a calendar entry record (same id), as LegalWork's calendar store writes one. */
+export function backfilledEntry(model: BackOfficeModel, entry: Backfilled): BackOfficeRecord {
+  const object = model.objects.find(item => item.id === OBJECT && !item.archived);
+  if (!object) throw new Error("The model has no calendar entries.");
+  const { item } = entry, links: Record<string, string[]> = {};
+  for (const link of entry.links) links[link.fieldId] = [...new Set([...links[link.fieldId] ?? [], link.id])];
+  const all: Record<string, BackOfficeValue | null> = { ...entryValues(item, entry.icalFile), assignee: entry.assignee?.contactId ?? null, project: entry.project, ...links, tasks: entry.tasks };
   const values = Object.fromEntries(Object.entries(all).filter((pair): pair is [string, BackOfficeValue] => pair[1] !== null && !(Array.isArray(pair[1]) && !pair[1].length)));
   validateBackOfficeValues(object, values);
   const record = BackOfficeRecordSchema.parse({
@@ -147,7 +150,7 @@ export async function backfillCalendar(tx: Tx, orgId: string, model: BackOfficeM
         unmapped += linked.filter(link => !LINK_FIELDS.includes(link.objectId)).length;
         const contactId = entry.item.assigneeUserId ? contacts.get(entry.item.assigneeUserId) : undefined;
         // Storage failing fails the request: the entry is moved by the next.
-        const icalFile = entry.item.ical.length > TEXT_MAX ? await storeIcal(tx, orgId, entry.id, entry.item.ical, userId) : null;
+        const icalFile = await storeIcal(tx, orgId, entry.id, entry.item.ical, userId);
         try {
           records.push(backfilledEntry(model, {
             item: entry.item, project: entry.projectId, shared: shared.has(entry.projectId), ownerId: entry.ownerId,
@@ -268,13 +271,4 @@ export async function calendarRecordAttachments(projectId: string) {
       sql`lower(${backOfficeRecords.data}->'values'->>'project') = ${projectId.toLowerCase()}`));
     return rows.flatMap(row => (text(parseDirectoryRecord(row.data).values.attachmentPaths) ?? "").split("\n").filter(Boolean));
   });
-}
-
-/**
- * Once the firm's calendar entries are records (the model has them and the backfill ran),
- * LegalWork's old calendar sync is answered `404`: a LegalWork before records then stops syncing
- * calendars, keeps its entries and its queued changes, and goes on with the rest of its project sync.
- */
-export async function refuseOldCalendarSync(orgId: string) {
-  if (await db.transaction(tx => taskRecordModel(tx, orgId, OBJECT))) throw new IntakeError(404, "not_found", "Update LegalWork to keep syncing the calendar.");
 }

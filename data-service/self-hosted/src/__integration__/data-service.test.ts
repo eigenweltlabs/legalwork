@@ -4342,8 +4342,7 @@ describe("Back Office access at the firm", () => {
           expect(ours).toContain("Schriftsatz");
           expect(ours).toContain(`task-${id}@legalwork`);
           expect(await feed(thirdToken)).not.toContain(`task-${due.id}@legalwork`);
-          // The old calendar sync (while calendar entries are not records yet) keeps a deadline's link to a task of the project that exists only as a record.
-          await owner("DELETE FROM back_office_backfills WHERE org_id = $1 AND name = 'calendarEntries'", [orgId]);
+          // The old calendar sync keeps a deadline's link to a task of the project that exists only as a record.
           const entry = { id: randomUUID(), uid: "frist@legalwork.test", projectId: project, title: "Frist", description: "", start: "2026-11-02", end: null, kind: "deadline", status: "active",
             timeZone: "Europe/Berlin", assigneeUserId: null, taskIds: [due.id, randomUUID()], attachmentPaths: [], sessionIds: [], reminders: [], verified: true, revision: 0,
             provenance: { kind: "manual", source: "", reason: "" }, createdAt: now, updatedAt: now, deletedAt: null,
@@ -4386,7 +4385,7 @@ describe("Back Office access at the firm", () => {
           return id;
         };
 
-        it("moves each calendar entry into a signed record once: values, sharing by the switch, a long iCal as its file, deadline links, projects without a record; the old calendar sync then answers 404", async () => {
+        it("moves each calendar entry into a signed record once: values, sharing by the switch, a long iCal as its file, deadline links, projects without a record; the old calendar sync then answers as before", async () => {
           storage.on = true;
           try {
             const [, memberToken] = await connect("everyone");
@@ -4438,12 +4437,107 @@ describe("Back Office access at the firm", () => {
             expect(JSON.stringify([...(await records("calendarEntries")).values()])).toBe(written);
             resetIntakeRateLimits();
 
-            // The old calendar sync answers 404 (an older LegalWork keeps its entries and syncs its documents); a deadline's links are fields now.
+            // The old calendar sync answers the entries as its rows had them (a task of no project left out); a deadline's links are fields now.
+            const byId = <T extends { id: string }>(items: T[]) => items.sort((a, b) => a.id < b.id ? -1 : 1);
+            expect(byId((await json<{ items: { id: string }[] }>(await call("GET", `/api/projects/${placed}/calendar`, memberToken))).items))
+              .toEqual(byId([{ ...deadline, taskIds: [todo.id] }, { ...imported, provenance: { kind: "imported", source: "kalender.ics" } }, gone]));
+            expect((await call("GET", `/api/projects/${closed}/calendar`, memberToken)).status).toBe(404);
+            // While they move it is not there: an older LegalWork goes on with its documents.
+            await before();
             expect((await call("GET", `/api/projects/${placed}/calendar`, memberToken)).status).toBe(404);
             expect((await call("POST", `/api/projects/${placed}/calendar`, memberToken, { items: [] })).status).toBe(404);
+            await sync(memberToken);
+            resetIntakeRateLimits();
             const linked = await json<{ links: unknown[]; accepted: string[] }>(await call("POST", "/api/back-office/native-links", memberToken,
               { changes: [{ kind: "deadline", sourceId: deadline.id, projectKey: placed, recordId: matter.id, stamp: randomUUID(), present: true }] }));
             expect(linked).toEqual({ links: [], accepted: [] });
+          } finally {
+            storage.on = false;
+          }
+        });
+
+        it("takes and serves LegalWork's calendar sync before records on the records: both versions' changes, conflicts, who views it, a stop and a new start", async () => {
+          storage.on = true;
+          try {
+            const [adminToken, memberToken, thirdToken] = await connect("everyone");
+            const placed = randomUUID(), path = `/api/projects/${placed}/calendar`, share = { id: placed, scope: { ...scope, calendar: true }, access: "members",
+              members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] };
+            await unrecorded(memberToken, share);
+            type Item = { id: string; title: string; revision: number; taskIds: string[]; deletedAt: string | null; description: string; [key: string]: unknown };
+            const item = (values: { [key: string]: unknown } = {}): Item => {
+              const id = randomUUID(), title = String(values.title ?? "Frist");
+              return { id, uid: `${id}@legalwork`, projectId: placed, kind: "deadline", title, description: "", start: "2026-11-02", end: null, timeZone: "Europe/Berlin", status: "active",
+                verified: false, assigneeUserId: null, taskIds: [], attachmentPaths: [], sessionIds: [], reminders: [], provenance: { kind: "manual", source: "", reason: "" },
+                ical: ical(`${id}@legalwork`, title, "2026-11-02"), revision: 1, createdAt: now, updatedAt: now, deletedAt: null, ...values };
+            };
+            const send = async (bearer: string, ...items: { data: Item; baseRevision: number }[]) => json<{ items: Item[]; conflicts: Item[] }>(await call("POST", path, bearer, { items }));
+            const list = async (bearer: string) => new Map((await json<{ items: Item[] }>(await call("GET", path, bearer))).items.map((entry) => [entry.id, entry]));
+            const newer = computer(adminToken), stored = async (id: string) => (await records("calendarEntries")).get(id);
+            // An old computer's new entries: the project gets its record, they are the newer computers' too.
+            const todo = await json<{ id: string }>(await call("POST", "/api/intake/tasks", memberToken, { title: "Schriftsatz", projectId: placed }), 201);
+            const first = item({ assigneeUserId: third, taskIds: [todo.id, randomUUID()], reminders: [60], attachmentPaths: ["Akte/brief.pdf"] });
+            const long = "Sachverhalt ".repeat(1600).trim(), big = item({ title: "Termin", kind: "event", description: long, provenance: { kind: "imported", source: "kalender.ics" } });
+            big.ical = ical(String(big.uid), "Termin", "2026-11-02", `${`DESCRIPTION:${long}`.match(/.{1,70}/g)?.join("\r\n ") ?? ""}\r\n`);
+            const files = async () => Number((await owner<{ seq: string }>("SELECT file_seq AS seq FROM projects WHERE id = $1", [placed]))[0].seq), seq = await files();
+            const made = await send(memberToken, { data: first, baseRevision: 0 }, { data: big, baseRevision: 0 });
+            expect(made).toMatchObject({ conflicts: [], items: [{ ...first, taskIds: [todo.id], updatedAt: expect.any(String) }, { ...big, updatedAt: expect.any(String) }] });
+            expect(await files()).toBeGreaterThan(seq);
+            await newer.pull();
+            expect(newer.records.get(first.id)).toMatchObject({ container: `project:${placed}`, record: { ownerId: member, revision: 1, sharing: { entries: [], follows: true },
+              values: { name: "Frist", kind: "Deadline", assignee: memberContactId(orgId, third), tasks: [todo.id], reminders: ["60"], attachmentPaths: "Akte/brief.pdf", project: placed } } });
+            expect((await stored(big.id))?.values).toMatchObject({ icalFile: [{ name: "calendar.ics" }], description: long.slice(0, 16000) });
+            // Sent again (a lost answer): the same, nothing written.
+            expect((await send(memberToken, { data: first, baseRevision: 0 }, { data: big, baseRevision: 0 })).items.map((entry) => entry.revision)).toEqual([1, 1]);
+            resetIntakeRateLimits();
+
+            // The newer computer moves the deadline: the old one gets it, newer than what it has; its own change of what it had is a conflict.
+            const matter = await saved(memberToken, create("matters", { name: "Akte" })), record = await stored(first.id);
+            if (!record) throw new Error("not stored");
+            await saved(adminToken, edit(record, { values: { name: "Frist (verlegt)", start: "2026-11-09", day: "2026-11-09", ical: ical(String(first.uid), "Frist (verlegt)", "2026-11-09"), matters: [matter.id] } }));
+            const theirs = (await list(memberToken)).get(first.id);
+            expect(theirs).toMatchObject({ title: "Frist (verlegt)", start: "2026-11-09", revision: 2, taskIds: [todo.id] });
+            const mine = { ...first, title: "Meine Frist", ical: ical(String(first.uid), "Meine Frist", "2026-11-02") };
+            expect(await send(memberToken, { data: mine, baseRevision: 1 })).toEqual({ items: [], conflicts: [theirs] });
+            const kept = await send(memberToken, { data: mine, baseRevision: 2 });
+            expect(kept).toMatchObject({ conflicts: [], items: [{ title: "Meine Frist", start: "2026-11-02", revision: 3 }] });
+            // What the old one does not know stays.
+            expect((await stored(first.id))?.values).toMatchObject({ name: "Meine Frist", matters: [matter.id], tasks: [todo.id] });
+            // Who reads it changes: a change made before that is none's conflict.
+            await json(await call("PATCH", `/api/projects/${placed}`, memberToken, { scope: { ...share.scope, calendar: false } }));
+            expect((await call("GET", path, memberToken)).status).toBe(404);
+            await json(await call("PATCH", `/api/projects/${placed}`, memberToken, { scope: share.scope }));
+            resetIntakeRateLimits();
+            expect((await stored(first.id))?.revision).toBe(5);
+            expect(await send(memberToken, { data: { ...mine, status: "completed" }, baseRevision: 3 })).toMatchObject({ conflicts: [], items: [{ status: "completed", revision: 6 }] });
+
+            // Who views the project has the entries; a change of theirs is undone on their computer, a new entry stays there alone.
+            expect((await list(thirdToken)).size).toBe(2);
+            const view = await send(thirdToken, { data: { ...mine, status: "active" }, baseRevision: 6 }, { data: item({ title: "Nur hier" }), baseRevision: 0 });
+            expect(view.items).toMatchObject([{ id: first.id, status: "completed", revision: 6 }]);
+            expect(view.conflicts).toMatchObject([{ title: "Nur hier", revision: 0 }]);
+            expect((await records("calendarEntries")).size).toBe(2);
+            // Removed by one, gone for all; brought back alike.
+            await send(memberToken, { data: { ...big, deletedAt: new Date().toISOString() }, baseRevision: Number((await list(memberToken)).get(big.id)?.revision) });
+            expect((await stored(big.id))?.archivedAt).not.toBeNull();
+            expect((await list(adminToken)).get(big.id)).toMatchObject({ description: long, deletedAt: expect.any(String) });
+            expect((await call("POST", path, memberToken, { items: [{ data: { ...item(), projectId: randomUUID() }, baseRevision: 0 }] })).status).toBe(400);
+            resetIntakeRateLimits();
+
+            // Stopped, changed on the owner's old computer meanwhile, and shared again: theirs is taken, as they are the only one who had it.
+            await json(await call("DELETE", `/api/projects/${placed}`, memberToken));
+            expect((await stored(first.id))?.sharing).toEqual({ entries: [], follows: false });
+            await json(await call("POST", "/api/projects", memberToken, { name: "Akte", ...share }));
+            const again = await send(memberToken, { data: { ...mine, title: "Danach", ical: ical(String(first.uid), "Danach", "2026-11-02") }, baseRevision: 0 });
+            expect(again).toMatchObject({ conflicts: [], items: [{ title: "Danach" }] });
+            expect((await list(adminToken)).get(first.id)).toMatchObject({ title: "Danach" });
+            // Changed by the owner's newer computer while it was stopped: a conflict, for them to decide.
+            await json(await call("DELETE", `/api/projects/${placed}`, memberToken));
+            const alone = await stored(first.id);
+            if (!alone) throw new Error("not stored");
+            await saved(memberToken, edit(alone, { values: { status: "Cancelled", ical: String(alone.values.ical) } }));
+            await json(await call("POST", "/api/projects", memberToken, { name: "Akte", ...share }));
+            const both = await send(memberToken, { data: { ...mine, title: "Offline", ical: ical(String(first.uid), "Offline", "2026-11-02") }, baseRevision: 0 });
+            expect(both).toMatchObject({ items: [], conflicts: [{ title: "Danach", status: "cancelled" }] });
           } finally {
             storage.on = false;
           }

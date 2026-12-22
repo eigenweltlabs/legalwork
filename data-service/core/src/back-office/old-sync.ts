@@ -27,12 +27,13 @@ async function storedModel(tx: Tx, orgId: string) {
 
 /**
  * The firm's model once its records of `type` are the truth; null before: the old tables are. While they are
- * being moved the caller is told to try again (409), as neither has all of them.
+ * being moved the caller is told to try again, as neither has all of them.
  */
 export async function recordModel(tx: Tx, orgId: string, type: ProjectContentType): Promise<BackOfficeModel | null> {
   const model = await storedModel(tx, orgId);
   if (!model || !builtInBackOfficeObject(model, type)) return null;
-  if (await backfillPending(tx, orgId, model, type)) throw new IntakeError(409, "conflict", "The firm is still moving its projects into Back Office. LegalWork tries again shortly.");
+  // At a calendar that is not there those computers go on with the rest of their round; any other answer ends it.
+  if (await backfillPending(tx, orgId, model, type)) throw new IntakeError(type === "calendarEntries" ? 404 : 409, type === "calendarEntries" ? "not_found" : "conflict", "The firm is still moving its projects into Back Office. LegalWork tries again shortly.");
   return model;
 }
 
