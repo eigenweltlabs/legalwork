@@ -73,7 +73,7 @@ type Backfilled = { item: CalendarItem; project: string; shared: boolean; ownerI
 export function entryValues(item: CalendarItem, icalFile: BackOfficeFile | null) {
   const { provenance } = item, calculation = provenance.kind === "calculated" ? JSON.stringify(provenance.calculation) : null;
   return {
-    name: item.title, description: item.description.slice(0, TEXT_MAX) || null, kind: KIND[item.kind], status: STATUS[item.status],
+    name: item.title, description: item.description.slice(0, TEXT_MAX), kind: KIND[item.kind], status: STATUS[item.status],
     start: item.start, end: item.end, day: startDay(item), timeZone: item.timeZone, verified: item.verified,
     reminders: item.reminders.map(String), attachmentPaths: item.attachmentPaths.join("\n") || null,
     provenance: PROVENANCE[provenance.kind], provenanceSource: provenance.kind === "calculated" ? null : provenance.source || null,
@@ -91,7 +91,8 @@ export function backfilledEntry(model: BackOfficeModel, entry: Backfilled): Back
   const { item } = entry, links: Record<string, string[]> = {};
   for (const link of entry.links) links[link.fieldId] = [...new Set([...links[link.fieldId] ?? [], link.id])];
   const all: Record<string, BackOfficeValue | null> = { ...entryValues(item, entry.icalFile), assignee: entry.assignee?.contactId ?? null, project: entry.project, ...links, tasks: entry.tasks };
-  const values = Object.fromEntries(Object.entries(all).filter((pair): pair is [string, BackOfficeValue] => pair[1] !== null && !(Array.isArray(pair[1]) && !pair[1].length)));
+  // Empty texts and lists stay, as the store has them: it would send a missing one as a change of what the iCal holds.
+  const values = Object.fromEntries(Object.entries(all).filter((pair): pair is [string, BackOfficeValue] => pair[1] !== null));
   validateBackOfficeValues(object, values);
   const record = BackOfficeRecordSchema.parse({
     id: item.id, objectId: OBJECT, values, revision: 1, schemaRevision: model.revision, ownerId: entry.ownerId,

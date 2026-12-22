@@ -3905,9 +3905,15 @@ describe("Back Office access at the firm", () => {
             await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "sync.apply", (tx) => tx.update(backOfficeModels).set({ model: defaultBackOfficeModel(7) })));
             expect(await old(memberToken)).toBe(8);
             const project = randomUUID(), long = "Sachverhalt. ".repeat(2000);
-            await json(await call("POST", "/api/projects", memberToken, { id: project, name: "Akte", scope, access: "members", members: [{ userId: admin, role: "viewer" }] }), 201);
+            await json(await call("POST", "/api/projects", memberToken, { id: project, name: "Akte", scope: { ...scope, calendar: true }, access: "members", members: [{ userId: admin, role: "viewer" }] }), 201);
             for (const [title, more] of [["Ohne Projekt", {}], ["Im Projekt", { projectId: project }], ["Lang", { description: long, tags: ["eilig"], dueDate: "2026-02-03", assigneeUserId: third, priority: 1 }], ["Mit Uhrzeit", { dueDate: "2026-02-03T09:30:00.000Z" }]] as const)
               await json(await call("POST", "/api/intake/tasks", memberToken, { id: randomUUID(), title, ...more }), 201);
+            // A calendar entry too, without a description or reminders.
+            const deadline = randomUUID(), uid = `${deadline}@legalwork`, calendar = `/api/projects/${project}/calendar`;
+            const ical = (title: string) => `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:${uid}\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20261102\r\nSUMMARY:${title}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+            const entry = { id: deadline, uid, projectId: project, kind: "deadline", title: "Frist", description: "", start: "2026-11-02", end: null, timeZone: "Europe/Berlin", status: "active", verified: false, assigneeUserId: null,
+              taskIds: [], attachmentPaths: [], sessionIds: [], reminders: [], provenance: { kind: "manual", source: "", reason: "" }, ical: ical("Frist"), revision: 1, createdAt: now, updatedAt: now, deletedAt: null };
+            expect(await json(await call("POST", calendar, memberToken, { items: [{ data: entry, baseRevision: 0 }] }))).toMatchObject({ conflicts: [], items: [{ revision: 1 }] });
             const [first] = (await pull(memberToken)).tasks.keys();
             await patch(memberToken, first, { status: "in_progress", note: "Läuft." });
             await json(await call("DELETE", `/api/intake/tasks/${first}`, memberToken));
@@ -3931,6 +3937,20 @@ describe("Back Office access at the firm", () => {
             expect((await pull(adminToken)).tasks.size).toBe(4);
             // Its sync with a cursor from before the move asks for nothing twice, and drops nothing it still sees.
             expect((await pull(memberToken, "2026-01-01T00:00:00.000Z")).hidden).toEqual([]);
+            // What moved keeps the state it moved with as its first version, though it moved with the model's upgrade in one request:
+            // the first change of a task counts against an older one made offline, an entry whose links alone changed takes an old computer's.
+            const moved = [...(await records("tasks")).values()].find((task) => task.values.name === "Mit Uhrzeit"), item = (await records("calendarEntries")).get(deadline);
+            if (!moved || !item) throw new Error("not moved");
+            await sync(memberToken);
+            await saved(memberToken, edit(moved, { values: { status: "Done" } }));
+            expect(await patch(thirdToken, moved.id, { status: "in_progress", changedAt: later(-60_000) })).toMatchObject({ applied: [], task: { status: "done" } });
+            // Its empty texts and lists are there, as LegalWork's calendar writes them: missing, it would send them as a change without the iCal.
+            expect(item.values).toMatchObject({ description: "", reminders: [] });
+            const matter = await saved(memberToken, create("matters", { name: "Akte" }));
+            await saved(memberToken, edit(item, { values: { matters: [matter.id] } }));
+            expect(await json(await call("POST", calendar, memberToken, { items: [{ data: { ...entry, title: "Frist (neu)", ical: ical("Frist (neu)") }, baseRevision: 1 }] })))
+              .toMatchObject({ conflicts: [], items: [{ title: "Frist (neu)", revision: 3 }] });
+            expect((await records("calendarEntries")).get(deadline)?.values).toMatchObject({ name: "Frist (neu)", matters: [matter.id] });
           });
 
           it("works on the same tasks as the newer computers: each sees the other's, the later change of a field wins, texts merge", async () => {

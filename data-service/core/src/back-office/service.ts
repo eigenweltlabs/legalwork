@@ -178,6 +178,9 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
     let model = upgrade ? upgradeBackOfficeModel(previousModel) : protocol1Model(previousModel),
       views = z.array(BackOfficeViewSchema).parse(root.views),
       cursor = root.cursor;
+    // The upgraded model is written first: what moves into its types keeps the state it moved with as its first
+    // version (migrations/0014), which a change from LegalWork before records is compared with.
+    if (model !== previousModel) await tx.update(backOfficeModels).set({ model, revision: model.revision }).where(eq(backOfficeModels.orgId, caller.orgId));
     // Once the model has tasks: the projects without a record get one (record-sharing.ts), as their content
     // is theirs, and the tasks of intake_tasks become records (task-records.ts); then, with
     // calendar entries, the entries of project_calendars (calendar-records.ts), then with notes the rows of
