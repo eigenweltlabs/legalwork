@@ -21,6 +21,7 @@ import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/con
 import { backOfficeAuditEntityKey, newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back-office/audit-integrity";
 import { matterProjectId } from "@teameigenweltlabs/data-service-core/back-office/matter-projects";
 import { invoiceSequenceObject, memberContactId, memberSource } from "@teameigenweltlabs/data-service-core/back-office/timesheet-storage";
+import { ITEM_PAGE } from "@teameigenweltlabs/data-service-core/back-office/old-items";
 import { BACKFILL } from "@teameigenweltlabs/data-service-core/back-office/task-records";
 import { SEQUENCE_ID } from "@teameigenweltlabs/data-service-core/back-office/time-states";
 import { readBackOfficeRevisions, withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
@@ -5067,20 +5068,142 @@ describe("Back Office access at the firm", () => {
           }
         });
 
-        it("answers LegalWork's old item sync 409 update_required once the firm's model has notes, and as before until then", async () => {
-          await ensureConnected();
-          await pollOnce();
-          const memberToken = await token(member);
-          const id = randomUUID(), items = `/api/projects/${id}/items`, put = { kind: "note", key: "Brief.md", body: "Hallo" };
-          await json(await call("POST", "/api/projects", memberToken, { id, name: "Akte", scope, access: "org" }), 201);
-          // Back Office never synced: no model, the old routes as before.
-          await json(await call("PUT", items, memberToken, put), 201);
-          expect((await json<{ items: { key: string }[] }>(await call("GET", items, memberToken))).items.map((item) => item.key)).toEqual(["Brief.md"]);
-          // The model has notes: a LegalWork before records is told to update, and shows it as this project's sync problem.
-          await sync(memberToken);
-          const old: [string, string, unknown?][] = [["GET", items], ["PUT", items, { ...put, body: "Neu" }], ["DELETE", `${items}?kind=note&key=Brief.md`]];
-          for (const [method, path, body] of old)
-            expect(await json(await call(method, path, memberToken, body), 409), `${method} ${path}`).toEqual({ code: "update_required", message: "Update LegalWork to keep syncing notes and Tabular Reviews." });
+        it("takes and serves LegalWork's notes and Tabular Reviews sync before records on the records: from its old change numbers on, both versions' changes, conflicts, who views it, the switch, deletion, pages", async () => {
+          storage.on = true;
+          try {
+            await ensureConnected();
+            await pollOnce();
+            plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }], members: [...directory().members, { userId: third, role: "org:member" }] };
+            await pollOnce();
+            const [adminToken, memberToken, thirdToken] = await Promise.all([token(admin), token(member), token(third)]);
+            const placed = randomUUID(), path = `/api/projects/${placed}/items`, hash = (text: string) => sha256(Buffer.from(text));
+            const share = { ...scope, notes: true, reviews: true };
+            await json(await call("POST", "/api/projects", memberToken, { id: placed, name: "Akte", scope: share, access: "members", members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] }), 201);
+            type Item = { kind: string; key: string; body: string | null; sha256: string | null; seq: number; deletedAt: string | null };
+            type Page = { items: Item[]; seq: number; more: boolean; reset?: boolean };
+            /** Its listing (listRemoteProjectItems, LegalWork 0.3.37): every page of what changed since `since`. */
+            const list = async (bearer: string, since = 0) => {
+              const items: Item[] = [], pages: number[] = [];
+              let reset = false;
+              for (let more = true; more;) {
+                const page = await json<Page>(await call("GET", `${path}?since=${since}`, bearer));
+                items.push(...page.items);
+                pages.push(page.items.length);
+                reset ||= page.reset === true;
+                more = page.more && page.seq > since;
+                since = page.seq;
+              }
+              resetIntakeRateLimits();
+              return { items: new Map(items.map((entry) => [entry.key, entry])), count: items.length, seq: since, reset, pages };
+            };
+            const put = async (bearer: string, item: { kind: "note" | "review"; key: string; body: string; ifSha256?: string }, status = 200) => json<{ item: Item | null }>(await call("PUT", path, bearer, item), status);
+            const remove = (bearer: string, kind: string, key: string, seen: string) => call("DELETE", `${path}?${new URLSearchParams({ kind, key, ifSha256: hash(seen) })}`, bearer);
+            const stored = async (kind: "note" | "review" | "run", key: string) => new Map([...await records("notes"), ...await records("reviews"), ...await records("reviewRuns")]).get(projectItemRecordId(placed, kind, key));
+            const review = randomUUID(), reviewKey = `${review}.json`, runKey = `history/${review}-${randomUUID()}.json`;
+            const reviewJson = (name: string, status = "draft", rows: string[] = []) => JSON.stringify({ id: review, name, status, documents: [{}], columns: [{}, {}], rows });
+
+            // As before while the firm has no records.
+            await put(memberToken, { kind: "note", key: "Brief.md", body: "Hallo" }, 201);
+            await put(memberToken, { kind: "note", key: "Alt.md", body: "Weg" }, 201);
+            await json(await remove(memberToken, "note", "Alt.md", "Weg"));
+            const old = await list(memberToken);
+            expect([old.seq, [...old.items.keys()]]).toEqual([3, ["Brief.md"]]);
+
+            // A newer computer moves the firm. An old one goes on from its number: everything once more, also what was deleted, and nothing forgotten.
+            await sync(adminToken);
+            const moved = await list(memberToken, old.seq);
+            expect(moved.reset).toBe(false);
+            expect(moved.items.get("Brief.md")).toMatchObject({ kind: "note", body: "Hallo", sha256: hash("Hallo"), deletedAt: null });
+            expect(moved.items.get("Alt.md")).toMatchObject({ body: null, sha256: null, deletedAt: expect.any(String) });
+            expect(moved.seq).toBeGreaterThan(old.seq);
+            expect(await list(memberToken, moved.seq)).toMatchObject({ count: 0, seq: moved.seq, reset: false });
+            expect([...(await list(thirdToken)).items.keys()]).toEqual(["Brief.md"]);
+            // One that is past the firm (an older backup restored) starts anew.
+            expect(await list(memberToken, moved.seq + 2 ** 40)).toMatchObject({ count: 1, reset: true });
+
+            // An old computer's change, over what it saw; what the firm keeps beside it stays.
+            const brief = await stored("note", "Brief.md");
+            if (!brief) throw new Error("not stored");
+            await saved(memberToken, edit(brief, { values: { name: "Brief an Müller" } }));
+            expect(await put(adminToken, { kind: "note", key: "Brief.md", body: "Hallo Welt", ifSha256: hash("Hallo") })).toMatchObject({ item: { body: "Hallo Welt", sha256: hash("Hallo Welt") } });
+            expect(await stored("note", "Brief.md")).toMatchObject({ ownerId: member, revision: 3, values: { name: "Brief an Müller", body: "Hallo Welt" }, sharing: { entries: [], follows: true } });
+            // The same again changes nothing; one over what is no longer there is refused with what is.
+            await put(adminToken, { kind: "note", key: "Brief.md", body: "Hallo Welt", ifSha256: hash("Hallo") });
+            expect((await stored("note", "Brief.md"))?.revision).toBe(3);
+            expect(await put(memberToken, { kind: "note", key: "Brief.md", body: "Meins", ifSha256: hash("Hallo") }, 409)).toMatchObject({ code: "conflict", item: { body: "Hallo Welt" } });
+            expect(await put(memberToken, { kind: "note", key: "Brief.md", body: "Meins" }, 409)).toMatchObject({ item: { body: "Hallo Welt" } });
+            expect(await put(memberToken, { kind: "note", key: "Fehlt.md", body: "Meins", ifSha256: hash("x") }, 409)).toMatchObject({ item: null });
+            await put(thirdToken, { kind: "note", key: "Brief.md", body: "Nein", ifSha256: hash("Hallo Welt") }, 403);
+            await put(memberToken, { kind: "note", key: "Ordner/Brief.md", body: "" }, 400);
+            await put(memberToken, { kind: "review", key: reviewKey, body: "kein JSON" }, 400);
+            resetIntakeRateLimits();
+
+            // New ones: a long note and a review as files, an earlier run once.
+            const long = "Absatz mit Ümlaut\n".repeat(2000), whole = reviewJson("Prüfung", "needs_review", ["x".repeat(200_000)]);
+            await put(adminToken, { kind: "note", key: "Lang.md", body: long }, 201);
+            await put(adminToken, { kind: "review", key: reviewKey, body: whole }, 201);
+            await put(adminToken, { kind: "review", key: runKey, body: whole }, 201);
+            await put(adminToken, { kind: "review", key: runKey, body: whole });
+            await put(adminToken, { kind: "review", key: runKey, body: reviewJson("Anders"), ifSha256: hash(whole) }, 409);
+            expect(await stored("note", "Lang.md")).toMatchObject({ ownerId: admin, values: { name: "Lang", itemKey: "Lang.md", project: placed, bodyFile: [{ name: "Lang.md", contentType: "text/markdown" }] } });
+            expect((await stored("note", "Lang.md"))?.values).not.toHaveProperty("body");
+            expect((await stored("review", reviewKey))?.values).toMatchObject({ name: "Prüfung", status: "Needs review", documentCount: 1, columnCount: 2, reviewFile: [{ name: "review.json.gz" }] });
+            expect((await stored("run", runKey))?.values).toMatchObject({ review: projectItemRecordId(placed, "review", reviewKey) });
+            const after = await list(memberToken, moved.seq);
+            expect([...after.items].map(([key, entry]) => [key, entry.kind, entry.body])).toEqual([["Brief.md", "note", "Hallo Welt"], ["Lang.md", "note", long], [reviewKey, "review", whole], [runKey, "review", whole]]);
+            // Short again: the text, no file.
+            await put(adminToken, { kind: "note", key: "Lang.md", body: "Kurz", ifSha256: hash(long) });
+            expect((await stored("note", "Lang.md"))?.values).toEqual({ name: "Lang", itemKey: "Lang.md", project: placed, body: "Kurz" });
+            resetIntakeRateLimits();
+
+            // A newer computer's change, its new note, its review as a file, its deletion: the old one gets each.
+            const record = await stored("review", reviewKey), current = await stored("note", "Brief.md"), short = await stored("note", "Lang.md");
+            if (!record || !current || !short) throw new Error("not stored");
+            const theirs = reviewJson("Prüfung II", "complete"), file = await upload(memberToken, "reviews", record.id, "reviewFile", "review.json.gz", "application/octet-stream", gzipSync(theirs));
+            resetIntakeRateLimits();
+            await saved(memberToken, edit(record, { values: { name: "Prüfung II", status: "Complete", reviewFile: [file] } }));
+            await saved(memberToken, edit(current, { values: { body: "Vom neuen" } }));
+            await saved(memberToken, note(placed, "Neu.md", { name: "Neu", body: "Auch neu" }));
+            await saved(memberToken, edit(short, { archivedAt: now }, ["archive"]));
+            const both = await list(memberToken, after.seq);
+            expect([...both.items].map(([key, entry]) => [key, entry.body]).sort()).toEqual([[reviewKey, theirs], ["Brief.md", "Vom neuen"], ["Lang.md", null], ["Neu.md", "Auch neu"]].sort());
+            // Deleted by the newer one, written again by an old one: it is back, and theirs after a deletion of its own.
+            await put(adminToken, { kind: "note", key: "Lang.md", body: "Wieder da" }, 201);
+            expect(await stored("note", "Lang.md")).toMatchObject({ archivedAt: null, values: { body: "Wieder da" } });
+            expect(await json(await remove(adminToken, "note", "Lang.md", "Kurz"), 409)).toMatchObject({ item: { body: "Wieder da" } });
+            await json(await remove(adminToken, "note", "Lang.md", "Wieder da"));
+            await json(await remove(adminToken, "note", "Lang.md", "Wieder da"));
+            await json(await remove(adminToken, "note", "Nie.md", "x"));
+            expect((await stored("note", "Lang.md"))?.archivedAt).not.toBeNull();
+            expect((await remove(thirdToken, "note", "Neu.md", "Auch neu")).status).toBe(403);
+            resetIntakeRateLimits();
+
+            // Pages, also of items one write changed together: each once, in order.
+            const before = await list(memberToken), limits = { ...ITEM_PAGE };
+            await json(await switched(memberToken, placed, { notes: false, reviews: false }));
+            // Not shared: each is whose it is alone (the review and its run the admin's), and nobody else writes over it.
+            expect([...(await list(adminToken)).items.keys()].sort()).toEqual([reviewKey, runKey].sort());
+            expect(await put(adminToken, { kind: "note", key: "Neu.md", body: "Meins" }, 409)).toMatchObject({ item: null });
+            await json(await switched(memberToken, placed, { notes: true, reviews: true }));
+            Object.assign(ITEM_PAGE, { items: 2 });
+            try {
+              const paged = await list(adminToken, before.seq);
+              expect(paged.pages.every((size) => size <= 2) && paged.pages.length > 2).toBe(true);
+              expect(paged.count).toBe(paged.items.size);
+              expect([...paged.items.values()].filter((entry) => !entry.deletedAt).map((entry) => [entry.key, entry.body]).sort()).toEqual([...before.items.values()].map((entry) => [entry.key, entry.body]).sort());
+              Object.assign(ITEM_PAGE, { items: 500, bytes: 1000 });
+              expect(await list(adminToken)).toMatchObject({ count: before.count, pages: expect.arrayContaining([1]) });
+            } finally {
+              Object.assign(ITEM_PAGE, limits);
+            }
+
+            // While the firm moves them the old one waits: it shows a 409 as this project's sync problem and tries again.
+            await owner("DELETE FROM back_office_backfills WHERE org_id = $1 AND name = 'projectItems'", [orgId]);
+            for (const [method, target, body] of [["GET", path], ["PUT", path, { kind: "note", key: "Brief.md", body: "Neu" }], ["DELETE", `${path}?kind=note&key=Brief.md`]] as const)
+              expect(await json(await call(method, target, memberToken, body), 409), method).toMatchObject({ code: "conflict", message: expect.stringContaining("still moving") });
+          } finally {
+            storage.on = false;
+          }
         });
 
         it("syncs notes and Tabular Reviews between computers: merges, conflict copies, a viewer's edit beside, the switches, long notes, earlier runs, deletion (apps/server project item records, project-items.fixture.ts)", async () => {
