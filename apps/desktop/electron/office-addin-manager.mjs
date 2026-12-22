@@ -242,8 +242,11 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
   async function status() {
     const state = readState();
     const { caCertPath, leafCertPath } = certPaths();
-    // Registry and trust-store reads run as child processes in parallel.
     const [listed, certTrusted] = await Promise.all([backend?.listApps() ?? [], backend?.caTrusted() ?? false]);
+    const noneFound = !listed.some((entry) => entry.installed);
+    if (backend && noneFound) {
+      logError(`no Office app found: ${listed.map((entry) => [entry.id, entry.missing?.reason, entry.missing?.detail].filter(Boolean).join(" ")).join("; ")}`);
+    }
     const apps = listed.map((entry) => ({
       id: entry.id,
       label: entry.label,
@@ -265,6 +268,7 @@ export function createOfficeAddinManager({ app, locateServerDist, locatePaneDist
       caFingerprint: caFingerprint(caCertPath),
       paneBundlePresent: Boolean(locatePaneDist?.() && existsSync(join(locatePaneDist(), "taskpane.html"))),
       apps,
+      notFoundReason: noneFound ? listed[0]?.missing?.reason ?? null : null,
     };
   }
 

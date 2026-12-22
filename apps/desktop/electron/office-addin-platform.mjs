@@ -17,7 +17,9 @@
  * Microsoft's office-addin-dev-settings uses). Trust is the CurrentUser
  * Root store via `certutil` (one native confirmation dialog, no admin).
  * Office apps are detected through their App Paths registry entries, which
- * cover both MSI and Click-to-Run installs.
+ * cover both MSI and Click-to-Run installs. The registry is read and written
+ * through the Windows API, never reg.exe: IT policies that block registry
+ * tools block reg.exe too, and Word then looked "not installed".
  */
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -26,6 +28,7 @@ import { homedir, platform, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 
 import { CA_COMMON_NAME } from "./office-addin-cert.mjs";
+import { loadWindowsNative } from "./windows-native.mjs";
 
 const MANIFEST_FILENAME = "legalwork-office-addin.manifest.xml";
 
@@ -34,6 +37,7 @@ const MANIFEST_FILENAME = "legalwork-office-addin.manifest.xml";
  * @property {"word" | "excel" | "powerpoint"} id
  * @property {string} label
  * @property {boolean} installed          The Office app exists on this machine.
+ * @property {{ reason: import("@legalwork/types/desktop-ipc").OfficeNotFoundReason; detail?: string }} [missing]  Why it was not found.
  * @property {boolean} manifestInstalled  The LegalWork manifest is sideloaded for it.
  * @property {string} [unsupportedReason] Install is blocked (e.g. Microsoft Store Office).
  */
@@ -62,20 +66,6 @@ export function runTool(command, args, timeout) {
 }
 
 // ── Shared pure helpers (exported for tests) ─────────────────────────────
-
-/**
- * Extract the string data of the first REG_SZ/REG_EXPAND_SZ value in
- * `reg.exe query` output; expands %VAR% environment references.
- */
-export function parseRegSzValue(output, env = process.env) {
-  for (const line of String(output ?? "").split(/\r?\n/)) {
-    const match = line.match(/\bREG_(?:EXPAND_)?SZ\s+(.*\S)/);
-    if (match) {
-      return match[1].replace(/%([^%]+)%/g, (whole, name) => env[name] ?? whole);
-    }
-  }
-  return null;
-}
 
 /**
  * Office installed from the Microsoft Store lives under WindowsApps and
@@ -169,6 +159,7 @@ function createDarwinBackend({ certPaths }) {
         id: entry.id,
         label: entry.label,
         installed: entry.installed,
+        ...(entry.installed ? {} : { missing: { reason: "no_data_folder" } }),
         manifestInstalled: existsSync(entry.manifestPath),
       }));
     },
@@ -266,7 +257,9 @@ function createDarwinBackend({ certPaths }) {
 
 // ── Windows ──────────────────────────────────────────────────────────────
 
-const WIN_DEVELOPER_KEY = "HKCU\\Software\\Microsoft\\Office\\16.0\\WEF\\Developer";
+const WIN_APP_PATHS = "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths";
+/** Under HKCU. */
+const WIN_DEVELOPER_KEY = "Software\\Microsoft\\Office\\16.0\\WEF\\Developer";
 
 /**
  * Per-host manifest ids double as the registry value names. Keep in sync
@@ -286,34 +279,50 @@ const WIN_OFFICE_APPS = [
   { id: "powerpoint", label: "PowerPoint", exe: "POWERPNT.EXE" },
 ];
 
-function runReg(args, timeout = 15_000) {
-  return runTool("reg.exe", args, timeout);
-}
-
 function runCertutil(args, timeout) {
-  return runTool("certutil", args, timeout);
+  // By full path: some machines have no System32 in PATH.
+  return runTool(`${process.env.SystemRoot}\\System32\\certutil.exe`, args, timeout);
 }
 
-function createWin32Backend({ userDataDir, certPaths }) {
-  async function appPathsExecutable(exe) {
-    // App Paths is maintained by the Office installer for both MSI and
-    // Click-to-Run; the default value is the absolute executable path.
-    const result = await runReg([
-      "query",
-      `HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${exe}`,
-      "/ve",
-    ]);
-    if (result.status !== 0) return null;
-    const value = parseRegSzValue(result.stdout);
-    return value && existsSync(value) ? value : null;
+/** Exported for tests, which pass their own registry. */
+export function createWin32Backend({ userDataDir, certPaths, loadNative = loadWindowsNative }) {
+  async function registry() {
+    const native = await loadNative();
+    if (!native) throw new Error("Windows API access is unavailable");
+    return native;
+  }
+
+  /**
+   * App Paths is maintained by the Office installer for both MSI and
+   * Click-to-Run; the default value is the absolute executable path. Streamed
+   * Office (App-V) can be registered for the signed-in user only.
+   * @returns {Promise<{ executable?: string; missing?: OfficeAppEntry["missing"] }>}
+   */
+  async function findOfficeApp(exe) {
+    /** @type {OfficeAppEntry["missing"]} */
+    let missing = { reason: "not_registered" };
+    for (const root of /** @type {const} */ (["HKLM", "HKCU"])) {
+      try {
+        const executable = (await registry()).registryString(root, `${WIN_APP_PATHS}\\${exe}`, "");
+        if (executable && existsSync(executable)) return { executable };
+        if (executable) missing = { reason: "file_missing", detail: executable };
+      } catch (error) {
+        missing = { reason: "registry_error", detail: String(error?.message ?? error) };
+      }
+    }
+    return { missing };
   }
 
   function manifestPathFor(appId) {
     return join(userDataDir, "office-addin-manifests", `legalwork-${appId}.manifest.xml`);
   }
 
-  async function registryValuePresent(appId) {
-    return (await runReg(["query", WIN_DEVELOPER_KEY, "/v", WIN_MANIFEST_IDS[appId]])).status === 0;
+  async function manifestRegistered(appId) {
+    try {
+      return (await registry()).registryString("HKCU", WIN_DEVELOPER_KEY, WIN_MANIFEST_IDS[appId]) !== null;
+    } catch {
+      return false;
+    }
   }
 
   function caThumbprint() {
@@ -347,12 +356,13 @@ function createWin32Backend({ userDataDir, certPaths }) {
     /** @returns {Promise<OfficeAppEntry[]>} */
     listApps() {
       return Promise.all(WIN_OFFICE_APPS.map(async (entry) => {
-        const executable = await appPathsExecutable(entry.exe);
+        const { executable, missing } = await findOfficeApp(entry.exe);
         return {
           id: entry.id,
           label: entry.label,
-          installed: executable != null,
-          manifestInstalled: existsSync(manifestPathFor(entry.id)) && (await registryValuePresent(entry.id)),
+          installed: executable !== undefined,
+          ...(missing ? { missing } : {}),
+          manifestInstalled: existsSync(manifestPathFor(entry.id)) && (await manifestRegistered(entry.id)),
           ...(executable && isStoreOfficeExecutable(executable)
             ? {
                 unsupportedReason: `${entry.label} is installed from the Microsoft Store, which cannot load locally installed add-ins. Install the Microsoft 365 desktop apps (from office.com) to use the LegalWork add-in.`,
@@ -423,20 +433,10 @@ function createWin32Backend({ userDataDir, certPaths }) {
           error: `Could not write the ${target.label} manifest: ${String(error?.message ?? error)}`,
         };
       }
-      const result = await runReg([
-        "add",
-        WIN_DEVELOPER_KEY,
-        "/v",
-        WIN_MANIFEST_IDS[appId],
-        "/t",
-        "REG_SZ",
-        "/d",
-        manifestPath,
-        "/f",
-      ]);
-      if (result.status !== 0) {
-        const detail = (result.stderr || result.stdout || "reg add failed").trim();
-        return { ok: false, error: `Could not register the ${target.label} manifest: ${detail}` };
+      try {
+        (await registry()).setUserRegistryString(WIN_DEVELOPER_KEY, WIN_MANIFEST_IDS[appId], manifestPath);
+      } catch (error) {
+        return { ok: false, error: `Could not register the ${target.label} manifest: ${String(error?.message ?? error)}` };
       }
       return { ok: true };
     },
@@ -444,12 +444,10 @@ function createWin32Backend({ userDataDir, certPaths }) {
     async removeManifest(appId) {
       const target = officeAppById(appId);
       if (!target) return { ok: false, error: `Unknown Office app: ${appId}` };
-      // A missing value also exits non-zero, so the exit code alone is
-      // ambiguous — re-query for the truth.
-      const result = await runReg(["delete", WIN_DEVELOPER_KEY, "/v", WIN_MANIFEST_IDS[appId], "/f"]);
-      if (await registryValuePresent(appId)) {
-        const detail = (result.stderr || result.stdout || "reg delete failed").trim();
-        return { ok: false, error: `Could not unregister the ${target.label} manifest: ${detail}` };
+      try {
+        (await registry()).deleteUserRegistryValue(WIN_DEVELOPER_KEY, WIN_MANIFEST_IDS[appId]);
+      } catch (error) {
+        return { ok: false, error: `Could not unregister the ${target.label} manifest: ${String(error?.message ?? error)}` };
       }
       rmSync(manifestPathFor(appId), { force: true });
       return { ok: true };
@@ -458,7 +456,7 @@ function createWin32Backend({ userDataDir, certPaths }) {
     async openApp(appId) {
       const target = officeAppById(appId);
       if (!target) return { ok: false, error: `Unknown Office app: ${appId}` };
-      const executable = await appPathsExecutable(target.exe);
+      const { executable } = await findOfficeApp(target.exe);
       if (!executable) {
         return { ok: false, error: `${target.label} is not installed on this machine.` };
       }

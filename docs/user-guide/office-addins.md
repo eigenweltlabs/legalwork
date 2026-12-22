@@ -26,7 +26,14 @@ A live Office edit changes the document open in that Office app. The in-app Lega
 
 ## Troubleshoot the connection
 
-Check that LegalWork is open, the relevant add-in is installed, the local certificate is trusted, and the add-in server is running according to the settings status. Fully restart Office after setup changes. If no Office app is detected, install a supported Office application first. A browser-only LegalWork session cannot install native Office add-ins.
+Check that LegalWork is open, the relevant add-in is installed, the local certificate is trusted, and the add-in server is running according to the settings status. Fully restart Office after setup changes. A browser-only LegalWork session cannot install native Office add-ins.
+
+If **Settings > Office Add-ins** shows **No Office apps found**:
+
+- Install the Word, Excel or PowerPoint desktop app first. Word in the browser does not count.
+- LegalWork and Office must be installed on the same computer. If you work on a remote desktop, install LegalWork there too.
+- On a Mac, open Word once, then reopen the page.
+- If Office is installed on this computer and still not found, choose **Help > Collect Support Logs...** and send the file to support. It contains the reason.
 
 On a shared Windows computer, such as a terminal server or Azure Virtual Desktop, each user's add-in gets its own local port. If another user's LegalWork already uses that port, LegalWork moves to a free one and **Settings > Office Add-ins** shows **Restart your Office apps**. Close and reopen Word, Excel and PowerPoint to reconnect.
 

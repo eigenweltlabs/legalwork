@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, CheckCircle2, Info, TriangleAlert, XCircle } from "lucide-react";
 import { orgPolicyAllows, useOrgPolicyForbids } from "@/react-app/domains/connections/org-policy";
@@ -63,6 +63,11 @@ export function OfficeAddinsView() {
     enabled: desktop,
     refetchOnWindowFocus: false,
   });
+
+  const notFoundReason = statusQuery.data?.notFoundReason;
+  useEffect(() => {
+    if (notFoundReason) captureAnalyticsEvent("office_apps_not_found", { reason: notFoundReason, surface: "settings" });
+  }, [notFoundReason]);
 
   const installMutation = useMutation({
     mutationFn: (app: OfficeAddinAppId) => {

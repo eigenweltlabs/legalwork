@@ -232,6 +232,12 @@ Electron main process (`office-addin-manager.mjs`, with the OS-specific
 pieces in `office-addin-platform.mjs`) and is supported on macOS and
 Windows:
 
+- **Detection.** macOS looks for each app's data folder; Windows reads the
+  app's `App Paths` registry entry (machine-wide, then the signed-in user's).
+  The registry is read and written through `apps/server/src/windows-native`,
+  not `reg.exe`, which IT policies often block. When no app is found, the
+  reason is in `main.log` (`[office-addin] no Office app found: …`) and, as a
+  code only, in the `office_apps_not_found` analytics event.
 - **Certificate.** Generates a per-install CA that is *name-constrained to
   localhost/loopback* (`office-addin-cert.mjs`) — unlike the dev flow's
   unconstrained `office-addin-dev-certs`. Even if the CA key is stolen from
