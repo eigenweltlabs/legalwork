@@ -27,8 +27,8 @@ import { backOfficeBackfills, backOfficeFiles, backOfficeRecords, projectItems, 
 import { objectStore } from "../storage/object-store.ts";
 import { BACKFILL, asBackfill, backfillPending, sharedProjects } from "./task-records.ts";
 
-const OBJECT = { note: "notes", review: "reviews", run: "reviewRuns" } as const;
-const FILE_FIELD = { note: "bodyFile", review: "reviewFile", run: "runFile" } as const;
+export const ITEM_OBJECT = { note: "notes", review: "reviews", run: "reviewRuns" } as const;
+export const ITEM_FILE_FIELD = { note: "bodyFile", review: "reviewFile", run: "runFile" } as const;
 /** The longest note kept as the record's text: a longer one is its `bodyFile`. */
 const TEXT_MAX = 16000;
 /** One batch: at most this many rows, and bodies up to this many bytes after its first row. */
@@ -39,10 +39,12 @@ const ReviewSummarySchema = z.object({
   name: z.string().catch(""), status: z.string().catch(""), documents: z.array(z.unknown()).catch([]), columns: z.array(z.unknown()).catch([]),
 });
 
-type Item = { projectId: string; kind: Exclude<BackOfficeItemKind, "folder">; key: string; id: string; seq: number; bytes: number; updatedAt: Date; deletedAt: Date | null; ownerId: string; stored: string };
+/** What of a `project_items` row its record is made from. */
+type ItemContent = { projectId: string; kind: Exclude<BackOfficeItemKind, "folder">; key: string; id: string; updatedAt: Date; deletedAt: Date | null; ownerId: string };
+type Item = ItemContent & { seq: number; bytes: number; stored: string };
 type Skip = "large" | "key" | "older" | "unreadable";
 
-const kindOf = (kind: "note" | "review", key: string): Item["kind"] => kind === "note" ? "note" : key.startsWith("history/") ? "run" : "review";
+export const itemKindOf = (kind: "note" | "review", key: string): Item["kind"] => kind === "note" ? "note" : key.startsWith("history/") ? "run" : "review";
 const later = (a: Item, b: Item) => a.seq !== b.seq ? a.seq > b.seq : a.updatedAt.getTime() !== b.updatedAt.getTime() ? a.updatedAt > b.updatedAt : a.stored > b.stored;
 
 /** The id of a backfilled item's file: derived from the record, the field and the bytes, so a second run finds the same. */
@@ -52,18 +54,18 @@ function itemFileId(recordId: string, fieldId: string, sha256: string) {
 }
 
 /** An item's body as its record's file: a note's text as Markdown, a review's or run's JSON gzipped (level 9, no time in the header). */
-function bodyFile(item: Item, body: string): { file: BackOfficeFile; bytes: Buffer } | "large" {
+function bodyFile(item: ItemContent, body: string): { file: BackOfficeFile; bytes: Buffer } | "large" {
   const bytes = item.kind === "note" ? Buffer.from(body) : gzipSync(body, { level: 9 });
   if (bytes.byteLength > BACK_OFFICE_FILE_LIMIT) return "large";
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const fieldId = FILE_FIELD[item.kind];
+  const fieldId = ITEM_FILE_FIELD[item.kind];
   return { bytes, file: { id: itemFileId(item.id, fieldId, sha256), recordId: item.id, fieldId, name: item.kind === "note" ? item.key : "review.json.gz", size: bytes.byteLength, sha256,
     contentType: item.kind === "note" ? "text/markdown" : "application/octet-stream" } };
 }
 
 /** One `project_items` row as its record (id projectItemRecordId), as LegalWork's screens write one; a reason when it cannot be one. */
-function itemRecord(model: BackOfficeModel, item: Item, body: string | null, shared: boolean): { record: BackOfficeRecord; file: { file: BackOfficeFile; bytes: Buffer } | null } | Skip {
-  const object = model.objects.find(entry => entry.id === OBJECT[item.kind] && !entry.archived);
+export function itemRecord(model: BackOfficeModel, item: ItemContent, body: string | null, shared: boolean): { record: BackOfficeRecord; file: { file: BackOfficeFile; bytes: Buffer } | null } | Skip {
+  const object = model.objects.find(entry => entry.id === ITEM_OBJECT[item.kind] && !entry.archived);
   if (!object) return "unreadable";
   const live = item.deletedAt === null ? body ?? "" : null;
   let summary: z.infer<typeof ReviewSummarySchema> | null = null;
@@ -87,7 +89,7 @@ function itemRecord(model: BackOfficeModel, item: Item, body: string | null, sha
     ...(item.kind === "note" ? { body: live !== null && !file ? live : null } : {}),
     ...(item.kind === "review" && summary ? { status: known ? status : null, documentCount: summary.documents.length, columnCount: summary.columns.length } : {}),
     ...(item.kind === "run" ? { review: projectItemRecordId(item.projectId, "review", `${item.key.slice(8, 44)}.json`) } : {}),
-    [FILE_FIELD[item.kind]]: file ? [file.file] : null,
+    [ITEM_FILE_FIELD[item.kind]]: file ? [file.file] : null,
   };
   const values = Object.fromEntries(Object.entries(all).filter((pair): pair is [string, BackOfficeValue] => pair[1] !== null));
   const at = item.updatedAt.toISOString();
@@ -101,6 +103,14 @@ function itemRecord(model: BackOfficeModel, item: Item, body: string | null, sha
     return "unreadable";
   }
   return { record: withBackOfficeSharing(parsed.data, backOfficeContentSharing(object, parsed.data, shared, null)), file };
+}
+
+/** Stores an item's file for its `record`, as uploaded by `userId`. */
+export async function storeItemFile(tx: Tx, orgId: string, record: BackOfficeRecord, { file, bytes }: { file: BackOfficeFile; bytes: Buffer }, userId: string) {
+  const objectKey = `back-office/${encodeURIComponent(orgId)}/${file.id}/${file.sha256}`;
+  await objectStore().put(objectKey, bytes);
+  await tx.insert(backOfficeFiles).values({ orgId, id: file.id, recordId: record.id, fieldId: file.fieldId, objectId: record.objectId, data: file, createdBy: userId,
+    objectKey, uploadedAt: new Date() }).onConflictDoNothing();
 }
 
 /**
@@ -128,14 +138,14 @@ export async function backfillProjectItems(tx: Tx, orgId: string, model: BackOff
   const items = new Map<string, Item>();
   for (const row of rows) {
     if (!placed.has(row.projectId)) continue;
-    const kind = kindOf(row.kind, row.key), key = row.key.normalize("NFC");
+    const kind = itemKindOf(row.kind, row.key), key = row.key.normalize("NFC");
     const item = { ...row, kind, key, stored: row.key, bytes: Number(row.bytes), id: projectItemRecordId(row.projectId, kind, key) };
     const other = items.get(item.id);
     if (other) skipped.older++;
     if (!other || later(item, other)) items.set(item.id, item);
   }
   const present = new Set((await tx.select({ id: backOfficeRecords.id }).from(backOfficeRecords).where(and(eq(backOfficeRecords.orgId, orgId),
-    inArray(backOfficeRecords.objectId, Object.values(OBJECT))))).map(row => row.id));
+    inArray(backOfficeRecords.objectId, Object.values(ITEM_OBJECT))))).map(row => row.id));
   const todo = [...items.values()].filter(item => !present.has(item.id)).sort((a, b) => a.id < b.id ? -1 : 1);
   const shared = { notes: await sharedProjects(tx, orgId, [...placed], "notes"), reviews: await sharedProjects(tx, orgId, [...placed], "reviews") };
   const written: BackOfficeRecord[] = [];
@@ -161,13 +171,7 @@ export async function backfillProjectItems(tx: Tx, orgId: string, model: BackOff
           continue;
         }
         // Storage failing fails the request: the item is moved by the next.
-        if (made.file) {
-          const { file, bytes } = made.file;
-          const objectKey = `back-office/${encodeURIComponent(orgId)}/${file.id}/${file.sha256}`;
-          await objectStore().put(objectKey, bytes);
-          await tx.insert(backOfficeFiles).values({ orgId, id: file.id, recordId: item.id, fieldId: file.fieldId, objectId: made.record.objectId, data: file, createdBy: userId,
-            objectKey, uploadedAt: new Date() }).onConflictDoNothing();
-        }
+        if (made.file) await storeItemFile(tx, orgId, made.record, made.file, userId);
         records.push(made.record);
       }
       if (!records.length) continue;

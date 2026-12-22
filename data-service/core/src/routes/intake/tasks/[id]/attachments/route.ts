@@ -4,9 +4,8 @@ import { db } from "../../../../../db/client.ts";
 import { dataDirTaskSources } from "../../../../../db/schema.ts";
 import { listAttachments, putAttachment } from "../../../../../tasks/attachment-storage.ts";
 import { withTenantRequest, resolveIntakeCaller } from "../../../../../host/index.ts";
-import { refuseOldTaskSync } from "../../../../../back-office/task-records.ts";
+import { editableTask, settleTaskParts } from "../../../../../back-office/old-tasks.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../../../../http/errors.ts";
-import { loadVisibleTask } from "../../../../../tasks/wire.ts";
 import { parseOrThrow, readLimitedForm, UuidSchema } from "../../../../../http/request.ts";
 
 export const dynamic = "force-dynamic";
@@ -36,11 +35,9 @@ async function POSTWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
-    await refuseOldTaskSync(caller.orgId);
     const id = parseOrThrow(UuidSchema, (await params).id, "task id");
 
-    const task = await loadVisibleTask(caller, id);
-    if (task === null) throw new IntakeError(404, "not_found", "no such task");
+    const { task } = await editableTask(caller, id);
 
     let caps = { maxAttachmentBytes: DESKTOP_MAX_ATTACHMENT_BYTES, maxSubmissionBytes: DESKTOP_MAX_UPLOAD_BYTES };
     if (task.endpointId !== null) {
@@ -74,6 +71,7 @@ async function POSTWithDatabase(req: Request, { params }: RouteParams) {
       attachmentId = parseOrThrow(UuidSchema, requestedId, "attachment id");
       const existing = (await listAttachments(task.id)).find((file) => file.id === attachmentId);
       if (existing) {
+        await settleTaskParts(caller, task.id);
         return intakeJson({
           attachments: [
             { id: existing.id, filename: existing.filename, contentType: existing.contentType, size: existing.size },
@@ -106,6 +104,7 @@ async function POSTWithDatabase(req: Request, { params }: RouteParams) {
         size: meta.size,
       });
     }
+    await settleTaskParts(caller, task.id);
     return intakeJson({ attachments: stored }, 201);
   } catch (err) {
     return intakeErrorResponse(err);

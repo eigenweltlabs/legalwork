@@ -55,7 +55,7 @@ import {
   type BackOfficeSharing,
 } from "../contract/index.ts";
 import { accessRecords, erasedRecord, markErased, readSyncPage, recordsById } from "./sync-page.ts";
-import { syncProjection, supportsLegacyField, viewUsesOrderedLists } from "./sync-compatibility.ts";
+import { BEFORE_PROJECT_CONTENT, protocol1Model, syncProjection, supportsLegacyField, viewUsesOrderedLists } from "./sync-compatibility.ts";
 import { attributeToAgent, withBackOfficeRevisions } from "./revision-history.ts";
 import {
   backOfficeFiles,
@@ -66,7 +66,7 @@ import {
 } from "../db/schema.ts";
 import { getOrgPolicy } from "../org-policy/service.ts";
 import { projectVisible } from "../projects/access.ts";
-import { afterProjectScope, touchFollowingProjects, withProjectSharing, type ProjectScopeChange } from "../projects/record-sharing.ts";
+import { afterProjectScope, backfillProjects, touchFollowingProjects, withProjectSharing, type ProjectScopeChange } from "../projects/record-sharing.ts";
 import { billingMember, recordSync } from "./policy.ts";
 import { matterProjectId } from "./matter-projects.ts";
 import { changesFollowing, mayChangeAccess, trackAccess } from "./access-changes.ts";
@@ -75,7 +75,7 @@ import { backfillProjectItems } from "./project-item-records.ts";
 import { backfillFolderConnections, firmConnectionValues } from "./folder-connections.ts";
 import { nextFileSeq } from "../projects/storage.ts";
 import { touchProject } from "../projects/wire.ts";
-import { BACKFILL, backfillTasks, firmOnlyChanges, firmTaskSharing, intakeWithoutReader } from "./task-records.ts";
+import { BACKFILL, backfillPending, backfillTasks, firmOnlyChanges, firmTaskSharing, intakeWithoutReader } from "./task-records.ts";
 import { backfillTimeStates, timeStateOf } from "./time-states.ts";
 import { IntakeError } from "../http/errors.ts";
 import { type DataCaller } from "../host/contract.ts";
@@ -115,7 +115,7 @@ export async function syncDirectory(caller: DataCaller, raw: unknown) {
   const { page: position } = input;
   if (position) {
     let receipts: { accepted: string[]; conflicts: { id: string; message: string }[] } = { accepted: [], conflicts: [] };
-    if (input.changes.length) receipts = await applyDirectory(caller, input);
+    if (input.changes.length) receipts = await applyDirectory(caller, input, "sync.apply", false);
     const settled = input.changes.flatMap(change => {
       if (change.kind !== "record") return [];
       const id = z.object({ id: z.string().uuid() }).safeParse(change.data);
@@ -131,19 +131,22 @@ export async function syncDirectory(caller: DataCaller, raw: unknown) {
     );
     let result = await page();
     if (!result) {
-      await applyDirectory(caller, { ...input, changes: [] });
+      await applyDirectory(caller, { ...input, changes: [] }, "sync.apply", false);
       result = await page();
     }
     if (!result) throw new Error("The directory did not finish initializing.");
     return { ...result, ...receipts };
   }
-  return applyDirectory(caller, input);
+  return applyDirectory(caller, input, "sync.apply", false);
 }
 
-/** Applies the changes as `action` in the signed history (an old folder route's write: `folderConnections.legacy`). */
-export async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>, action = "sync.apply") {
+/**
+ * Applies the changes as `action` in the signed history (an old folder route's write: `folderConnections.legacy`).
+ * `upgrade` false (protocol 1): the firm's model gets no type of a project's content yet (protocol1Model).
+ */
+export async function applyDirectory(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>, action = "sync.apply", upgrade = true) {
   const rescoped: ProjectScopeChange[] = [];
-  const applied = await applyDirectoryOnce(caller, input, action, rescoped);
+  const applied = await applyDirectoryOnce(caller, input, action, rescoped, upgrade);
   // The batches done are kept; the changes stay with the computer, which sends them again.
   if (!applied) throw new IntakeError(409, "conflict", "The firm is still moving its tasks, calendar, notes, Tabular Reviews and folder connections into Back Office. LegalWork tries again shortly.");
   // A project's record changed what it shares: its content follows, and its machines fetch it again.
@@ -151,12 +154,12 @@ export async function applyDirectory(caller: DataCaller, input: z.infer<typeof B
   return applied;
 }
 
-async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>, action: string, rescoped: ProjectScopeChange[]) {
+async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof BackOfficeSyncSchema>, action: string, rescoped: ProjectScopeChange[], upgrade: boolean) {
   return withBackOfficeRevisions(caller, action, async (tx) => {
     const actor = await directoryActor(caller);
     await tx
       .insert(backOfficeModels)
-      .values({ orgId: caller.orgId, model: defaultBackOfficeModel() })
+      .values({ orgId: caller.orgId, model: upgrade ? defaultBackOfficeModel() : BEFORE_PROJECT_CONTENT })
       .onConflictDoNothing();
     const [root] = await tx
       .select()
@@ -172,14 +175,19 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
     };
     // Who reads what before this batch, where it may change (access-changes.ts).
     const access = trackAccess(tx, caller.orgId);
-    let model = upgradeBackOfficeModel(previousModel),
+    let model = upgrade ? upgradeBackOfficeModel(previousModel) : protocol1Model(previousModel),
       views = z.array(BackOfficeViewSchema).parse(root.views),
       cursor = root.cursor;
-    // Once the model has tasks: the tasks of intake_tasks become records (task-records.ts); then, with
+    // The upgraded model is written first: what moves into its types keeps the state it moved with as its first
+    // version (migrations/0014), which a change from LegalWork before records is compared with.
+    if (model !== previousModel) await tx.update(backOfficeModels).set({ model, revision: model.revision }).where(eq(backOfficeModels.orgId, caller.orgId));
+    // Once the model has tasks: the projects without a record get one (record-sharing.ts), as their content
+    // is theirs, and the tasks of intake_tasks become records (task-records.ts); then, with
     // calendar entries, the entries of project_calendars (calendar-records.ts), then with notes the rows of
     // project_items (project-item-records.ts), then with folder connections the rows of project_folders
     // (folder-connections.ts), in the time left.
     const until = Date.now() + BACKFILL.ms;
+    if (await backfillPending(tx, caller.orgId, model, "tasks") && (await backfillProjects(tx, caller.orgId, model, cursor + 1)).length) cursor++;
     const tasks = await backfillTasks(tx, caller.orgId, model, cursor + 1, undefined, until);
     model = tasks.model;
     if (tasks.records.length) cursor++;
@@ -254,7 +262,8 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
     const accepted: string[] = [],
       conflicts: { id: string; message: string }[] = [],
       reauthorized: string[] = [];
-    for (const change of input.changes) {
+    for (const sent of input.changes) {
+      let change = sent;
       await attributeToAgent(tx, change.agentId ?? null);
       const hash = createHash("sha256")
         .update(JSON.stringify(change))
@@ -365,6 +374,9 @@ async function applyDirectoryOnce(caller: DataCaller, input: z.infer<typeof Back
             "Billing access is required for this object.",
           );
           const existing = records.find((record) => record.id === candidate.id);
+          // The firm made this project's record meanwhile (backfillProjects): its owner's computer, making it too, adds what it lacks.
+          if (existing?.objectId === "projects" && change.baseRevision === 0 && existing.ownerId === actor.userId)
+            change = { ...change, baseRevision: existing.revision, changedMetadata: [], changedFields: Object.keys(candidate.values).filter(id => existing.values[id] == null) };
           if (isInternalBillingObject(candidate.objectId))
             throw new IntakeError(403, "forbidden", "Use billing settings to change timesheet rules.");
           const object = model.objects.find(

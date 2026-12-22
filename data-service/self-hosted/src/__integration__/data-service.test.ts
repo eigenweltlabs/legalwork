@@ -14,13 +14,14 @@ import { fileURLToPath } from "node:url";
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, exportJWK, importJWK, jwtVerify, SignJWT, type JWTPayload } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, TestRunner, vi } from "vitest";
 import { sql } from "drizzle-orm";
-import { z, BackOfficeContainerPageSchema, BackOfficeModelSchema, BackOfficeFileSchema, BackOfficeHistoryPageSchema, BackOfficeVersionedHistoryPageSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, DATA_EXPORT_TABLES, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
+import { z, BACK_OFFICE_TEMPLATE, BackOfficeContainerPageSchema, BackOfficeModelSchema, BackOfficeFileSchema, BackOfficeHistoryPageSchema, BackOfficeVersionedHistoryPageSchema, BackOfficeObjectSchema, BackOfficeRecordSchema, BackOfficeSnapshotSchema, DATA_EXPORT_TABLES, defaultBackOfficeModel, DATA_PLANE_AUDIENCE, DATA_REQUEST_TOKEN_TYPE, dataRequestBodyHash, dataServiceFingerprint, projectItemRecordId, type BackOfficeModel, type BackOfficeRecord, type DataDirectory, type DataTokenClaims, type DataUpdateAnswer, type HandoverItem } from "@teameigenweltlabs/data-service-core/contract";
 import { createMoveKey, isMoveKey, MOVED_SECRET, moveKeyDigest, sealForMove } from "@teameigenweltlabs/data-service-core/secrets/moving";
 import { db } from "@teameigenweltlabs/data-service-core/db/client";
 import { withServiceDatabase } from "@teameigenweltlabs/data-service-core/db/context";
 import { backOfficeAuditEntityKey, newBackOfficeAuditKey } from "@teameigenweltlabs/data-service-core/back-office/audit-integrity";
 import { matterProjectId } from "@teameigenweltlabs/data-service-core/back-office/matter-projects";
 import { invoiceSequenceObject, memberContactId, memberSource } from "@teameigenweltlabs/data-service-core/back-office/timesheet-storage";
+import { ITEM_PAGE } from "@teameigenweltlabs/data-service-core/back-office/old-items";
 import { BACKFILL } from "@teameigenweltlabs/data-service-core/back-office/task-records";
 import { SEQUENCE_ID } from "@teameigenweltlabs/data-service-core/back-office/time-states";
 import { readBackOfficeRevisions, withBackOfficeRevisions } from "@teameigenweltlabs/data-service-core/back-office/revision-history";
@@ -164,6 +165,16 @@ const call = async (method: string, path: string, bearer?: string, body?: unknow
     headers: { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }));
+
+/** The first sync of a computer with LegalWork that has records (protocol 2): the firm's model becomes the current one, a project's content records. Older ones (protocol 1) never do that. */
+async function upgradeModel(bearer: string, changes: unknown[] = []) {
+  for (;;) {
+    const response = await call("POST", "/api/back-office", bearer, { protocol: 2, orderedListFields: true, held: [], changes });
+    if (response.status === 409) continue;
+    expect(response.status, await response.clone().text()).toBe(200);
+    return BackOfficeContainerPageSchema.parse(await response.json());
+  }
+}
 
 function startPlane(): Promise<void> {
   server = createServer((req, res) => {
@@ -1394,8 +1405,10 @@ describe("Back Office access at the firm", () => {
   type Record = BackOfficeRecord;
   type Sharing = NonNullable<BackOfficeRecord["sharing"]>;
   let model: BackOfficeModel;
-  /** A sync as LegalWork sends it, all in one request; what the caller gets back. */
+  /** A sync as LegalWork before records sends it, all in one request, in a firm that a newer one upgraded; what the caller gets back. */
   const sync = async (bearer: string, changes: unknown[] = []) => {
+    const { rows: [root] } = await ownerTransaction((client) => client.query<{ template: number }>("SELECT (model->>'templateVersion')::int AS template FROM back_office_models WHERE org_id = $1", [orgId]));
+    if (root?.template !== BACK_OFFICE_TEMPLATE) await upgradeModel(bearer);
     const response = await call("POST", "/api/back-office", bearer, { protocol: 1, orderedListFields: true, cursor: 0, changes });
     expect(response.status, await response.clone().text()).toBe(200);
     const snapshot = BackOfficeSnapshotSchema.parse(await response.json());
@@ -1470,7 +1483,7 @@ describe("Back Office access at the firm", () => {
     it("keeps it in a fresh firm's first sync (the backfills change the model in it)", async () => {
       model = defaultBackOfficeModel();
       const client = create("clients", { name: "Erste Mandantin" });
-      expect((await sync(await token(member), [client])).conflicts).toEqual([]);
+      expect((await upgradeModel(await token(member), [client])).conflicts).toEqual([]);
       expect(await readable(client.data.id)).toEqual([1, 1, 1, 1]);
       await modelFirst(client.data.id);
     });
@@ -1520,11 +1533,18 @@ describe("Back Office access at the firm", () => {
         VALUES (gen_random_uuid(), $1, 'desktop', $2, 'Aus 0.3.2', '', 'open', 2, '[]', now(), now()) RETURNING id`, [orgId, member]);
       model = old;
       const client = create("clients", { name: "Mandantin nach dem Update" });
-      expect((await sync(await token(member), [client])).conflicts).toEqual([]);
+      const page = await upgradeModel(await token(member), [client]);
+      expect(page.conflicts).toEqual([]);
+      model = page.model;
       expect(model.revision).toBeGreaterThan(old.revision);
-      for (const id of [client.data.id, task]) {
-        expect(await readable(id)).toEqual([1, 1, 1, 1]);
-        expect(await modelFirst(id)).toBe(true);
+      expect(await readable(client.data.id)).toEqual([1, 1, 1, 1]);
+      expect(await modelFirst(client.data.id)).toBe(true);
+      // A task keeps plain versions, its first one from the move on: nothing of it is signed.
+      expect(await readable(task)).toEqual([0, 0, 0, 0]);
+      for (const bearer of [await token(member), await token(admin)]) {
+        resetIntakeRateLimits();
+        const { items } = await (await call("GET", `/api/back-office/history?type=record&id=${task}&plainVersions=true`, bearer)).json();
+        expect(items).toEqual([expect.objectContaining({ source: "versions", before: null, after: expect.objectContaining({ id: task, revision: 1, values: expect.objectContaining({ name: "Aus 0.3.2" }) }) })]);
       }
     });
 
@@ -1810,16 +1830,23 @@ describe("Back Office access at the firm", () => {
     expect((await record(id))?.sharing).toEqual({ entries: [], follows: true, scope: full });
     resetIntakeRateLimits();
 
-    // One side alone: a project without a record is shared as before; a record without a project, as its entries say.
+    // A project whose computer makes no record (LegalWork before records) gets the firm's, shared as the project; its owner's newer
+    // computer, making one too, adds what that one lacks. A record without a project is shared as its entries say.
     const alone = randomUUID();
     await json(await call("POST", "/api/projects", memberToken, { id: alone, name: "Ohne Datensatz", scope, access: "members", members: [{ userId: third, role: "editor" }] }), 201);
     expect(await permission(thirdToken, alone)).toBe("editor");
-    expect(await record(alone)).toBeUndefined();
+    const firms = { name: "Ohne Datensatz" }, matterOfAlone = await saved(memberToken, create("matters", { name: "Akte dazu" }));
+    expect(await record(alone)).toMatchObject({ ownerId: member, revision: 1, values: firms, sharing: { entries: [{ kind: "user", id: third, role: "edit" }] } });
+    expect(await saved(memberToken, create("projects", { name: "Mein Name", matters: [matterOfAlone.id] }, { id: alone, access: "members", sharing: { entries: [], follows: false } })))
+      .toMatchObject({ ownerId: member, revision: 2, values: { ...firms, matters: [matterOfAlone.id] }, sharing: { entries: [{ kind: "user", id: third, role: "edit" }] } });
     const lone = await saved(memberToken, create("projects", { name: "Nur Datensatz" }, { access: "members", sharing: { entries: [{ kind: "user", id: third, role: "edit" }], follows: false } }));
     expect(await served(thirdToken)).toContain(lone.id);
     expect((await call("GET", `/api/projects/${lone.id}`, thirdToken)).status).toBe(404);
     // Someone else's project id is not a record of theirs to make.
-    expect((await one(thirdToken, create("projects", { name: "Fremd" }, { id: alone, access: "members" }))).conflict).toMatch(/someone else/);
+    expect((await one(thirdToken, create("projects", { name: "Fremd" }, { id: alone, access: "members" }))).conflict).toMatch(/another device/);
+    const other = randomUUID();
+    await ownerTransaction((client) => client.query("INSERT INTO projects (id, org_id, name, owner_user_id, access, scope) VALUES ($1, $2, 'Ohne Datensatz', $3, 'org', $4)", [other, orgId, member, scope]));
+    expect((await one(thirdToken, create("projects", { name: "Fremd" }, { id: other, access: "members" }))).conflict).toMatch(/someone else/);
     resetIntakeRateLimits();
 
     // Wikis: a project record with a wiki's id, following a matter everyone reads, opens nothing.
@@ -3603,6 +3630,15 @@ describe("Back Office access at the firm", () => {
       const before = () => owner("DELETE FROM back_office_backfills WHERE org_id = $1", [orgId]);
       const records = async (objectId: string) => new Map((await owner<{ id: string; data: BackOfficeRecord }>(
         "SELECT id, data FROM back_office_records WHERE org_id = $1 AND object_id = $2", [orgId, objectId])).map((row) => [row.id, row.data]));
+      /** A project at the firm without its record: as a firm that LegalWork 0.4.0 moved has those its older computers shared since. */
+      const unrecorded = async (bearer: string, project: { id: string; [key: string]: unknown }) => {
+        await json(await call("POST", "/api/projects", bearer, { name: "Akte", ...project }), 201);
+        await ownerTransaction(async (client) => {
+          await client.query("SET LOCAL session_replication_role = replica");
+          for (const table of ["versions", "relations", "index"]) await client.query(`DELETE FROM back_office_record_${table} WHERE record_id = $1`, [project.id]);
+          await client.query("DELETE FROM back_office_records WHERE id = $1", [project.id]);
+        });
+      };
       const task = (values: { [key: string]: unknown }) => {
         const row = { id: randomUUID(), endpoint_id: null, origin: "desktop", created_by_user_id: member, title: "Aufgabe", description: "", status: "open", priority: 2, tags: [],
           due_date: null, due_date_day: null, assignee_user_id: null, assignment_note: null, workflow_hub_item_id: null, workflow_version: null, cloud_run_id: null,
@@ -3626,7 +3662,7 @@ describe("Back Office access at the firm", () => {
         return tokens;
       };
 
-      it("moves each task into a signed record once: values, owner, sharing by origin, archive, parked projects, long descriptions, links and counts", async () => {
+      it("moves each task into a signed record once: values, owner, sharing by origin, archive, projects without a record, long descriptions, links and counts", async () => {
         const [, memberToken] = await connect("assignee_and_admins");
         // What the tasks link to, and a project at the firm with its record; another whose record comes later.
         const [matter, client, person, company] = [await saved(memberToken, create("matters", { name: "Akte" })), await saved(memberToken, create("clients", { name: "Mandantin" })),
@@ -3643,7 +3679,7 @@ describe("Back Office access at the firm", () => {
         const withdrawn = await task({ withdrawn_at: "2026-01-03T00:00:00Z" });
         const trashed = await task({ deleted_at: "2026-01-04T00:00:00Z" });
         const inProject = await task({ project_id: placed });
-        const parked = await task({ project_id: later });
+        const unfiled = await task({ project_id: later });
         for (const target of [matter, client, person, company, placedRecord])
           await owner("INSERT INTO native_record_links (org_id, kind, source_id, project_key, record_id) VALUES ($1, 'task', $2, '', $3)", [orgId, desktop, target.id]);
         await owner("INSERT INTO native_record_links (org_id, kind, source_id, project_key, record_id, present) VALUES ($1, 'task', $2, '', $3, false)", [orgId, everyone, matter.id]);
@@ -3659,7 +3695,7 @@ describe("Back Office access at the firm", () => {
         // The type's rule for new tasks comes from the firm's desktop visibility.
         expect(model.objects.find((object) => object.id === "tasks")?.accessRule).toEqual({ newRecords: "creator" });
         let tasks = await records("tasks");
-        expect([...tasks.keys()].sort()).toEqual([desktop, everyone, confidential, trashed, inProject].sort());
+        expect([...tasks.keys()].sort()).toEqual([desktop, everyone, confidential, trashed, inProject, unfiled].sort());
         const people = await records("people");
         const contactOf = (userId: string) => [...people.values()].find((row) => row.sourceId === memberSource(userId));
         expect(contactOf(third)).toMatchObject({ id: memberContactId(orgId, third), values: { name: "Tim Third", email: "tim@firm.test", active: true }, ownerId: third });
@@ -3680,6 +3716,9 @@ describe("Back Office access at the firm", () => {
         expect(tasks.get(confidential)?.sharing).toEqual({ entries: [{ kind: "user", id: admin, role: "manage" }, { kind: "user", id: third, role: "edit" }], follows: false });
         expect(tasks.get(trashed)?.archivedAt).toBe("2026-01-04T00:00:00.000Z");
         expect(tasks.get(inProject)).toMatchObject({ values: { project: placed }, sharing: { entries: [], follows: true } });
+        // The project without a record got one with the move, its task in it.
+        expect((await records("projects")).get(later)).toMatchObject({ ownerId: member, revision: 1, values: { name: "Akte" }, sharing: { entries: [{ kind: "firm", role: "edit" }] } });
+        expect(tasks.get(unfiled)).toMatchObject({ values: { project: later }, sharing: { entries: [], follows: true } });
         expect(tasks.has(withdrawn)).toBe(false);
 
         // Again, guarded or not: nothing changes.
@@ -3691,17 +3730,13 @@ describe("Back Office access at the firm", () => {
         expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1 ORDER BY name", [orgId])).toEqual([{ name: "calendarEntries" }, { name: "folderConnections" }, { name: "projectItems" }, { name: "tasks" }]);
         resetIntakeRateLimits();
 
-        // The parked task comes with its project's record.
-        await saved(memberToken, create("projects", { name: "Akte" }, { id: later, access: "members", sharing: { entries: [], follows: false } }));
-        tasks = await records("tasks");
-        expect(tasks.get(parked)).toMatchObject({ values: { project: later }, sharing: { entries: [], follows: true } });
         // An interrupted backfill (records written, no guard) goes on with what is left.
         const left = await task({ title: "Übrig" });
         await before();
         await sync(memberToken);
         tasks = await records("tasks");
         expect(tasks.get(left)?.values.name).toBe("Übrig");
-        expect(JSON.stringify([...tasks.values()].filter((row) => row.id !== left && row.id !== parked))).toBe(written);
+        expect(JSON.stringify([...tasks.values()].filter((row) => row.id !== left))).toBe(written);
       });
 
       /** Tasks of the firm's own (one note each), moved by first pages of a paged sync: each request answering 409 keeps its batches. Answers each request's time. */
@@ -3840,25 +3875,274 @@ describe("Back Office access at the firm", () => {
           expect(viewer.records.get(task.id)?.record).toMatchObject({ values: { noteCount: 3, attachmentCount: 0 } });
         });
 
-        it("answers LegalWork's old task sync 426 once the firm's model has tasks, and as before until then", async () => {
-          await ensureConnected();
-          await pollOnce();
-          const memberToken = await token(member);
-          // Back Office never synced: no model, the old routes as before.
-          const { id } = await json<{ id: string }>(await call("POST", "/api/intake/tasks", memberToken, { title: "Alt" }), 201);
-          expect((await json<{ tasks: { id: string }[] }>(await call("GET", "/api/intake/tasks", memberToken))).tasks.map((row) => row.id)).toEqual([id]);
-          expect((await call("PATCH", `/api/intake/tasks/${id}`, memberToken, { status: "done" })).status).toBe(200);
-          // The model has tasks: the task is a record, the old sync is refused, the members list stays.
-          await sync(memberToken);
-          expect((await records("tasks")).get(id)?.values).toMatchObject({ name: "Alt", status: "Done" });
-          const old: [string, string, unknown?][] = [["GET", "/api/intake/tasks"], ["POST", "/api/intake/tasks", { title: "Neu" }], ["GET", `/api/intake/tasks/${id}`],
-            ["PATCH", `/api/intake/tasks/${id}`, { note: "Notiz" }], ["DELETE", `/api/intake/tasks/${id}`], ["POST", `/api/intake/tasks/${id}/restore`],
-            ["POST", `/api/intake/tasks/${id}/withdraw`], ["POST", `/api/intake/tasks/${id}/attachments`, {}], ["GET", `/api/intake/tasks/${id}/attachments/${randomUUID()}`],
-            ["DELETE", `/api/intake/tasks/${id}/attachments/${randomUUID()}`]];
-          for (const [method, path, body] of old)
-            expect(await json(await call(method, path, memberToken, body), 426), `${method} ${path}`).toEqual({ code: "update_required", message: "Update LegalWork to keep syncing tasks." });
-          expect((await call("GET", "/api/intake/members", memberToken)).status).toBe(200);
-          expect((await records("tasks")).get(id)?.values.status).toBe("Done");
+        describe("LegalWork before records (protocol 1 and the old task routes)", () => {
+          /** Its pull, as LegalWork 0.3.37 sends it (task-sync.ts): what changed since `since`, whole, and the ids to drop. */
+          const pull = async (bearer: string, since?: string, limit = 100) => {
+            const tasks: { [key: string]: unknown }[] = [];
+            let hidden: string[] = [];
+            for (let cursor: string | null = null; ;) {
+              const query = new URLSearchParams({ sort: "updated", order: "asc", limit: String(limit), deleted: "include", include: "notes,submission", ...(since ? { updatedSince: since } : {}), ...(cursor ? { cursor } : {}) });
+              const page: { tasks: { [key: string]: unknown }[]; nextCursor: string | null; hidden?: string[] } = await json(await call("GET", `/api/intake/tasks?${query}`, bearer));
+              tasks.push(...page.tasks);
+              if (page.hidden) hidden = page.hidden;
+              cursor = page.nextCursor;
+              if (!cursor) break;
+            }
+            resetIntakeRateLimits();
+            return { tasks: new Map(tasks.map((task) => [String(task.id), task])), hidden, next: tasks.length ? new Date(Date.parse(String(tasks[tasks.length - 1].updatedAt)) - 1).toISOString() : since };
+          };
+          const patch = async (bearer: string, id: string, body: unknown, status = 200) => json<{ task: { [key: string]: unknown } | null; applied: string[]; conflicts: unknown[] }>(await call("PATCH", `/api/intake/tasks/${id}`, bearer, body), status);
+          const stored = async (id: string) => (await records("tasks")).get(id);
+          const later = (ms: number) => new Date(Date.now() + ms).toISOString();
+
+          it("changes nothing at a firm whose computers all have it; the first newer computer moves the firm, and the old list answers as before", async () => {
+            plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }], members: [...directory().members, { userId: third, role: "org:member" }] };
+            await ensureConnected();
+            await pollOnce();
+            const [adminToken, memberToken, thirdToken] = await Promise.all([token(admin), token(member), token(third)]);
+            const old = async (bearer: string) => {
+              const snapshot = BackOfficeSnapshotSchema.parse(await json(await call("POST", "/api/back-office", bearer, { protocol: 1, orderedListFields: true, cursor: 0, changes: [] })));
+              await json(await call("POST", "/api/back-office", bearer, { protocol: 1, orderedListFields: true, cursor: 0, changes: [], page: { access: null } }));
+              return snapshot.model.templateVersion;
+            };
+            expect(await old(memberToken)).toBe(8);
+            // A firm at the template LegalWork 0.3.37 has: upgraded as far, not further.
+            await withServiceDatabase("test", () => withBackOfficeRevisions({ orgId, userId: admin }, "sync.apply", (tx) => tx.update(backOfficeModels).set({ model: defaultBackOfficeModel(7) })));
+            expect(await old(memberToken)).toBe(8);
+            const project = randomUUID(), long = "Sachverhalt. ".repeat(2000);
+            await json(await call("POST", "/api/projects", memberToken, { id: project, name: "Akte", scope: { ...scope, calendar: true }, access: "members", members: [{ userId: admin, role: "viewer" }] }), 201);
+            for (const [title, more] of [["Ohne Projekt", {}], ["Im Projekt", { projectId: project }], ["Lang", { description: long, tags: ["eilig"], dueDate: "2026-02-03", assigneeUserId: third, priority: 1 }], ["Mit Uhrzeit", { dueDate: "2026-02-03T09:30:00.000Z" }]] as const)
+              await json(await call("POST", "/api/intake/tasks", memberToken, { id: randomUUID(), title, ...more }), 201);
+            // A calendar entry too, without a description or reminders.
+            const deadline = randomUUID(), uid = `${deadline}@legalwork`, calendar = `/api/projects/${project}/calendar`;
+            const ical = (title: string) => `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:${uid}\r\nDTSTAMP:20260101T000000Z\r\nDTSTART;VALUE=DATE:20261102\r\nSUMMARY:${title}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+            const entry = { id: deadline, uid, projectId: project, kind: "deadline", title: "Frist", description: "", start: "2026-11-02", end: null, timeZone: "Europe/Berlin", status: "active", verified: false, assigneeUserId: null,
+              taskIds: [], attachmentPaths: [], sessionIds: [], reminders: [], provenance: { kind: "manual", source: "", reason: "" }, ical: ical("Frist"), revision: 1, createdAt: now, updatedAt: now, deletedAt: null };
+            expect(await json(await call("POST", calendar, memberToken, { items: [{ data: entry, baseRevision: 0 }] }))).toMatchObject({ conflicts: [], items: [{ revision: 1 }] });
+            const [first] = (await pull(memberToken)).tasks.keys();
+            await patch(memberToken, first, { status: "in_progress", note: "Läuft." });
+            await json(await call("DELETE", `/api/intake/tasks/${first}`, memberToken));
+            resetIntakeRateLimits();
+            expect(await old(memberToken)).toBe(8);
+            expect((await records("tasks")).size + (await records("projects")).size).toBe(0);
+            expect(await owner("SELECT name FROM back_office_backfills WHERE org_id = $1", [orgId])).toEqual([]);
+
+            const lists = async () => Promise.all([memberToken, thirdToken].map(async (bearer) => [...(await pull(bearer)).tasks.values()]));
+            const [before, theirs] = await lists();
+            expect(before.map((task) => task.title)).toEqual(["Im Projekt", "Lang", "Mit Uhrzeit", "Ohne Projekt"]);
+            expect(theirs.map((task) => task.title)).toEqual(["Lang", "Mit Uhrzeit", "Ohne Projekt"]);
+            expect((await upgradeModel(memberToken)).model.templateVersion).toBe(BACK_OFFICE_TEMPLATE);
+            expect((await records("tasks")).size).toBe(4);
+            // The order follows the change, which the move is one of; the tasks are the same.
+            const same = (list: { [key: string]: unknown }[]) => list.map(({ updatedAt: _changed, fieldTimes: _times, ...task }) => task).sort((a, b) => String(a.title) < String(b.title) ? -1 : 1);
+            const [after, their] = await lists();
+            expect(same(after)).toEqual(same(before));
+            expect(same(their)).toEqual(same(theirs));
+            // The admin only views the project: their old computer still has the task, to look at.
+            expect((await pull(adminToken)).tasks.size).toBe(4);
+            // Its sync with a cursor from before the move asks for nothing twice, and drops nothing it still sees.
+            expect((await pull(memberToken, "2026-01-01T00:00:00.000Z")).hidden).toEqual([]);
+            // What moved keeps the state it moved with as its first version, though it moved with the model's upgrade in one request:
+            // the first change of a task counts against an older one made offline, an entry whose links alone changed takes an old computer's.
+            const moved = [...(await records("tasks")).values()].find((task) => task.values.name === "Mit Uhrzeit"), item = (await records("calendarEntries")).get(deadline);
+            if (!moved || !item) throw new Error("not moved");
+            await sync(memberToken);
+            await saved(memberToken, edit(moved, { values: { status: "Done" } }));
+            expect(await patch(thirdToken, moved.id, { status: "in_progress", changedAt: later(-60_000) })).toMatchObject({ applied: [], task: { status: "done" } });
+            // Its empty texts and lists are there, as LegalWork's calendar writes them: missing, it would send them as a change without the iCal.
+            expect(item.values).toMatchObject({ description: "", reminders: [] });
+            const matter = await saved(memberToken, create("matters", { name: "Akte" }));
+            await saved(memberToken, edit(item, { values: { matters: [matter.id] } }));
+            expect(await json(await call("POST", calendar, memberToken, { items: [{ data: { ...entry, title: "Frist (neu)", ical: ical("Frist (neu)") }, baseRevision: 1 }] })))
+              .toMatchObject({ conflicts: [], items: [{ title: "Frist (neu)", revision: 3 }] });
+            expect((await records("calendarEntries")).get(deadline)?.values).toMatchObject({ name: "Frist (neu)", matters: [matter.id] });
+          });
+
+          it("works on the same tasks as the newer computers: each sees the other's, the later change of a field wins, texts merge", async () => {
+            const [adminToken, memberToken, thirdToken] = await connect("everyone");
+            const [old, newer] = [memberToken, computer(thirdToken)];
+            const id = randomUUID(), created = "2026-09-16T09:00:00.000Z";
+            // Filed by the old computer: a record for the newer one, sent twice one task.
+            const filed = await json<{ task: { [key: string]: unknown } }>(await call("POST", "/api/intake/tasks", old, { id, title: "Frist prüfen", description: "Erster Satz. Zweiter Satz.", createdAt: created, tags: ["eilig"], assigneeUserId: third }), 201);
+            expect(filed.task).toMatchObject({ id, title: "Frist prüfen", createdByUserId: member, assigneeUserId: third, assigneeName: "Tim Third", tags: ["eilig"], status: "open", createdAt: created });
+            await json(await call("POST", "/api/intake/tasks", old, { id, title: "Nochmal" }));
+            await newer.pull();
+            expect(newer.records.get(id)?.record).toMatchObject({ ownerId: member, revision: 1, values: { name: "Frist prüfen", tags: ["eilig"], assignee: memberContactId(orgId, third), status: "Open", origin: "Desktop", noteCount: 0 } });
+            let mark = (await pull(old)).next;
+            // The newer computer changes the status and the text; the old one gets both at its next round.
+            const task = await stored(id);
+            if (!task) throw new Error("not stored");
+            await saved(thirdToken, edit(task, { values: { status: "Done", description: "Erster Satz. Zweiter Satz, geändert." } }));
+            let page = await pull(old, mark);
+            expect(page.tasks.get(id)).toMatchObject({ status: "done", description: "Erster Satz. Zweiter Satz, geändert." });
+            mark = page.next;
+            // An offline edit of the status from before that change loses, one of the priority (which nobody changed) counts; the texts merge.
+            const answer = await patch(old, id, { status: "in_progress", priority: 1, description: "Erster Satz, neu. Zweiter Satz.", bases: { description: "Erster Satz. Zweiter Satz." }, changedAt: later(-60_000) });
+            expect(answer).toMatchObject({ applied: ["description", "priority"], conflicts: [], task: { status: "done", priority: 1, description: "Erster Satz, neu. Zweiter Satz, geändert." } });
+            expect(await patch(old, id, { status: "in_progress", priority: 1, title: "Frist geprüft", dueDate: "2026-10-01", changedAt: later(1000), note: "Vollmacht liegt vor.", noteId: randomUUID(), lastLocalRunAt: created }))
+              .toMatchObject({ applied: ["title", "status", "priority", "dueDate"], conflicts: [] });
+            await newer.pull();
+            expect(newer.records.get(id)?.record).toMatchObject({ values: { name: "Frist geprüft", status: "In progress", priority: "Urgent", dueDate: "2026-10-01T00:00:00", noteCount: 1, lastLocalRunAt: created, assignee: memberContactId(orgId, third) } });
+            expect(await json(await call("GET", `/api/back-office/records/${id}/notes`, thirdToken))).toMatchObject({ notes: [{ body: "Vollmacht liegt vor.", authorUserId: member }] });
+            // Cleared fields go from the record; a member's new contact comes with it.
+            await patch(old, id, { dueDate: null, tags: [], assigneeUserId: admin });
+            expect(await stored(id)).toMatchObject({ values: { assignee: memberContactId(orgId, admin) } });
+            for (const field of ["dueDate", "tags"]) expect((await stored(id))?.values).not.toHaveProperty(field);
+            resetIntakeRateLimits();
+            // A file the newer computer added is the old one's to read and remove, its own the newer one's.
+            const theirs = randomUUID();
+            await json(await upload(thirdToken, id, theirs), 201);
+            page = await pull(old, mark);
+            expect(page.tasks.get(id)).toMatchObject({ attachments: [{ id: theirs, filename: "Entwurf.txt", size: 9 }], notes: [{ body: "Vollmacht liegt vor." }] });
+            expect(await (await call("GET", `/api/intake/tasks/${id}/attachments/${theirs}`, old)).text()).toBe("Vollmacht");
+            const form = new FormData();
+            form.append("files[]", new File(["Anlage"], "Anlage.txt", { type: "text/plain" }));
+            await json(await handle(new Request(`http://data.firm.test/api/intake/tasks/${id}/attachments`, { method: "POST", headers: { authorization: `Bearer ${old}` }, body: form })), 201);
+            expect((await stored(id))?.values.attachmentCount).toBe(2);
+            await json(await call("DELETE", `/api/intake/tasks/${id}/attachments/${theirs}`, old));
+            await newer.pull();
+            expect(newer.records.get(id)?.record).toMatchObject({ values: { attachmentCount: 1 } });
+            // The trash, both ways.
+            await json(await call("DELETE", `/api/intake/tasks/${id}`, old));
+            const trashed = await stored(id);
+            expect(trashed?.archivedAt).not.toBeNull();
+            expect((await json<{ tasks: unknown[] }>(await call("GET", "/api/intake/tasks", old))).tasks).toEqual([]);
+            if (!trashed) throw new Error("not stored");
+            await saved(memberToken, edit(trashed, { archivedAt: null }, ["archive"]));
+            page = await pull(old, mark);
+            expect(page.tasks.get(id)).toMatchObject({ deletedAt: null });
+            await json(await call("DELETE", `/api/intake/tasks/${id}`, old));
+            await json(await call("POST", `/api/intake/tasks/${id}/restore`, old));
+            expect((await stored(id))?.archivedAt).toBeNull();
+            // Signed as who did it, through the old routes.
+            const history = await json<{ items: { actor: { id: string }; action: string }[] }>(await call("GET", `/api/back-office/history?type=record&id=${id}&plainVersions=true`, adminToken));
+            expect(history.items.map((item) => `${item.action} ${item.actor.id}`)).toEqual(expect.arrayContaining([`tasks.legacy ${member}`, `sync.apply ${member}`, `sync.apply ${third}`]));
+            // A task only a newer computer made is the old one's too, page by page.
+            const made = await saved(thirdToken, create("tasks", { name: "Neu", ...values }));
+            for (let n = 0; n < 4; n++) await saved(thirdToken, create("tasks", { name: `Neu ${n}`, ...values }));
+            expect((await pull(old, undefined, 2)).tasks.size).toBe(6);
+            expect(await patch(old, made.id, { status: "done" })).toMatchObject({ applied: ["status"], task: { status: "done", title: "Neu" } });
+            expect(await stored(made.id)).toMatchObject({ ownerId: third, values: { status: "Done" } });
+          });
+
+          it("keeps a description longer than a record's text whole for both", async () => {
+            const [, memberToken, thirdToken] = await connect("everyone");
+            const id = randomUUID(), long = "Sachverhalt. ".repeat(2000);
+            const whole = async () => {
+              const { attachments } = await json<{ attachments: { id: string; filename: string }[] }>(await call("GET", `${parts(id)}/attachments`, thirdToken));
+              expect(attachments.map((file) => file.filename)).toEqual(["Description (full).md"]);
+              return (await call("GET", `${parts(id)}/attachments/${attachments[0].id}`, thirdToken)).text();
+            };
+            await json(await call("POST", "/api/intake/tasks", memberToken, { id, title: "Lang", description: long }), 201);
+            expect(await stored(id)).toMatchObject({ values: { description: long.slice(0, 16000), attachmentCount: 1 } });
+            expect(await whole()).toBe(long);
+            expect((await pull(memberToken)).tasks.get(id)).toMatchObject({ description: long, attachments: [] });
+            // An offline edit merges with the whole text.
+            await patch(memberToken, id, { description: `Vorab. ${long}`, bases: { description: long } });
+            expect(await whole()).toBe(`Vorab. ${long}`);
+            expect((await pull(memberToken)).tasks.get(id)).toMatchObject({ description: `Vorab. ${long}` });
+            // A newer computer's own text takes its place; the earlier one stays, a file like any other.
+            const task = await stored(id);
+            if (!task) throw new Error("not stored");
+            await saved(thirdToken, edit(task, { values: { description: "Kurz." } }));
+            expect((await pull(memberToken)).tasks.get(id)).toMatchObject({ description: "Kurz.", attachments: [{ filename: "Description (full).md" }] });
+            await patch(memberToken, id, { description: "Kürzer." });
+            expect(await stored(id)).toMatchObject({ values: { description: "Kürzer.", attachmentCount: 1 } });
+          });
+
+          it("follows a project's sharing: only its readers have its tasks, who views it cannot change them, one shared by an old computer gets its record", async () => {
+            const [adminToken, memberToken, thirdToken] = await connect("everyone");
+            const project = randomUUID();
+            await unrecorded(memberToken, { id: project, scope, access: "members", members: [{ userId: admin, role: "viewer" }] });
+            const id = randomUUID();
+            expect((await json<{ task: { projectId: string } }>(await call("POST", "/api/intake/tasks", memberToken, { id, title: "Frist", projectId: project }), 201)).task.projectId).toBe(project);
+            expect((await records("projects")).get(project)).toMatchObject({ ownerId: member, values: { name: "Akte" }, sharing: { entries: [{ kind: "user", id: admin, role: "view" }] } });
+            expect(await stored(id)).toMatchObject({ values: { project }, sharing: { entries: [], follows: true } });
+            expect((await pull(thirdToken)).tasks.size).toBe(0);
+            expect((await call("GET", `/api/intake/tasks/${id}`, thirdToken)).status).toBe(404);
+            expect((await call("PATCH", `/api/intake/tasks/${id}`, thirdToken, { status: "done" })).status).toBe(404);
+            // Who views the project has the task; a change of theirs is refused so that their computer drops it (a 403 would end its round).
+            expect((await pull(adminToken)).tasks.has(id)).toBe(true);
+            await patch(adminToken, id, { status: "done" }, 400);
+            for (const [method, path] of [["DELETE", ""], ["POST", "/restore"], ["POST", "/withdraw"]]) expect((await call(method, `/api/intake/tasks/${id}${path}`, adminToken)).status, path).toBe(400);
+            resetIntakeRateLimits();
+            expect(await stored(id)).toMatchObject({ values: { status: "Open" }, archivedAt: null });
+            // Not into a project they do not have.
+            const own = await json<{ id: string }>(await call("POST", "/api/intake/tasks", thirdToken, { title: "Eigene" }), 201);
+            await patch(thirdToken, own.id, { projectId: project }, 404);
+            // Taken into the project by its owner, it leaves the third's computer; out again, it is back.
+            const mark = later(-1);
+            await patch(memberToken, own.id, { projectId: project });
+            expect(await stored(own.id)).toMatchObject({ values: { project }, sharing: { entries: [], follows: true } });
+            // Its maker keeps it (the record is theirs); the admin's computer, which had it, keeps it through the project.
+            expect((await pull(adminToken, mark)).hidden).toEqual([]);
+            await json(await call("PATCH", `/api/projects/${project}`, memberToken, { members: [] }));
+            const gone = await pull(adminToken, mark);
+            expect(gone.tasks.has(id)).toBe(false);
+            expect(gone.hidden).toEqual(expect.arrayContaining([id, own.id]));
+            await json(await call("PATCH", `/api/projects/${project}`, memberToken, { members: [{ userId: third, role: "editor" }] }));
+            const come = await pull(thirdToken, mark);
+            expect(come.tasks.has(id)).toBe(true);
+            expect(await patch(thirdToken, id, { status: "done" })).toMatchObject({ applied: ["status"] });
+          });
+
+          it("takes a task off the list for its maker alone, with its project or by itself, and brings it back under its id", async () => {
+            const [adminToken, memberToken] = await connect("everyone");
+            const project = randomUUID();
+            await json(await call("POST", "/api/projects", memberToken, { id: project, name: "Akte", scope, access: "org" }), 201);
+            const [alone, inProject] = [randomUUID(), randomUUID()];
+            await json(await call("POST", "/api/intake/tasks", memberToken, { id: alone, title: "Vertraulich", description: "Nur meins" }), 201);
+            await json(await call("POST", "/api/intake/tasks", memberToken, { id: inProject, title: "Frist", projectId: project }), 201);
+            const newer = computer(adminToken);
+            await newer.pull();
+            expect(newer.ids()).toEqual(expect.arrayContaining([alone, inProject]));
+            const mark = later(-1);
+            expect((await call("POST", `/api/intake/tasks/${alone}/withdraw`, adminToken)).status).toBe(403);
+            await json(await call("POST", `/api/intake/tasks/${alone}/withdraw`, memberToken));
+            // Its content is gone from the firm; nobody has it, its maker's computer keeps its own.
+            expect(await stored(alone)).toMatchObject({ values: { name: "Task" }, sharing: { entries: [], follows: false } });
+            expect((await stored(alone))?.archivedAt).not.toBeNull();
+            for (const bearer of [memberToken, adminToken]) {
+              const page = await pull(bearer, mark);
+              expect(page.tasks.has(alone)).toBe(false);
+              expect(page.hidden).toContain(alone);
+            }
+            expect((await call("POST", `/api/intake/tasks/${alone}/withdraw`, memberToken)).status).toBe(404);
+            expect((await newer.pull()).removed).toContain(alone);
+            await json(await call("POST", "/api/intake/tasks", memberToken, { id: alone, title: "Wieder da", description: "Für alle", projectId: project }));
+            expect(await stored(alone)).toMatchObject({ archivedAt: null, values: { name: "Wieder da", description: "Für alle", project }, sharing: { entries: [], follows: true } });
+            await newer.pull();
+            expect(newer.ids()).toContain(alone);
+            expect((await pull(adminToken, mark)).tasks.get(alone)).toMatchObject({ title: "Wieder da" });
+            // The project stops: its owner's computers keep its tasks as their own, every other drops them.
+            await json(await call("DELETE", `/api/projects/${project}`, memberToken));
+            const stopped = await pull(memberToken, mark);
+            expect([...stopped.tasks.keys()]).toEqual([]);
+            expect(stopped.hidden).toEqual(expect.arrayContaining([alone, inProject]));
+            expect((await pull(adminToken, mark)).hidden).toEqual(expect.arrayContaining([alone, inProject]));
+            await newer.pull();
+            expect(newer.ids()).not.toContain(inProject);
+            // Shared again, its owner's old computer files them again under their ids.
+            await json(await call("POST", "/api/projects", memberToken, { id: project, name: "Akte", scope, access: "org" }));
+            for (const id of [alone, inProject]) await json(await call("POST", "/api/intake/tasks", memberToken, { id, title: "Erneut", projectId: project }));
+            await newer.pull();
+            expect(newer.records.get(inProject)?.record).toMatchObject({ values: { name: "Erneut", project } });
+            expect((await pull(adminToken, mark)).tasks.get(inProject)).toMatchObject({ title: "Erneut" });
+            // The switch off does the same.
+            await json(await call("PATCH", `/api/projects/${project}`, memberToken, { scope: { ...scope, tasks: false } }));
+            expect((await pull(memberToken, mark)).hidden).toEqual(expect.arrayContaining([alone, inProject]));
+          });
+
+          it("tells an old computer to try again while the firm's tasks move, and writes none past the move", async () => {
+            const [, memberToken] = await connect("everyone");
+            const id = await task({ title: "Alt" });
+            await before();
+            expect((await call("GET", "/api/intake/tasks", memberToken)).status).toBe(409);
+            expect((await call("POST", "/api/intake/tasks", memberToken, { title: "Neu" })).status).toBe(409);
+            expect((await call("PATCH", `/api/intake/tasks/${id}`, memberToken, { status: "done" })).status).toBe(409);
+            await sync(memberToken);
+            expect((await pull(memberToken)).tasks.size).toBe(1);
+          });
         });
 
         it("files Intake's tasks as records once its tasks are records, signed as Intake, for each address's readers; triage moves the access", async () => {
@@ -4084,8 +4368,7 @@ describe("Back Office access at the firm", () => {
           expect(ours).toContain("Schriftsatz");
           expect(ours).toContain(`task-${id}@legalwork`);
           expect(await feed(thirdToken)).not.toContain(`task-${due.id}@legalwork`);
-          // The old calendar sync (while calendar entries are not records yet) keeps a deadline's link to a task of the project that exists only as a record.
-          await owner("DELETE FROM back_office_backfills WHERE org_id = $1 AND name = 'calendarEntries'", [orgId]);
+          // The old calendar sync keeps a deadline's link to a task of the project that exists only as a record.
           const entry = { id: randomUUID(), uid: "frist@legalwork.test", projectId: project, title: "Frist", description: "", start: "2026-11-02", end: null, kind: "deadline", status: "active",
             timeZone: "Europe/Berlin", assigneeUserId: null, taskIds: [due.id, randomUUID()], attachmentPaths: [], sessionIds: [], reminders: [], verified: true, revision: 0,
             provenance: { kind: "manual", source: "", reason: "" }, createdAt: now, updatedAt: now, deletedAt: null,
@@ -4094,14 +4377,53 @@ describe("Back Office access at the firm", () => {
           expect(synced.items.map((item) => item.taskIds)).toEqual([[due.id]]);
         });
 
-        it("takes and serves no task links once the model has tasks: they are the record's fields; a deadline's links stay", async () => {
-          const [, memberToken] = await connect("everyone");
-          const client = await saved(memberToken, create("clients", { name: "Mandantin" }));
-          const made = await saved(memberToken, create("tasks", { name: "Frist", ...values }));
-          await owner("INSERT INTO native_record_links (org_id, kind, source_id, project_key, record_id, present) VALUES ($1, 'task', $2, '', $3, true)", [orgId, made.id, client.id]);
-          const linked = await json<{ links: unknown[]; accepted: string[] }>(await call("POST", "/api/back-office/native-links", memberToken,
-            { changes: [{ kind: "task", sourceId: made.id, projectKey: "", recordId: client.id, stamp: randomUUID(), present: true }] }));
-          expect(linked).toEqual({ links: [], accepted: [] });
+        it("takes and serves the task links of LegalWork before records on the task records' fields: added and removed by both versions, a lost answer, who only views the task", async () => {
+          const [adminToken, memberToken, thirdToken] = await connect("everyone");
+          const client = await saved(memberToken, create("clients", { name: "Mandantin" })), matter = await saved(memberToken, create("matters", { name: "Akte" }));
+          const [placed, closed] = [randomUUID(), randomUUID()];
+          await json(await call("POST", "/api/projects", memberToken, { id: placed, name: "Akte", scope, access: "members", members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] }), 201);
+          await json(await call("POST", "/api/projects", memberToken, { id: closed, name: "Meine", scope, access: "members" }), 201);
+          const made = await saved(memberToken, create("tasks", { name: "Frist", project: placed, clients: [client.id], ...values }));
+          const alone = await saved(memberToken, create("tasks", { name: "Nur meins", project: closed, matters: [matter.id], ...values }));
+          resetIntakeRateLimits();
+          /** Its round, as LegalWork 0.3.37 sends it (native-links.ts). */
+          const round = (bearer: string, ...changes: unknown[]) => call("POST", "/api/back-office/native-links", bearer, { changes, generations: true });
+          const links = async (bearer: string, ...changes: unknown[]) => {
+            const answer = await json<{ links: { sourceId: string; recordId: string }[]; accepted: string[]; states: unknown[] }>(await round(bearer, ...changes));
+            expect(answer.states).toEqual(answer.links.map((entry) => ({ ...entry, present: true, generation: null })));
+            return { accepted: answer.accepted, links: answer.links.map((entry) => `${entry.sourceId} ${entry.recordId}`).sort() };
+          };
+          const link = (recordId: string, present: boolean, extra: { [key: string]: unknown } = {}) => ({ kind: "task", sourceId: made.id, projectKey: "", recordId, stamp: randomUUID(), present, generation: null, ...extra });
+          const [toClient, toMatter, own] = [`${made.id} ${client.id}`, `${made.id} ${matter.id}`, `${alone.id} ${matter.id}`];
+          expect(await links(memberToken)).toEqual({ accepted: [], links: [toClient, own].sort() });
+          expect(await links(thirdToken)).toEqual({ accepted: [], links: [toClient] });
+
+          const added = link(matter.id, true, { generation: randomUUID() });
+          expect(await links(adminToken, added)).toEqual({ accepted: [added.stamp], links: [toClient, toMatter].sort() });
+          const task = async () => (await records("tasks")).get(made.id);
+          expect(await task()).toMatchObject({ revision: 2, values: { clients: [client.id], matters: [matter.id], project: placed } });
+          // Removed by a newer computer; the addition sent again (its answer was lost) does not bring it back.
+          const now = await task();
+          if (!now) throw new Error("not stored");
+          await saved(memberToken, edit(now, { values: { matters: null } }));
+          expect(await links(adminToken, added)).toEqual({ accepted: [added.stamp], links: [toClient] });
+          expect((await task())?.revision).toBe(3);
+          // Two changes in one round are one change of the record.
+          const [away, back] = [link(client.id, false), link(matter.id, true)];
+          expect(await links(memberToken, away, back)).toEqual({ accepted: [away.stamp, back.stamp], links: [own, toMatter].sort() });
+          expect((await task())?.values).toMatchObject({ matters: [matter.id] });
+          expect((await task())?.values).not.toHaveProperty("clients");
+          expect((await task())?.revision).toBe(4);
+          resetIntakeRateLimits();
+          // Who only views the task: taken and not written, so their computer shows the firm's links again. A task they do not see: theirs stays queued.
+          const [viewed, hidden] = [link(client.id, true), link(client.id, true, { sourceId: alone.id })];
+          expect(await links(thirdToken, viewed, hidden)).toEqual({ accepted: [viewed.stamp], links: [toMatter] });
+          expect((await task())?.revision).toBe(4);
+          // In the trash it has none; and while the firm moves its tasks the computer waits.
+          await saved(memberToken, edit({ ...now, revision: 4 }, { archivedAt: now.updatedAt }, ["archive"]));
+          expect(await links(memberToken)).toEqual({ accepted: [], links: [own] });
+          await owner("DELETE FROM back_office_backfills WHERE org_id = $1 AND name = 'tasks'", [orgId]);
+          await json(await round(memberToken), 409);
         });
       });
 
@@ -4122,12 +4444,13 @@ describe("Back Office access at the firm", () => {
         /** A project of the member's at the firm (with its record unless `record` is false). */
         const project = async (bearer: string, options: { calendar?: boolean; record?: boolean } = {}) => {
           const id = randomUUID();
+          if (options.record === false) return unrecorded(bearer, { id, scope: { ...scope, calendar: options.calendar ?? true }, access: "org" }).then(() => id);
           await json(await call("POST", "/api/projects", bearer, { id, name: "Akte", scope: { ...scope, calendar: options.calendar ?? true }, access: "org" }), 201);
-          if (options.record !== false) await saved(bearer, create("projects", { name: "Akte" }, { id, access: "members", sharing: { entries: [], follows: false } }));
+          await saved(bearer, create("projects", { name: "Akte" }, { id, access: "members", sharing: { entries: [], follows: false } }));
           return id;
         };
 
-        it("moves each calendar entry into a signed record once: values, sharing by the switch, a long iCal as its file, deadline links, parked projects; the old calendar sync then answers 404", async () => {
+        it("moves each calendar entry into a signed record once: values, sharing by the switch, a long iCal as its file, deadline links, projects without a record; the old calendar sync then answers as before", async () => {
           storage.on = true;
           try {
             const [, memberToken] = await connect("everyone");
@@ -4144,7 +4467,7 @@ describe("Back Office access at the firm", () => {
               ical: ical(`${id}@legalwork`, "Termin", "2026-11-02", `${folded}\r\n`) });
             const gone = await entry(placed, { deletedAt: "2026-01-04T00:00:00.000Z" });
             const own = await entry(closed);
-            const parked = await entry(later);
+            const unfiled = await entry(later);
             for (const target of [matter.id, placed])
               await owner("INSERT INTO native_record_links (org_id, kind, source_id, project_key, record_id) VALUES ($1, 'deadline', $2, $3, $4)", [orgId, deadline.id, placed, target]);
             const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -4153,8 +4476,8 @@ describe("Back Office access at the firm", () => {
             expect(warned.mock.calls.map((call) => String(call[0]))).toEqual(["Back Office: 1 deadline link(s) to records of other types were not carried into calendar entry records."]);
             warned.mockRestore();
 
-            let entries = await records("calendarEntries");
-            expect([...entries.keys()].sort()).toEqual([deadline.id, imported.id, gone.id, own.id].sort());
+            const entries = await records("calendarEntries");
+            expect([...entries.keys()].sort()).toEqual([deadline.id, imported.id, gone.id, own.id, unfiled.id].sort());
             expect(entries.get(deadline.id)).toMatchObject({ ownerId: member, revision: 1, archivedAt: null, sharing: { entries: [], follows: true }, values: {
               name: "Frist", kind: "Deadline", status: "Active", start: "2026-11-02", day: "2026-11-02", timeZone: "Europe/Berlin", verified: true, assignee: memberContactId(orgId, third),
               project: placed, tasks: [todo.id], matters: [matter.id], reminders: ["60", "1440"], attachmentPaths: "Akte/brief.pdf", provenance: "Manual", provenanceSource: "ZPO",
@@ -4169,22 +4492,123 @@ describe("Back Office access at the firm", () => {
             expect(entries.get(gone.id)?.archivedAt).toBe("2026-01-04T00:00:00.000Z");
             expect(entries.get(own.id)?.sharing).toEqual({ entries: [], follows: false });
 
-            // Again, guarded or not: nothing changes. The parked entry comes with its project's record.
+            // The project without a record got one with the move, its entry in it.
+            expect(entries.get(unfiled.id)).toMatchObject({ values: { project: later }, sharing: { entries: [], follows: true } });
+
+            // Again, guarded or not: nothing changes.
             const written = JSON.stringify([...entries.values()]);
             await before();
             await sync(memberToken);
             expect(JSON.stringify([...(await records("calendarEntries")).values()])).toBe(written);
             resetIntakeRateLimits();
-            await saved(memberToken, create("projects", { name: "Akte" }, { id: later, access: "members", sharing: { entries: [], follows: false } }));
-            entries = await records("calendarEntries");
-            expect(entries.get(parked.id)).toMatchObject({ values: { project: later }, sharing: { entries: [], follows: true } });
 
-            // The old calendar sync answers 404 (an older LegalWork keeps its entries and syncs its documents); a deadline's links are fields now.
+            // The old calendar sync answers the entries as its rows had them (a task of no project left out); a deadline's links are fields now.
+            const byId = <T extends { id: string }>(items: T[]) => items.sort((a, b) => a.id < b.id ? -1 : 1);
+            expect(byId((await json<{ items: { id: string }[] }>(await call("GET", `/api/projects/${placed}/calendar`, memberToken))).items))
+              .toEqual(byId([{ ...deadline, taskIds: [todo.id] }, { ...imported, provenance: { kind: "imported", source: "kalender.ics" } }, gone]));
+            expect((await call("GET", `/api/projects/${closed}/calendar`, memberToken)).status).toBe(404);
+            // While they move it is not there: an older LegalWork goes on with its documents.
+            await before();
             expect((await call("GET", `/api/projects/${placed}/calendar`, memberToken)).status).toBe(404);
             expect((await call("POST", `/api/projects/${placed}/calendar`, memberToken, { items: [] })).status).toBe(404);
-            const linked = await json<{ links: unknown[]; accepted: string[] }>(await call("POST", "/api/back-office/native-links", memberToken,
-              { changes: [{ kind: "deadline", sourceId: deadline.id, projectKey: placed, recordId: matter.id, stamp: randomUUID(), present: true }] }));
-            expect(linked).toEqual({ links: [], accepted: [] });
+            await sync(memberToken);
+            resetIntakeRateLimits();
+            // Its links as they were too: the matter from its field, the project (no field takes one) from its row. A change of one is the field's.
+            const link = { kind: "deadline", sourceId: deadline.id, projectKey: placed, recordId: matter.id }, stamp = randomUUID();
+            const links = async (...changes: unknown[]) => {
+              const answer = await json<{ links: { recordId: string }[]; accepted: string[] }>(await call("POST", "/api/back-office/native-links", memberToken, { changes, generations: true }));
+              return { accepted: answer.accepted, links: answer.links.sort((a, b) => a.recordId === placed ? 1 : b.recordId === placed ? -1 : 0) };
+            };
+            expect(await links()).toEqual({ accepted: [], links: [link, { ...link, recordId: placed }] });
+            expect(await links({ ...link, stamp, present: false })).toEqual({ accepted: [stamp], links: [{ ...link, recordId: placed }] });
+            expect((await records("calendarEntries")).get(deadline.id)?.values).not.toHaveProperty("matters");
+          } finally {
+            storage.on = false;
+          }
+        });
+
+        it("takes and serves LegalWork's calendar sync before records on the records: both versions' changes, conflicts, who views it, a stop and a new start", async () => {
+          storage.on = true;
+          try {
+            const [adminToken, memberToken, thirdToken] = await connect("everyone");
+            const placed = randomUUID(), path = `/api/projects/${placed}/calendar`, share = { id: placed, scope: { ...scope, calendar: true }, access: "members",
+              members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] };
+            await unrecorded(memberToken, share);
+            type Item = { id: string; title: string; revision: number; taskIds: string[]; deletedAt: string | null; description: string; [key: string]: unknown };
+            const item = (values: { [key: string]: unknown } = {}): Item => {
+              const id = randomUUID(), title = String(values.title ?? "Frist");
+              return { id, uid: `${id}@legalwork`, projectId: placed, kind: "deadline", title, description: "", start: "2026-11-02", end: null, timeZone: "Europe/Berlin", status: "active",
+                verified: false, assigneeUserId: null, taskIds: [], attachmentPaths: [], sessionIds: [], reminders: [], provenance: { kind: "manual", source: "", reason: "" },
+                ical: ical(`${id}@legalwork`, title, "2026-11-02"), revision: 1, createdAt: now, updatedAt: now, deletedAt: null, ...values };
+            };
+            const send = async (bearer: string, ...items: { data: Item; baseRevision: number }[]) => json<{ items: Item[]; conflicts: Item[] }>(await call("POST", path, bearer, { items }));
+            const list = async (bearer: string) => new Map((await json<{ items: Item[] }>(await call("GET", path, bearer))).items.map((entry) => [entry.id, entry]));
+            const newer = computer(adminToken), stored = async (id: string) => (await records("calendarEntries")).get(id);
+            // An old computer's new entries: the project gets its record, they are the newer computers' too.
+            const todo = await json<{ id: string }>(await call("POST", "/api/intake/tasks", memberToken, { title: "Schriftsatz", projectId: placed }), 201);
+            const first = item({ assigneeUserId: third, taskIds: [todo.id, randomUUID()], reminders: [60], attachmentPaths: ["Akte/brief.pdf"] });
+            const long = "Sachverhalt ".repeat(1600).trim(), big = item({ title: "Termin", kind: "event", description: long, provenance: { kind: "imported", source: "kalender.ics" } });
+            big.ical = ical(String(big.uid), "Termin", "2026-11-02", `${`DESCRIPTION:${long}`.match(/.{1,70}/g)?.join("\r\n ") ?? ""}\r\n`);
+            const files = async () => Number((await owner<{ seq: string }>("SELECT file_seq AS seq FROM projects WHERE id = $1", [placed]))[0].seq), seq = await files();
+            const made = await send(memberToken, { data: first, baseRevision: 0 }, { data: big, baseRevision: 0 });
+            expect(made).toMatchObject({ conflicts: [], items: [{ ...first, taskIds: [todo.id], updatedAt: expect.any(String) }, { ...big, updatedAt: expect.any(String) }] });
+            expect(await files()).toBeGreaterThan(seq);
+            await newer.pull();
+            expect(newer.records.get(first.id)).toMatchObject({ container: `project:${placed}`, record: { ownerId: member, revision: 1, sharing: { entries: [], follows: true },
+              values: { name: "Frist", kind: "Deadline", assignee: memberContactId(orgId, third), tasks: [todo.id], reminders: ["60"], attachmentPaths: "Akte/brief.pdf", project: placed } } });
+            expect((await stored(big.id))?.values).toMatchObject({ icalFile: [{ name: "calendar.ics" }], description: long.slice(0, 16000) });
+            // Sent again (a lost answer): the same, nothing written.
+            expect((await send(memberToken, { data: first, baseRevision: 0 }, { data: big, baseRevision: 0 })).items.map((entry) => entry.revision)).toEqual([1, 1]);
+            resetIntakeRateLimits();
+
+            // The newer computer moves the deadline: the old one gets it, newer than what it has; its own change of what it had is a conflict.
+            const matter = await saved(memberToken, create("matters", { name: "Akte" })), record = await stored(first.id);
+            if (!record) throw new Error("not stored");
+            await saved(adminToken, edit(record, { values: { name: "Frist (verlegt)", start: "2026-11-09", day: "2026-11-09", ical: ical(String(first.uid), "Frist (verlegt)", "2026-11-09"), matters: [matter.id] } }));
+            const theirs = (await list(memberToken)).get(first.id);
+            expect(theirs).toMatchObject({ title: "Frist (verlegt)", start: "2026-11-09", revision: 2, taskIds: [todo.id] });
+            const mine = { ...first, title: "Meine Frist", ical: ical(String(first.uid), "Meine Frist", "2026-11-02") };
+            expect(await send(memberToken, { data: mine, baseRevision: 1 })).toEqual({ items: [], conflicts: [theirs] });
+            const kept = await send(memberToken, { data: mine, baseRevision: 2 });
+            expect(kept).toMatchObject({ conflicts: [], items: [{ title: "Meine Frist", start: "2026-11-02", revision: 3 }] });
+            // What the old one does not know stays.
+            expect((await stored(first.id))?.values).toMatchObject({ name: "Meine Frist", matters: [matter.id], tasks: [todo.id] });
+            // Who reads it changes: a change made before that is none's conflict.
+            await json(await call("PATCH", `/api/projects/${placed}`, memberToken, { scope: { ...share.scope, calendar: false } }));
+            expect((await call("GET", path, memberToken)).status).toBe(404);
+            await json(await call("PATCH", `/api/projects/${placed}`, memberToken, { scope: share.scope }));
+            resetIntakeRateLimits();
+            expect((await stored(first.id))?.revision).toBe(5);
+            expect(await send(memberToken, { data: { ...mine, status: "completed" }, baseRevision: 3 })).toMatchObject({ conflicts: [], items: [{ status: "completed", revision: 6 }] });
+
+            // Who views the project has the entries; a change of theirs is undone on their computer, a new entry stays there alone.
+            expect((await list(thirdToken)).size).toBe(2);
+            const view = await send(thirdToken, { data: { ...mine, status: "active" }, baseRevision: 6 }, { data: item({ title: "Nur hier" }), baseRevision: 0 });
+            expect(view.items).toMatchObject([{ id: first.id, status: "completed", revision: 6 }]);
+            expect(view.conflicts).toMatchObject([{ title: "Nur hier", revision: 0 }]);
+            expect((await records("calendarEntries")).size).toBe(2);
+            // Removed by one, gone for all; brought back alike.
+            await send(memberToken, { data: { ...big, deletedAt: new Date().toISOString() }, baseRevision: Number((await list(memberToken)).get(big.id)?.revision) });
+            expect((await stored(big.id))?.archivedAt).not.toBeNull();
+            expect((await list(adminToken)).get(big.id)).toMatchObject({ description: long, deletedAt: expect.any(String) });
+            expect((await call("POST", path, memberToken, { items: [{ data: { ...item(), projectId: randomUUID() }, baseRevision: 0 }] })).status).toBe(400);
+            resetIntakeRateLimits();
+
+            // Stopped, changed on the owner's old computer meanwhile, and shared again: theirs is taken, as they are the only one who had it.
+            await json(await call("DELETE", `/api/projects/${placed}`, memberToken));
+            expect((await stored(first.id))?.sharing).toEqual({ entries: [], follows: false });
+            await json(await call("POST", "/api/projects", memberToken, { name: "Akte", ...share }));
+            const again = await send(memberToken, { data: { ...mine, title: "Danach", ical: ical(String(first.uid), "Danach", "2026-11-02") }, baseRevision: 0 });
+            expect(again).toMatchObject({ conflicts: [], items: [{ title: "Danach" }] });
+            expect((await list(adminToken)).get(first.id)).toMatchObject({ title: "Danach" });
+            // Changed by the owner's newer computer while it was stopped: a conflict, for them to decide.
+            await json(await call("DELETE", `/api/projects/${placed}`, memberToken));
+            const alone = await stored(first.id);
+            if (!alone) throw new Error("not stored");
+            await saved(memberToken, edit(alone, { values: { status: "Cancelled", ical: String(alone.values.ical) } }));
+            await json(await call("POST", "/api/projects", memberToken, { name: "Akte", ...share }));
+            const both = await send(memberToken, { data: { ...mine, title: "Offline", ical: ical(String(first.uid), "Offline", "2026-11-02") }, baseRevision: 0 });
+            expect(both).toMatchObject({ items: [], conflicts: [{ title: "Danach", status: "cancelled" }] });
           } finally {
             storage.on = false;
           }
@@ -4714,20 +5138,142 @@ describe("Back Office access at the firm", () => {
           }
         });
 
-        it("answers LegalWork's old item sync 409 update_required once the firm's model has notes, and as before until then", async () => {
-          await ensureConnected();
-          await pollOnce();
-          const memberToken = await token(member);
-          const id = randomUUID(), items = `/api/projects/${id}/items`, put = { kind: "note", key: "Brief.md", body: "Hallo" };
-          await json(await call("POST", "/api/projects", memberToken, { id, name: "Akte", scope, access: "org" }), 201);
-          // Back Office never synced: no model, the old routes as before.
-          await json(await call("PUT", items, memberToken, put), 201);
-          expect((await json<{ items: { key: string }[] }>(await call("GET", items, memberToken))).items.map((item) => item.key)).toEqual(["Brief.md"]);
-          // The model has notes: a LegalWork before records is told to update, and shows it as this project's sync problem.
-          await sync(memberToken);
-          const old: [string, string, unknown?][] = [["GET", items], ["PUT", items, { ...put, body: "Neu" }], ["DELETE", `${items}?kind=note&key=Brief.md`]];
-          for (const [method, path, body] of old)
-            expect(await json(await call(method, path, memberToken, body), 409), `${method} ${path}`).toEqual({ code: "update_required", message: "Update LegalWork to keep syncing notes and Tabular Reviews." });
+        it("takes and serves LegalWork's notes and Tabular Reviews sync before records on the records: from its old change numbers on, both versions' changes, conflicts, who views it, the switch, deletion, pages", async () => {
+          storage.on = true;
+          try {
+            await ensureConnected();
+            await pollOnce();
+            plane.directory = { ...directory(), users: [...directory().users, { userId: third, name: "Tim Third", email: "tim@firm.test" }], members: [...directory().members, { userId: third, role: "org:member" }] };
+            await pollOnce();
+            const [adminToken, memberToken, thirdToken] = await Promise.all([token(admin), token(member), token(third)]);
+            const placed = randomUUID(), path = `/api/projects/${placed}/items`, hash = (text: string) => sha256(Buffer.from(text));
+            const share = { ...scope, notes: true, reviews: true };
+            await json(await call("POST", "/api/projects", memberToken, { id: placed, name: "Akte", scope: share, access: "members", members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] }), 201);
+            type Item = { kind: string; key: string; body: string | null; sha256: string | null; seq: number; deletedAt: string | null };
+            type Page = { items: Item[]; seq: number; more: boolean; reset?: boolean };
+            /** Its listing (listRemoteProjectItems, LegalWork 0.3.37): every page of what changed since `since`. */
+            const list = async (bearer: string, since = 0) => {
+              const items: Item[] = [], pages: number[] = [];
+              let reset = false;
+              for (let more = true; more;) {
+                const page = await json<Page>(await call("GET", `${path}?since=${since}`, bearer));
+                items.push(...page.items);
+                pages.push(page.items.length);
+                reset ||= page.reset === true;
+                more = page.more && page.seq > since;
+                since = page.seq;
+              }
+              resetIntakeRateLimits();
+              return { items: new Map(items.map((entry) => [entry.key, entry])), count: items.length, seq: since, reset, pages };
+            };
+            const put = async (bearer: string, item: { kind: "note" | "review"; key: string; body: string; ifSha256?: string }, status = 200) => json<{ item: Item | null }>(await call("PUT", path, bearer, item), status);
+            const remove = (bearer: string, kind: string, key: string, seen: string) => call("DELETE", `${path}?${new URLSearchParams({ kind, key, ifSha256: hash(seen) })}`, bearer);
+            const stored = async (kind: "note" | "review" | "run", key: string) => new Map([...await records("notes"), ...await records("reviews"), ...await records("reviewRuns")]).get(projectItemRecordId(placed, kind, key));
+            const review = randomUUID(), reviewKey = `${review}.json`, runKey = `history/${review}-${randomUUID()}.json`;
+            const reviewJson = (name: string, status = "draft", rows: string[] = []) => JSON.stringify({ id: review, name, status, documents: [{}], columns: [{}, {}], rows });
+
+            // As before while the firm has no records.
+            await put(memberToken, { kind: "note", key: "Brief.md", body: "Hallo" }, 201);
+            await put(memberToken, { kind: "note", key: "Alt.md", body: "Weg" }, 201);
+            await json(await remove(memberToken, "note", "Alt.md", "Weg"));
+            const old = await list(memberToken);
+            expect([old.seq, [...old.items.keys()]]).toEqual([3, ["Brief.md"]]);
+
+            // A newer computer moves the firm. An old one goes on from its number: everything once more, also what was deleted, and nothing forgotten.
+            await sync(adminToken);
+            const moved = await list(memberToken, old.seq);
+            expect(moved.reset).toBe(false);
+            expect(moved.items.get("Brief.md")).toMatchObject({ kind: "note", body: "Hallo", sha256: hash("Hallo"), deletedAt: null });
+            expect(moved.items.get("Alt.md")).toMatchObject({ body: null, sha256: null, deletedAt: expect.any(String) });
+            expect(moved.seq).toBeGreaterThan(old.seq);
+            expect(await list(memberToken, moved.seq)).toMatchObject({ count: 0, seq: moved.seq, reset: false });
+            expect([...(await list(thirdToken)).items.keys()]).toEqual(["Brief.md"]);
+            // One that is past the firm (an older backup restored) starts anew.
+            expect(await list(memberToken, moved.seq + 2 ** 40)).toMatchObject({ count: 1, reset: true });
+
+            // An old computer's change, over what it saw; what the firm keeps beside it stays.
+            const brief = await stored("note", "Brief.md");
+            if (!brief) throw new Error("not stored");
+            await saved(memberToken, edit(brief, { values: { name: "Brief an Müller" } }));
+            expect(await put(adminToken, { kind: "note", key: "Brief.md", body: "Hallo Welt", ifSha256: hash("Hallo") })).toMatchObject({ item: { body: "Hallo Welt", sha256: hash("Hallo Welt") } });
+            expect(await stored("note", "Brief.md")).toMatchObject({ ownerId: member, revision: 3, values: { name: "Brief an Müller", body: "Hallo Welt" }, sharing: { entries: [], follows: true } });
+            // The same again changes nothing; one over what is no longer there is refused with what is.
+            await put(adminToken, { kind: "note", key: "Brief.md", body: "Hallo Welt", ifSha256: hash("Hallo") });
+            expect((await stored("note", "Brief.md"))?.revision).toBe(3);
+            expect(await put(memberToken, { kind: "note", key: "Brief.md", body: "Meins", ifSha256: hash("Hallo") }, 409)).toMatchObject({ code: "conflict", item: { body: "Hallo Welt" } });
+            expect(await put(memberToken, { kind: "note", key: "Brief.md", body: "Meins" }, 409)).toMatchObject({ item: { body: "Hallo Welt" } });
+            expect(await put(memberToken, { kind: "note", key: "Fehlt.md", body: "Meins", ifSha256: hash("x") }, 409)).toMatchObject({ item: null });
+            await put(thirdToken, { kind: "note", key: "Brief.md", body: "Nein", ifSha256: hash("Hallo Welt") }, 403);
+            await put(memberToken, { kind: "note", key: "Ordner/Brief.md", body: "" }, 400);
+            await put(memberToken, { kind: "review", key: reviewKey, body: "kein JSON" }, 400);
+            resetIntakeRateLimits();
+
+            // New ones: a long note and a review as files, an earlier run once.
+            const long = "Absatz mit Ümlaut\n".repeat(2000), whole = reviewJson("Prüfung", "needs_review", ["x".repeat(200_000)]);
+            await put(adminToken, { kind: "note", key: "Lang.md", body: long }, 201);
+            await put(adminToken, { kind: "review", key: reviewKey, body: whole }, 201);
+            await put(adminToken, { kind: "review", key: runKey, body: whole }, 201);
+            await put(adminToken, { kind: "review", key: runKey, body: whole });
+            await put(adminToken, { kind: "review", key: runKey, body: reviewJson("Anders"), ifSha256: hash(whole) }, 409);
+            expect(await stored("note", "Lang.md")).toMatchObject({ ownerId: admin, values: { name: "Lang", itemKey: "Lang.md", project: placed, bodyFile: [{ name: "Lang.md", contentType: "text/markdown" }] } });
+            expect((await stored("note", "Lang.md"))?.values).not.toHaveProperty("body");
+            expect((await stored("review", reviewKey))?.values).toMatchObject({ name: "Prüfung", status: "Needs review", documentCount: 1, columnCount: 2, reviewFile: [{ name: "review.json.gz" }] });
+            expect((await stored("run", runKey))?.values).toMatchObject({ review: projectItemRecordId(placed, "review", reviewKey) });
+            const after = await list(memberToken, moved.seq);
+            expect([...after.items].map(([key, entry]) => [key, entry.kind, entry.body])).toEqual([["Brief.md", "note", "Hallo Welt"], ["Lang.md", "note", long], [reviewKey, "review", whole], [runKey, "review", whole]]);
+            // Short again: the text, no file.
+            await put(adminToken, { kind: "note", key: "Lang.md", body: "Kurz", ifSha256: hash(long) });
+            expect((await stored("note", "Lang.md"))?.values).toEqual({ name: "Lang", itemKey: "Lang.md", project: placed, body: "Kurz" });
+            resetIntakeRateLimits();
+
+            // A newer computer's change, its new note, its review as a file, its deletion: the old one gets each.
+            const record = await stored("review", reviewKey), current = await stored("note", "Brief.md"), short = await stored("note", "Lang.md");
+            if (!record || !current || !short) throw new Error("not stored");
+            const theirs = reviewJson("Prüfung II", "complete"), file = await upload(memberToken, "reviews", record.id, "reviewFile", "review.json.gz", "application/octet-stream", gzipSync(theirs));
+            resetIntakeRateLimits();
+            await saved(memberToken, edit(record, { values: { name: "Prüfung II", status: "Complete", reviewFile: [file] } }));
+            await saved(memberToken, edit(current, { values: { body: "Vom neuen" } }));
+            await saved(memberToken, note(placed, "Neu.md", { name: "Neu", body: "Auch neu" }));
+            await saved(memberToken, edit(short, { archivedAt: now }, ["archive"]));
+            const both = await list(memberToken, after.seq);
+            expect([...both.items].map(([key, entry]) => [key, entry.body]).sort()).toEqual([[reviewKey, theirs], ["Brief.md", "Vom neuen"], ["Lang.md", null], ["Neu.md", "Auch neu"]].sort());
+            // Deleted by the newer one, written again by an old one: it is back, and theirs after a deletion of its own.
+            await put(adminToken, { kind: "note", key: "Lang.md", body: "Wieder da" }, 201);
+            expect(await stored("note", "Lang.md")).toMatchObject({ archivedAt: null, values: { body: "Wieder da" } });
+            expect(await json(await remove(adminToken, "note", "Lang.md", "Kurz"), 409)).toMatchObject({ item: { body: "Wieder da" } });
+            await json(await remove(adminToken, "note", "Lang.md", "Wieder da"));
+            await json(await remove(adminToken, "note", "Lang.md", "Wieder da"));
+            await json(await remove(adminToken, "note", "Nie.md", "x"));
+            expect((await stored("note", "Lang.md"))?.archivedAt).not.toBeNull();
+            expect((await remove(thirdToken, "note", "Neu.md", "Auch neu")).status).toBe(403);
+            resetIntakeRateLimits();
+
+            // Pages, also of items one write changed together: each once, in order.
+            const before = await list(memberToken), limits = { ...ITEM_PAGE };
+            await json(await switched(memberToken, placed, { notes: false, reviews: false }));
+            // Not shared: each is whose it is alone (the review and its run the admin's), and nobody else writes over it.
+            expect([...(await list(adminToken)).items.keys()].sort()).toEqual([reviewKey, runKey].sort());
+            expect(await put(adminToken, { kind: "note", key: "Neu.md", body: "Meins" }, 409)).toMatchObject({ item: null });
+            await json(await switched(memberToken, placed, { notes: true, reviews: true }));
+            Object.assign(ITEM_PAGE, { items: 2 });
+            try {
+              const paged = await list(adminToken, before.seq);
+              expect(paged.pages.every((size) => size <= 2) && paged.pages.length > 2).toBe(true);
+              expect(paged.count).toBe(paged.items.size);
+              expect([...paged.items.values()].filter((entry) => !entry.deletedAt).map((entry) => [entry.key, entry.body]).sort()).toEqual([...before.items.values()].map((entry) => [entry.key, entry.body]).sort());
+              Object.assign(ITEM_PAGE, { items: 500, bytes: 1000 });
+              expect(await list(adminToken)).toMatchObject({ count: before.count, pages: expect.arrayContaining([1]) });
+            } finally {
+              Object.assign(ITEM_PAGE, limits);
+            }
+
+            // While the firm moves them the old one waits: it shows a 409 as this project's sync problem and tries again.
+            await owner("DELETE FROM back_office_backfills WHERE org_id = $1 AND name = 'projectItems'", [orgId]);
+            for (const [method, target, body] of [["GET", path], ["PUT", path, { kind: "note", key: "Brief.md", body: "Neu" }], ["DELETE", `${path}?kind=note&key=Brief.md`]] as const)
+              expect(await json(await call(method, target, memberToken, body), 409), method).toMatchObject({ code: "conflict", message: expect.stringContaining("still moving") });
+          } finally {
+            storage.on = false;
+          }
         });
 
         it("syncs notes and Tabular Reviews between computers: merges, conflict copies, a viewer's edit beside, the switches, long notes, earlier runs, deletion (apps/server project item records, project-items.fixture.ts)", async () => {
@@ -4972,7 +5518,7 @@ describe("Back Office access at the firm", () => {
           it("moves a firm's rows in batches across requests, readers waiting meanwhile, and brings parked rows with their project's record", async () => {
             const [, memberToken] = await connect("everyone");
             const placed = await project(memberToken), later = randomUUID();
-            await json(await call("POST", "/api/projects", memberToken, { id: later, name: "Akte", scope: { ...scope, reviews: true }, access: "org" }), 201);
+            await unrecorded(memberToken, { id: later, scope: { ...scope, reviews: true }, access: "org" });
             resetIntakeRateLimits();
             for (let n = 1; n <= 5; n++) await item(placed, "note", `Notiz ${n}.md`, `Text ${n}`, n);
             await item(later, "note", "Geparkt.md", "Wartet", 1);
@@ -5159,8 +5705,7 @@ describe("Back Office access at the firm", () => {
           /** A project the member made from an old desktop: at the firm, without a record; the admin edits it, the third views it. */
           const bare = async (bearer: string) => {
             const id = randomUUID();
-            await json(await call("POST", "/api/projects", bearer, { id, name: "Akte", scope, access: "members", layout: 2,
-              members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] }), 201);
+            await unrecorded(bearer, { id, scope, access: "members", layout: 2, members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] });
             return id;
           };
           const tableRows = async (projectId: string) => owner<{ id: string; position: number; name: string; deleted: boolean }>(
@@ -5284,7 +5829,7 @@ describe("Back Office access at the firm", () => {
           it("moves a firm's rows in batches across requests, readers waiting meanwhile, and brings parked rows with their project's record", async () => {
             const [, memberToken] = await connect("everyone");
             const placed = await project(memberToken), later = randomUUID();
-            await json(await call("POST", "/api/projects", memberToken, { id: later, name: "Akte", scope, access: "org", layout: 2 }), 201);
+            await unrecorded(memberToken, { id: later, scope, access: "org", layout: 2 });
             resetIntakeRateLimits();
             for (let n = 0; n < 3; n++) await row(placed, randomUUID(), { position: n, kind: "cloud", name: `Ordner ${n}`, remote });
             const parked = randomUUID();
@@ -5732,6 +6277,8 @@ describe("Back Office access at the firm", () => {
           // The firm's data set back to a backup (each table's rows of this firm, as a restore leaves them), or a new, empty copy.
           if (req.url?.startsWith("/__fixture/") && ["snapshot", "restore", "empty"].includes(req.url.slice(11))) {
             await restoreFixture(req.url.slice(11));
+            // The record query's fixtures send by protocol 1 to a firm that has every type.
+            if (file.includes("record-query")) await upgradeModel(tokens[0]);
             res.end();
             return;
           }
@@ -5782,6 +6329,16 @@ describe("Back Office access at the firm", () => {
         storage.on = false;
       }
     }, 600_000);
+
+    // Only with a checkout of a released LegalWork from before records (up to 0.3.37), its packages installed, at LEGALWORK_BEFORE_RECORDS.
+    it.skipIf(!process.env.LEGALWORK_BEFORE_RECORDS)("keeps LegalWork before records working beside this one: the real servers of both against the firm (before-records.fixture.ts)", async () => {
+      storage.on = true;
+      try {
+        await runFixture("./before-records.fixture.ts", { released: process.env.LEGALWORK_BEFORE_RECORDS });
+      } finally {
+        storage.on = false;
+      }
+    }, 900_000);
 
     it("keeps LegalWork's desktops, by protocol 2 and by 1, as the firm serves each user (apps/server container-sync.fixture.ts)", async () => {
       await runFixture("container-sync.fixture.ts", { projects: large ? 3000 : 300 });

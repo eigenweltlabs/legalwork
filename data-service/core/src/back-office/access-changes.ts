@@ -177,8 +177,10 @@ export function trackAccess(tx: Tx, orgId: string) {
     });
   };
   const write = async (changed: { recordId: string; readers: BackOfficeReaders }[], seq: number) => {
+    // The time by this service's clock, as a record's `updatedAt`: the old task sync orders by both (old-tasks.ts).
+    const recordedAt = new Date();
     for (const part of chunks(changed)) {
-      await tx.insert(backOfficeAccessChanges).values(part.map(change => ({ orgId, seq, ...change }))).onConflictDoNothing();
+      await tx.insert(backOfficeAccessChanges).values(part.map(change => ({ orgId, seq, recordedAt, ...change }))).onConflictDoNothing();
       await tx.update(backOfficeRecordIndex).set({ syncSeq: sql`GREATEST(${backOfficeRecordIndex.syncSeq}, ${seq})` })
         .where(and(eq(backOfficeRecordIndex.orgId, orgId), inArray(backOfficeRecordIndex.recordId, part.map(change => change.recordId))));
     }

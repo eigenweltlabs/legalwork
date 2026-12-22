@@ -225,6 +225,8 @@ class ProjectItems {
     const id = projectItemRecordId(this.projectId, kind, key);
     const record = this.readable(id), row = this.row(id);
     const version = record && !record.archivedAt ? await this.version(record).catch(() => null) : null;
+    // The firm refused what was written here after this pass settled: as written until the next one compares both.
+    if (version !== null && row && row.written_sha256 !== null && version !== row.written_sha256) return { kind, key, id, record, row, version: null, frozen: row.written_sha256 };
     const frozen = record?.archivedAt || version !== null ? null : row?.written_sha256 ?? row?.confirmed_sha256 ?? null;
     return { kind, key, id, record, row, version, frozen };
   }

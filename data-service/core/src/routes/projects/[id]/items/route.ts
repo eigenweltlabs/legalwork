@@ -1,16 +1,17 @@
 // A project's notes and Tabular Reviews at the firm, one row each, synced by
 // change number as its files are: `GET ?since=` answers what changed after
 // it, deleted ones as tombstones. A write names the content it replaces by
-// its sha256 (`ifSha256`); without one it only creates. Once the firm's model has
-// notes (template 12) they travel as Back Office records instead (refuseOldItemSync).
+// its sha256 (`ifSha256`); without one it only creates. Once the firm's are Back
+// Office records (template 12) it reads and writes those (back-office/old-items.ts).
 
 import { createHash } from "node:crypto";
 import { and, asc, eq, gt, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { db, type Tx } from "../../../../db/client.ts";
-import { backOfficeModels, projectItems, projects } from "../../../../db/schema.ts";
-import { BackOfficeModelSchema, builtInBackOfficeObject } from "../../../../contract/index.ts";
+import { projectItems, projects } from "../../../../db/schema.ts";
+import { deleteItemRecord, ITEM_PAGE, listItemRecords, OLD_ITEMS, putItemRecord } from "../../../../back-office/old-items.ts";
+import { changeContent } from "../../../../back-office/old-sync.ts";
 import { IntakeError, intakeJson } from "../../../../http/errors.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../../http/request.ts";
 import { memberRoute } from "../../../../http/route.ts";
@@ -18,9 +19,6 @@ import { projectFor, Sha256Schema } from "../../../../projects/wire.ts";
 
 export const dynamic = "force-dynamic";
 
-const PAGE_SIZE = 500;
-/** A page stops before its bodies pass this, after its first item. */
-const PAGE_BYTES = 8 * 1024 * 1024;
 /** Reviews run well past the usual 64 KiB. */
 const ITEMS_MAX_JSON_BYTES = 16 * 1024 * 1024;
 const KindSchema = z.enum(["note", "review"]);
@@ -44,18 +42,6 @@ function itemKey(kind: "note" | "review", raw: string): string {
   throw new IntakeError(400, "invalid_request", "invalid key");
 }
 
-/**
- * Once the firm's model has notes, notes and Tabular Reviews are records: LegalWork's old item sync is
- * answered `409 update_required`. Not 426: a LegalWork before records reads a status it does not know as
- * the firm unreachable and stops its whole project round; a 409 it shows as this project's sync problem,
- * keeping its files and what it agreed with the firm.
- */
-async function refuseOldItemSync(orgId: string) {
-  const [root] = await db.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId));
-  if (root && builtInBackOfficeObject(BackOfficeModelSchema.parse(root.model), "notes"))
-    throw new IntakeError(409, "update_required", "Update LegalWork to keep syncing notes and Tabular Reviews.");
-}
-
 const conflict = (row: ItemRow | undefined) => new IntakeError(409, "conflict", "the item changed meanwhile", { item: row ? toItem(row) : null });
 
 /** The item, under the project's row lock: every write takes it, so change numbers follow the order of commits. */
@@ -76,18 +62,19 @@ async function nextItemSeq(tx: Tx, projectId: string): Promise<number> {
  * page at a time (`more`). A `since` the firm never reached lists all again (`reset`).
  */
 export const GET = memberRoute<{ id: string }>("transfer", async (caller, req, { id }) => {
-  await refuseOldItemSync(caller.orgId);
   const project = await projectFor(caller, parseOrThrow(UuidSchema, id, "project id"), "viewer");
   const asked = parseOrThrow(z.coerce.number().int().min(0), new URL(req.url).searchParams.get("since") ?? "0", "since");
+  const records = await listItemRecords(caller, project.id, asked);
+  if (records) return records;
   const reset = asked > project.itemSeq;
   const since = reset ? 0 : asked;
   const changed = and(eq(projectItems.projectId, project.id), gt(projectItems.seq, since), since === 0 ? isNull(projectItems.deletedAt) : undefined);
   const sizes = await db.select({ seq: projectItems.seq, bytes: sql<number>`coalesce(octet_length(${projectItems.body}), 0)` })
-    .from(projectItems).where(changed).orderBy(asc(projectItems.seq)).limit(PAGE_SIZE + 1);
+    .from(projectItems).where(changed).orderBy(asc(projectItems.seq)).limit(ITEM_PAGE.items + 1);
   let count = 0;
-  for (let bytes = 0; count < Math.min(sizes.length, PAGE_SIZE); count++) {
+  for (let bytes = 0; count < Math.min(sizes.length, ITEM_PAGE.items); count++) {
     bytes += Number(sizes[count].bytes);
-    if (count > 0 && bytes > PAGE_BYTES) break;
+    if (count > 0 && bytes > ITEM_PAGE.bytes) break;
   }
   const more = sizes.length > count;
   // Read with the project, before the items: a write in between shows up again next time, never not at all.
@@ -105,34 +92,34 @@ const PutSchema = z.object({
 
 /** Write an item (editors). The same body again changes nothing. */
 export const PUT = memberRoute<{ id: string }>("transfer", async (caller, req, { id }) => {
-  await refuseOldItemSync(caller.orgId);
   const project = await projectFor(caller, parseOrThrow(UuidSchema, id, "project id"), "editor");
   const input = parseOrThrow(PutSchema, await readIntakeJson(req, ITEMS_MAX_JSON_BYTES), "item");
   const key = itemKey(input.kind, input.key);
   const sha256 = createHash("sha256").update(input.body).digest("hex");
-  const { created, item } = await db.transaction(async (tx) => {
+  const { created, item } = await changeContent(caller, "notes", OLD_ITEMS, async (tx, model) => {
+    if (model) return putItemRecord(tx, caller, model, project.id, { ...input, key });
     const current = await lockedItem(tx, project.id, input.kind, key);
     const live = current?.deletedAt === null ? current : undefined;
-    if (live && live.sha256 === sha256) return { created: false, item: live };
+    if (live && live.sha256 === sha256) return { created: false, item: toItem(live) };
     if (input.ifSha256 !== live?.sha256) throw conflict(current);
     const values = { body: input.body, sha256, seq: await nextItemSeq(tx, project.id), updatedBy: caller.userId, updatedAt: new Date(), deletedAt: null };
     const [written] = await tx.insert(projectItems).values({ projectId: project.id, orgId: caller.orgId, kind: input.kind, key, ...values })
       .onConflictDoUpdate({ target: [projectItems.projectId, projectItems.kind, projectItems.key], set: values }).returning();
-    return { created: live === undefined, item: written };
+    return { created: live === undefined, item: toItem(written) };
   });
-  return intakeJson({ item: toItem(item) }, created ? 201 : 200);
+  return intakeJson({ item }, created ? 201 : 200);
 });
 
 /** Delete an item (editors), leaving a tombstone; `ifSha256` only while that is its content. Gone already is fine. */
 export const DELETE = memberRoute<{ id: string }>("transfer", async (caller, req, { id }) => {
-  await refuseOldItemSync(caller.orgId);
   const project = await projectFor(caller, parseOrThrow(UuidSchema, id, "project id"), "editor");
   const search = new URL(req.url).searchParams;
   const kind = parseOrThrow(KindSchema, search.get("kind"), "kind");
   const key = itemKey(kind, search.get("key") ?? "");
   const ifSha256 = search.get("ifSha256");
   const expected = ifSha256 === null ? undefined : parseOrThrow(Sha256Schema, ifSha256, "hash");
-  await db.transaction(async (tx) => {
+  await changeContent(caller, "notes", OLD_ITEMS, async (tx, model) => {
+    if (model) return deleteItemRecord(tx, caller, model, project.id, kind, key, expected);
     const current = await lockedItem(tx, project.id, kind, key);
     if (!current || current.deletedAt !== null) return;
     if (expected !== undefined && expected !== current.sha256) throw conflict(current);

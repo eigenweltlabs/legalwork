@@ -6,6 +6,7 @@ import { db } from "../../db/client.ts";
 import { projectMembers, projects } from "../../db/schema.ts";
 import { projectVisible } from "../../projects/access.ts";
 import { changeProjectSharing, recordFirst, withRecordSharing } from "../../projects/record-sharing.ts";
+import { recordNewProject } from "../../back-office/old-sync.ts";
 import { shareProjectItems, shareProjectTasks } from "../../back-office/task-records.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, requestedMembers } from "../../projects/sharing.ts";
 import {
@@ -192,6 +193,7 @@ async function POSTWithDatabase(req: Request) {
       if (members.length > 0) await tx.insert(projectMembers).values(members.map((member) => ({ projectId: body.id, ...member })));
     }));
 
+    await recordNewProject(caller, body.id);
     // Task, calendar entry, note and review records naming it follow it now if it shares them (task-records.ts).
     await shareProjectTasks(caller, body.id);
     await shareProjectTasks(caller, body.id, "calendarEntries");

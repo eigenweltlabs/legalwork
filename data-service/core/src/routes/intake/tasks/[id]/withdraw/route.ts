@@ -1,8 +1,6 @@
-import { withdrawTasks } from "../../../../../projects/wire.ts";
 import { withTenantRequest, resolveIntakeCaller } from "../../../../../host/index.ts";
-import { refuseOldTaskSync } from "../../../../../back-office/task-records.ts";
-import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../../../../http/errors.ts";
-import { loadVisibleTask } from "../../../../../tasks/wire.ts";
+import { withdrawTask } from "../../../../../back-office/old-tasks.ts";
+import { enforceIntakeRateLimit, intakeErrorResponse, intakeJson } from "../../../../../http/errors.ts";
 import { parseOrThrow, UuidSchema } from "../../../../../http/request.ts";
 
 export const dynamic = "force-dynamic";
@@ -22,15 +20,7 @@ async function POSTWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
-    await refuseOldTaskSync(caller.orgId);
-    const id = parseOrThrow(UuidSchema, (await params).id, "task id");
-
-    const task = await loadVisibleTask(caller, id);
-    if (task === null) throw new IntakeError(404, "not_found", "no such task");
-    if (task.origin !== "desktop" || task.createdByUserId !== caller.userId) {
-      throw new IntakeError(403, "forbidden", "only the member who filed this task can take it off the firm's list");
-    }
-    await withdrawTasks([task.id]);
+    await withdrawTask(caller, parseOrThrow(UuidSchema, (await params).id, "task id"));
     return intakeJson({ ok: true });
   } catch (err) {
     return intakeErrorResponse(err);

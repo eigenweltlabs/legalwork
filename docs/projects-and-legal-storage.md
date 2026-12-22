@@ -114,9 +114,9 @@ project scoped again, `access` org|members with `memberIds`, exactly as on
   `GET /api/projects/:id/items?since=<seq>` → `{ items, seq }` (deleted ones as
   tombstones). `PUT /api/projects/:id/items` `{ kind, key, body, ifSeq? }` →
   409 `{ item }` when `ifSeq` is stale. `DELETE ...items?kind&key&ifSeq`.
-  Replaced from template 12: notes and reviews are Back Office records, and
-  these routes answer `409 update_required` ("Update LegalWork to keep syncing
-  notes and Tabular Reviews."); the firm moved their rows once (`projectItems`).
+  Replaced from template 12: notes and reviews are Back Office records, the
+  firm moved their rows once (`projectItems`), and these routes read and write
+  the records for LegalWork before records (docs/back-office.md).
 
 Project file sync (`project_files`) stays only for projects made before this
 change (legacy layout).
