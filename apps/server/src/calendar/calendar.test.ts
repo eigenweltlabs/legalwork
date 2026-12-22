@@ -142,10 +142,12 @@ describe("calendar storage and RFC5545", () => {
     firm.write(item.id, "calendarEntries", { name: "Theirs" });
     round();
     const mine = db.get("project", item.id);
+    // The whole entry as this computer had it, not only what it changed.
+    expect({ ...mine, title: local.title, ical: "", revision: 0, updatedAt: "" }).toEqual({ ...local, ical: "", revision: 0, updatedAt: "" });
     expect(db.get("project", item.id).title).toBe("Mine"); expect(db.conflicts("project")).toHaveLength(1);
     expect(db.conflicts("project")[0].title).toBe("Theirs");
     expect(() => db.patch("project", item.id, { revision: mine.revision, title: "Again" })).toThrow("Choose which version");
-    expect(db.resolve("project", item.id, mine.revision, "mine").title).toBe("Mine"); expect(db.records.pending("org-calendar")[0].change.baseRevision).toBe(2);
+    expect(db.resolve("project", item.id, mine.revision, "mine")).toMatchObject({ title: "Mine", start: "2026-09-30", kind: "deadline" }); expect(db.records.pending("org-calendar")[0].change.baseRevision).toBe(2);
     expect(db.history("project", item.id).some(item => item.title === "Original")).toBe(true);
     round();
     expect(firm.records.get(item.id)?.values.name).toBe("Mine");

@@ -642,7 +642,9 @@ export class CalendarStore {
       if (!refused || !firm || firm.revision <= change.baseRevision || !projectId) continue;
       // The latest queued version of the entry is this computer's.
       const latest = changes.filter(entry => entry.draft.id === draft.id).at(-1)?.draft ?? draft;
-      const mine = this.itemOf(this.scope, latest, projectId), theirs = this.itemOf(this.scope, firm, projectId);
+      // The queue holds only what changed; the version kept when it was saved here is the whole entry.
+      const saved = this.records.versions(this.scope, draft.id).flatMap(version => BackOfficeRecordSchema.safeParse(version.data).data ?? []).filter(record => record.updatedAt === latest.updatedAt).at(-1);
+      const mine = this.itemOf(this.scope, saved ?? { ...latest, values: { ...firm.values, ...latest.values } }, projectId), theirs = this.itemOf(this.scope, firm, projectId);
       this.transaction(() => {
         if (mine && (!theirs || content(mine) !== content(theirs)))
           this.db.run("INSERT OR REPLACE INTO calendar_record_conflicts (item_id, scope, mine) VALUES (?, ?, ?)", [draft.id, this.scope, JSON.stringify(mine)]);
