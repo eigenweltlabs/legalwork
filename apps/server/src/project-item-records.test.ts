@@ -161,6 +161,42 @@ describe("project items: notes", () => {
     expect(await readNote(anna, copy)).toBe(merged.replace("Dienstag", "Donnerstag"));
   });
 
+  test("the firm's answer to a waiting edit comes in the middle of a pass: the edit is kept as a copy, not overwritten", async () => {
+    const { firm, project, computer, pass, round, sync } = await itemsFirm();
+    const anna = await computer(ANNA, "Anna"), ben = await computer(BEN, "Ben");
+    await writeNote(anna, "# Telefonat\nMontag\n");
+    await sync(anna, ben);
+    await new ReviewStore(anna.path).create(review());
+    await sync(anna);
+    await round(ben);
+    // Ben is offline: his edit waits in the queue.
+    firm.online = false;
+    await writeNote(ben, "# Telefonat\nDonnerstag\n");
+    await pass(ben);
+    firm.online = true;
+    await writeNote(anna, "# Telefonat\nMittwoch\n");
+    await sync(anna);
+    // His next pass has looked at the queue and is at the reviews when his record round brings the refusal.
+    const answer = firm.answer.bind(firm);
+    let reads = 0;
+    firm.answer = async (url, init, userId) => {
+      if (!url.pathname.startsWith("/files/")) return answer(url, init, userId);
+      reads += 1;
+      if (reads === 1) return new Response(null, { status: 500 });
+      if (reads === 2) await round(ben);
+      return answer(url, init, userId);
+    };
+    await pass(ben);
+    firm.answer = answer;
+    expect(reads).toBe(2);
+    await sync(ben, anna);
+    for (const desk of [ben, anna]) {
+      expect(await readNote(desk)).toBe("# Telefonat\nMittwoch\n");
+      expect(await readNote(desk, await copyOf(desk))).toBe("# Telefonat\nDonnerstag\n");
+    }
+    expect((await projectSyncStore(ben.config)).conflicts(project)).toHaveLength(1);
+  });
+
   test("a viewer's edit is kept beside the note and not sent", async () => {
     const { firm, project, computer, sync } = await itemsFirm({ entries: [{ kind: "user", id: BEN, role: "view" }], follows: false });
     const anna = await computer(ANNA, "Anna"), ben = await computer(BEN, "Ben");
