@@ -70,7 +70,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STATUS = { open: "Open", in_progress: "In progress", done: "Done", cancelled: "Cancelled" } as const;
 const PRIORITY = ["No priority", "Urgent", "High", "Medium", "Low"] as const;
 /** Link fields of a task, by the type of the record linked (a link to another type is not carried over). */
-const LINK_FIELDS: readonly string[] = ["matters", "clients", "people", "companies"];
+export const LINK_FIELDS: readonly string[] = ["matters", "clients", "people", "companies"];
 
 /** The firm-only fields (BACK_OFFICE_FIRM_ONLY_FIELDS) this change sets to something other than what the record has. */
 export function firmOnlyChanges(objectId: string, fields: readonly string[], values: Record<string, BackOfficeValue>, existing?: Record<string, BackOfficeValue>) {

@@ -69,6 +69,12 @@ async function visible(tx: Tx, caller: Pick<DataCaller, "orgId" | "userId">, mod
   });
 }
 
+/** Of the task records `ids` those the caller has on their list, by id; none in the trash. */
+export async function visibleTaskRecords(tx: Tx, caller: DataCaller, model: BackOfficeModel, ids: string[]) {
+  const found = ids.length ? await visible(tx, caller, model, await select(tx, caller.orgId, sql`i.archived_at IS NULL AND i.record_id = ANY(${sql.param(ids)}::uuid[])`, sql`i.record_id`, ids.length)) : [];
+  return new Map(found.map(({ task, record, role }) => [task.id, { record, role }]));
+}
+
 /** The task `id` if the caller sees it, as a record or, before the firm has those, as the old row. */
 export async function findTask(caller: DataCaller, id: string): Promise<FoundTask | null> {
   return db.transaction(async tx => {

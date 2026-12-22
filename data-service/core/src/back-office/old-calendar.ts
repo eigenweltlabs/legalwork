@@ -21,7 +21,7 @@ import { backfilledEntry, calendarItems, entryValues, storeIcal, visibleCalendar
 import { ensureProjectRecord, recordModel, rolesOn } from "./old-sync.ts";
 import { parseDirectoryRecord } from "./permissions.ts";
 import { erasedRecord, recordsById } from "./sync-page.ts";
-import { memberContacts, projectTaskIds, TEXT_MAX, writeContentRecord } from "./task-records.ts";
+import { memberContacts, projectTaskIds, sharedProjects, TEXT_MAX, writeContentRecord } from "./task-records.ts";
 
 const OBJECT = "calendarEntries";
 /** The signed history's action for what the old calendar route writes. */
@@ -52,6 +52,17 @@ export async function listCalendarRecords(caller: DataCaller, projectId: string,
     const earlier = await earlierRevisions(tx, projectId, entries.map(entry => entry.item.id));
     return entries.map(({ item }) => wire(item, earlier.get(item.id) ?? 0, scope));
   });
+}
+
+/** Of the calendar entry records `ids` the deadlines the caller reads in projects that share their calendar, by id; none removed. */
+export async function visibleDeadlineRecords(tx: Tx, caller: DataCaller, model: BackOfficeModel, ids: string[]) {
+  const records = (await recordsById(tx, caller.orgId, ids)).filter(record => record.objectId === OBJECT && !record.archivedAt && record.values.kind === "Deadline");
+  const shared = await sharedProjects(tx, caller.orgId, records.flatMap(record => typeof record.values.project === "string" ? [record.values.project] : []), OBJECT);
+  const roles = await rolesOn(tx, caller, model, records);
+  return new Map(records.flatMap(record => {
+    const role = roles.get(record.id);
+    return role && shared.has(String(record.values.project).toLowerCase()) ? [[record.id, { record, role }] as const] : [];
+  }));
 }
 
 /** Whether two records say the same in these fields: no value, an empty one and an unset switch are one. */

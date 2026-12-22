@@ -4352,14 +4352,53 @@ describe("Back Office access at the firm", () => {
           expect(synced.items.map((item) => item.taskIds)).toEqual([[due.id]]);
         });
 
-        it("takes and serves no task links once the model has tasks: they are the record's fields; a deadline's links stay", async () => {
-          const [, memberToken] = await connect("everyone");
-          const client = await saved(memberToken, create("clients", { name: "Mandantin" }));
-          const made = await saved(memberToken, create("tasks", { name: "Frist", ...values }));
-          await owner("INSERT INTO native_record_links (org_id, kind, source_id, project_key, record_id, present) VALUES ($1, 'task', $2, '', $3, true)", [orgId, made.id, client.id]);
-          const linked = await json<{ links: unknown[]; accepted: string[] }>(await call("POST", "/api/back-office/native-links", memberToken,
-            { changes: [{ kind: "task", sourceId: made.id, projectKey: "", recordId: client.id, stamp: randomUUID(), present: true }] }));
-          expect(linked).toEqual({ links: [], accepted: [] });
+        it("takes and serves the task links of LegalWork before records on the task records' fields: added and removed by both versions, a lost answer, who only views the task", async () => {
+          const [adminToken, memberToken, thirdToken] = await connect("everyone");
+          const client = await saved(memberToken, create("clients", { name: "Mandantin" })), matter = await saved(memberToken, create("matters", { name: "Akte" }));
+          const [placed, closed] = [randomUUID(), randomUUID()];
+          await json(await call("POST", "/api/projects", memberToken, { id: placed, name: "Akte", scope, access: "members", members: [{ userId: admin, role: "editor" }, { userId: third, role: "viewer" }] }), 201);
+          await json(await call("POST", "/api/projects", memberToken, { id: closed, name: "Meine", scope, access: "members" }), 201);
+          const made = await saved(memberToken, create("tasks", { name: "Frist", project: placed, clients: [client.id], ...values }));
+          const alone = await saved(memberToken, create("tasks", { name: "Nur meins", project: closed, matters: [matter.id], ...values }));
+          resetIntakeRateLimits();
+          /** Its round, as LegalWork 0.3.37 sends it (native-links.ts). */
+          const round = (bearer: string, ...changes: unknown[]) => call("POST", "/api/back-office/native-links", bearer, { changes, generations: true });
+          const links = async (bearer: string, ...changes: unknown[]) => {
+            const answer = await json<{ links: { sourceId: string; recordId: string }[]; accepted: string[]; states: unknown[] }>(await round(bearer, ...changes));
+            expect(answer.states).toEqual(answer.links.map((entry) => ({ ...entry, present: true, generation: null })));
+            return { accepted: answer.accepted, links: answer.links.map((entry) => `${entry.sourceId} ${entry.recordId}`).sort() };
+          };
+          const link = (recordId: string, present: boolean, extra: { [key: string]: unknown } = {}) => ({ kind: "task", sourceId: made.id, projectKey: "", recordId, stamp: randomUUID(), present, generation: null, ...extra });
+          const [toClient, toMatter, own] = [`${made.id} ${client.id}`, `${made.id} ${matter.id}`, `${alone.id} ${matter.id}`];
+          expect(await links(memberToken)).toEqual({ accepted: [], links: [toClient, own].sort() });
+          expect(await links(thirdToken)).toEqual({ accepted: [], links: [toClient] });
+
+          const added = link(matter.id, true, { generation: randomUUID() });
+          expect(await links(adminToken, added)).toEqual({ accepted: [added.stamp], links: [toClient, toMatter].sort() });
+          const task = async () => (await records("tasks")).get(made.id);
+          expect(await task()).toMatchObject({ revision: 2, values: { clients: [client.id], matters: [matter.id], project: placed } });
+          // Removed by a newer computer; the addition sent again (its answer was lost) does not bring it back.
+          const now = await task();
+          if (!now) throw new Error("not stored");
+          await saved(memberToken, edit(now, { values: { matters: null } }));
+          expect(await links(adminToken, added)).toEqual({ accepted: [added.stamp], links: [toClient] });
+          expect((await task())?.revision).toBe(3);
+          // Two changes in one round are one change of the record.
+          const [away, back] = [link(client.id, false), link(matter.id, true)];
+          expect(await links(memberToken, away, back)).toEqual({ accepted: [away.stamp, back.stamp], links: [own, toMatter].sort() });
+          expect((await task())?.values).toMatchObject({ matters: [matter.id] });
+          expect((await task())?.values).not.toHaveProperty("clients");
+          expect((await task())?.revision).toBe(4);
+          resetIntakeRateLimits();
+          // Who only views the task: taken and not written, so their computer shows the firm's links again. A task they do not see: theirs stays queued.
+          const [viewed, hidden] = [link(client.id, true), link(client.id, true, { sourceId: alone.id })];
+          expect(await links(thirdToken, viewed, hidden)).toEqual({ accepted: [viewed.stamp], links: [toMatter] });
+          expect((await task())?.revision).toBe(4);
+          // In the trash it has none; and while the firm moves its tasks the computer waits.
+          await saved(memberToken, edit({ ...now, revision: 4 }, { archivedAt: now.updatedAt }, ["archive"]));
+          expect(await links(memberToken)).toEqual({ accepted: [], links: [own] });
+          await owner("DELETE FROM back_office_backfills WHERE org_id = $1 AND name = 'tasks'", [orgId]);
+          await json(await round(memberToken), 409);
         });
       });
 
@@ -4449,9 +4488,15 @@ describe("Back Office access at the firm", () => {
             expect((await call("POST", `/api/projects/${placed}/calendar`, memberToken, { items: [] })).status).toBe(404);
             await sync(memberToken);
             resetIntakeRateLimits();
-            const linked = await json<{ links: unknown[]; accepted: string[] }>(await call("POST", "/api/back-office/native-links", memberToken,
-              { changes: [{ kind: "deadline", sourceId: deadline.id, projectKey: placed, recordId: matter.id, stamp: randomUUID(), present: true }] }));
-            expect(linked).toEqual({ links: [], accepted: [] });
+            // Its links as they were too: the matter from its field, the project (no field takes one) from its row. A change of one is the field's.
+            const link = { kind: "deadline", sourceId: deadline.id, projectKey: placed, recordId: matter.id }, stamp = randomUUID();
+            const links = async (...changes: unknown[]) => {
+              const answer = await json<{ links: { recordId: string }[]; accepted: string[] }>(await call("POST", "/api/back-office/native-links", memberToken, { changes, generations: true }));
+              return { accepted: answer.accepted, links: answer.links.sort((a, b) => a.recordId === placed ? 1 : b.recordId === placed ? -1 : 0) };
+            };
+            expect(await links()).toEqual({ accepted: [], links: [link, { ...link, recordId: placed }] });
+            expect(await links({ ...link, stamp, present: false })).toEqual({ accepted: [stamp], links: [{ ...link, recordId: placed }] });
+            expect((await records("calendarEntries")).get(deadline.id)?.values).not.toHaveProperty("matters");
           } finally {
             storage.on = false;
           }
