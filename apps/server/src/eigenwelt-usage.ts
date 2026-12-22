@@ -1,5 +1,5 @@
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
-import { eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
+import { eigenweltConnectionPlatformUrl, LEGALWORK_CLIENT_HEADERS } from "./eigenwelt-endpoints.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ApiError } from "./errors.js";
 import type { ServerConfig } from "./types.js";
@@ -14,7 +14,7 @@ export async function eigenweltUsageRequest(config: ServerConfig, body?: unknown
   try {
     response = await fetch(`${eigenweltConnectionPlatformUrl(connection)}/api/usage-control`, {
       redirect: "error", method: body === undefined ? "GET" : "POST", signal: AbortSignal.timeout(30_000),
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch { throw new ApiError(502, "usage_unavailable", "Usage controls are temporarily unavailable."); }

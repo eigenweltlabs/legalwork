@@ -1,5 +1,5 @@
 import { EIGENWELT_LEGACY_GATEWAY_URL } from "./native-shared-values.js";
-import { eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
+import { eigenweltConnectionPlatformUrl, LEGALWORK_CLIENT_HEADERS } from "./eigenwelt-endpoints.js";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -113,7 +113,7 @@ async function managedProvider(config: ServerConfig, signal?: AbortSignal, selec
   let response: Response;
   try {
     response = await fetch(`${eigenweltConnectionPlatformUrl(connection)}/api/desktop/systemone`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${token}` },
       redirect: "error",
       signal: AbortSignal.any([
         ...(signal ? [signal] : []),

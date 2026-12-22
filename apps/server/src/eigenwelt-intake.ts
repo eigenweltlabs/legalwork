@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from "./platform-answer-timeout.js";
 import { ApiError } from "./errors.js";
 import { billingUnavailable } from "./back-office/billing-online.js";
-import { eigenweltDataTarget } from "./eigenwelt-endpoints.js";
+import { eigenweltDataTarget, LEGALWORK_CLIENT_HEADERS } from "./eigenwelt-endpoints.js";
 
 /**
  * Client for the Eigenwelt platform "Intake" — the firm's shared inbox, where
@@ -164,6 +164,7 @@ async function intakeSend(
       // hand back an HTML page with a 200.
       redirect: "manual",
       headers: {
+        ...LEGALWORK_CLIENT_HEADERS,
         Authorization: `Bearer ${client.platformToken}`,
         Accept: init.accept ?? "application/json",
         ...(requestId ? { "X-Request-Id": requestId } : {}),

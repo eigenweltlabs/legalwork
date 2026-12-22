@@ -1,5 +1,6 @@
 import {
   eigenweltConnectionIdentityUrl, eigenweltConnectionPlatformUrl, eigenweltDataTarget, eigenweltRefreshPlatformUrl,
+  LEGALWORK_CLIENT_HEADERS,
 } from "./eigenwelt-endpoints.js";
 /** Desktop refresh recovery. The request ID is saved before sending and kept
  * until the rotated credentials are saved, so retries survive sleep/restarts. */
@@ -213,7 +214,7 @@ async function doRefresh(config: ServerConfig, conn: EigenweltConnection): Promi
   const platformUrl = eigenweltConnectionPlatformUrl(conn);
   try {
     response = await fetch(`${platformUrl}/api/desktop/refresh`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { ...LEGALWORK_CLIENT_HEADERS, "Content-Type": "application/json" },
       body: JSON.stringify({ refreshToken: conn.refreshToken, requestId }),
       signal, redirect: "error",
     });
@@ -334,7 +335,7 @@ export async function revokeEigenweltConnection(config: ServerConfig): Promise<v
   if (conn.refreshToken) {
     try {
       const response = await fetch(`${eigenweltConnectionPlatformUrl(conn)}/api/desktop/revoke`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { ...LEGALWORK_CLIENT_HEADERS, "Content-Type": "application/json" },
         body: JSON.stringify({ refreshToken: conn.refreshToken }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: "error",
       });

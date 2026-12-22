@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { WikiSharingInput, WikiTeamOverview, WikiTeamRecord, WikiTeamSyncSettings } from "@legalwork/types/wiki";
-import { eigenweltDataTarget } from "../eigenwelt-endpoints.js";
+import { eigenweltDataTarget, LEGALWORK_CLIENT_HEADERS } from "../eigenwelt-endpoints.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import { ApiError } from "../errors.js";
@@ -56,7 +56,7 @@ export class WikiTeamClient {
     try {
       response = await fetch(`${identity.platformURL}${path}`, {
         method, redirect: "error", signal: AbortSignal.timeout(15_000),
-        headers: { Authorization: `Bearer ${identity.token}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+        headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${identity.token}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch { throw new ApiError(503, "wiki_team_unavailable", "Team wiki sharing is unavailable. Local files are retained."); }

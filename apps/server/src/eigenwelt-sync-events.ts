@@ -1,3 +1,4 @@
+import { LEGALWORK_CLIENT_HEADERS } from "./eigenwelt-endpoints.js";
 import { pokeBackOffice, scheduleBackOfficeSync } from "./back-office/sync.js";
 import { serverSentEvents, syncPokeOf, type SyncPoke } from "./sync-events.js";
 
@@ -205,7 +206,7 @@ export function startSyncEvents(
         const url = `${client.platformURL}/api/sync/events`;
         address = url;
         const response = await (options.fetch ?? fetch)(url, {
-          headers: { Authorization: `Bearer ${client.platformToken}`, Accept: "text/event-stream" },
+          headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${client.platformToken}`, Accept: "text/event-stream" },
           signal: AbortSignal.any([signal, silent.signal]),
         });
         notePlatformAnswer(url);

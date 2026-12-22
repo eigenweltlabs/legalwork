@@ -5,7 +5,7 @@ import {
   connectorConnectionSchema, connectorDefinitions, connectorTokenSchema, type ConnectorConnection,
 } from "./schema.js";
 import { ApiError } from "../errors.js";
-import { eigenweltConnectionIdentityUrl, eigenweltConnectionPlatformUrl } from "../eigenwelt-endpoints.js";
+import { eigenweltConnectionIdentityUrl, eigenweltConnectionPlatformUrl, LEGALWORK_CLIENT_HEADERS } from "../eigenwelt-endpoints.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import type { ServerConfig } from "../types.js";
@@ -42,7 +42,7 @@ async function brokerRequest(config: ServerConfig, method: string, path: string,
     try {
       return await fetch(`${credentials.platformURL}/api/connectors${path}`, {
         method, redirect: "error", signal: AbortSignal.timeout(35_000),
-        headers: { Authorization: `Bearer ${credentials.token}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+        headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${credentials.token}`, Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch {

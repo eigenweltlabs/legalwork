@@ -1,3 +1,4 @@
+import { LEGALWORK_CLIENT_HEADERS } from "../eigenwelt-endpoints.js";
 import { open } from "node:fs/promises";
 import type {
   DmsAccess, DmsAuditEntry, DmsFile, DmsFileInfo, DmsFolder, DmsFolderInfo, DmsInherited, DmsLimitedFolder, DmsListing, DmsRecord, DmsRecordFolders, DmsRevision, DmsSharingInput, DmsTrashItem, DmsTree,
@@ -135,7 +136,7 @@ export function dmsClient(client: IntakeClient): LegalStorage {
   async function exchange(path: string, body: unknown): Promise<unknown> {
     const response = await fetch(`${client.platformURL}/api/dms${path}`, {
       method: "POST", redirect: "manual", signal: within(15_000), body: JSON.stringify(body),
-      headers: { Authorization: `Bearer ${client.platformToken}`, Accept: "application/json", "Content-Type": "application/json" },
+      headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${client.platformToken}`, Accept: "application/json", "Content-Type": "application/json" },
     }).catch(() => {
       throw new ApiError(502, "intake_unreachable", "Could not reach LegalStorage.");
     });
