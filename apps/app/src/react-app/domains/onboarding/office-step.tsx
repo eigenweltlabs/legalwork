@@ -81,6 +81,7 @@ export function OfficeStep(props: {
         }
         const detected = status.apps.filter((app) => app.installed);
         if (detected.length === 0) {
+          captureAnalyticsEvent("office_apps_not_found", { reason: status.notFoundReason, surface: "onboarding" });
           props.onDone("unavailable");
           return;
         }

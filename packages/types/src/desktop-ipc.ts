@@ -286,6 +286,13 @@ export type OfficeAddinAppStatus = {
   manifestInstalled: boolean;
 };
 
+/**
+ * Why an Office app was not found: Windows has no registry entry for it, its
+ * entry points to a missing file, or the registry could not be read; macOS has
+ * no data folder for it (not installed, or never opened by this user).
+ */
+export type OfficeNotFoundReason = "not_registered" | "file_missing" | "registry_error" | "no_data_folder";
+
 export type OfficeAddinStatus = {
   /** The current platform supports installing the add-in (macOS and Windows). */
   supported: boolean;
@@ -313,6 +320,8 @@ export type OfficeAddinStatus = {
   /** The built task pane bundle is available to serve. */
   paneBundlePresent: boolean;
   apps: OfficeAddinAppStatus[];
+  /** Set when no Office app was found at all: why Word was not. */
+  notFoundReason: OfficeNotFoundReason | null;
 };
 
 export type OfficeAddinActionResult = {
