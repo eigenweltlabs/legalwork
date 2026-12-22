@@ -1537,9 +1537,14 @@ describe("Back Office access at the firm", () => {
       expect(page.conflicts).toEqual([]);
       model = page.model;
       expect(model.revision).toBeGreaterThan(old.revision);
-      for (const id of [client.data.id, task]) {
-        expect(await readable(id)).toEqual([1, 1, 1, 1]);
-        expect(await modelFirst(id)).toBe(true);
+      expect(await readable(client.data.id)).toEqual([1, 1, 1, 1]);
+      expect(await modelFirst(client.data.id)).toBe(true);
+      // A task keeps plain versions, its first one from the move on: nothing of it is signed.
+      expect(await readable(task)).toEqual([0, 0, 0, 0]);
+      for (const bearer of [await token(member), await token(admin)]) {
+        resetIntakeRateLimits();
+        const { items } = await (await call("GET", `/api/back-office/history?type=record&id=${task}&plainVersions=true`, bearer)).json();
+        expect(items).toEqual([expect.objectContaining({ source: "versions", before: null, after: expect.objectContaining({ id: task, revision: 1, values: expect.objectContaining({ name: "Aus 0.3.2" }) }) })]);
       }
     });
 
