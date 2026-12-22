@@ -6325,6 +6325,16 @@ describe("Back Office access at the firm", () => {
       }
     }, 600_000);
 
+    // Only with a checkout of a released LegalWork from before records (up to 0.3.37), its packages installed, at LEGALWORK_BEFORE_RECORDS.
+    it.skipIf(!process.env.LEGALWORK_BEFORE_RECORDS)("keeps LegalWork before records working beside this one: the real servers of both against the firm (before-records.fixture.ts)", async () => {
+      storage.on = true;
+      try {
+        await runFixture("./before-records.fixture.ts", { released: process.env.LEGALWORK_BEFORE_RECORDS });
+      } finally {
+        storage.on = false;
+      }
+    }, 900_000);
+
     it("keeps LegalWork's desktops, by protocol 2 and by 1, as the firm serves each user (apps/server container-sync.fixture.ts)", async () => {
       await runFixture("container-sync.fixture.ts", { projects: large ? 3000 : 300 });
     }, 600_000);

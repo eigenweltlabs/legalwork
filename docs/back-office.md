@@ -210,7 +210,10 @@ LegalWork up to 0.3.37 has no project, task, calendar entry, note or Tabular Rev
 - **Withdrawn.** A task taken off the firm's list by an old computer, or by stopping its project, stays on the owner's computer; its record is theirs alone, and the old row (`withdrawn_at`) keeps it from coming back to them.
 - **When.** A change by an old computer reaches everyone at once. A change made as a record reaches an old computer within five minutes, at its next round.
 - **While the rows move** the old routes answer `409 conflict` (the calendar `404`, at which an old computer goes on with its round); it tries again with its next round.
+- **In its Back Office** an old computer lists the types it does not know (projects, tasks, calendar entries, notes, Tabular Reviews and the ones only for sync) as tables under **More** once the firm has moved. A data model saved there keeps them, their fields and the access rules.
 - Folder connections: `/api/projects/:id/folders` ("Folder connections" above). Moving older projects to layout 2 is separate and needs every computer updated ("Older projects to layout 2").
+
+Test both versions together with a checkout of the released one, its packages installed: `LEGALWORK_BEFORE_RECORDS=<checkout> TEST_DATABASE_URL=… pnpm --filter @legalwork/data-service test:integration -t "beside this one"`. `before-records.fixture.ts` runs their real servers against the firm: the released version alone, the move, work and offline changes on both sides, switches, a stop and a new start, Back Office, new computers.
 
 ## A firm's own type under a built-in id
 
