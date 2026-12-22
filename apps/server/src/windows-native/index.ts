@@ -23,6 +23,10 @@ export type WindowsNative = {
   registrySubkeys(root: RegistryRoot, key: string): string[] | null;
   /** A string value (REG_EXPAND_SZ expanded), or null when the key or value is missing or not a string. */
   registryString(root: RegistryRoot, key: string, name: string): string | null;
+  /** Writes a string value (REG_SZ) for the signed-in user (HKCU), creating the key when missing. */
+  setUserRegistryString(key: string, name: string, value: string): void;
+  /** Deletes a value of the signed-in user (HKCU); already gone is fine. */
+  deleteUserRegistryValue(key: string, name: string): void;
   /** The signed-in user's SID, e.g. `S-1-5-21-…`. */
   currentUserSid(): string;
   /** Cloud Files API: whether `path` lies under a registered sync root. Throws on unexpected errors. */
@@ -138,6 +142,10 @@ function createBindings(koffi: Koffi): WindowsNative {
     advapi32.func("int32 __stdcall RegEnumKeyExW(intptr_t key, uint32 index, void *name, _Inout_ uint32 *length, void *reserved, void *className, void *classLength, void *written)");
   const RegQueryValueExW: (key: number, name: string, reserved: null, type: [number], data: Buffer | null, size: [number]) => number =
     advapi32.func("int32 __stdcall RegQueryValueExW(intptr_t key, str16 name, void *reserved, _Out_ uint32 *type, void *data, _Inout_ uint32 *size)");
+  const RegSetKeyValueW: (root: number, key: string, name: string, type: number, data: Buffer, size: number) => number =
+    advapi32.func("int32 __stdcall RegSetKeyValueW(intptr_t root, str16 key, str16 name, uint32 type, void *data, uint32 size)");
+  const RegDeleteKeyValueW: (root: number, key: string, name: string) => number =
+    advapi32.func("int32 __stdcall RegDeleteKeyValueW(intptr_t root, str16 key, str16 name)");
   const OpenProcessToken: (process: number, access: number, token: [number]) => number =
     advapi32.func("int __stdcall OpenProcessToken(intptr_t process, uint32 access, _Out_ intptr_t *token)");
   const GetTokenInformation: (token: number, informationClass: number, data: Buffer, size: number, written: [number]) => number =
@@ -199,6 +207,17 @@ function createBindings(koffi: Koffi): WindowsNative {
           return type[0] === REG_EXPAND_SZ ? expandEnvironment(text) : text;
         }
       });
+    },
+
+    setUserRegistryString(key, name, value) {
+      const data = Buffer.from(`${value}\0`, "utf16le");
+      const status = RegSetKeyValueW(ROOTS.HKCU, key, name, REG_SZ, data, data.length);
+      if (status !== ERROR_SUCCESS) throw Object.assign(new Error(`Could not write registry value (${status})`), { code: status });
+    },
+
+    deleteUserRegistryValue(key, name) {
+      const status = RegDeleteKeyValueW(ROOTS.HKCU, key, name);
+      if (status !== ERROR_SUCCESS && status !== ERROR_FILE_NOT_FOUND) throw Object.assign(new Error(`Could not delete registry value (${status})`), { code: status });
     },
 
     currentUserSid() {

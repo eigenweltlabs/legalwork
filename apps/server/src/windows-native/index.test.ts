@@ -35,6 +35,12 @@ test.skipIf(process.platform !== "win32")("reads Windows facts without starting 
   expect(native.currentUserSid()).toMatch(/^S-1-5-/);
   expect(native.registrySubkeys("HKCU", "Software\\LegalWork-missing-key-test")).toBeNull();
   expect(native.registryString("HKCU", "Environment", "LegalWork-missing-value-test")).toBeNull();
+  const value = `LegalWork-test-${process.pid}`;
+  native.setUserRegistryString("Software\\LegalWork-test", value, "C:\\Müller\\Größe.xml");
+  expect(native.registryString("HKCU", "Software\\LegalWork-test", value)).toBe("C:\\Müller\\Größe.xml");
+  native.deleteUserRegistryValue("Software\\LegalWork-test", value);
+  native.deleteUserRegistryValue("Software\\LegalWork-test", value);
+  expect(native.registryString("HKCU", "Software\\LegalWork-test", value)).toBeNull();
   const local = await mkdtemp(join(tmpdir(), "LegalWork-native-"));
   try {
     expect(native.isUnderCloudSyncRoot(local)).toBe(false);
