@@ -60,7 +60,8 @@ import { memberContactId, memberSource, verifiedTimekeeper } from "./timesheet-s
 export const INTAKE_OWNER = "firm:intake";
 /** The attachment a description longer than a record's text keeps it whole in (as LegalWork's migration names it). */
 export const FULL_DESCRIPTION_FILENAME = "Description (full).md";
-const TEXT_MAX = 16000;
+/** The longest text a record's value holds. */
+export const TEXT_MAX = 16000;
 const TITLE_MAX = 500;
 const BATCH = 500;
 /** One backfill batch, and how long one request moves records (a firm with more carries on in the next); tests set them lower. */
@@ -174,30 +175,36 @@ export type BackfillContext = {
   attachmentCount: number;
 };
 
+const cut = (value: string | null, max = TEXT_MAX) => value ? value.slice(0, max) : null;
+const iso = (value: Date | null) => value?.toISOString() ?? null;
+
+/** What members write of a task, from its row, as its record's values (null: none); its assignee and project need the firm's records. */
+export const taskValues = (row: Pick<IntakeTask, "title" | "description" | "status" | "priority" | "dueDate" | "dueDateDay" | "tags" | "lastLocalRunAt">) => ({
+  name: row.title.trim().slice(0, TITLE_MAX) || "Task",
+  description: cut(row.description),
+  status: STATUS[row.status],
+  priority: PRIORITY[toPriority(row.priority)],
+  dueDate: taskDueDateWire(row.dueDateDay, row.dueDate),
+  tags: row.tags.filter(tag => typeof tag === "string" && tag).map(tag => tag.slice(0, 200)).slice(0, 1000),
+  lastLocalRunAt: iso(row.lastLocalRunAt),
+});
+
 /** One `intake_tasks` row as a task record (same id), as LegalWork's own migration maps a task. */
 export function backfilledTask(row: IntakeTask, context: BackfillContext): BackOfficeRecord {
-  const text = (value: string | null, max = TEXT_MAX) => value ? value.slice(0, max) : null;
-  const iso = (value: Date | null) => value?.toISOString() ?? null;
   const links: Record<string, string[]> = {};
   for (const link of context.links) links[link.fieldId] = [...new Set([...links[link.fieldId] ?? [], link.id])];
   const all: Record<string, BackOfficeValue> = {
-    name: row.title.trim().slice(0, TITLE_MAX) || "Task",
-    description: text(row.description),
-    status: STATUS[row.status],
-    priority: PRIORITY[toPriority(row.priority)],
-    dueDate: taskDueDateWire(row.dueDateDay, row.dueDate),
+    ...taskValues(row),
     assignee: context.assignee?.contactId ?? null,
     project: context.project,
     ...links,
-    tags: row.tags.filter(tag => typeof tag === "string" && tag).map(tag => tag.slice(0, 200)).slice(0, 1000),
     origin: row.origin === "intake" ? "Intake" : "Desktop",
     intakeEndpointId: row.endpointId,
-    intakeEndpointName: text(context.endpoint?.name ?? null),
-    assignmentNote: text(row.assignmentNote),
+    intakeEndpointName: cut(context.endpoint?.name ?? null),
+    assignmentNote: cut(row.assignmentNote),
     workflowHubItemId: row.workflowHubItemId,
     workflowVersion: row.workflowVersion,
-    cloudRunId: text(row.cloudRunId),
-    lastLocalRunAt: iso(row.lastLocalRunAt),
+    cloudRunId: cut(row.cloudRunId),
     noteCount: context.noteCount,
     attachmentCount: context.attachmentCount,
   };
@@ -368,31 +375,47 @@ export async function taskCounts(tx: Tx, orgId: string, taskId: string) {
 }
 
 /**
- * Writes `values` over the task record `taskId` as the firm (null removes one), with `made` (new
- * member contacts) beside it and its sharing derived again: a new revision at the model's next
- * cursor, with the readers it changes tracked. Nothing when the values are so already. In a
- * signed transaction (withBackOfficeRevisions), as whoever that names.
+ * Writes `next` (its values and archive; a new record's owner and times too) over the record `existing`, or as
+ * a new one, as the firm: a new revision at the model's next cursor, with `made` (new member contacts) beside it,
+ * its sharing derived again (`sharing`: `new` as a new record's, or the one given) and the readers it changes
+ * tracked. For a project's content: tasks, calendar entries, notes and reviews; null when the firm's model has
+ * no such type. In a signed transaction (withBackOfficeRevisions), as whoever that names.
  */
-export async function writeTask(tx: Tx, orgId: string, taskId: string, values: Record<string, BackOfficeValue | null>, made: BackOfficeRecord[] = []) {
+export async function writeContentRecord(tx: Tx, orgId: string, next: BackOfficeRecord, { existing, made = [], sharing }: {
+  existing?: BackOfficeRecord; made?: BackOfficeRecord[]; sharing?: "new" | BackOfficeSharing } = {}) {
   const [root] = await tx.select().from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId)).for("update");
-  if (!root) return;
-  const model = BackOfficeModelSchema.parse(root.model);
-  const object = builtInBackOfficeObject(model, "tasks");
-  const [existing] = await recordsById(tx, orgId, [taskId]);
-  if (!object || existing?.objectId !== "tasks") return;
-  const next = Object.fromEntries(Object.entries({ ...existing.values, ...values }).filter((entry): entry is [string, BackOfficeValue] => entry[1] !== null));
-  if (canonicalBackOfficeAudit(next) === canonicalBackOfficeAudit(existing.values)) return;
-  validateBackOfficeValues(object, next);
+  const model = root && BackOfficeModelSchema.parse(root.model);
+  const object = model && builtInBackOfficeObject(model, next.objectId);
+  if (!model || !object) return null;
+  const values = Object.fromEntries(Object.entries(next.values).filter(([, value]) => value !== null));
+  validateBackOfficeValues(object, values);
   const seq = root.cursor + 1;
   if (made.length) await tx.insert(backOfficeRecords).values(made.map(record => ({ orgId, id: record.id, objectId: record.objectId, data: record, revision: record.revision, seq })))
     .onConflictDoNothing();
-  const parsed = BackOfficeRecordSchema.parse({ ...existing, values: next, revision: existing.revision + 1, updatedAt: new Date().toISOString() });
-  const record = await intakeOutOfProject(tx, orgId, object, parsed) ?? withBackOfficeSharing(parsed, await firmTaskSharing(tx, orgId, object, parsed, existing));
+  const parsed = BackOfficeRecordSchema.parse({ ...next, values, revision: (existing?.revision ?? 0) + 1, updatedAt: new Date().toISOString() });
+  const record = typeof sharing === "object" ? withBackOfficeSharing(parsed, sharing) : await intakeOutOfProject(tx, orgId, object, parsed)
+    ?? withBackOfficeSharing(parsed, await firmTaskSharing(tx, orgId, object, parsed, sharing === "new" ? undefined : existing));
   const access = trackAccess(tx, orgId);
   if (mayChangeAccess(model, existing, record)) await access.note(model, [record]);
-  await tx.update(backOfficeRecords).set({ data: record, revision: record.revision, seq }).where(and(eq(backOfficeRecords.orgId, orgId), eq(backOfficeRecords.id, taskId)));
+  await tx.insert(backOfficeRecords).values({ orgId, id: record.id, objectId: record.objectId, data: record, revision: record.revision, seq })
+    .onConflictDoUpdate({ target: [backOfficeRecords.orgId, backOfficeRecords.id], set: { data: record, revision: record.revision, seq } });
+  // Protocol 1 reads the directory again, as after any change of who reads what.
+  if (existing && !sameBackOfficeSharing(backOfficeSharing(existing), backOfficeSharing(record)))
+    await tx.insert(backOfficeOperations).values({ orgId, id: randomUUID(), userId: sql`current_setting('app.back_office_actor')::jsonb->>'id'`, hash: "content.sharing", result: { cursor: seq, reauthorize: true } });
   await tx.update(backOfficeModels).set({ cursor: seq }).where(eq(backOfficeModels.orgId, orgId));
   await access.finish(model, seq);
+  return record;
+}
+
+/**
+ * Writes `values` over the task record `taskId` as the firm (null removes one; writeContentRecord), with `made`
+ * beside it. Nothing when the values are so already, or without the record.
+ */
+export async function writeTask(tx: Tx, orgId: string, taskId: string, values: Record<string, BackOfficeValue | null>, made: BackOfficeRecord[] = []) {
+  const [existing] = await recordsById(tx, orgId, [taskId]);
+  if (existing?.objectId !== "tasks") return;
+  const next = Object.fromEntries(Object.entries({ ...existing.values, ...values }).filter((entry): entry is [string, BackOfficeValue] => entry[1] !== null));
+  if (canonicalBackOfficeAudit(next) !== canonicalBackOfficeAudit(existing.values)) await writeContentRecord(tx, orgId, { ...existing, values: next }, { existing, made });
 }
 
 /** What triage decides of a task, from its row, as its record's values (null: none); `assignee` the assignee's contact. */
@@ -439,15 +462,6 @@ export async function settleIntakeCounts(orgId: string, taskId: string) {
     await tx.execute(sql`SELECT set_config('app.back_office_actor', ${JSON.stringify(INTAKE_ACTOR)}, true)`);
     await writeTask(tx, orgId, taskId, await taskCounts(tx, orgId, taskId));
   }, tx));
-}
-
-/**
- * Once the firm's model has tasks they travel as records: LegalWork's old task sync is answered
- * `426 update_required` (a LegalWork before records keeps its changes queued and tries again).
- */
-export async function refuseOldTaskSync(orgId: string) {
-  const [root] = await db.select({ model: backOfficeModels.model }).from(backOfficeModels).where(eq(backOfficeModels.orgId, orgId));
-  if (root && hasTasks(BackOfficeModelSchema.parse(root.model))) throw new IntakeError(426, "update_required", "Update LegalWork to keep syncing tasks.");
 }
 
 /**
@@ -569,7 +583,7 @@ export function taskRowValues(record: BackOfficeRecord, row: Pick<TaskColumnRow,
 }
 
 /** The users (with their names) of these member contacts, by contact id. */
-async function contactUsers(tx: Tx, orgId: string, contactIds: string[]) {
+export async function contactUsers(tx: Tx, orgId: string, contactIds: string[]) {
   const users = new Map((await recordsById(tx, orgId, contactIds)).flatMap(contact => {
     const userId = verifiedTimekeeper(orgId, contact);
     return userId ? [[contact.id, userId]] : [];

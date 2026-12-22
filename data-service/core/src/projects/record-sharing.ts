@@ -11,13 +11,17 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import {
   BackOfficeModelSchema,
+  BackOfficeRecordSchema,
+  backOfficeNewSharing,
   backOfficeRoleAllows,
   backOfficeSharing,
+  builtInBackOfficeObject,
   canonicalBackOfficeAudit,
   sameBackOfficeSharing,
   withBackOfficeSharing,
   type BackOfficeAccessEntry,
   type BackOfficeAccessRole,
+  type BackOfficeModel,
   type BackOfficeRecord,
   type BackOfficeSharing,
 } from "../contract/index.ts";
@@ -43,7 +47,8 @@ import { accessRecords } from "../back-office/sync-page.ts";
 import { lockBackOfficeRevisions, withBackOfficeRevisions } from "../back-office/revision-history.ts";
 import { trackAccess } from "../back-office/access-changes.ts";
 import { firmFinance } from "../back-office/finance.ts";
-import { shareProjectItems, shareProjectTasks } from "../back-office/task-records.ts";
+import { withdrawProjectRecords } from "../back-office/old-tasks.ts";
+import { asBackfill, shareProjectItems, shareProjectTasks } from "../back-office/task-records.ts";
 import { replaceMembers } from "./sharing.ts";
 import { dropProjectFiles, nextFileSeq } from "./storage.ts";
 import { assertProjectSharing, checkedMemberIds, dropUnreviewedDocuments, fileCategory, toScope, withdrawProjectTasks, type ProjectScope } from "./wire.ts";
@@ -126,7 +131,7 @@ export async function afterProjectScope(caller: DataCaller, { projectId, before,
   const records = await shareProjectTasks(caller, projectId);
   await shareProjectTasks(caller, projectId, "calendarEntries");
   await shareProjectItems(caller, projectId);
-  if (!records && before.tasks && !scope.tasks) await withdrawProjectTasks(projectId);
+  if (before.tasks && !scope.tasks) await (records ? withdrawProjectRecords(caller.orgId, projectId) : withdrawProjectTasks(projectId));
   return records;
 }
 
@@ -151,6 +156,26 @@ export async function withProjectSharing(tx: Tx, orgId: string, existing: BackOf
   }
   const tables = await tableSharing(tx, project, sharing);
   return sameEntries(tables, sharing) ? record : withBackOfficeSharing(record, tables);
+}
+
+/**
+ * The projects at the firm without a record (`only`: that one) as `projects` records, written at `seq` as the work
+ * of the caller (`projects.backfill`): name, owner and sharing as the tables have them. LegalWork before records makes no
+ * record of a project it shares, and its tasks, calendar entries, notes and reviews can only be records in one. A
+ * computer that has the project brings its details into the record later.
+ */
+export async function backfillProjects(tx: Tx, orgId: string, model: BackOfficeModel, seq: number, only?: string): Promise<BackOfficeRecord[]> {
+  const object = builtInBackOfficeObject(model, "projects");
+  if (!object) return [];
+  const rows = await tx.select().from(projects).where(and(eq(projects.orgId, orgId), eq(projects.kind, "project"), isNull(projects.deletedAt),
+    only === undefined ? undefined : eq(projects.id, only), sql`NOT EXISTS (SELECT 1 FROM back_office_records r WHERE r.org_id = ${orgId} AND r.id = ${projects.id})`));
+  const records: BackOfficeRecord[] = [];
+  for (const row of rows)
+    records.push(withBackOfficeSharing(BackOfficeRecordSchema.parse({ id: row.id, objectId: object.id, values: { name: row.name }, revision: 1, schemaRevision: model.revision,
+      ownerId: row.ownerUserId, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(), archivedAt: null }), await tableSharing(tx, row, backOfficeNewSharing(object))));
+  if (records.length) await asBackfill(tx, () => tx.insert(backOfficeRecords).values(records.map((record) => ({ orgId, id: record.id, objectId: record.objectId, data: record,
+    revision: record.revision, seq }))), "projects.backfill");
+  return records;
 }
 
 /**

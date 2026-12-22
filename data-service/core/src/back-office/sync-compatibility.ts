@@ -5,6 +5,8 @@ import {
   hasOrderedListFields,
   isOrderedListField,
   modelWithSupportedFields,
+  defaultBackOfficeModel,
+  upgradeBackOfficeModel,
   type BackOfficeField,
   type BackOfficeModel,
   type BackOfficeValue,
@@ -12,6 +14,15 @@ import {
 } from "../contract/index.ts";
 
 export type BackOfficeSyncCapabilities = { orderedListFields?: true; readOnlyFieldPreviews?: true };
+
+/** The model before a project's tasks, calendar entries, notes and Tabular Reviews were records. */
+export const BEFORE_PROJECT_CONTENT = defaultBackOfficeModel(8);
+/**
+ * The firm's model as protocol 1 upgrades it. LegalWork before records speaks it, always, and keeps a project's
+ * content in the old tables: a firm with such computers alone keeps doing so. The first computer with a
+ * newer LegalWork (protocol 2) upgrades the rest; the old routes then read and write the records (old-sync.ts).
+ */
+export const protocol1Model = (model: BackOfficeModel) => upgradeBackOfficeModel(model, BEFORE_PROJECT_CONTENT);
 
 export function supportsLegacyField(field: BackOfficeField) {
   return !isOrderedListField(field.type);

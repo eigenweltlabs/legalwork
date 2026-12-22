@@ -1,12 +1,7 @@
-import { and, eq } from "drizzle-orm";
-
-import { db } from "../../../../../../db/client.ts";
-import { intakeTasks } from "../../../../../../db/schema.ts";
 import { deleteAttachment, getAttachment, listAttachments } from "../../../../../../tasks/attachment-storage.ts";
 import { withTenantRequest, resolveIntakeCaller } from "../../../../../../host/index.ts";
-import { refuseOldTaskSync } from "../../../../../../back-office/task-records.ts";
+import { editableTask, findTask, settleTaskParts } from "../../../../../../back-office/old-tasks.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson, NO_STORE } from "../../../../../../http/errors.ts";
-import { loadVisibleTask } from "../../../../../../tasks/wire.ts";
 import { parseOrThrow, UuidSchema } from "../../../../../../http/request.ts";
 
 export const dynamic = "force-dynamic";
@@ -29,13 +24,12 @@ async function GETWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
-    await refuseOldTaskSync(caller.orgId);
     const route = await params;
     const taskId = parseOrThrow(UuidSchema, route.id, "task id");
     const attachmentId = parseOrThrow(UuidSchema, route.attId, "attachment id");
 
-    const task = await loadVisibleTask(caller, taskId);
-    if (task === null) throw new IntakeError(404, "not_found", "no such task");
+    const task = (await findTask(caller, taskId))?.task;
+    if (!task) throw new IntakeError(404, "not_found", "no such task");
 
     const file = await getAttachment(attachmentId);
     if (!file || file.taskId !== task.id) {
@@ -71,21 +65,16 @@ async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
-    await refuseOldTaskSync(caller.orgId);
     const route = await params;
     const taskId = parseOrThrow(UuidSchema, route.id, "task id");
     const attachmentId = parseOrThrow(UuidSchema, route.attId, "attachment id");
 
-    const task = await loadVisibleTask(caller, taskId);
-    if (task === null) throw new IntakeError(404, "not_found", "no such task");
+    const { task } = await editableTask(caller, taskId);
 
     const existing = (await listAttachments(task.id)).find((file) => file.id === attachmentId);
     if (existing) {
       await deleteAttachment(existing.id);
-      await db
-        .update(intakeTasks)
-        .set({ updatedAt: new Date() })
-        .where(and(eq(intakeTasks.id, task.id), eq(intakeTasks.orgId, caller.orgId)));
+      await settleTaskParts(caller, task.id, true);
     }
     return intakeJson({ ok: true });
   } catch (err) {

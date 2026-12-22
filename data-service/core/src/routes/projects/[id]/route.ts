@@ -8,6 +8,7 @@ import { calendarReminders, projectCalendarHistory, projectCalendars, projectMem
 import { dropProjectFiles } from "../../../projects/storage.ts";
 import { requireRole } from "../../../projects/access.ts";
 import { afterProjectScope, changeProjectSharing } from "../../../projects/record-sharing.ts";
+import { withdrawProjectRecords } from "../../../back-office/old-tasks.ts";
 import { shareProjectItems, shareProjectTasks } from "../../../back-office/task-records.ts";
 import { ProjectMembersSchema, ProjectRoleSchema, replaceMembers, requestedMembers } from "../../../projects/sharing.ts";
 import {
@@ -214,7 +215,7 @@ async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
         await tx.delete(projectMembers).where(eq(projectMembers.projectId, project.id));
       }, true));
       await dropProjectFiles(project.id);
-      if (!(await shareProjectTasks(caller, project.id))) await withdrawProjectTasks(project.id);
+      await (await shareProjectTasks(caller, project.id) ? withdrawProjectRecords(caller.orgId, project.id) : withdrawProjectTasks(project.id));
       await shareProjectTasks(caller, project.id, "calendarEntries");
       await shareProjectItems(caller, project.id);
       await db.delete(projectCalendars).where(eq(projectCalendars.projectId, project.id));

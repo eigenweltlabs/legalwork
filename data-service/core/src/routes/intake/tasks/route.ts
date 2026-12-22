@@ -6,9 +6,11 @@ import { db } from "../../../db/client.ts";
 import { dataDirTaskSources, intakeTasks } from "../../../db/schema.ts";
 import { loadVisibleProject, toScope } from "../../../projects/wire.ts";
 import { withTenantRequest, resolveIntakeCaller, loadOrgMembers } from "../../../host/index.ts";
-import { refuseOldTaskSync } from "../../../back-office/task-records.ts";
+import { changeContent, ensureProjectRecord } from "../../../back-office/old-sync.ts";
+import { fileTaskRecord, findTask, hiddenTaskRecords, listTaskRecords, OLD_TASKS, writeTaskRecord } from "../../../back-office/old-tasks.ts";
+import { recordsById } from "../../../back-office/sync-page.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../../http/errors.ts";
-import { cursorPredicate, loadSubmissions, loadTaskNotes, loadVisibleTask, serializeTasks, SortOrderSchema, TASK_PAGE_DEFAULT, TASK_PAGE_MAX, TaskSortSchema, taskOrderBy, taskQuery, visibilityPredicate, type IntakeTaskWire } from "../../../tasks/wire.ts";
+import { cursorPredicate, loadSubmissions, loadTaskNotes, serializeTasks, SortOrderSchema, TASK_PAGE_DEFAULT, TASK_PAGE_MAX, TaskSortSchema, taskOrderBy, taskQuery, visibilityPredicate, type IntakeTaskWire } from "../../../tasks/wire.ts";
 import { DEFAULT_PRIORITY, PrioritySchema, TaskStatusSchema } from "../../../tasks/schemas.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../http/request.ts";
 
@@ -48,7 +50,6 @@ async function GETWithDatabase(req: Request) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
-    await refuseOldTaskSync(caller.orgId);
     const params = new URL(req.url).searchParams;
     const query = parseOrThrow(
       QuerySchema,
@@ -71,7 +72,9 @@ async function GETWithDatabase(req: Request) {
     const since = query.updatedSince === null ? null : new Date(query.updatedSince);
     const includes = new Set((query.include ?? "").split(",").map((entry) => entry.trim()));
 
-    const rows = await taskQuery()
+    // Once the firm's tasks are records, those the caller reads (back-office/old-tasks.ts).
+    const records = await listTaskRecords(caller, query, order, since);
+    const rows = records ?? await taskQuery()
       .where(
         and(
           eq(intakeTasks.orgId, caller.orgId),
@@ -116,7 +119,8 @@ async function GETWithDatabase(req: Request) {
 
     let hidden: string[] | undefined;
     const visibility = visibilityPredicate(caller);
-    if (since !== null && query.cursor === null && visibility !== undefined) {
+    if (since !== null && query.cursor === null && records) hidden = await hiddenTaskRecords(caller, since) ?? [];
+    else if (since !== null && query.cursor === null && visibility !== undefined) {
       const rows = await taskQuery().where(
         and(
           eq(intakeTasks.orgId, caller.orgId),
@@ -179,111 +183,116 @@ async function POSTWithDatabase(req: Request) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
-    await refuseOldTaskSync(caller.orgId);
     const body = parseOrThrow(CreateSchema, await readIntakeJson(req), "task");
 
-    let revive = false;
-    if (body.id !== undefined) {
-      const [existing] = await db
-        .select({
-          id: intakeTasks.id,
-          origin: intakeTasks.origin,
-          createdByUserId: intakeTasks.createdByUserId,
-          withdrawnAt: intakeTasks.withdrawnAt,
-        })
-        .from(intakeTasks)
-        .where(and(eq(intakeTasks.orgId, caller.orgId), eq(intakeTasks.id, body.id)))
-        .limit(1);
-      revive =
-        existing !== undefined &&
-        existing.withdrawnAt !== null &&
-        existing.origin === "desktop" &&
-        existing.createdByUserId === caller.userId;
-      if (existing && !revive) {
-        const task = await loadVisibleTask(caller, existing.id);
-        return intakeJson({ task: task === null ? null : (await serializeTasks([task]))[0], id: existing.id });
+    // Under the firm's Back Office lock: once its tasks are records, the task becomes one (back-office/old-tasks.ts).
+    const { id, status } = await changeContent(caller, "tasks", OLD_TASKS, async (tx, model) => {
+      const [record] = model && body.id !== undefined ? await recordsById(tx, caller.orgId, [body.id]) : [];
+      let revive = false;
+      if (body.id !== undefined) {
+        const [existing] = await db
+          .select({
+            id: intakeTasks.id,
+            origin: intakeTasks.origin,
+            createdByUserId: intakeTasks.createdByUserId,
+            withdrawnAt: intakeTasks.withdrawnAt,
+          })
+          .from(intakeTasks)
+          .where(and(eq(intakeTasks.orgId, caller.orgId), eq(intakeTasks.id, body.id)))
+          .limit(1);
+        revive =
+          existing !== undefined &&
+          existing.withdrawnAt !== null &&
+          existing.origin === "desktop" &&
+          existing.createdByUserId === caller.userId &&
+          (record === undefined || record.ownerId === caller.userId);
+        if ((existing || record) && !revive) return { id: body.id, status: 200 };
       }
-    }
 
-    if (body.projectId) {
-      const project = await loadVisibleProject(caller, body.projectId);
-      if (project === null || !toScope(project.scope).tasks) {
-        throw new IntakeError(404, "not_found", "no such project");
+      if (body.projectId) {
+        const project = await loadVisibleProject(caller, body.projectId);
+        if (project === null || !toScope(project.scope).tasks) {
+          throw new IntakeError(404, "not_found", "no such project");
+        }
+        if (model) await ensureProjectRecord(tx, caller, model, project.id);
       }
-    }
 
-    let endpoint: { id: string; initialStatus: typeof intakeTasks.$inferInsert.status } | null = null;
-    if (body.endpointId !== undefined) {
-      const [source] = await db
-        .select({ id: dataDirTaskSources.endpointId, initialStatus: dataDirTaskSources.initialStatus })
-        .from(dataDirTaskSources)
-        .where(and(eq(dataDirTaskSources.orgId, caller.orgId), eq(dataDirTaskSources.endpointId, body.endpointId)))
-        .limit(1);
-      if (!source) throw new IntakeError(404, "not_found", "no such endpoint");
-      endpoint = source;
-    }
-
-    if (body.assigneeUserId) {
-      const members = await loadOrgMembers(caller.orgId);
-      if (!members.some((member) => member.userId === body.assigneeUserId)) {
-        throw new IntakeError(400, "invalid_request", "assignee is not a member of this firm");
+      let endpoint: { id: string; initialStatus: typeof intakeTasks.$inferInsert.status } | null = null;
+      if (body.endpointId !== undefined) {
+        const [source] = await db
+          .select({ id: dataDirTaskSources.endpointId, initialStatus: dataDirTaskSources.initialStatus })
+          .from(dataDirTaskSources)
+          .where(and(eq(dataDirTaskSources.orgId, caller.orgId), eq(dataDirTaskSources.endpointId, body.endpointId)))
+          .limit(1);
+        if (!source) throw new IntakeError(404, "not_found", "no such endpoint");
+        endpoint = source;
       }
-    }
 
-    const now = new Date();
-    const requested = body.createdAt === undefined ? null : new Date(body.createdAt);
-    const createdAt = requested !== null && requested.getTime() <= now.getTime() + CLOCK_SKEW_MS ? requested : now;
-    const stamp = createdAt.toISOString();
-    const values: Omit<typeof intakeTasks.$inferInsert, "id" | "orgId"> = {
-      endpointId: endpoint?.id ?? null,
-      origin: endpoint === null ? "desktop" : "intake",
-      title: body.title,
-      description: body.description ?? "",
-      status: endpoint?.initialStatus ?? "open",
-      priority: body.priority ?? DEFAULT_PRIORITY,
-      tags: body.tags ?? [],
-      dueDate: !body.dueDate || body.dueDate.length === 10 ? null : new Date(body.dueDate),
-      dueDateDay: body.dueDate?.length === 10 ? body.dueDate : null,
-      assigneeUserId: body.assigneeUserId ?? null,
-      createdByUserId: caller.userId,
-      assignmentNote: endpoint === null ? null : `Created by ${caller.userId}.`,
-      // Every editable field was set at creation: an offline edit older than
-      // that (impossible, but a clock can lie) must not win over it.
-      fieldTimes: {
-        title: stamp,
-        description: stamp,
-        status: stamp,
-        priority: stamp,
-        tags: stamp,
-        dueDate: stamp,
-        assigneeUserId: stamp,
-        projectId: stamp,
-      },
-      projectId: body.projectId ?? null,
-      withdrawnAt: null,
-      createdAt,
-      updatedAt: now,
-    };
-    const [created] =
-      revive && body.id !== undefined
-        ? await db
-            .update(intakeTasks)
-            .set(values)
-            .where(and(eq(intakeTasks.orgId, caller.orgId), eq(intakeTasks.id, body.id)))
-            .returning({ id: intakeTasks.id })
-        : await db
-            .insert(intakeTasks)
-            .values({ ...(body.id === undefined ? {} : { id: body.id }), orgId: caller.orgId, ...values })
-            .returning({ id: intakeTasks.id });
+      if (body.assigneeUserId) {
+        const members = await loadOrgMembers(caller.orgId);
+        if (!members.some((member) => member.userId === body.assigneeUserId)) {
+          throw new IntakeError(400, "invalid_request", "assignee is not a member of this firm");
+        }
+      }
+
+      const now = new Date();
+      const requested = body.createdAt === undefined ? null : new Date(body.createdAt);
+      const createdAt = requested !== null && requested.getTime() <= now.getTime() + CLOCK_SKEW_MS ? requested : now;
+      const stamp = createdAt.toISOString();
+      const values: Omit<typeof intakeTasks.$inferInsert, "id" | "orgId"> = {
+        endpointId: endpoint?.id ?? null,
+        origin: endpoint === null ? "desktop" : "intake",
+        title: body.title,
+        description: body.description ?? "",
+        status: endpoint?.initialStatus ?? "open",
+        priority: body.priority ?? DEFAULT_PRIORITY,
+        tags: body.tags ?? [],
+        dueDate: !body.dueDate || body.dueDate.length === 10 ? null : new Date(body.dueDate),
+        dueDateDay: body.dueDate?.length === 10 ? body.dueDate : null,
+        assigneeUserId: body.assigneeUserId ?? null,
+        createdByUserId: caller.userId,
+        assignmentNote: endpoint === null ? null : `Created by ${caller.userId}.`,
+        // Every editable field was set at creation: an offline edit older than
+        // that (impossible, but a clock can lie) must not win over it.
+        fieldTimes: {
+          title: stamp,
+          description: stamp,
+          status: stamp,
+          priority: stamp,
+          tags: stamp,
+          dueDate: stamp,
+          assigneeUserId: stamp,
+          projectId: stamp,
+        },
+        projectId: body.projectId ?? null,
+        withdrawnAt: null,
+        createdAt,
+        updatedAt: now,
+      };
+      const [created] =
+        revive && body.id !== undefined
+          ? await db
+              .update(intakeTasks)
+              .set(values)
+              .where(and(eq(intakeTasks.orgId, caller.orgId), eq(intakeTasks.id, body.id)))
+              .returning({ id: intakeTasks.id })
+          : await db
+              .insert(intakeTasks)
+              .values({ ...(body.id === undefined ? {} : { id: body.id }), orgId: caller.orgId, ...values })
+              .returning({ id: intakeTasks.id });
+
+      if (model && record) {
+        const [task] = await taskQuery().where(eq(intakeTasks.id, created.id));
+        await writeTaskRecord(tx, caller.orgId, model, { task, record, role: "manage" }, { ...values, deletedAt: task.deletedAt }, "new");
+      } else if (model) await fileTaskRecord(tx, caller.orgId, model, created.id);
+      return { id: created.id, status: revive ? 200 : 201 };
+    });
 
     // Read it back through the visibility filter: a member who files a task on
     // a walled endpoint and does not assign it to themselves genuinely cannot
     // see it afterwards, and the response must say so rather than pretend.
-    const task = await loadVisibleTask(caller, created.id);
-    return intakeJson(
-      { task: task === null ? null : (await serializeTasks([task]))[0], id: created.id },
-      revive ? 200 : 201,
-    );
+    const found = await findTask(caller, id);
+    return intakeJson({ task: found === null ? null : (await serializeTasks([found.task]))[0], id }, status);
   } catch (err) {
     return intakeErrorResponse(err);
   }

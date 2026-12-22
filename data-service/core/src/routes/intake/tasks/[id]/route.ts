@@ -7,9 +7,10 @@ import { dataDirSubmissions, intakeTaskNotes, intakeTasks } from "../../../../db
 import { loadVisibleProject, toScope } from "../../../../projects/wire.ts";
 import { mergeText } from "../../../../projects/text-merge.ts";
 import { withTenantRequest, resolveIntakeCaller, loadOrgMembers } from "../../../../host/index.ts";
-import { refuseOldTaskSync } from "../../../../back-office/task-records.ts";
+import { changeContent, ensureProjectRecord } from "../../../../back-office/old-sync.ts";
+import { archiveTask, editableTask, ensureTaskRow, findTask, OLD_TASKS, taskFieldTimes, writeTaskRecord } from "../../../../back-office/old-tasks.ts";
 import { enforceIntakeRateLimit, IntakeError, intakeErrorResponse, intakeJson } from "../../../../http/errors.ts";
-import { loadTaskNotes, loadVisibleTask, serializeTasks } from "../../../../tasks/wire.ts";
+import { loadTaskNotes, serializeTasks } from "../../../../tasks/wire.ts";
 import { parseOrThrow, readIntakeJson, UuidSchema } from "../../../../http/request.ts";
 import { PrioritySchema, TASK_NOTE_MAX_CHARS, TaskNoteSourceSchema, TaskStatusSchema } from "../../../../tasks/schemas.ts";
 
@@ -20,7 +21,7 @@ type RouteParams = { params: Promise<{ id: string }> };
 /**
  * One task, with the submission it came from and its history.
  *
- * Visibility-filtered in SQL by loadVisibleTask, which does not distinguish
+ * Visibility-filtered by findTask, which does not distinguish
  * "no such task" from "not yours to see" — a 404 either way, so a walled
  * endpoint's task ids cannot be probed for existence.
  */
@@ -28,11 +29,10 @@ async function GETWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "read");
-    await refuseOldTaskSync(caller.orgId);
     const id = parseOrThrow(UuidSchema, (await params).id, "task id");
 
-    const task = await loadVisibleTask(caller, id);
-    if (task === null) throw new IntakeError(404, "not_found", "no such task");
+    const task = (await findTask(caller, id))?.task;
+    if (!task) throw new IntakeError(404, "not_found", "no such task");
 
     // The original message is the context for the work; someone who may see the
     // task may see what produced it. Absent for a hand-typed task, and for one
@@ -148,75 +148,76 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
-    await refuseOldTaskSync(caller.orgId);
     const id = parseOrThrow(UuidSchema, (await params).id, "task id");
     const body = parseOrThrow(PatchSchema, await readIntakeJson(req), "task patch");
 
-    const task = await loadVisibleTask(caller, id);
-    if (task === null) throw new IntakeError(404, "not_found", "no such task");
+    // One transaction, under the firm's Back Office lock: a note that lands without the change it describes (or
+    // the other way round) would leave the history telling a different story, and once the
+    // firm's tasks are records, the record changes with its row (back-office/old-tasks.ts).
+    const { applied, conflicts } = await changeContent(caller, "tasks", OLD_TASKS, async (tx, model) => {
+      const found = await editableTask(caller, id), { task } = found;
 
-    if (body.assigneeUserId) {
-      const members = await loadOrgMembers(caller.orgId);
-      if (!members.some((member) => member.userId === body.assigneeUserId)) {
-        throw new IntakeError(400, "invalid_request", "assignee is not a member of this firm");
+      if (body.assigneeUserId) {
+        const members = await loadOrgMembers(caller.orgId);
+        if (!members.some((member) => member.userId === body.assigneeUserId)) {
+          throw new IntakeError(400, "invalid_request", "assignee is not a member of this firm");
+        }
       }
-    }
-    if (body.projectId) {
-      const project = await loadVisibleProject(caller, body.projectId);
-      if (project === null || !toScope(project.scope).tasks) {
-        throw new IntakeError(404, "not_found", "no such project");
+      if (body.projectId) {
+        const project = await loadVisibleProject(caller, body.projectId);
+        if (project === null || !toScope(project.scope).tasks) {
+          throw new IntakeError(404, "not_found", "no such project");
+        }
+        if (model) await ensureProjectRecord(tx, caller, model, project.id);
       }
-    }
 
-    const now = new Date();
-    const changedAt = body.changedAt === undefined ? null : new Date(body.changedAt);
-    const stamp = (changedAt ?? now).toISOString();
-    const fieldTimes = { ...task.fieldTimes };
-    const wins = (field: EditableField): boolean => {
-      const current = fieldTimes[field];
-      if (changedAt === null || current === undefined) return true;
-      return changedAt.getTime() >= Date.parse(current);
-    };
-    // Text sent with what it started from: taken as is if nobody else changed
-    // it since, merged if somebody did, and handed back if it cannot be.
-    const text: Partial<Record<TextField, string>> = {};
-    const conflicts: { field: TextField; mine: string; theirs: string }[] = [];
-    for (const field of ["title", "description"] as const) {
-      const mine = body[field];
-      const base = body.bases?.[field];
-      if (mine === undefined || base === undefined) continue;
-      const theirs = task[field];
-      const merged = theirs === base ? mine : mergeText(base, mine, theirs);
-      if (merged === null || merged.trim() === "") conflicts.push({ field, mine, theirs });
-      else text[field] = merged;
-    }
-    const applied: EditableField[] = [];
-    const set: Partial<typeof intakeTasks.$inferInsert> = {};
-    for (const field of EDITABLE_FIELDS) {
-      if (body[field] === undefined) continue;
-      const settled = isTextField(field) && body.bases?.[field] !== undefined;
-      if (settled ? text[field] === undefined : !wins(field)) continue;
-      applied.push(field);
-      fieldTimes[field] = stamp;
-    }
-    if (applied.includes("title")) set.title = text.title ?? body.title;
-    if (applied.includes("description")) set.description = text.description ?? body.description;
-    if (applied.includes("status")) set.status = body.status;
-    if (applied.includes("priority")) set.priority = body.priority;
-    if (applied.includes("dueDate") && body.dueDate !== undefined) {
-      set.dueDate = !body.dueDate || body.dueDate.length === 10 ? null : new Date(body.dueDate);
-      set.dueDateDay = body.dueDate?.length === 10 ? body.dueDate : null;
-    }
-    if (applied.includes("assigneeUserId")) set.assigneeUserId = body.assigneeUserId;
-    if (applied.includes("tags")) set.tags = body.tags;
-    if (applied.includes("projectId")) set.projectId = body.projectId;
+      const now = new Date();
+      const changedAt = body.changedAt === undefined ? null : new Date(body.changedAt);
+      const stamp = (changedAt ?? now).toISOString();
+      const fieldTimes = await taskFieldTimes(tx, caller.orgId, found, changedAt);
+      const wins = (field: EditableField): boolean => {
+        const current = fieldTimes[field];
+        if (changedAt === null || current === undefined) return true;
+        return changedAt.getTime() >= Date.parse(current);
+      };
+      // Text sent with what it started from: taken as is if nobody else changed
+      // it since, merged if somebody did, and handed back if it cannot be.
+      const text: Partial<Record<TextField, string>> = {};
+      const conflicts: { field: TextField; mine: string; theirs: string }[] = [];
+      for (const field of ["title", "description"] as const) {
+        const mine = body[field];
+        const base = body.bases?.[field];
+        if (mine === undefined || base === undefined) continue;
+        const theirs = task[field];
+        const merged = theirs === base ? mine : mergeText(base, mine, theirs);
+        if (merged === null || merged.trim() === "") conflicts.push({ field, mine, theirs });
+        else text[field] = merged;
+      }
+      const applied: EditableField[] = [];
+      const set: Partial<typeof intakeTasks.$inferInsert> = {};
+      for (const field of EDITABLE_FIELDS) {
+        if (body[field] === undefined) continue;
+        const settled = isTextField(field) && body.bases?.[field] !== undefined;
+        if (settled ? text[field] === undefined : !wins(field)) continue;
+        applied.push(field);
+        fieldTimes[field] = stamp;
+      }
+      if (applied.includes("title")) set.title = text.title ?? body.title;
+      if (applied.includes("description")) set.description = text.description ?? body.description;
+      if (applied.includes("status")) set.status = body.status;
+      if (applied.includes("priority")) set.priority = body.priority;
+      if (applied.includes("dueDate") && body.dueDate !== undefined) {
+        set.dueDate = !body.dueDate || body.dueDate.length === 10 ? null : new Date(body.dueDate);
+        set.dueDateDay = body.dueDate?.length === 10 ? body.dueDate : null;
+      }
+      if (applied.includes("assigneeUserId")) set.assigneeUserId = body.assigneeUserId;
+      if (applied.includes("tags")) set.tags = body.tags;
+      if (applied.includes("projectId")) set.projectId = body.projectId;
 
-    const changed = applied.length > 0 || body.note !== undefined || body.lastLocalRunAt !== undefined;
+      const changed = applied.length > 0 || body.note !== undefined || body.lastLocalRunAt !== undefined;
 
-    // One transaction: a note that lands without the change it describes (or
-    // the other way round) would leave the history telling a different story.
-    await db.transaction(async (tx) => {
       if (changed) {
+        if (model) await ensureTaskRow(tx, caller.orgId, task);
         await tx
           .update(intakeTasks)
           .set({
@@ -250,13 +251,15 @@ async function PATCHWithDatabase(req: Request, { params }: RouteParams) {
           // The same note pushed twice (a retry after a lost answer) is one entry.
           .onConflictDoNothing();
       }
+      if (model) await writeTaskRecord(tx, caller.orgId, model, found, { ...set, ...(body.lastLocalRunAt === undefined ? {} : { lastLocalRunAt: body.lastLocalRunAt === null ? null : new Date(body.lastLocalRunAt) }) });
+      return { applied, conflicts };
     });
 
-    const updated = await loadVisibleTask(caller, task.id);
+    const updated = await findTask(caller, id);
     // Reassigning a walled task away from yourself is a legitimate act that
     // ends your own access to it, so the row may be gone from under the filter.
     return intakeJson({
-      task: updated === null ? null : (await serializeTasks([updated]))[0],
+      task: updated === null ? null : (await serializeTasks([updated.task]))[0],
       applied,
       conflicts,
     });
@@ -275,21 +278,11 @@ async function DELETEWithDatabase(req: Request, { params }: RouteParams) {
   try {
     const caller = await resolveIntakeCaller(req);
     enforceIntakeRateLimit(`${caller.orgId}:${caller.userId}`, "write");
-    await refuseOldTaskSync(caller.orgId);
     const id = parseOrThrow(UuidSchema, (await params).id, "task id");
 
-    const task = await loadVisibleTask(caller, id);
-    if (task === null) throw new IntakeError(404, "not_found", "no such task");
-
-    if (task.deletedAt === null) {
-      const now = new Date();
-      await db
-        .update(intakeTasks)
-        .set({ deletedAt: now, updatedAt: now })
-        .where(and(eq(intakeTasks.id, task.id), eq(intakeTasks.orgId, caller.orgId)));
-    }
-    const updated = await loadVisibleTask(caller, task.id);
-    return intakeJson({ task: updated === null ? null : (await serializeTasks([updated]))[0] });
+    await archiveTask(caller, id, new Date());
+    const updated = await findTask(caller, id);
+    return intakeJson({ task: updated === null ? null : (await serializeTasks([updated.task]))[0] });
   } catch (err) {
     return intakeErrorResponse(err);
   }

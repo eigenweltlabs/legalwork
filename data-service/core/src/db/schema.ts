@@ -700,6 +700,7 @@ export const backOfficeIndexState = pgTable("back_office_index_state", {
 /** A change of who may read a record, with who could before (migrations/0009, sync-containers.ts). */
 export const backOfficeAccessChanges = pgTable("back_office_access_changes", {
   orgId: text("org_id").notNull(), recordId: uuid("record_id").notNull(), seq: bigint("seq", { mode: "number" }).notNull(), readers: jsonb("readers").notNull(),
+  recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
 }, t => [primaryKey({ columns: [t.orgId, t.recordId, t.seq] }), indexedRecord(t), index("back_office_access_changes_seq").on(t.orgId, t.seq),
   ...rowSecurityPolicies("back_office_access_changes")]).enableRLS();
 /** The container a record left, at the write that moved it (migrations/0011, sync-containers.ts). */

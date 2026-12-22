@@ -7,7 +7,6 @@ import {
   backOfficeSharing,
   BackOfficeViewSchema,
   readableBackOfficeView,
-  upgradeBackOfficeModel,
   z,
   type BackOfficeActor,
   type BackOfficeModel,
@@ -19,7 +18,7 @@ import { db, type Tx } from "../db/client.ts";
 import { backOfficeErasures, backOfficeModels, backOfficeRecords } from "../db/schema.ts";
 import { directoryProjectIds, directorySnapshotRecords, parseDirectoryRecord } from "./permissions.ts";
 import { verifyDirectoryRead } from "./revision-history.ts";
-import { syncProjection, type BackOfficeSyncCapabilities } from "./sync-compatibility.ts";
+import { protocol1Model, syncProjection, type BackOfficeSyncCapabilities } from "./sync-compatibility.ts";
 import { backfillPending } from "./task-records.ts";
 import { recordData } from "./timesheet-storage.ts";
 import { type DataCaller } from "../host/contract.ts";
@@ -123,7 +122,7 @@ export async function readSyncPage(
       if (!root) return null;
       const model = BackOfficeModelSchema.parse(root.model);
       if (
-        upgradeBackOfficeModel(model) !== model ||
+        protocol1Model(model) !== model ||
         await backfillPending(tx, caller.orgId, model) ||
         !(await verifyDirectoryRead(tx, caller.orgId))
       )

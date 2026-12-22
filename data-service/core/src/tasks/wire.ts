@@ -14,6 +14,7 @@ import { z } from "zod";
 import { db } from "../db/client.ts";
 import { dataDirSubmissions, dataDirTaskSettings, dataDirTaskSources, dataDirUsers, intakeTaskNotes, intakeTasks } from "../db/schema.ts";
 import { listAttachments } from "./attachment-storage.ts";
+import { fullDescriptionId, TEXT_MAX } from "../back-office/task-records.ts";
 import { taskProjectVisible } from "../projects/access.ts";
 import { taskDueDateWire } from "./dates.ts";
 
@@ -314,7 +315,8 @@ export async function serializeTasks(rows: TaskColumnRow[]): Promise<IntakeTaskW
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
       deletedAt: iso(row.deletedAt),
-      attachments: attachments[index].map((file) => ({
+      // A description served whole needs no file with it (task-records.ts).
+      attachments: attachments[index].filter((file) => row.description.length <= TEXT_MAX || file.id !== fullDescriptionId(row.id)).map((file) => ({
         id: file.id,
         filename: file.filename,
         contentType: file.contentType,
@@ -325,7 +327,8 @@ export async function serializeTasks(rows: TaskColumnRow[]): Promise<IntakeTaskW
 }
 
 /**
- * One task by id, visibility-filtered in SQL exactly like the list. Null covers
+ * One task by id before the firm's tasks are records (back-office/old-tasks.ts findTask),
+ * visibility-filtered in SQL exactly like the list. Null covers
  * both "no such task" and "not yours to see": a walled task must not be
  * distinguishable from a missing one, or the id itself becomes the leak. A
  * task in the trash is still found — it is restored, and re-read, by id.
