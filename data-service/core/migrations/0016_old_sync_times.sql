@@ -1,5 +1,5 @@
 -- When a change of who may read a record was made (LegalWork docs/back-office.md, "LegalWork before
--- 0.4"). The task sync of those versions asks for what changed since a time, and a task a member
+-- records"). The task sync of those versions asks for what changed since a time, and a task a member
 -- gained or lost since has to be in the answer, although the task itself was not written.
 --
 -- The rows there get the time of this migration: such a computer reads those tasks once more.

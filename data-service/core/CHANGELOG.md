@@ -2,6 +2,20 @@
 
 Every version is released from `dev` with the tag `data-service-core-v<version>` (data-service/RELEASING.md). A version with a migration needs the same change as a platform migration where the platform takes it (model-api `docs/data-service.md`, "Taking a new version").
 
+## Unreleased
+
+### LegalWork before records keeps working
+
+LegalWork up to 0.3.37 knows no project records: it syncs tasks, calendar entries, notes and Tabular Reviews through routes of their own. In 0.4.0 the first Back Office sync of any computer, also one of those, moved the firm to template 14, and these routes then refused (`426`, `404`, `409`). Now both versions work on the same records (LegalWork `docs/back-office.md`, "LegalWork before records").
+
+- **Only a newer computer moves a firm.** A protocol 1 sync brings the stored model to template 8 and no further (`BEFORE_PROJECT_CONTENT`, also a new firm's), a protocol 2 sync to `BACK_OFFICE_TEMPLATE`. A firm whose computers all have the old version stays as it was: no backfill, no record of a project.
+- **Projects without a record get one with the move** (`backfillProjects`, `projects.backfill`): name, owner and sharing as the project's tables have them. A project an old computer shares later gets its record at once (`recordNewProject`, `projects.legacy`). The owner's first change of it (a create, as their computer does not know it) fills in what it lacks.
+- **The old routes read and write the records** once the firm has them: `/api/intake/tasks…` (`back-office/old-tasks.ts`), `/api/projects/:id/calendar` (`old-calendar.ts`), `/api/projects/:id/items` (`old-items.ts`). Requests and answers are as before. A write is the caller's signed change (`tasks.legacy`, `calendar.legacy`, `projectItems.legacy`), needs `edit` on the record, and is refused when it was made on something the firm no longer has. While the firm moves its rows they answer `409 conflict` (the calendar `404`).
+- **`POST /api/back-office/native-links`** serves and takes a task's and a deadline's links to matters, clients, people and companies as the fields of its record (`links.legacy`); links no field takes stay rows of `native_record_links`.
+- `IntakeErrorCode` loses `update_required`, `IntakeErrorStatus` loses `426`: nothing answers them any more.
+- **Migration `0016_old_sync_times.sql`** (`back_office_access_changes.recorded_at`, with a default). Platform: the same change as a platform migration, before this version is served.
+- **Delay:** a change made as a record reaches an old computer at its next round, within five minutes. The other way it is at once.
+
 ## 0.4.0
 
 ### Move older projects (layout 1 to layout 2)
