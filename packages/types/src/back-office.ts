@@ -84,6 +84,16 @@ export const BackOfficeAccessRuleApplySchema = z.object({ objectId: identifier, 
 export const BackOfficeAccessRuleApplyResultSchema = z.object({
   changed: z.number().int().nonnegative(), privateToOthers: z.number().int().nonnegative(), applied: z.boolean(),
 });
+/**
+ * "Move older projects" (firm admins): the firm's projects still on the older layout counted (`apply: false`),
+ * or moved, as many as fit in one request (docs/projects-and-legal-storage.md §9, step 3).
+ */
+export const ProjectLayoutMoveSchema = z.object({ apply: z.boolean() });
+/** `legacy`: how many are left; `failed`: those this request could not move, with why. */
+export const ProjectLayoutMoveResultSchema = z.object({
+  legacy: z.number().int().nonnegative(), moved: z.number().int().nonnegative(),
+  failed: z.array(z.object({ projectId: z.string(), name: z.string(), message: z.string() })),
+});
 // Virtual fields. Their values are independent folderLinks, never a second list on the parent.
 export const FolderFieldSchema = z.object({
   type: z.literal("folder").default("folder"),

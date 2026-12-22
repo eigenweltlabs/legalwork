@@ -1,6 +1,6 @@
-import type { ProjectRemote } from "@legalwork/types/workspace";
+import type { ProjectFolder, ProjectRemote } from "@legalwork/types/workspace";
 import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from "./platform-answer-timeout.js";
-import { projectFieldSchema, projectRemoteSchema } from "./project-schema.js";
+import { projectFieldSchema, projectFolderSchema, projectRemoteSchema, remoteFolderSchema } from "./project-schema.js";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open } from "node:fs/promises";
@@ -100,6 +100,19 @@ export async function listRemoteProjects(
   const search = query.toString();
   const page = parsed(projectPageSchema, await intakeRequest(client, "GET", `/api/projects${search ? `?${search}` : ""}`));
   return { projects: page.projects, nextCursor: page.nextCursor, hidden: page.hidden ?? [] };
+}
+
+const firmConnectionsSchema = z.object({
+  folders: z.array(z.discriminatedUnion("kind", [
+    z.object({ id: z.string(), kind: z.literal("legal-storage"), name: z.string(), folderId: z.string() }),
+    z.object({ id: z.string(), kind: z.literal("cloud"), name: z.string(), remote: remoteFolderSchema }),
+  ])),
+});
+
+/** The folders the firm says a project shares with its people, in order (the first is its main folder): connections as layout 2 keeps them. */
+export async function listRemoteProjectFolders(client: IntakeClient, projectId: string): Promise<ProjectFolder[]> {
+  const { folders } = parsed(firmConnectionsSchema, await intakeRequest(client, "GET", `${base(projectId)}/folders`));
+  return folders.map((folder) => projectFolderSchema.parse({ ...folder, name: folder.name.slice(0, 255), shared: true }));
 }
 
 export type RemoteProjectCreate = {
