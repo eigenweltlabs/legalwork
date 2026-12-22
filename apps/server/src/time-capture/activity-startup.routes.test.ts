@@ -63,7 +63,8 @@ test("without a project no engine starts and the profile read answers at once", 
   const f = await fixture({ project: false });
   const read = f.read();
   await profile(read.response);
-  expect(read.state.ms).toBeLessThan(1_000);
+  // It did not wait for an engine: that takes the whole deferral, since none is up here.
+  expect(read.state.ms).toBeLessThan(TIMEKEEPING_STARTUP_DEFER_MS);
 });
 
 test("a failed engine start releases the profile read", async () => {
