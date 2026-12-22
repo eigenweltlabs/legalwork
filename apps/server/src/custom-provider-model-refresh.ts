@@ -2,6 +2,7 @@ import { createEngineClient } from "./engine-client.js";
 import { resolveWorkspaceOpencodeConnection } from "./opencode-connection.js";
 import { readLegalworkWorkspaceConfig, writeLegalworkWorkspaceConfig } from "./legalwork-workspace-config-store.js";
 import { discoverProviderModels } from "./provider-model-discovery.js";
+import { GLOBAL_PROVIDERS_ID } from "./runtime-opencode-config-store.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
 export const CUSTOM_PROVIDER_REFRESH_MS = 60 * 60 * 1000;
@@ -72,8 +73,11 @@ export function createCustomProviderModelRefresh(input: {
   async function run(workspace: WorkspaceInfo, options: RefreshOptions) {
     const { config } = input;
     const now = input.now?.() ?? Date.now();
-    const settings = readModelRefreshSettings((await readLegalworkWorkspaceConfig(config, workspace.id)).customProviderModelRefresh);
+    const settings = readModelRefreshSettings((await readLegalworkWorkspaceConfig(config, GLOBAL_PROVIDERS_ID)).customProviderModelRefresh);
     if (!options.providerId && !Object.values(settings).some((status) => status.enabled || status.pendingReload)) return { providers: settings, reloaded: false };
+    // The key is in the engine. Before it runs, a check would go out without the
+    // key and record a working connection as failed.
+    await config.managedEngineStartup;
     const providers = await input.readProviders(workspace);
     if (options.reloadRequired && options.providerId && isRecord(providers[options.providerId])) {
       settings[options.providerId] = { ...settings[options.providerId], enabled: settings[options.providerId]?.enabled === true, pendingReload: true };
@@ -94,7 +98,7 @@ export function createCustomProviderModelRefresh(input: {
         // Do not restore a provider disconnected or edited while discovery was in flight.
         const latestProvider = (await input.readProviders(workspace))[id];
         if ((!fromCatalog && !isRecord(latestProvider)) || providerBaseURL(latestProvider) !== baseURL) continue;
-        const latestSettings = readModelRefreshSettings((await readLegalworkWorkspaceConfig(config, workspace.id)).customProviderModelRefresh);
+        const latestSettings = readModelRefreshSettings((await readLegalworkWorkspaceConfig(config, GLOBAL_PROVIDERS_ID)).customProviderModelRefresh);
         if (latestSettings[id]?.disconnected) continue;
         // Discovery records inventory only. The native catalog owns built-in
         // definitions, and neither route changes a person's explicit overrides.
@@ -106,7 +110,7 @@ export function createCustomProviderModelRefresh(input: {
     }
 
     // Keep opt-in changes made by another client while the endpoint was responding.
-    await writeLegalworkWorkspaceConfig(config, workspace.id, (current) => {
+    await writeLegalworkWorkspaceConfig(config, GLOBAL_PROVIDERS_ID, (current) => {
       const latest = readModelRefreshSettings(current.customProviderModelRefresh);
       for (const [id, status] of Object.entries(settings)) settings[id] = {
         ...status,
@@ -135,7 +139,7 @@ export function createCustomProviderModelRefresh(input: {
           }
         } else await input.reload(workspace);
         reloaded = true;
-        await writeLegalworkWorkspaceConfig(config, workspace.id, (current) => {
+        await writeLegalworkWorkspaceConfig(config, GLOBAL_PROVIDERS_ID, (current) => {
           const latest = readModelRefreshSettings(current.customProviderModelRefresh);
           for (const [id, status] of Object.entries(settings)) {
             settings[id] = { ...status, pendingReload: false, pendingCatalogReload: false };

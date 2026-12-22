@@ -34,6 +34,7 @@ import {
 } from "./legalwork-runtime-config.js";
 import { globalOpenCodeConfigPath } from "./mcp.js";
 import { importConnectorsAtStart } from "./mcp-shared-store.js";
+import { foldProvidersIntoSharedRow } from "./provider-shared-store.js";
 import { prepareManagedOpencodeDependencies } from "./managed-opencode-dependencies.js";
 import { prepareManagedOpencodeEngineDb } from "./managed-opencode-db.js";
 import { refreshEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
@@ -220,6 +221,12 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   if (connectorImport.imported.length > 0) {
     console.log(`[embedded] moved connectors into the shared store: ${connectorImport.imported.join(", ")}`);
   }
+
+  const sharedProviders = await foldProvidersIntoSharedRow(config).catch((error: unknown) => {
+    console.warn(`[embedded] provider import skipped: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  });
+  if (sharedProviders.length) console.log(`[embedded] moved providers into the shared store: ${sharedProviders.join(", ")}`);
 
   // The first model list waits for this instead of failing while the engine starts.
   let engineStarted = () => {}, engineFailed = () => {};

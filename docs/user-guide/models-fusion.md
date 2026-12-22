@@ -37,6 +37,10 @@ For searches within a website, use a domain-only restriction such as `site:ris.b
 
 Open **Settings > AI Providers**, choose the connection action, then follow the provider's supported sign-in or API-key flow. The provider catalog includes hosted services and OpenAI-compatible custom endpoints. For a local service such as Ollama, install and start that service, make the intended model available, and configure its endpoint/model through the local provider flow.
 
+A connection you add, including a local model such as LM Studio, is available in all projects on this computer. Editing it or selecting **Disconnect** in **Settings > AI Providers** applies to all projects too. To stop using a provider in one project only, disable it there instead.
+
+Connections that earlier versions saved in a single project become available in all projects the next time LegalWork starts. If several projects had the same connection with different models, all those models are listed. A project whose connection has the same ID but a different address keeps its own.
+
 For ChatGPT, choose **Add provider > Continue with ChatGPT**, complete sign-in in your browser, and keep LegalWork open until its connection dialog closes. This also applies when an OpenAI API key or firm connection is already listed. After sign-in, open the chat's model picker to choose an available OpenAI model. The connection is available across local projects; project-specific model restrictions still apply.
 
 Select a connected model using the chat's model picker. Search by model or provider. Disabling a provider in the picker hides its models from selection; disconnecting its credentials is a separate settings action. A model listed by a provider may still be unavailable to your account, region or quota. Use the actual provider error to diagnose this.
@@ -71,7 +75,7 @@ The **Members & plans** table shows each member's model access. Use **Edit > Mod
 
 Without model classes, the regular picker sets the default for new regular chats. The personal Assistant also has model and thinking settings under **Customize assistant > Advanced**. See [Personal Assistant](assistant.md).
 
-When upgrading from the earlier engine, LegalWork keeps custom providers and their selected models. You do not need to recreate a provider. Models you excluded from that provider stay excluded from the project's model selection.
+When upgrading from the earlier engine, LegalWork keeps custom providers and their selected models. You do not need to recreate a provider. Models you excluded from that provider stay excluded.
 
 Team AI Connectors can limit which models are available. LegalWork starts with those limits in place; your team does not need to choose **All Models**. Only models allowed by both the team and your project's selection remain available. If a saved chat uses an excluded model, choose an allowed model in its model picker. Other permitted connections remain available. If no models remain on a connection, ask your team administrator to check its allowed models or use another permitted connection.
 

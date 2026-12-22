@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCustomProviderModelRefresh, CUSTOM_PROVIDER_REFRESH_MS, readModelRefreshSettings, readStoredProviderApiKey } from "./custom-provider-model-refresh.js";
-import { readRuntimeOpencodeConfig, writeRuntimeOpencodeConfig } from "./runtime-opencode-config-store.js";
+import { GLOBAL_PROVIDERS_ID, readRuntimeOpencodeConfig, writeRuntimeOpencodeConfig } from "./runtime-opencode-config-store.js";
 import { readLegalworkWorkspaceConfig, writeLegalworkWorkspaceConfig } from "./legalwork-workspace-config-store.js";
 import type { ServerConfig, WorkspaceInfo } from "./types.js";
 
@@ -38,7 +38,7 @@ async function fixture(enabled = true, catalogRestart = true) {
   const oldModel = nativeProviderModels({ old: { name: "My edited model", capabilities: { tools: false, reasoning: { supported: true } }, limit: { context: 64000, output: 8000 }, variants: [{ id: "careful", settings: { reasoningEffort: "high" } }] } }).old!;
   const provider = nativeProviderDefinition({ package: "@opencode/ai/providers/openai-compatible", name: "Custom gateway", settings: { baseURL: `http://127.0.0.1:${endpoint.port}/v1`, apiKey: "refresh-test-key" }, models: { old: oldModel, manual: { name: "Manual model" } } });
   await writeRuntimeOpencodeConfig(config, workspace.id, () => ({ providers: { custom: provider }, default_agent: "plan" }));
-  await writeLegalworkWorkspaceConfig(config, workspace.id, () => ({ customProviderModelRefresh: { custom: { enabled } } }));
+  await writeLegalworkWorkspaceConfig(config, GLOBAL_PROVIDERS_ID, () => ({ customProviderModelRefresh: { custom: { enabled } } }));
   const refresh = createCustomProviderModelRefresh({
     config,
     now: () => now,
@@ -51,7 +51,7 @@ async function fixture(enabled = true, catalogRestart = true) {
   return {
     config, workspace, provider, oldModel, refresh,
     runtime: () => readRuntimeOpencodeConfig(config, workspace.id),
-    settings: async () => readModelRefreshSettings((await readLegalworkWorkspaceConfig(config, workspace.id)).customProviderModelRefresh),
+    settings: async () => readModelRefreshSettings((await readLegalworkWorkspaceConfig(config, GLOBAL_PROVIDERS_ID)).customProviderModelRefresh),
     get calls() { return calls; }, get reloads() { return reloads; },
     set inventory(value: string[]) { inventory = value; }, set httpStatus(value: number) { httpStatus = value; },
     set busy(value: boolean) { busy = value; }, set respond(value: () => Promise<void>) { respond = value; },
@@ -242,9 +242,21 @@ test("a disconnected provider is not restored from the engine's stale config sna
     isBusy: async () => false,
     reload: async () => { throw new Error("Must not reload a disconnected provider"); },
   });
-  await writeLegalworkWorkspaceConfig(f.config, f.workspace.id, () => ({ customProviderModelRefresh: { custom: { enabled: false, disconnected: true } } }));
+  await writeLegalworkWorkspaceConfig(f.config, GLOBAL_PROVIDERS_ID, () => ({ customProviderModelRefresh: { custom: { enabled: false, disconnected: true } } }));
   await writeRuntimeOpencodeConfig(f.config, f.workspace.id, () => ({ providers: {} }));
   await refresh(f.workspace, { providerId: "custom", force: true });
   expect(f.calls).toBe(0);
   expect((await f.runtime()).providers).toEqual({});
+});
+
+test("a refresh at app start waits for the engine, which holds the key", async () => {
+  const f = await fixture();
+  const startup = Promise.withResolvers<void>();
+  f.config.managedEngineStartup = startup.promise;
+  const refresh = f.refresh(f.workspace);
+  await Bun.sleep(50);
+  expect(f.calls).toBe(0);
+  startup.resolve();
+  await refresh;
+  expect(f.calls).toBe(1);
 });
