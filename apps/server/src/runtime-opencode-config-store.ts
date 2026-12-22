@@ -164,7 +164,7 @@ async function runtimeDb(config: ServerConfig, importLegacy = false): Promise<Ru
   const existing = dbByPath.get(path);
   if (existing) return existing;
   const db = openNativeConfigState(path, importLegacy ? (workspaceId, source) => {
-    const imported = upgradeRuntimeConfigRecord(JSON.parse(source), { scope: [GLOBAL_TOOL_PERMISSIONS_ID, GLOBAL_MCP_ID, GLOBAL_PERSONALIZATION_ID].includes(workspaceId) ? "host" : "workspace" });
+    const imported = upgradeRuntimeConfigRecord(JSON.parse(source), { scope: [GLOBAL_TOOL_PERMISSIONS_ID, GLOBAL_MCP_ID, GLOBAL_PERSONALIZATION_ID, GLOBAL_PROVIDERS_ID].includes(workspaceId) ? "host" : "workspace" });
     return { configJson: JSON.stringify(normalizeRuntimeOpencodeConfig(nativeRuntimeConfigRecord(imported))), sourceVersion: imported.sourceVersion, noticesJson: JSON.stringify(imported.notices) };
   } : undefined, importLegacy ? (_workspaceId, source) => {
     const value: unknown = JSON.parse(source);
@@ -210,6 +210,9 @@ export const GLOBAL_PERSONALIZATION_ID = "__global_personalization__";
  * workspace's own row, and the same map is hot-added into running instances.
  */
 export const GLOBAL_MCP_ID = "__global_mcp__";
+
+/** Custom providers shared by every workspace; see provider-shared-store.ts. */
+export const GLOBAL_PROVIDERS_ID = "__global_providers__";
 
 /** The shared connector map, keyed by server name. */
 export async function readGlobalMcpMap(config: ServerConfig): Promise<Record<string, Record<string, unknown>>> {

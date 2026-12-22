@@ -40,6 +40,7 @@ import { link, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { writeGeneratedConfigFile } from "./generated-config-file.js";
 import { ensureWorkspaceFiles } from "./workspace-init.js";
 import { importConnectorsIntoSharedRow } from "./mcp-shared-store.js";
+import { readProjectRuntimeConfig } from "./provider-shared-store.js";
 import { globalOpenCodeConfigPath } from "./mcp.js";
 import { statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -52,6 +53,7 @@ import type { ServerConfig, WorkspaceInfo } from "./types.js";
 import {
   applyGlobalToolPermissions,
   GLOBAL_MCP_ID,
+  GLOBAL_PROVIDERS_ID,
   GLOBAL_PERSONALIZATION_ID,
   GLOBAL_TOOL_PERMISSIONS_ID,
   onRuntimeOpencodeConfigWrite,
@@ -211,7 +213,7 @@ async function combinedPluginSpecs(config?: ServerConfig): Promise<Record<Combin
 async function memberRuntimeConfig(config?: ServerConfig, workspaceId?: string): Promise<RuntimeOpencodeConfig> {
   return config && workspaceId
     ? applyGlobalToolPermissions(
-        await readRuntimeOpencodeConfig(config, workspaceId),
+        await readProjectRuntimeConfig(config, workspaceId),
         await readGlobalToolPermissions(config),
       )
     : {};
@@ -683,10 +685,10 @@ export function keepLegalworkRuntimeConfigFileFresh(config: ServerConfig, worksp
   let pending = Promise.resolve();
   const unsubscribe = onRuntimeOpencodeConfigWrite((writeConfig, writtenWorkspaceId) => {
     if (runtimeDbPath(writeConfig) !== database || runtimeDbPath(config) !== database) return;
-    // Global tool-permission, personalisation and connector writes affect
+    // Global tool-permission, personalisation, connector and provider writes affect
     // every workspace's derived config.
     if (!config.workspaces.some(workspace => workspace.id === writtenWorkspaceId)
-      && ![GLOBAL_TOOL_PERMISSIONS_ID, GLOBAL_PERSONALIZATION_ID, GLOBAL_MCP_ID].includes(writtenWorkspaceId)) return;
+      && ![GLOBAL_TOOL_PERMISSIONS_ID, GLOBAL_PERSONALIZATION_ID, GLOBAL_MCP_ID, GLOBAL_PROVIDERS_ID].includes(writtenWorkspaceId)) return;
     const path = legalworkRuntimeConfigFilePath(config);
     if (deferredRuntimePublications.has(path) || deferredRuntimePublications.has(JSON.stringify([path, writtenWorkspaceId]))) return;
     // On demand, a project's own write republishes only that project, and an

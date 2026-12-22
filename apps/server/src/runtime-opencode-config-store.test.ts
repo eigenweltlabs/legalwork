@@ -11,6 +11,7 @@ import {
   applyGlobalToolPermissions,
   bootstrapRuntimeOpencodeConfig,
   GLOBAL_TOOL_PERMISSIONS_ID,
+  GLOBAL_PROVIDERS_ID,
   readGlobalMcpMap,
   readGlobalToolPermissions,
   readRuntimeOpencodeConfig,
@@ -290,7 +291,8 @@ describe("runtime OpenCode config store", () => {
         expect((await readGlobalMcpMap(config)).legacy?.url).toBe("https://legacy.example/mcp");
         expect(runtime.mcp?.servers?.legacy).toBeUndefined();
         expect(runtime.permissions).toContainEqual({ action: "external_directory", resource: "/legacy/*", effect: "allow" });
-        expect(runtime.providers?.legacy).toMatchObject({ package: "legacy-provider" });
+        // Custom providers land in the shared provider row too.
+        expect((await readRuntimeOpencodeConfig(config, GLOBAL_PROVIDERS_ID)).providers?.legacy).toMatchObject({ package: "legacy-provider" });
 
         const legalwork = JSON.parse(await readFile(legalworkPath, "utf8")) as Record<string, unknown>;
         expect(legalwork.version).toBe(1);
@@ -384,7 +386,7 @@ describe("runtime OpenCode config store", () => {
         const runtime = await readRuntimeOpencodeConfig(config, WORKSPACE_ID);
         expect(runtime.default_agent).toBe("legalwork");
         expect(runtime.plugins).toEqual(["user-plugin"]);
-        expect(runtime.providers?.local).toMatchObject({ package: "@opencode/ai/providers/openai-compatible" });
+        expect((await readRuntimeOpencodeConfig(config, GLOBAL_PROVIDERS_ID)).providers?.local).toMatchObject({ package: "@opencode/ai/providers/openai-compatible" });
         expect(runtime.agents?.reviewer).toMatchObject({ mode: "subagent", model: { providerID: "opencode", model: "big-pickle" } });
         expect(runtime.policies).toContainEqual({ action: "provider.use", resource: "old-provider", effect: "deny" });
 

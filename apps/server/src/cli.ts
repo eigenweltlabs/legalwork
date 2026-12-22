@@ -29,6 +29,7 @@ import {
 } from "./legalwork-runtime-config.js";
 import { globalOpenCodeConfigPath } from "./mcp.js";
 import { importConnectorsIntoSharedRow } from "./mcp-shared-store.js";
+import { foldProvidersIntoSharedRow } from "./provider-shared-store.js";
 import { prepareManagedOpencodeDependencies } from "./managed-opencode-dependencies.js";
 import { prepareManagedOpencodeEngineDb } from "./managed-opencode-db.js";
 import { refreshEigenweltProviderModels } from "./eigenwelt-auth.js";
@@ -94,6 +95,9 @@ await importConnectorsIntoSharedRow(config, {
   globalOpencodeConfigFile: globalOpenCodeConfigPath(),
 }).catch((error: unknown) => {
   console.warn(`[legalwork-server] connector import skipped: ${error instanceof Error ? error.message : String(error)}`);
+});
+await foldProvidersIntoSharedRow(config).catch((error: unknown) => {
+  console.warn(`[legalwork-server] provider import skipped: ${error instanceof Error ? error.message : String(error)}`);
 });
 
 const server = await startServer(config, { onListening: async (port) => {
