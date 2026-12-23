@@ -137,6 +137,13 @@ export function isEligibleUpdate(result, currentVersion) {
   return Boolean(result?.isUpdateAvailable && version && isVersionNewer(version, currentVersion));
 }
 
+/** The release names the oldest version that may keep running (release-policy.json).
+ *  A minimum the offered release does not reach itself is a mistake: ignore it. */
+export function isRequiredUpdate(info, currentVersion) {
+  const minimum = info?.minimumVersion;
+  return isVersionNewer(minimum, currentVersion) && !isVersionNewer(minimum, info.version);
+}
+
 function updaterChannelState(app, channel) {
   const normalized = normalizeElectronUpdaterChannel(channel);
   return {
@@ -459,6 +466,7 @@ export function registerUpdaterIpc({ app, ipcMain, getMainWindow, beforeRestart 
       checkedUpdate = available ? { version: info.version, release: selectedRelease, feedUrl: channelState.feedUrl } : null;
       return {
         available,
+        required: available && isRequiredUpdate(info, currentVersion),
         currentVersion,
         latestVersion: info?.version ?? null,
         releaseDate: info?.releaseDate ?? null,
