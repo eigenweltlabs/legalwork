@@ -27,7 +27,7 @@ export function createUpdaterPreferences(app) {
     await mkdir(directory, { recursive: true });
     const temporary = `${filename}.${randomUUID()}.tmp`;
     try {
-      await writeFile(temporary, `${JSON.stringify(preferences)}\n`, { mode: 0o600 });
+      await writeFile(temporary, `${JSON.stringify({ ...preferences, downloadDefaultApplied: true })}\n`, { mode: 0o600 });
       await rename(temporary, filename);
     } finally {
       await rm(temporary, { force: true });
@@ -39,13 +39,23 @@ export function createUpdaterPreferences(app) {
       const value = JSON.parse(await readFile(filename, "utf8"));
       if (!validPreferences(value)) throw new Error("Invalid update preferences");
       initialized = true;
-      return { autoCheck: value.autoCheck, autoDownload: value.autoDownload };
+      const preferences = { autoCheck: value.autoCheck, autoDownload: value.autoDownload };
+      // Automatic downloads used to start switched off. Move an installation to
+      // the new default once, and only when its browser storage shows that the
+      // member never saved this switch.
+      if (value.downloadDefaultApplied || !legacy) return preferences;
+      const upgraded = { ...preferences, autoDownload: value.autoDownload || (value.autoCheck && legacy.autoDownload === undefined) };
+      try { return await persist(upgraded); }
+      catch (writeError) {
+        console.warn("[updater] cannot save update preferences", writeError);
+        return preferences;
+      }
     } catch (error) {
       if (error?.code === "ENOENT" && !initialized) {
         initialized = true;
         const preferences = {
           autoCheck: typeof legacy?.autoCheck === "boolean" ? legacy.autoCheck : freshProfile,
-          autoDownload: typeof legacy?.autoDownload === "boolean" ? legacy.autoDownload : false,
+          autoDownload: typeof legacy?.autoDownload === "boolean" ? legacy.autoDownload : freshProfile,
         };
         try { return await persist(preferences); }
         catch (writeError) { console.warn("[updater] cannot save update preferences; automatic updates disabled", writeError); }
