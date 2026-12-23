@@ -117,7 +117,6 @@ export function UpdateDialog({ working }: { working: boolean }) {
   const blocking = useUpdateStatusStore((store) => store.dialog === "required") && required !== null;
   const setDialog = useUpdateStatusStore((store) => store.setDialog);
 
-  const version = required?.version ?? status?.version ?? "";
   const ready = status?.state === "ready";
   const downloading = status?.state === "downloading";
   const failed = status?.state === "error";
@@ -138,7 +137,7 @@ export function UpdateDialog({ working }: { working: boolean }) {
             {t(blocking ? "update_prompt.required_title" : ready ? "update_prompt.ready_title" : "update_prompt.available_title")}
           </DialogTitle>
           <DialogDescription>
-            {t(blocking ? "update_prompt.required_body" : ready ? "update_prompt.ready_body" : "update_prompt.available_body", { version })}
+            {t(blocking ? "update_prompt.required_body" : ready ? "update_prompt.ready_body" : "update_prompt.available_body")}
           </DialogDescription>
         </DialogHeader>
         {downloading ? (

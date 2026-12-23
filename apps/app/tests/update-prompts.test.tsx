@@ -88,7 +88,7 @@ test("downloads in the background and stays quiet until the update has waited", 
   expect(calls).toEqual(["check", "download"]);
   expect(state().status?.state).toBe("ready");
   await wait(CARD_REMINDER_AFTER_MS - HOUR);
-  expect(text()).not.toContain("Restart to finish updating");
+  expect(text()).not.toContain("A new version of LegalWork is ready");
 });
 
 test("the firm or the member can keep downloads off, and an unknown policy never downloads", async () => {
@@ -123,7 +123,7 @@ test("reminds with a card after three days and a dialog after seven, once each",
   await start();
   state().dismissVersion(offer.version);
   await wait(CARD_REMINDER_AFTER_MS);
-  expect(text()).toContain("A new version of LegalWork has been waiting for a few days.");
+  expect(text()).toContain("Get the latest features and improvements.");
   expect(state().dialog).toBeNull();
   expect(state().dismissedVersion).toBeNull();
   await click("Later");
@@ -158,7 +158,7 @@ test("a required update found while working can be postponed once, then blocks",
   offer = { required: true, version: `3.0.${day}` };
   setSystemTime(new Date(Date.now() + HOUR));
   await start();
-  expect(text()).toContain("Update needed to continue");
+  expect(text()).toContain("Please update LegalWork");
   await click("In one hour");
   expect(state().dialog).toBeNull();
   await wait(HOUR / 2);
@@ -175,7 +175,7 @@ test("a required update found while working can be postponed once, then blocks",
   await click("Restart now");
   await wait(1_000);
   expect(state().dialog).toBeNull();
-  expect(text()).not.toContain("Update needed to continue");
+  expect(text()).not.toContain("Please update LegalWork");
   cancel({ ok: true, cancelled: true });
   await settle();
   expect(state().dialog).toBe("required");
