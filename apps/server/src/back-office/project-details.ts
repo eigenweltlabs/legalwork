@@ -4,6 +4,7 @@
 // made for a legal matter's details), opposing parties and courts become its parties, the
 // template sets the project type, and the rest goes to one table per template, linked from the
 // project. What cannot go anywhere (a reference into another directory) stays in project.json.
+// At a firm they leave project.json only once the firm has all of it.
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,7 +16,7 @@ import type { ServerConfig } from "../types.js";
 import { uuidV5 } from "./matter-projects.js";
 import { projectLinkField } from "./project-record-fields.js";
 import { readableRecordsOf } from "./record-query.js";
-import { PROJECT_DETAILS_PREFIX, PROJECT_MATTER_SOURCE, backOfficeRelationIds, backOfficeRoleAllows, builtInBackOfficeObject, canonicalBackOfficeAudit,
+import { BackOfficeRecordSchema, PROJECT_DETAILS_PREFIX, PROJECT_MATTER_SOURCE, backOfficeRelationIds, backOfficeRoleAllows, builtInBackOfficeObject, canonicalBackOfficeAudit,
   projectDetailsAccessRule, type BackOfficeActor, type BackOfficeField, type BackOfficeModel, type BackOfficeObject, type BackOfficeRecord, type BackOfficeValue } from "./schema.js";
 import type { BackOfficeStore } from "./store.js";
 
@@ -174,18 +175,14 @@ function holds(existing: BackOfficeField, wanted: BackOfficeField) {
     (existing.type !== "select" || [...new Set([...existing.options, ...wanted.options])].length <= OPTION_LIMIT);
 }
 
-type Plan = {
-  table: { id: string; label: string };
-  values: Record<string, BackOfficeValue>;
-  fields: BackOfficeField[];
-};
+type Plan = { table: { id: string; label: string }; fields: BackOfficeField[] };
 
 /**
- * The model with the table, its fields and the projects type's link to it; null when it has them all,
- * undefined when it cannot take them (a type at its 100 fields). Fields of the table keep their
- * place and choices; a detail whose field id is taken by another kind of field gets `_2`, `_3`, ….
+ * The model with the table, its fields and the projects type's link to it (null when it has them all), and
+ * the table's field for each of the plan's; undefined when it cannot take them (a type at its 100 fields).
+ * Fields of the table keep their place and choices; a detail whose field id is taken by another kind of field gets `_2`, `_3`, ….
  */
-function placeTable(model: BackOfficeModel, plan: Plan, language: Language): { model: BackOfficeModel | null; values: Record<string, BackOfficeValue> } | undefined {
+function placeTable(model: BackOfficeModel, plan: Plan, language: Language): { model: BackOfficeModel | null; ids: string[] } | undefined {
   const projects = builtInBackOfficeObject(model, "projects");
   if (!projects) return undefined;
   const existing = model.objects.find(object => object.id === plan.table.id);
@@ -195,7 +192,7 @@ function placeTable(model: BackOfficeModel, plan: Plan, language: Language): { m
     fields: [{ id: "name", label: language === "de" ? "Projekt" : "Project", type: "text", protected: false, required: true, multiple: false, options: [], visibility: "normal" }],
     accessRule: projectDetailsAccessRule(plan.table.id),
   };
-  const values: Record<string, BackOfficeValue> = {};
+  const ids: string[] = [];
   for (const wanted of plan.fields) {
     let id = wanted.id, target = table.fields.find(field => field.id === id);
     for (let suffix = 2; target && (id === "name" || !holds(target, wanted)); suffix++) {
@@ -207,7 +204,7 @@ function placeTable(model: BackOfficeModel, plan: Plan, language: Language): { m
       target = { ...wanted, id };
       table.fields.push(target);
     } else if (target.type === "select") target.options = [...new Set([...target.options, ...wanted.options])];
-    values[id] = plan.values[wanted.id];
+    ids.push(id);
   }
   const link = projects.fields.find(field => field.id === plan.table.id);
   if (link && (link.type !== "relation" || link.target !== plan.table.id || link.multiple)) return undefined;
@@ -217,7 +214,7 @@ function placeTable(model: BackOfficeModel, plan: Plan, language: Language): { m
       id: plan.table.id, label: plan.table.label, type: "relation" as const, target: plan.table.id, protected: false, required: false, multiple: false, options: [], visibility: "normal" as const,
     }] } : object);
   const next = { ...model, objects: existing ? objects : [...objects, table] };
-  return { model: canonicalBackOfficeAudit(next.objects) === canonicalBackOfficeAudit(model.objects) ? null : next, values };
+  return { model: canonicalBackOfficeAudit(next.objects) === canonicalBackOfficeAudit(model.objects) ? null : next, ids };
 }
 
 /**
@@ -226,6 +223,10 @@ function placeTable(model: BackOfficeModel, plan: Plan, language: Language): { m
  * project's record, which may already link one matter. Without the right to make what it needs, or
  * when something refuses (the firm's model changed meanwhile), nothing is marked and the next pass
  * tries again; what one pass made, the next finds under the same ids.
+ *
+ * At a firm it takes several passes, one after each sync: the model change, then the records, and
+ * once the firm has them all the details leave project.json. Until then nothing leaves it, so
+ * whatever does not arrive is still there for the next pass.
  */
 export async function moveEarlierDetails(config: ServerConfig, directory: Directory, root: string, projectName: string, details: ProjectDetails,
   record: BackOfficeRecord, changed: () => void): Promise<ProjectDetails> {
@@ -290,27 +291,44 @@ export async function moveEarlierDetails(config: ServerConfig, directory: Direct
     return entry ? [{ detail: field, ...entry }] : [];
   });
   const kept = rest.filter(field => !placed.some(entry => entry.detail === field));
-  const plan: Plan = { table, fields: placed.map(entry => entry.field), values: Object.fromEntries(placed.map(entry => [entry.field.id, entry.value])) };
   // The model: the matter's new practice area, the table.
   const area = matterValues.practiceArea;
   let next = typeof area !== "string" || matterType?.fields.some(field => field.id === "practiceArea" && field.options.includes(area)) ? model
     : { ...model, objects: model.objects.map(object => object.id !== "matters" ? object
       : { ...object, fields: object.fields.map(field => field.id === "practiceArea" ? { ...field, options: [...field.options, area] } : field) }) };
-  let tableValues: Record<string, BackOfficeValue> = {};
+  const tableId = uuidV5(`details:${projectId}`, NAMESPACE), row = store.raw(scope, tableId);
+  const tableValues: Record<string, BackOfficeValue> = {};
   if (placed.length) {
     if (!actor.edit) return details;
-    const change = placeTable(next, plan, language);
+    const change = placeTable(next, { table, fields: placed.map(entry => entry.field) }, language);
     if (!change) {
       kept.push(...placed.map(entry => entry.detail));
     } else {
       if (change.model) next = change.model;
-      tableValues = change.values;
+      for (const [index, { detail, value }] of placed.entries()) {
+        const id = change.ids[index], current = tableValues[id] ?? row?.values[id] ?? null;
+        if (current === null || current === "") tableValues[id] = value;
+        // The row says something else by now: the detail stays in project.json too.
+        else if (canonicalBackOfficeAudit(current) !== canonicalBackOfficeAudit(value)) kept.push(detail);
+      }
     }
   }
-  if (next !== model) store.saveModel(scope, actor, next, model.revision);
+  // At a firm: its model first. The records follow once it has it, so none is held up or cut down for a field it lacks.
+  const firm = scope !== "local", waiting = firm ? store.pending(scope, 0, actor) : [];
+  const models = waiting.filter(entry => entry.change.kind === "model");
+  if (next !== model) {
+    // A refused model change of the user's own is theirs to settle first.
+    if (models.some(entry => entry.error)) return details;
+    store.saveModel(scope, actor, next, model.revision, { detailsTables: true });
+    if (firm) {
+      changed();
+      return details;
+    }
+  } else if (models.length) return details;
 
   // The records: the matter, its parties, the table's record, then the project's.
   const after = store.model(scope);
+  let wrote = create || Object.keys(matterValues).length > 0;
   if (create && matterType) {
     const clients = links.flatMap(field => field.type === "backoffice" && field.objectId === "clients" ? readable(directory, field) : []);
     matter = store.saveRecord(scope, actor, { id: madeId, objectId: "matters", create: true, revision: 0, sourceId: `${PROJECT_MATTER_SOURCE}${projectId}`,
@@ -327,12 +345,12 @@ export async function moveEarlierDetails(config: ServerConfig, directory: Direct
     const name = store.raw(scope, party.company)?.values.name;
     store.saveRecord(scope, actor, { id: party.id, objectId: "parties", create: true, revision: 0,
       values: { name: typeof name === "string" && name.trim() ? name : party.role, matter: matterId, role: party.role, company: party.company } });
+    wrote = true;
   }
-  const tableId = uuidV5(`details:${projectId}`, NAMESPACE);
   if (Object.keys(tableValues).length && after.objects.some(object => object.id === table.id)) {
-    const existing = store.raw(scope, tableId);
-    store.saveRecord(scope, actor, existing ? { id: tableId, objectId: table.id, revision: existing.revision, values: tableValues }
+    store.saveRecord(scope, actor, row ? { id: tableId, objectId: table.id, revision: row.revision, values: tableValues }
       : { id: tableId, objectId: table.id, create: true, revision: 0, values: { name: projectName, ...tableValues } });
+    wrote = true;
   }
   const project = store.raw(scope, record.id) ?? record;
   const projects = builtInBackOfficeObject(after, "projects");
@@ -341,8 +359,16 @@ export async function moveEarlierDetails(config: ServerConfig, directory: Direct
   if (template?.type && type?.options.includes(template.type) && (project.values.projectType ?? null) === null) writes.projectType = template.type;
   if (matter && !linked.includes(matter.id)) writes.matters = [...backOfficeRelationIds(project.values.matters), matter.id];
   if (store.raw(scope, tableId) && projects?.fields.some(field => field.id === table.id) && project.values[table.id] !== tableId) writes[table.id] = tableId;
-  if (Object.keys(writes).length) store.saveRecord(scope, actor, { id: project.id, objectId: "projects", revision: project.revision, values: writes });
-  if (Object.keys(writes).length || placed.length || create || parties.length || Object.keys(matterValues).length) changed();
+  if (Object.keys(writes).length) {
+    store.saveRecord(scope, actor, { id: project.id, objectId: "projects", revision: project.revision, values: writes });
+    wrote = true;
+  }
+  if (wrote || set.length) {
+    const made = new Set([project.id, tableId, matter?.id, ...parties.map(party => party.id)]);
+    const queued = waiting.some(entry => entry.change.kind === "record" && made.has(BackOfficeRecordSchema.parse(entry.change.data).id));
+    if (wrote || !queued) changed();
+    if (firm && (wrote || queued)) return details;
+  }
   // project.json keeps its Matters and Clients (the record's) and what could not move. Marked even with nothing
   // else to move, so a field added later stays the project's.
   const matterLink = links.find(field => field.type === "backoffice" && field.objectId === "matters");

@@ -15,7 +15,7 @@ import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
 import { memoryBackOfficeAuditStorage } from "./audit-storage.js";
 import { backOfficeTestConfig } from "./config.test-support.js";
 import { archiveProjectRecord, linkedProjects, saveProjectRecordEdit, syncProjectRecord, syncProjectRecords } from "./project-records.js";
-import { BackOfficeRecordSchema, defaultBackOfficeModel, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeSnapshot } from "./schema.js";
+import { BackOfficeModelSchema, BackOfficeRecordSchema, defaultBackOfficeModel, projectDetailsAccessRule, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeSnapshot } from "./schema.js";
 import { BackOfficeStore, backOfficeStore, closeBackOfficeStoreForTests } from "./store.js";
 import { cancelScheduledBackOfficeSync } from "./sync.js";
 
@@ -506,32 +506,181 @@ test("a template the user made gets a table of its name; a project made now neve
   expect(recordsOf(store, "matters")).toEqual([]);
 });
 
-test("at a firm a member without model rights adds the details table, sent before the records that use it; without edit rights nothing moves", async () => {
+/** The firm's side of a sync: it takes what waits (the first `count`), or answers with what it had before. */
+function firmSide(store: BackOfficeStore, actor: BackOfficeActor) {
+  const firm = { model: store.model("firm"), records: new Map<string, BackOfficeRecord>(), cursor: 0 };
+  const answer = (accepted: string[] = [], conflicts: BackOfficeSnapshot["conflicts"] = []) => {
+    firm.cursor += 1;
+    // As a sync goes on after its answer: in the copy that answer left.
+    actor.replicaId = store.receive("firm", { protocol: 1, model: firm.model, records: [...firm.records.values()], views: [], cursor: firm.cursor, accepted, conflicts }, actor) ?? undefined;
+  };
+  const take = (count?: number) => {
+    const taken = store.pending("firm", 0, actor).slice(0, count);
+    for (const { change } of taken) {
+      if (change.kind === "model") {
+        expect(change.baseRevision).toBe(firm.model.revision);
+        firm.model = BackOfficeModelSchema.parse(change.data);
+      } else {
+        const record = BackOfficeRecordSchema.parse(change.data), before = firm.records.get(record.id);
+        expect(change.schemaRevision).toBeLessThanOrEqual(firm.model.revision);
+        firm.records.set(record.id, before ? { ...before, values: { ...before.values, ...record.values }, revision: record.revision } : record);
+      }
+    }
+    answer(taken.map(entry => entry.change.id));
+  };
+  const waiting = () => store.pending("firm", 0, actor).map(({ change, error }) => {
+    expect(error).toBeNull();
+    return change.kind === "record" ? BackOfficeRecordSchema.parse(change.data).objectId : change.kind;
+  });
+  const of = (objectId: string) => [...firm.records.values()].filter(record => record.objectId === objectId);
+  return { firm, answer, take, waiting, of };
+}
+
+test("at a firm a member without model rights moves the details in steps: the table, once the firm has it the records, and only then they leave project.json", async () => {
   const member = await firmComputer("member-move", "ben", false, ["ben"]);
   expect(member.actor).toMatchObject({ model: false, edit: true });
-  const akte = await project(member.config, "Research", [known("research_question", "Research question", "text", "Is §5 void?"), known("jurisdiction", "Jurisdiction", "text", "DE")]);
+  const { answer, take, waiting, of } = firmSide(member.store, member.actor);
+  const fields = [known("research_question", "Research question", "text", "Is §5 void?"), known("jurisdiction", "Jurisdiction", "text", "DE")];
+  const akte = await project(member.config, "Research", fields);
   const before = member.store.model("firm").revision;
-  const details = await syncProjectRecord(member.config, akte);
+  const pass = async () => { const details = await syncProjectRecord(member.config, akte); return [details.fields, details.detailsMoved]; };
+  expect(await pass()).toEqual([fields, undefined]);
   expect(member.store.model("firm").revision).toBe(before + 1);
-  expect(details.fields).toEqual([]);
-  const pending = member.store.pending("firm", 100, member.actor).map(entry => entry.change.kind === "record" ? BackOfficeRecordSchema.parse(entry.change.data).objectId : entry.change.kind);
-  expect(pending).toEqual(["projects", "model", "projectDetails_research", "projects"]);
+  expect(waiting()).toEqual(["projects", "model"]);
+  // An answer from before the table takes nothing away, and nothing is made twice meanwhile.
+  answer();
+  expect(member.store.model("firm").revision).toBe(before + 1);
+  expect(await pass()).toEqual([fields, undefined]);
+  expect(waiting()).toEqual(["projects", "model"]);
+
+  take();
+  expect(await pass()).toEqual([fields, undefined]);
+  expect(waiting()).toEqual(["projectDetails_research", "projects"]);
+  answer();
+  expect(await pass()).toEqual([fields, undefined]);
+  expect(waiting()).toEqual(["projectDetails_research", "projects"]);
+
+  take();
+  expect(await pass()).toEqual([[], true]);
+  expect(waiting()).toEqual([]);
+  const [row] = of("projectDetails_research");
+  expect(row?.values).toEqual({ name: "Research", research_question: "Is §5 void?", jurisdiction: "DE" });
+  expect(of("projects")[0]?.values).toEqual({ name: "Research", projectType: "Research & Analysis", projectDetails_research: row?.id });
   // Any other model change stays an administrator's.
   const model = member.store.model("firm");
   expect(() => member.store.saveModel("firm", member.actor, withTypeField(model, "projectDetails_note"), model.revision)).toThrow(/model administrators/);
 });
 
+test("at a firm two projects add a table each at once: the answer to the first leaves the second and every value as they are", async () => {
+  for (const admin of [true, false]) {
+    const member = await firmComputer(`two-tables-${admin}`, "ben", admin, ["ben"]);
+    const { take, waiting, of } = firmSide(member.store, member.actor);
+    const research = await project(member.config, "Research", [known("research_question", "Research question", "text", "Is §5 void?")]);
+    const internal = await project(member.config, "Internal", [known("objective", "Objective", "text", "Onboarding")]);
+    await syncProjectRecords(member.config);
+    expect(waiting().filter(kind => kind === "model")).toHaveLength(2);
+    // The firm answers the first table while the second still waits.
+    take(waiting().indexOf("model") + 1);
+    expect(waiting().filter(kind => kind === "model")).toHaveLength(1);
+    expect(member.store.model("firm").objects.filter(object => object.id.startsWith("projectDetails_"))).toHaveLength(2);
+    await syncProjectRecords(member.config);
+    for (let round = 0; round < 2; round++) {
+      take();
+      await syncProjectRecords(member.config);
+    }
+    expect(waiting()).toEqual([]);
+    expect(of("projectDetails_research").map(row => row.values)).toEqual([{ name: "Research", research_question: "Is §5 void?" }]);
+    expect(of("projectDetails_internal").map(row => row.values)).toEqual([{ name: "Internal", objective: "Onboarding" }]);
+    for (const workspace of [research, internal]) expect(await readProjectDetails(workspace.path)).toMatchObject({ fields: [], detailsMoved: true });
+  }
+});
+
+test("at a firm whose model changed meanwhile, the refused table goes without a conflict and is added to the new model", async () => {
+  for (const sent of [true, false]) {
+    const member = await firmComputer(`refused-table-${sent}`, "ben", false, ["ben"]);
+    const { firm, answer, take, waiting, of } = firmSide(member.store, member.actor);
+    const akte = await project(member.config, "Research", [known("research_question", "Research question", "text", "Is §5 void?")]);
+    await syncProjectRecord(member.config, akte);
+    const change = member.store.pending("firm", 0, member.actor).find(entry => entry.change.kind === "model")?.change.id ?? "";
+    // A colleague added a field first.
+    firm.model = { ...withTypeField(firm.model), revision: firm.model.revision + 1 };
+    answer([], sent ? [{ id: change, message: "The shared model changed. Refresh and review the change." }] : []);
+    expect(member.store.syncState("firm", member.actor).error).toBeNull();
+    expect(waiting()).toEqual(["projects"]);
+    for (let round = 0; round < 3; round++) {
+      await syncProjectRecord(member.config, akte);
+      take();
+    }
+    expect(await syncProjectRecord(member.config, akte)).toMatchObject({ fields: [], detailsMoved: true });
+    expect(of("projectDetails_research").map(row => row.values.research_question)).toEqual(["Is §5 void?"]);
+    expect(firm.model.objects.find(object => object.id === "projects")?.fields.slice(-2).map(field => field.id)).toEqual(["subject", "projectDetails_research"]);
+  }
+});
+
+test("at a firm a detail whose row was edited before the firm had it stays in project.json; the edit stays too", async () => {
+  const member = await firmComputer("edited-row", "ben", true, ["ben"]);
+  const { take, waiting, of } = firmSide(member.store, member.actor);
+  const question = known("research_question", "Research question", "text", "Is §5 void?");
+  const akte = await project(member.config, "Research", [question, known("jurisdiction", "Jurisdiction", "text", "DE")]);
+  await syncProjectRecord(member.config, akte);
+  take();
+  await syncProjectRecord(member.config, akte);
+  const [row] = member.store.records("firm", member.actor, "projectDetails_research");
+  member.store.saveRecord("firm", member.actor, { id: row?.id, objectId: "projectDetails_research", revision: row?.revision ?? 0, values: { research_question: "Is §6 void?" } });
+  take();
+  expect(await syncProjectRecord(member.config, akte)).toMatchObject({ fields: [question], detailsMoved: true });
+  expect(waiting()).toEqual([]);
+  expect(of("projectDetails_research").map(row => row.values)).toEqual([{ name: "Research", research_question: "Is §6 void?", jurisdiction: "DE" }]);
+});
+
+test("a computer whose queue an earlier version cut down sends again by itself: what is left goes, empty changes do not", async () => {
+  const { store, actor } = await firmComputer("stuck", "ben", true, ["ben"]);
+  const { answer, take, waiting, of } = firmSide(store, actor);
+  const first = crypto.randomUUID(), second = crypto.randomUUID(), row = crypto.randomUUID();
+  for (const id of [first, second]) store.saveRecord("firm", actor, { id, create: true, objectId: "projects", revision: 0, values: { name: "Akte" } });
+  take();
+  // As 0.3.38 left it: the table's change waits, its row and the project's link lost their values, and the rest waits behind them.
+  const model = store.model("firm"), table = "projectDetails_research";
+  store.saveModel("firm", actor, { ...model, objects: [...model.objects.map(object => object.id !== "projects" ? object : { ...object, fields: [...object.fields,
+    { id: table, label: "Research details", type: "relation" as const, target: table, protected: false, required: false, multiple: false, options: [], visibility: "normal" as const }] }),
+    { id: table, label: "Research details", plural: "Research details", description: "", icon: "database", protected: false, archived: false, accessRule: projectDetailsAccessRule(table),
+      fields: [{ id: "name", label: "Project", type: "text", protected: false, required: true, multiple: false, options: [], visibility: "normal" }] }] }, model.revision);
+  store.saveRecord("firm", actor, { id: row, create: true, objectId: table, revision: 0, values: { name: "Akte" } });
+  store.saveRecord("firm", actor, { id: first, objectId: "projects", revision: 1, values: { [table]: row } });
+  store.saveRecord("firm", actor, { id: second, objectId: "projects", revision: 1, values: { [table]: row, projectType: "Research & Analysis" } });
+  const cut = "Access changed. Review the remaining authored fields before sending.";
+  store.transaction(() => {
+    for (const [id, values] of [[row, {}], [first, {}], [second, { projectType: "Research & Analysis" }]] as const)
+      store.db.run("UPDATE bo_outbox SET data=json_set(data,'$.data.values',json(?),'$.changedFields',json(?)),error=? WHERE json_extract(data,'$.data.id')=?",
+        [JSON.stringify(values), JSON.stringify(Object.keys(values)), cut, id]);
+    store.db.run("UPDATE bo_models SET data=? WHERE scope='firm'", [JSON.stringify(model)]);
+    store.db.run("DELETE FROM bo_records WHERE id=?", [row]);
+  }, { action: "test" });
+  store.saveRecord("firm", actor, { objectId: "companies", revision: 0, values: { name: "Acme GmbH" } });
+  expect(store.syncState("firm", actor).error).toBe(cut);
+
+  answer();
+  expect(store.syncState("firm", actor).error).toBeNull();
+  expect(waiting()).toEqual(["model", "projects", "companies"]);
+  take();
+  expect(waiting()).toEqual([]);
+  expect(of("projects").map(record => record.values)).toEqual([{ name: "Akte" }, { name: "Akte", projectType: "Research & Analysis" }]);
+});
+
 test("at a firm a member adds a practice area the matters lack as their choice; the new matter takes it", async () => {
   const member = await firmComputer("member-area", "ben", false, ["ben"]);
+  const { take, waiting } = firmSide(member.store, member.actor);
   const akte = await project(member.config, "Steuer", [known("matter_number", "Aktenzeichen", "text", "2026/9"), known("practice_area", "Rechtsgebiet", "text", " Steuerrecht ")]);
-  const details = await syncProjectRecord(member.config, akte);
-  expect(details.detailsMoved).toBe(true);
+  await syncProjectRecord(member.config, akte);
   const area = member.store.model("firm").objects.find(object => object.id === "matters")?.fields.find(field => field.id === "practiceArea");
   expect(area?.options.slice(-2)).toEqual(["Other", "Steuerrecht"]);
+  take();
+  await syncProjectRecord(member.config, akte);
   expect(member.store.records("firm", member.actor, "matters").map(matter => matter.values)).toEqual([{ name: "Steuer", fileNumber: "2026/9", practiceArea: "Steuerrecht" }]);
   expect(member.store.model("firm").objects.some(object => object.id.startsWith("projectDetails_"))).toBe(false);
-  const pending = member.store.pending("firm", 100, member.actor).map(entry => entry.change.kind === "record" ? BackOfficeRecordSchema.parse(entry.change.data).objectId : entry.change.kind);
-  expect(pending.indexOf("model")).toBeLessThan(pending.indexOf("matters"));
+  expect(waiting()).toEqual(["matters", "projects"]);
+  take();
+  expect(await syncProjectRecord(member.config, akte)).toMatchObject({ fields: [], detailsMoved: true });
 });
 
 test("at a firm a member without edit rights keeps the details until someone may move them", async () => {

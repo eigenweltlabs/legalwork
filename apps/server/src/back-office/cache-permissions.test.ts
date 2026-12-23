@@ -58,6 +58,25 @@ test("field revocation replaces cached values, erases the old history key and pr
   expect(storage.heads().flatMap(head => store.journal.entries(head.streamId))).toHaveLength(count);
 });
 
+test("an answer from before a model change waiting here keeps the values that use it; one the firm can no longer take is held with them", async () => {
+  const { store, remote } = await fixture();
+  const model = store.model("firm");
+  const changed = store.saveModel("firm", editor, { ...model, objects: model.objects.map(object => object.id !== "companies" ? object : { ...object,
+    fields: [...object.fields, { id: "note", label: "Note", type: "text", protected: false, required: false, multiple: false, options: [], visibility: "normal" }] }) }, model.revision);
+  store.saveRecord("firm", editor, { id: remote.id, objectId: remote.objectId, revision: remote.revision, values: { note: "Call back" } });
+  const values = () => store.pending("firm").flatMap(({ change, error }) => change.kind === "record" ? [[BackOfficeRecordSchema.parse(change.data).values, error]] : []);
+  store.receive("firm", snapshot([remote]), editor);
+  expect(store.model("firm")).toEqual(changed);
+  expect(store.raw("firm", remote.id)?.values.note).toBe("Call back");
+  expect(values()).toEqual([[{ note: "Call back" }, null]]);
+  // The firm's model moved on: its own is the one here, and the change waits for its author.
+  const theirs = { ...defaultBackOfficeModel(), revision: changed.revision };
+  store.receive("firm", { ...snapshot([remote]), model: theirs, cursor: 2 }, editor);
+  expect(store.model("firm")).toEqual(theirs);
+  expect(values()).toEqual([[{}, expect.stringContaining("Access changed")]]);
+  expect(store.pending("firm").map(entry => entry.change.kind)).toEqual(["model", "record"]);
+});
+
 test("record revocation removes the replica and retains only the user's authored proposal", async () => {
   const { store, storage, remote, head } = await fixture();
   store.saveRecord("firm", editor, { ...remote, values: { email: "authored@example.test" } });
