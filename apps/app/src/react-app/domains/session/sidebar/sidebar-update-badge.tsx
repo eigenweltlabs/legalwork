@@ -1,49 +1,31 @@
 /** @jsxImportSource react */
-import * as React from "react";
 import { RefreshCcw, X } from "lucide-react";
 
 import { isElectronRuntime } from "../../../../app/utils";
 import { t } from "../../../../i18n";
-import { BACKGROUND_UPDATE_CHECK_INTERVAL_MS, checkForUpdatesInBackground } from "../../settings/state/electron-updater-state";
 import { useUpdateStatusStore } from "../../settings/state/update-status-store";
 
 type SidebarUpdateBadgeProps = {
-  /** Open the settings Updates page (clicking the badge). */
+  /** Open the settings Updates page (clicking the badge before the update is downloaded). */
   onOpenUpdatesSettings: () => void;
 };
 
 /**
  * Compact update card shown in the home sidebar under the top nav when a
- * new app version is available. The whole card links to the settings
- * Updates page, where the already-completed check leaves the download
- * immediately actionable.
+ * new app version is available. Once downloaded, the card asks to restart
+ * (UpdatePrompts shows the dialog and runs the checks); before that it links to
+ * the settings Updates page, where the download is immediately actionable.
  */
 export function SidebarUpdateBadge(props: SidebarUpdateBadgeProps) {
   const status = useUpdateStatusStore((state) => state.status);
   const dismissedVersion = useUpdateStatusStore((state) => state.dismissedVersion);
   const dismissVersion = useUpdateStatusStore((state) => state.dismissVersion);
-
-  React.useEffect(() => {
-    if (!isElectronRuntime()) return;
-    void checkForUpdatesInBackground();
-    // Check again during long-running sessions and after returning from sleep.
-    // Hidden/minimized windows do not generate periodic activity.
-    const checkWhileVisible = () => {
-      if (document.visibilityState === "visible") void checkForUpdatesInBackground();
-    };
-    const timer = window.setInterval(checkWhileVisible, BACKGROUND_UPDATE_CHECK_INTERVAL_MS);
-    window.addEventListener("focus", checkWhileVisible);
-    document.addEventListener("visibilitychange", checkWhileVisible);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", checkWhileVisible);
-      document.removeEventListener("visibilitychange", checkWhileVisible);
-    };
-  }, []);
+  const setDialog = useUpdateStatusStore((state) => state.setDialog);
 
   if (!isElectronRuntime()) return null;
   const state = status?.state;
   if (state !== "available" && state !== "downloading" && state !== "ready") return null;
+  if (state === "downloading" && status?.automatic) return null;
   const version = status?.version ?? null;
   if (dismissedVersion === (version ?? "unknown")) return null;
 
@@ -57,7 +39,7 @@ export function SidebarUpdateBadge(props: SidebarUpdateBadgeProps) {
       <div className="group relative rounded-lg border border-[color:var(--glass-border)] bg-sidebar-accent transition-colors mac:bg-black/5 mac:hover:bg-black/10 dark:mac:bg-white/10 dark:mac:hover:bg-white/15">
         <button
           type="button"
-          onClick={props.onOpenUpdatesSettings}
+          onClick={state === "ready" ? () => setDialog("reminder") : props.onOpenUpdatesSettings}
           className="flex w-full items-center gap-2 p-3 pr-8 text-left"
         >
           <RefreshCcw className="size-4 shrink-0 text-sidebar-accent-foreground" strokeWidth={2.5} />

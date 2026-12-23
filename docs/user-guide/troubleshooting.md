@@ -57,7 +57,7 @@ If the local service stops while you work, LegalWork starts it again by itself w
 
 ## Updates
 
-Open **Settings > Updates** to see the current version, release channel and last check. Use the available check, download and install/restart controls. Background checking and automatic-download preferences are separate. A check reporting an error or unsupported runtime does not mean the app is up to date. Active work can block or warn before restart. Browser/development/package-manager environments may not support the same updater as an installed desktop build.
+Open **Settings > Updates** to see the current version, release channel and last check. Use the available check, download and install/restart controls. Background checking and automatic-download preferences are separate. For **Restart to update**, the reminders and **Update needed to continue**, see [App updates](settings-privacy.md#app-updates). A check reporting an error or unsupported runtime does not mean the app is up to date. Active work can block or warn before restart. Browser/development/package-manager environments may not support the same updater as an installed desktop build.
 
 While LegalWork starts, the window shows the app's empty outline: the icon bar, the sidebar and the work area, with grey placeholders where your projects and chats will appear and a small loading indicator. Nothing can be selected yet. Your projects and chats appear as soon as LegalWork is ready.
 

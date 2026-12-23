@@ -128,6 +128,8 @@ declare global {
         }>;
         check?: (channel?: "stable" | "prerelease" | "alpha") => Promise<{
           available: boolean;
+          /** The running version is below the release's minimum: it may not go on without this update. */
+          required?: boolean;
           currentVersion?: string;
           latestVersion?: string | null;
           releaseDate?: string | null;
@@ -137,7 +139,7 @@ declare global {
           reason?: string;
         }>;
         download?: () => Promise<{ ok: boolean; reason?: string }>;
-        installAndRestart?: () => Promise<{ ok: boolean; reason?: string }>;
+        installAndRestart?: () => Promise<{ ok: boolean; cancelled?: boolean; reason?: string }>;
       };
       browser?: {
         registerConnection?: (connection: { baseUrl: string; token: string }) => Promise<{ connectionId: string }>;
