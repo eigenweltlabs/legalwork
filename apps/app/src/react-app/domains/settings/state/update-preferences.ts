@@ -3,7 +3,8 @@ import { UPDATE_AUTO_CHECK_STORAGE_KEY } from "./update-status-store";
 const AUTO_DOWNLOAD_KEY = "legalwork.react.settings.update-auto-download";
 export type UpdatePreferences = { autoCheck: boolean; autoDownload: boolean };
 
-function readLegacyPreferences(): Partial<UpdatePreferences> {
+/** Undefined when browser storage cannot be read, so a saved choice is never mistaken for none. */
+function readLegacyPreferences(): Partial<UpdatePreferences> | undefined {
   const result: Partial<UpdatePreferences> = {};
   try {
     const autoCheck = window.localStorage.getItem(UPDATE_AUTO_CHECK_STORAGE_KEY);
@@ -12,6 +13,7 @@ function readLegacyPreferences(): Partial<UpdatePreferences> {
     if (autoDownload === "0" || autoDownload === "1") result.autoDownload = autoDownload === "1";
   } catch {
     // Missing browser preferences never grant permission to contact the updater.
+    return undefined;
   }
   return result;
 }
@@ -22,7 +24,7 @@ export async function loadUpdatePreferences(): Promise<UpdatePreferences> {
   const bridge = window.__LEGALWORK_ELECTRON__?.updater;
   try {
     if (bridge?.getPreferences) return await bridge.getPreferences(legacy);
-    return { autoCheck: legacy.autoCheck ?? false, autoDownload: legacy.autoDownload ?? false };
+    return { autoCheck: legacy?.autoCheck ?? false, autoDownload: legacy?.autoDownload ?? false };
   } catch {
     return { autoCheck: false, autoDownload: false };
   }
