@@ -1755,6 +1755,8 @@ export class BackOfficeStore {
         const params = [scope, conflict.id, backOfficeAuthorKey(actor)];
         const where = " WHERE scope=? AND id=? AND json_extract(data,'$.authorKey')=?";
         const row = this.db.get("SELECT data,json_extract(data,'$.editBase') AS base FROM bo_outbox" + where, params);
+        // Taken back since it was sent (dropDetailsTables): nothing is left to settle.
+        if (!row) dropped.add(conflict.id);
         // The record was erased (at the firm, from any computer), of a type that can be: the change never goes again, and
         // before its mark is here (or for a record this member cannot read) it is erased here as the mark would erase it.
         // Any other type's change answered so is an ordinary conflict.

@@ -6330,6 +6330,15 @@ describe("Back Office access at the firm", () => {
       }
     }, 600_000);
 
+    it("moves projects' earlier details to the firm while answers cross and the firm's model changes: none is ever missing (details-move.fixture.ts)", async () => {
+      storage.on = true;
+      try {
+        await runFixture("./details-move.fixture.ts");
+      } finally {
+        storage.on = false;
+      }
+    }, 300_000);
+
     // Only with a checkout of a released LegalWork from before records (up to 0.3.37), its packages installed, at LEGALWORK_BEFORE_RECORDS.
     it.skipIf(!process.env.LEGALWORK_BEFORE_RECORDS)("keeps LegalWork before records working beside this one: the real servers of both against the firm (before-records.fixture.ts)", async () => {
       storage.on = true;
