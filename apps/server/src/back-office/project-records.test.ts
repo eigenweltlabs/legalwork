@@ -9,6 +9,8 @@ import { resetOrgPolicyRuntimeForTests, scheduleOrgPolicySync } from "../org-pol
 import { readProjectDetails, setProjectSyncId, updateProjectDetails, whileProjectStorageMoves } from "../project-store.js";
 import { settleSyncWork } from "../sync-work.js";
 import { projectSyncStore, type ProjectLink } from "../project-sync-store.js";
+import { taskStore } from "../task-store.js";
+import { calendarStore } from "../calendar/store.js";
 import { registerLocalProject } from "../routes/workspaces.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
 import { backOfficeAccess, backOfficeDirectoryIdentity } from "./access.js";
@@ -348,6 +350,33 @@ test("while a project's storage moves, the background pass leaves it alone, and 
   await settleSyncWork(config);
   expect(projects(store)).toHaveLength(1);
   expect((await readProjectDetails(akte.path)).projectId).toBe(projects(store)[0]?.id);
+});
+
+test("a task and a calendar entry made in a new project before its record name it once the record is there", async () => {
+  const { config, store } = await computer("early"), actor = { userId: null, name: null, email: null };
+  const akte = await newProject(config, "Akte");
+  // Asked for in between (a timer, the window), before the project has its id.
+  await taskStore(config);
+  const task = (await taskStore(config)).createTask({ title: "Mandat prüfen", projectId: akte.id }, actor);
+  const entry = (await calendarStore(config)).create(akte.id, { title: "Berufungsfrist", start: "2027-05-15", kind: "deadline", timeZone: "Europe/Berlin" });
+  // One in the trash too: it may come back.
+  const trashed = (await taskStore(config)).createTask({ title: "Versehen", projectId: akte.id }, actor);
+  (await taskStore(config)).deleteTask(trashed.id);
+  const projectOf = (id: string) => store.raw("local", id)?.values.project ?? null;
+  expect([trashed.id, task.id, entry.id].map(projectOf)).toEqual([null, null, null]);
+
+  const { projectId = null } = await syncProjectRecord(config, akte);
+  expect(projectId).toBeString();
+  expect([trashed.id, task.id, entry.id].map(projectOf)).toEqual([projectId, projectId, projectId]);
+  expect((await taskStore(config)).getTask(trashed.id)?.deletedAt).not.toBeNull();
+  const later = (await taskStore(config)).createTask({ title: "Akte anlegen", projectId: akte.id }, actor);
+  expect(projectOf(later.id)).toBe(projectId);
+  const revisions = () => [task.id, entry.id].map(id => store.raw("local", id)?.revision);
+  const once = revisions();
+  await syncProjectRecord(config, akte);
+  expect(revisions()).toEqual(once);
+  expect((await taskStore(config)).getTask(task.id)?.projectId).toBe(akte.id);
+  expect((await calendarStore(config)).get(akte.id, entry.id).title).toBe("Berufungsfrist");
 });
 
 test("a project's record asked for by the user while its storage moves is answered once the move lets go", async () => {

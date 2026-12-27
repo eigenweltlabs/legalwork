@@ -9,6 +9,8 @@ import { z } from "zod";
 import type { ProjectDetails, ProjectField, ProjectRecordReference, ProjectSyncRole, ProjectSyncSettings } from "@legalwork/types/workspace";
 import { ensureProjectId, projectStorageMoving, readProjectDetails, renameProjectFieldObjects, updateProjectDetails } from "../project-store.js";
 import { projectSyncStore } from "../project-sync-store.js";
+import { taskStore } from "../task-store.js";
+import { calendarStore } from "../calendar/store.js";
 import { noteProjectDetailsSaved, noteProjectRenamed } from "../project-sync.js";
 import { renameRegisteredWorkspace } from "../routes/workspaces.js";
 import { ApiError } from "../errors.js";
@@ -263,6 +265,12 @@ async function reconcile(config: ServerConfig, workspace: WorkspaceInfo, identif
   state.base = Object.fromEntries([...values].map(([fieldId, value]) => [fieldId, key(value)]));
   state.base[NAME] = key(typeof saved.values.name === "string" ? saved.values.name : "");
   saveState(directory, id, state);
+  // Tasks and calendar entries made in it before its record was here name it now. One that cannot does not hold up the project.
+  try {
+    if ((await taskStore(config)).joinProject(workspace.id, id) + (await calendarStore(config)).joinProject(workspace.id)) changed(config, directory);
+  } catch (error) {
+    console.warn("[back-office] A project's tasks or calendar entries could not name it yet.", error instanceof Error ? error.message : error);
+  }
   // Its details from before records move once, where the record is kept (not on a colleague's computer).
   if (!details.detailsMoved && owner) {
     const moved = await moveEarlierDetails(config, directory, workspace.path, nameOf(workspace), details, saved, () => changed(config, directory));
