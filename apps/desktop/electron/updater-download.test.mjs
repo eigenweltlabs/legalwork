@@ -56,7 +56,7 @@ async function downloadAfterWebsiteFailure(channel, failure = "none", { checkFir
       if ((website && websiteCheckFails) || (!website && failure === "manifest-error")) throw new Error("Manifest unavailable");
       const returnedVersion = url.includes("/latest/download/") || (!website && failure === "mismatch") ? "3.5.0" : version;
       const staging = !website && failure === "ineligible" ? 0 : 100;
-      return `version: ${returnedVersion}\nstagingPercentage: ${staging}\nfiles:\n  - url: legalwork-win-${process.arch}-${returnedVersion}.exe\n    sha512: abc\n    size: 10\n`;
+      return `version: ${returnedVersion}\nminimumVersion: 3.5.0\nstagingPercentage: ${staging}\nfiles:\n  - url: legalwork-win-${process.arch}-${returnedVersion}.exe\n    sha512: abc\n    size: 10\n`;
     } };
     updater.doDownloadUpdate = async ({ updateInfoAndProvider: { info, provider } }) => {
       const url = provider.resolveFiles(info)[0].url.href;
@@ -71,6 +71,7 @@ async function downloadAfterWebsiteFailure(channel, failure = "none", { checkFir
       const check = await handlers.get("legalwork:updater:check")({}, channel);
       assert.equal(check.available, true);
       assert.equal(check.latestVersion, version);
+      assert.equal(check.required, true, "the manifest's minimum version reaches the app");
     }
     const result = await handlers.get("legalwork:updater:download")({});
     return { result, trace, version, githubFeed, autoInstallOnAppQuit: updater.autoInstallOnAppQuit };

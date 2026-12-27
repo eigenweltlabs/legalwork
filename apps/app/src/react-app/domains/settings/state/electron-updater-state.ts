@@ -5,13 +5,14 @@ import { isAlphaUpdateAllowed, isUpdateAllowed } from "../../../../app/lib/versi
 import type { ReleaseChannel } from "../../../../app/types";
 import { isElectronRuntime, safeStringify } from "../../../../app/utils";
 import { useUpdateCheckRequestStore } from "./update-check-request";
-import { appliedOrgPolicy, useOrgPolicyStore } from "../../connections/org-policy";
+import { appliedOrgPolicy, refreshOrgPolicy, useOrgPolicyStore } from "../../connections/org-policy";
 import {
   useUpdateStatusStore,
   type SettingsUpdateStatus,
 } from "./update-status-store";
 import { t } from "@/i18n";
 import { loadUpdatePreferences } from "./update-preferences";
+import { clearWaitingUpdate, installationFailed, noteInstalling, noteWaitingUpdate } from "./update-reminder";
 
 export type { SettingsUpdateStatus } from "./update-status-store";
 
@@ -90,18 +91,30 @@ function updateProgress(event: unknown): { downloaded?: number; total?: number }
   };
 }
 
-async function readAutoCheckEnabled(): Promise<boolean> {
-  if (typeof window === "undefined") return false;
-  const firm = appliedOrgPolicy(useOrgPolicyStore.getState().view, "updates.autoCheck");
-  if (firm) return firm.value;
-  return (await loadUpdatePreferences()).autoCheck;
+/** What may happen without the member asking: the firm's settings, then the member's own. */
+async function readAutomaticUpdates(): Promise<{ autoCheck: boolean; autoDownload: boolean }> {
+  if (typeof window === "undefined") return { autoCheck: false, autoDownload: false };
+  // The first check runs while the app starts, possibly before the firm's policy was read.
+  if (!useOrgPolicyStore.getState().view) await refreshOrgPolicy();
+  const { view } = useOrgPolicyStore.getState();
+  const preferences = await loadUpdatePreferences();
+  return {
+    autoCheck: appliedOrgPolicy(view, "updates.autoCheck")?.value ?? preferences.autoCheck,
+    // A firm may have switched downloads off: without its policy, wait for the next check.
+    autoDownload: view !== null && (appliedOrgPolicy(view, "updates.autoDownload")?.value ?? preferences.autoDownload),
+  };
 }
 
 /** The firm's release channel: the updater follows it, the startup check included. */
 export async function applyFirmReleaseChannel(channel: ReleaseChannel): Promise<void> {
   const bridge = electronUpdaterBridge();
   if (!bridge?.getChannel || !bridge.setChannel) return;
-  if ((await bridge.getChannel()).channel !== channel) await bridge.setChannel(channel);
+  if ((await bridge.getChannel()).channel === channel) return;
+  await bridge.setChannel(channel);
+  // The desktop app dropped what it had checked or downloaded for the old channel.
+  useUpdateStatusStore.getState().setStatus(null);
+  useUpdateStatusStore.getState().setRequired(null);
+  lastBackgroundCheckAt = 0;
 }
 
 export const BACKGROUND_UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1_000;
@@ -115,12 +128,95 @@ export function readableUpdateError(reason: string): string {
 }
 let backgroundUpdateCheckPending = false;
 let lastBackgroundCheckAt = 0;
+let startupCheckDone = false;
+
+/** A failed automatic download is not repeated with every hourly check. */
+export const AUTOMATIC_DOWNLOAD_RETRY_MS = 6 * 60 * 60 * 1_000;
+let failedDownload: { version: string | null; at: number } | null = null;
+
+type UpdateCheckResult = Awaited<ReturnType<NonNullable<ElectronUpdaterBridge["check"]>>>;
+
+/** Keeps the reminder clock and the required update in step with a completed check. */
+function noteCheckResult(result: UpdateCheckResult, foundInUse: boolean) {
+  const { required, setRequired } = useUpdateStatusStore.getState();
+  if (result.available && result.currentVersion) noteWaitingUpdate(result.currentVersion);
+  else clearWaitingUpdate();
+  if (!result.available || !result.required || !result.latestVersion) setRequired(null);
+  else if (required?.version !== result.latestVersion) {
+    setRequired({ version: result.latestVersion, foundInUse, postponedUntil: null, installFailed: installationFailed(result.latestVersion) });
+  }
+}
+
+/** Downloads the update the last check found and shows its progress. Resolves to why it failed, or null. */
+async function downloadCheckedUpdate(download: NonNullable<ElectronUpdaterBridge["download"]>, automatic = false): Promise<string | null> {
+  const { setStatus } = useUpdateStatusStore.getState();
+  // Subscribe to incremental progress events from the main process so
+  // the UI updates in real time instead of staying stuck at 0 bytes.
+  const unsubscribe = electronUpdaterBridge()?.onDownloadProgress?.((data) => {
+    setStatus((current) => ({
+      ...(current ?? {}),
+      state: "downloading",
+      downloadedBytes: data.transferred ?? 0,
+      totalBytes: data.total ?? current?.totalBytes ?? null,
+    }));
+  });
+  setStatus((current) => ({
+    ...(current ?? {}),
+    state: "downloading",
+    automatic,
+    message: undefined,
+    downloadedBytes: 0,
+    totalBytes: null,
+  }));
+  try {
+    const result = await download();
+    if (!result?.ok) return result?.reason ? readableUpdateError(result.reason) : t("updater.download_failed");
+    setStatus((current) => ({ ...(current ?? {}), state: "ready" }));
+    return null;
+  } catch (error) {
+    return readableUpdateError(describeError(error));
+  } finally {
+    unsubscribe?.();
+  }
+}
+
+/** Download on the member's request; a failure is shown. */
+export async function downloadUpdateNow(): Promise<void> {
+  const bridge = electronUpdaterBridge();
+  const failure = bridge?.download ? await downloadCheckedUpdate(bridge.download) : t("updater.downloads_electron_only");
+  // Keep the version: the member can try the same update again.
+  if (failure) useUpdateStatusStore.getState().setStatus((current) => ({ ...(current ?? {}), state: "error", message: failure }));
+}
+
+/** Install the downloaded update. Resolves only when the app stays open: the member cancelled, or it failed. */
+export async function installUpdateNow(): Promise<"cancelled" | "failed" | "restarting"> {
+  const { status, setStatus } = useUpdateStatusStore.getState();
+  const bridge = electronUpdaterBridge();
+  let failure = t("updater.install_electron_only");
+  if (bridge?.installAndRestart) {
+    noteInstalling(status?.version ?? null);
+    useUpdateStatusStore.setState({ installing: true });
+    let result: Awaited<ReturnType<typeof bridge.installAndRestart>>;
+    try {
+      result = await bridge.installAndRestart();
+    } catch (error) {
+      result = { ok: false, reason: describeError(error) };
+    }
+    if (result.ok && !result.cancelled) return "restarting";
+    noteInstalling(null);
+    useUpdateStatusStore.setState({ installing: false });
+    if (result.ok) return "cancelled";
+    failure = result.reason ?? t("updater.install_failed");
+  }
+  setStatus((current) => ({ ...(current ?? {}), state: "error", message: failure }));
+  return "failed";
+}
 
 /**
- * Silent startup and periodic checks driven by the sidebar update badge, so an
- * available update is surfaced without ever visiting the settings page.
- * Uses the channel persisted in the Electron main process, never
- * auto-downloads, and resets the status on failure instead of surfacing
+ * Silent startup and periodic checks driven by UpdatePrompts, so an available
+ * update is surfaced without ever visiting the settings page. Uses the channel
+ * persisted in the Electron main process, downloads the update when automatic
+ * downloads are on, and resets the status on failure instead of surfacing
  * errors (the settings page runs its own, louder checks).
  */
 export async function checkForUpdatesInBackground(): Promise<void> {
@@ -128,7 +224,8 @@ export async function checkForUpdatesInBackground(): Promise<void> {
   backgroundUpdateCheckPending = true;
   let previous: SettingsUpdateStatus = null;
   try {
-    if (!(await readAutoCheckEnabled())) return;
+    const automatic = await readAutomaticUpdates();
+    if (!automatic.autoCheck) return;
     const bridge = electronUpdaterBridge();
     if (!bridge?.check) return;
     const store = useUpdateStatusStore.getState();
@@ -150,16 +247,27 @@ export async function checkForUpdatesInBackground(): Promise<void> {
         ? await isAlphaUpdateAllowed(result.latestVersion)
         : await isUpdateAllowed(result.latestVersion)
       : result.available;
-    store.setStatus({
+    noteCheckResult(result, startupCheckDone);
+    const next: NonNullable<SettingsUpdateStatus> = {
       state: availableAllowed ? "available" : "idle",
       lastCheckedAt: Date.now(),
       version: result.latestVersion ?? undefined,
       date: result.releaseDate ?? undefined,
       notes: releaseNotesToText(result.releaseNotes),
-    });
+    };
+    store.setStatus(next);
+    const version = result.latestVersion ?? null;
+    const failedRecently = failedDownload?.version === version && Date.now() - failedDownload.at < AUTOMATIC_DOWNLOAD_RETRY_MS;
+    if (!availableAllowed || !automatic.autoDownload || !bridge.download || failedRecently) return;
+    const failure = await downloadCheckedUpdate(bridge.download, true);
+    failedDownload = failure ? { version, at: Date.now() } : null;
+    if (!failure) return;
+    console.warn("[updater] automatic download failed", failure);
+    store.setStatus(next);
   } catch {
     useUpdateStatusStore.getState().setStatus((current) => (current?.state === "checking" ? previous : current));
   } finally {
+    startupCheckDone = true;
     backgroundUpdateCheckPending = false;
   }
 }
@@ -207,49 +315,10 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     };
   }, [onReleaseChannelChange, releaseChannel]);
 
-  const downloadUpdate = useCallback(async (channelOverride?: ReleaseChannel) => {
-    const bridge = electronUpdaterBridge();
-    if (!bridge?.download) {
-      const message = t("updater.downloads_electron_only");
-      setUpdateStatus({ state: "error", message });
-      setError(message);
-      return;
-    }
-
-    // Subscribe to incremental progress events from the main process so
-    // the UI updates in real time instead of staying stuck at 0 bytes.
-    let unsubProgress: (() => void) | null = null;
-    if (bridge.onDownloadProgress) {
-      unsubProgress = bridge.onDownloadProgress((data) => {
-        setUpdateStatus((current) => ({
-          ...(current ?? {}),
-          state: "downloading",
-          downloadedBytes: data.transferred ?? 0,
-          totalBytes: data.total ?? current?.totalBytes ?? null,
-        }));
-      });
-    }
-
-    setUpdateStatus((current) => ({
-      ...(current ?? {}),
-      state: "downloading",
-      downloadedBytes: current?.downloadedBytes ?? 0,
-      totalBytes: current?.totalBytes ?? null,
-    }));
-    try {
-      const result = await bridge.download();
-      if (!result?.ok) {
-        setUpdateStatus({ state: "error", message: result?.reason ? readableUpdateError(result.reason) : t("updater.download_failed") });
-        return;
-      }
-      setUpdateStatus((current) => ({
-        ...(current ?? {}),
-        state: "ready",
-      }));
-    } finally {
-      unsubProgress?.();
-    }
-  }, [desktopConfig, releaseChannel, setError]);
+  const downloadUpdate = useCallback(async () => {
+    if (!electronUpdaterBridge()?.download) setError(t("updater.downloads_electron_only"));
+    await downloadUpdateNow();
+  }, [setError]);
 
   const checkForUpdates = useCallback(async (channelOverride?: ReleaseChannel) => {
     // Never clobber an in-flight or completed download: the status is
@@ -286,6 +355,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         return;
       }
 
+      noteCheckResult(result, true);
       const checkedReleaseChannel = result.channel ?? activeReleaseChannel;
       const availableAllowed = result.available && result.latestVersion
         ? checkedReleaseChannel === "alpha"
@@ -309,7 +379,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           };
       setUpdateStatus(nextStatus);
       if (availableAllowed && updateAutoDownload) {
-        await downloadUpdate(checkedReleaseChannel);
+        await downloadUpdate();
       }
     } catch (error) {
       setUpdateStatus({ state: "error", message: readableUpdateError(describeError(error)) });
@@ -337,22 +407,14 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
   }, [checkForUpdates, updateCheckRequestedAt]);
 
   const installUpdateAndRestart = useCallback(async () => {
-    const bridge = electronUpdaterBridge();
-    if (!bridge?.installAndRestart) {
-      const message = t("updater.install_electron_only");
-      setUpdateStatus({ state: "error", message });
-      setError(message);
-      return;
-    }
-    const result = await bridge.installAndRestart();
-    if (!result?.ok) {
-      setUpdateStatus({ state: "error", message: result?.reason ?? t("updater.install_failed") });
-    }
+    if (!electronUpdaterBridge()?.installAndRestart) setError(t("updater.install_electron_only"));
+    await installUpdateNow();
   }, [setError]);
 
   const setReleaseChannel = useCallback(
     async (next: ReleaseChannel) => {
       setUpdateStatus(null);
+      useUpdateStatusStore.getState().setRequired(null);
       onReleaseChannelChange(next);
       const bridge = electronUpdaterBridge();
       if (!bridge?.setChannel) return;

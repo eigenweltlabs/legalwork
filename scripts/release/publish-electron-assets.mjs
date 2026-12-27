@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createChecksums, isElectronReleaseAsset, mergeChecksums } from "./checksums.mjs";
+import { readMinimumVersion } from "./minimum-version.mjs";
 
 const args = process.argv.slice(2);
 const manifestsOnly = args.includes("--manifests-only");
@@ -113,6 +114,7 @@ function stringifyManifest(manifest) {
       lines.push(`    ${key}: ${typeof value === "number" ? value : quoteYamlScalar(value)}`);
     }
   }
+  if (manifest.minimumVersion) lines.push(`minimumVersion: ${quoteYamlScalar(manifest.minimumVersion)}`);
   if (manifest.releaseDate) lines.push(`releaseDate: ${quoteYamlScalar(manifest.releaseDate)}`);
   return `${lines.join("\n")}\n`;
 }
@@ -158,6 +160,8 @@ function mergeManifests(name, paths) {
     files: sortFiles([...filesByUrl.values()]),
   };
   if (releaseDates.length) merged.releaseDate = releaseDates[releaseDates.length - 1];
+  const minimumVersion = readMinimumVersion(version);
+  if (minimumVersion) merged.minimumVersion = minimumVersion;
   return merged;
 }
 

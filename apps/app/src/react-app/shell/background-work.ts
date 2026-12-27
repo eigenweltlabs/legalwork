@@ -19,12 +19,17 @@ export function backgroundWorkActive(input: { runActive: boolean; recording: boo
   return input.runActive || input.recording || Object.values(input.flags).some(Boolean);
 }
 
-/** Mounted once per window. */
-export function BackgroundWorkListener() {
+/** Whether a chat, a recording, dictation or other background work runs right now. */
+export function useBackgroundWorkActive(): boolean {
   const runActive = useSessionActivityStore(state => Object.values(state.recordsByWorkspaceId).some(records => Object.values(records).some(record => record.runActive)));
   const recording = useRecorderStore(state => state.recording !== null || state.importing !== null || state.dictationState !== "idle" || state.composerDictation !== null);
   const flags = useBackgroundWorkFlags(state => state.flags);
-  const keep = backgroundWorkActive({ runActive, recording, flags });
+  return backgroundWorkActive({ runActive, recording, flags });
+}
+
+/** Mounted once per window. */
+export function BackgroundWorkListener() {
+  const keep = useBackgroundWorkActive();
   useEffect(() => {
     const keepRunning = window.__LEGALWORK_ELECTRON__?.system?.keepRunningInBackground;
     if (keepRunning) void keepRunning(keep).catch(() => undefined);

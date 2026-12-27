@@ -35,7 +35,30 @@ an installation is eligible for that release.
 
 Automatic checks run at startup and at most hourly while the main app is visible,
 including a due check after focus/resume. They honor automatic-update settings
-and firm policy, and leave downloading or ready-to-install updates alone.
+and firm policy, and leave downloading or ready-to-install updates alone. With
+automatic downloads on (the default for new installations) a check also
+downloads the update; a failed download is retried after six hours.
+
+## Requiring an update
+
+`apps/desktop/release-policy.json` names the oldest version that may keep
+running, or `null` for none. Raise `minimumVersion` only when an older version
+no longer works with our services, risks data loss or has a serious security
+problem. Publishing a versioned release writes the value as `minimumVersion`
+into its updater manifests and fails if the release itself is older. It stays in
+force for later releases until it is changed.
+
+An app below the minimum shows a dialog that cannot be dismissed. If the update
+is found while the app is in use, it can be postponed once for an hour. If the
+download or installation fails, the member can keep working and is asked again
+later, so a broken update never locks anyone out of their files.
+
+- Only versions that include this check react to it; older ones are never forced.
+- It needs an eligible update: installations outside a gradual rollout, offline,
+  or with automatic checks switched off are not forced.
+- Automatic alpha builds do not carry a minimum.
+- To require an update for a release that is already published, add
+  `minimumVersion: x.y.z` to each of its `latest*.yml` files.
 
 For example, Pre-release users receive v4.0.0 when v3.0.0 remains marked
 Pre-release and v4.0.0 is a regular release. Publishing v5.0.0 as Pre-release
