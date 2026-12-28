@@ -85,8 +85,10 @@ test.each(["first", "last", "only"])("an unavailable cloud project does not bloc
     process.env[key] = join(root, key);
   delete process.env.LEGALWORK_OPENCODE_BASE_URL;
   delete process.env.OPENCODE_DB;
-  const cloud = join(root, "Cloud project"), local = join(root, "Local project");
-  await mkdir(join(cloud, ".opencode"), { recursive: true }); await mkdir(local);
+  const cloud = join(root, "Cloud project"), local = join(root, "Local project"), wiki = join(root, "Knowledge");
+  await mkdir(join(cloud, ".opencode"), { recursive: true }); await mkdir(local); await mkdir(wiki);
+  const wikiId = crypto.randomUUID();
+  await writeFile(join(root, "wikis.md"), `---\nwikis: ${JSON.stringify([{ id: wikiId, name: "Knowledge", root: wiki, workspaceId: "ws_wiki", allowInProjects: true, sync: null }])}\n---\n`);
   const sdk = join(root, "sdk"); await mkdir(sdk);
   await writeFile(join(sdk, "package.json"), JSON.stringify({ opencode: { version: "2.1.4", runtime: "released-cli", providedModules: ["@opencode/plugin", "effect"] } }));
   const { bin, candidateBuild } = await verifiedTestEngine(root, engine);
@@ -102,6 +104,14 @@ test.each(["first", "last", "only"])("an unavailable cloud project does not bloc
   };
   const spy = spyOn(fs, "stat").mockImplementation(inspectCloudFolder as typeof inspect);
   cleanup.push(async () => { spy.mockRestore(); });
+  // Windows answers like this for a network drive that is not there.
+  const locate = fs.realpath;
+  const locateCloudFolder = async (path: string) => {
+    if (path === cloud && unavailable) throw Object.assign(new Error("UNKNOWN: unknown error, realpath"), { code: "UNKNOWN", path });
+    return locate(path);
+  };
+  const locateSpy = spyOn(fs, "realpath").mockImplementation(locateCloudFolder as typeof locate);
+  cleanup.push(async () => { locateSpy.mockRestore(); });
   const server = await startEmbeddedServer({
     host: "127.0.0.1", port: 0, workspaces: position === "only" ? [cloud] : position === "first" ? [cloud, local] : [local, cloud],
     configPath: join(root, "server.json"), logRequests: false,
@@ -115,6 +125,7 @@ test.each(["first", "last", "only"])("an unavailable cloud project does not bloc
   expect(server.managedOpencodeStatus()?.running).toBe(true);
   const list = await (await fetch(`${server.url}/workspaces`, { headers })).json();
   expect(list.items.map((item: { path: string; contentPath?: string }) => item.contentPath || item.path).sort()).toEqual(position === "only" ? [cloud] : [cloud, local].sort());
+  expect(await (await fetch(`${server.url}/wikis`, { headers: { "X-LegalWork-Host-Token": "test-host" } })).json()).toMatchObject({ items: [{ id: wikiId }] });
   const cloudId = server.config.workspaces.find(workspace => workspace.path === cloud)!.id;
   expect(server.selectedWorkspaceId).toBe(cloudId);
   if (position !== "only") {

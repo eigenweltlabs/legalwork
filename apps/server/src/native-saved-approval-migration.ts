@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { canonicalFilePath, withFileWriteLock } from "./file-write-lock.js";
 import { engineStorageDir } from "./engine-storage.js";
@@ -11,6 +11,8 @@ import type { ServerConfig } from "./types.js";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const within = (root: string, path: string) => { const suffix = relative(root, path); return !suffix || !isAbsolute(suffix) && suffix !== ".." && !suffix.startsWith(`..${sep}`); };
+// This runs at every start: a drive that cannot be reached must not stop it. Its folder counts by its path as written.
+const projectFolder = (path: string) => canonicalFilePath(path).catch(() => resolve(path));
 const saved = z.object({ action: z.string().min(1), resource: z.string().min(1), createdAt: z.number().finite(), updatedAt: z.number().finite() });
 const migrationSchema = z.object({
   version: z.literal(1), source: z.string(), sourceHash: z.string(), backup: z.string(), sourceRows: z.number().int().nonnegative(),
@@ -92,14 +94,14 @@ export async function prepareNativeSavedApprovalMigration(config: ServerConfig, 
   }
   catch (error) { if (!(error && typeof error === "object" && "code" in error && error.code === "EEXIST")) throw error; }
   if (await readFile(backup, "utf8") !== content) throw new Error("The saved-permission original archive failed verification.");
-  const workspaces = await Promise.all(config.workspaces.map(async workspace => ({ id: workspace.id, directory: await canonicalFilePath(workspace.previousPath || workspace.directory?.trim() || workspace.path) })));
+  const workspaces = await Promise.all(config.workspaces.map(async workspace => ({ id: workspace.id, directory: await projectFolder(workspace.previousPath || workspace.directory?.trim() || workspace.path) })));
   const result: SavedNativeApprovalMigration = { version: 1, source, sourceHash, backup, sourceRows: original.rows.length, imports: [], unresolved: [] };
   for (const [sourceRow, row] of original.rows.entries()) {
     const project = original.projects.find(project => project.id === row.project_id);
     if (row.project_id === "global" || project?.worktree === "/") { result.unresolved.push({ sourceRow, reason: "global_project" }); continue; }
     if (!project || typeof project.worktree !== "string") { result.unresolved.push({ sourceRow, reason: "unknown_project" }); continue; }
     const roots = [...new Set(await Promise.all([project.worktree, ...original.directories.filter(item => item.project_id === row.project_id).map(item => item.directory)]
-      .filter((directory): directory is string => typeof directory === "string").map(canonicalFilePath)))];
+      .filter((directory): directory is string => typeof directory === "string").map(projectFolder)))];
     const candidates = workspaces.filter(workspace => roots.some(root => within(root, workspace.directory)));
     // A native Git project may contain more than one LegalWork project. Its old
     // grant contains no originating chat ID, so never guess a narrower owner.
