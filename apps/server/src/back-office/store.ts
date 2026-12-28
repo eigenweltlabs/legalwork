@@ -57,6 +57,7 @@ import {
   backOfficeMatterProject,
   backOfficeMatterProjectUpdate,
   createProjectsChanged,
+  PROJECT_DETAILS_PREFIX,
   projectDetailsModelAddition,
   backOfficeNewSharing,
   backOfficeSentSharing,
@@ -152,6 +153,8 @@ const erasedRecord = (record: BackOfficeRecord) => Boolean(record.archivedAt && 
 export const PROJECT_CONTENT_TYPES = ["tasks", "calendarEntries", "notes", "reviews", "reviewRuns", "folderConnections"];
 /** Who writes these records is the record's to decide (a project's sharing; a project's content: any member), not the directory edit role. */
 const MEMBER_WRITTEN = ["projects", "folders", "folderLinks", ...PROJECT_CONTENT_TYPES];
+/** The error of a queued change cut down to what its author may still write. */
+const ACCESS_CHANGED = "Access changed. Review the remaining authored fields before sending.";
 export const BACK_OFFICE_REBASE_NOTICE = "Your firm's server holds another copy of the directory. What it lacks is kept on this computer and put back.";
 /** Whether a model has every object and field of another, so its records fit. */
 function modelCovers(model: BackOfficeModel, other: BackOfficeModel): boolean {
@@ -1164,6 +1167,8 @@ export class BackOfficeStore {
     actor: BackOfficeActor,
     input: unknown,
     baseRevision: number,
+    /** `detailsTables`: made by the move of a project's earlier details, which makes it again when the firm does not take it. */
+    options: { detailsTables?: boolean } = {},
   ): BackOfficeModel {
     // Who edits records may also add the tables a project's earlier details need (projectDetailsModelAddition).
     const refuse = () => new ApiError(403, "back_office_model", "Only model administrators can change the data model.");
@@ -1235,7 +1240,8 @@ export class BackOfficeStore {
           before: current,
           after: next,
         });
-        this.enqueue(scope, actor, "model", current.revision, next);
+        const change = this.enqueue(scope, actor, "model", current.revision, next);
+        if (change && options.detailsTables) this.db.run("UPDATE bo_outbox SET data=json_set(data,'$.detailsTables',1) WHERE scope=? AND id=?", [scope, change]);
         return next;
       },
       { actor, action: "model.update" },
@@ -1734,8 +1740,6 @@ export class BackOfficeStore {
         rebase.model = undefined;
         rebase.modelOp = undefined;
       }
-      const previousModel = this.db.get("SELECT data FROM bo_models WHERE scope=?", [scope]);
-      let revoked = Boolean(previousModel && canonicalBackOfficeAudit(BackOfficeModelSchema.parse(JSON.parse(String(previousModel.data)))) !== canonicalBackOfficeAudit(snapshot.model));
       // Billing copies let go (read online): the copy starts anew, but nobody's access was reduced.
       let released = false;
       const withdrawnOwn = new Set<string>();
@@ -1751,6 +1755,8 @@ export class BackOfficeStore {
         const params = [scope, conflict.id, backOfficeAuthorKey(actor)];
         const where = " WHERE scope=? AND id=? AND json_extract(data,'$.authorKey')=?";
         const row = this.db.get("SELECT data,json_extract(data,'$.editBase') AS base FROM bo_outbox" + where, params);
+        // Taken back since it was sent (dropDetailsTables): nothing is left to settle.
+        if (!row) dropped.add(conflict.id);
         // The record was erased (at the firm, from any computer), of a type that can be: the change never goes again, and
         // before its mark is here (or for a record this member cannot read) it is erased here as the mark would erase it.
         // Any other type's change answered so is an ordinary conflict.
@@ -1819,9 +1825,14 @@ export class BackOfficeStore {
         this.db.run("UPDATE bo_outbox SET error=?" + where, [conflict.message, ...params]);
       }
       const pending = this.pending(scope, 0, actor);
+      const own = rebase ? undefined : this.waitingModel(actor, pending, snapshot.model);
+      if (!rebase && !own) for (const id of this.dropDetailsTables(scope, actor)) dropped.add(id);
+      const model = own ?? snapshot.model;
+      const previousModel = this.db.get("SELECT data FROM bo_models WHERE scope=?", [scope]);
+      let revoked = Boolean(previousModel && canonicalBackOfficeAudit(BackOfficeModelSchema.parse(JSON.parse(String(previousModel.data)))) !== canonicalBackOfficeAudit(model));
       if (!keepModel) this.db.run(
           "INSERT INTO bo_models VALUES(?,?) ON CONFLICT(scope) DO UPDATE SET data=excluded.data WHERE bo_models.data<>excluded.data",
-          [scope, JSON.stringify(snapshot.model)],
+          [scope, JSON.stringify(model)],
         );
       const newDrafts = new Set(
         pending.flatMap((entry) =>
@@ -1911,14 +1922,14 @@ export class BackOfficeStore {
           }
         }
         let projected = tombstone ? { ...record, values: backOfficeErasedRecord(record, record.updatedAt).values, archivedAt: record.archivedAt ?? record.updatedAt } : record;
-        const object = snapshot.model.objects.find(object => object.id === record.objectId);
+        const object = model.objects.find(object => object.id === record.objectId);
         for (const queued of tombstone ? [] : pending) {
           if (queued.change.kind !== "record" || queued.error || !object || withdrawn.has(queued.change.id)) continue;
           const draft = BackOfficeRecordSchema.parse(queued.change.data);
           if (draft.id !== record.id) continue;
           const authored = new Set(queued.change.changedFields ?? []);
           const values = readableBackOfficeRecord({ ...record, values: Object.fromEntries(Object.entries(draft.values).filter(([id]) => authored.has(id))) }, object, actor).values;
-          const field = queued.selectionBase && selectionField(snapshot.model, record, queued.change.changedFields);
+          const field = queued.selectionBase && selectionField(model, record, queued.change.changedFields);
           if (field && queued.selectionBase && Object.hasOwn(values, field)) {
             const current = selectionIds(projected.values[field]), desired = selectionIds(values[field]);
             if (current && desired) values[field] = mergeSelection(queued.selectionBase, desired, current);
@@ -2005,6 +2016,31 @@ export class BackOfficeStore {
       this.lastRestricted = after.version === before.version ? after : null;
     }
     return replicaId;
+  }
+
+  /**
+   * The model with this person's waiting changes, when the firm can take them: made on the model it has
+   * now, none refused, and theirs to make. An answer from before them does not take away what the
+   * records queued after them use.
+   */
+  private waitingModel(actor: BackOfficeActor, pending: ReturnType<BackOfficeStore["pending"]>, firm: BackOfficeModel) {
+    const changes = pending.filter(entry => entry.change.kind === "model");
+    if (changes[0]?.change.baseRevision !== firm.revision || changes.some(entry => entry.error)) return undefined;
+    const model = BackOfficeModelSchema.parse(changes[changes.length - 1].change.data);
+    return actor.model || (actor.edit && projectDetailsModelAddition(firm, model)) ? model : undefined;
+  }
+
+  /**
+   * The tables for projects' earlier details the firm cannot take (its model changed meanwhile) are not
+   * the person's to review: they go, and the move's next pass adds them to the model of now
+   * (project-details.ts). Not with a change of their own among them, which was made on top.
+   */
+  private dropDetailsTables(scope: string, actor: BackOfficeActor) {
+    const rows = this.db.all("SELECT id,json_extract(data,'$.detailsTables') AS details FROM bo_outbox WHERE scope=? AND json_extract(data,'$.kind')='model' AND json_extract(data,'$.authorKey')=?",
+      [scope, backOfficeAuthorKey(actor)]);
+    if (!rows.every(row => row.details)) return [];
+    for (const row of rows) this.db.run("DELETE FROM bo_outbox WHERE scope=? AND id=?", [scope, String(row.id)]);
+    return rows.map(row => String(row.id));
   }
 
   /**
@@ -2108,7 +2144,8 @@ export class BackOfficeStore {
           continue;
         }
         if (change.kind === "model") {
-          if (!actor.model && JSON.stringify(change.data) !== JSON.stringify(model)) {
+          if (!actor.model && JSON.stringify(change.data) !== JSON.stringify(model) &&
+              !(actor.edit && projectDetailsModelAddition(BackOfficeModelSchema.parse(change.data), model))) {
             this.db.run("UPDATE bo_outbox SET data=?,error=? WHERE scope=? AND id=?", [JSON.stringify({ ...change, data: model }), "Model access changed. Review the current definitions before editing.", scope, change.id]);
             revoked = true;
           }
@@ -2138,10 +2175,17 @@ export class BackOfficeStore {
           members: current || change.baseRevision === 0 ? record.members : [],
           sharing: current || change.baseRevision === 0 ? record.sharing : undefined,
         } };
-        const blocked = reduced || (!current && change.baseRevision > 0) || (!actor.edit && !MEMBER_WRITTEN.includes(record.objectId));
-        if (JSON.stringify(next) !== JSON.stringify(change) || (blocked && !entry.error))
-          this.db.run("UPDATE bo_outbox SET data=?,error=COALESCE(?,error) WHERE scope=? AND id=?", [JSON.stringify(next), blocked ? "Access changed. Review the remaining authored fields before sending." : null, scope, change.id]);
         if (reduced) revoked = true;
+        // A project's record and its details have nothing to review (settledByFirm): what is left goes, a change with nothing left does not.
+        const unreviewed = record.objectId === "projects" || record.objectId.startsWith(PROJECT_DETAILS_PREFIX);
+        if (unreviewed && (reduced || entry.error === ACCESS_CHANGED) && !Object.keys(filtered).length && !(change.baseRevision > 0 && change.changedMetadata?.length)) {
+          this.db.run("DELETE FROM bo_outbox WHERE scope=? AND id=?", [scope, change.id]);
+          continue;
+        }
+        const blocked = (reduced && !unreviewed) || (!current && change.baseRevision > 0) || (!actor.edit && !MEMBER_WRITTEN.includes(record.objectId));
+        if (JSON.stringify(next) !== JSON.stringify(change) || (blocked && !entry.error))
+          this.db.run("UPDATE bo_outbox SET data=?,error=COALESCE(?,error) WHERE scope=? AND id=?", [JSON.stringify(next), blocked ? ACCESS_CHANGED : null, scope, change.id]);
+        if (unreviewed && !blocked && entry.error === ACCESS_CHANGED) this.db.run("UPDATE bo_outbox SET error=NULL WHERE scope=? AND id=?", [scope, change.id]);
       }
       for (const row of this.db.all("SELECT id,data FROM bo_views WHERE scope=?", [scope])) {
         const view = BackOfficeViewSchema.parse(JSON.parse(String(row.data)));

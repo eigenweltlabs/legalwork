@@ -9,7 +9,7 @@ import { renderEventDraft } from "../calendar-event-drafts/ics.js";
 import { CalendarCreateSchema, CalendarItemSchema, CalendarPatchSchema, DeadlineCalculationSchema } from "./schema.js";
 import { cacheFileIn, cachedFileIn } from "../back-office/files.js";
 import { taskLinkValues } from "../back-office/task-links.js";
-import { BACK_OFFICE_CALENDAR_SCREEN_FIELDS, BackOfficeChangeSchema, BackOfficeFilesSchema, BackOfficeRecordSchema, backOfficeContentSharing, builtInBackOfficeObject, type BackOfficeActor, type BackOfficeFile, type BackOfficeRecord, type BackOfficeValue } from "../back-office/schema.js";
+import { BACK_OFFICE_CALENDAR_SCREEN_FIELDS, BackOfficeChangeSchema, BackOfficeFilesSchema, BackOfficeRecordSchema, backOfficeContentSharing, backOfficeRoleAllows, builtInBackOfficeObject, type BackOfficeActor, type BackOfficeFile, type BackOfficeRecord, type BackOfficeValue } from "../back-office/schema.js";
 import { BackOfficeStore } from "../back-office/store.js";
 import { scheduleBackOfficeSync } from "../back-office/sync.js";
 import { timeMemberUserId } from "../back-office/time-member-identity.js";
@@ -316,6 +316,21 @@ export class CalendarStore {
     this.db.run("INSERT INTO calendar_projects (item_id, workspace_id) VALUES (?, ?) ON CONFLICT(item_id) DO UPDATE SET workspace_id = excluded.workspace_id", [id, workspaceId]);
     const recordId = this.tasks.recordOfWorkspace(workspaceId), record = recordId ? this.records.raw(scope, recordId) : null;
     return record?.objectId === "projects" && !record.archivedAt && this.records.canRead(scope, record, this.actorOf(scope)) ? record.id : null;
+  }
+  /** A project on this computer has its record now (TaskStore.joinProject): its entries written before name it. */
+  joinProject(workspaceId: string): number {
+    let joined = 0;
+    for (const row of this.db.all(`SELECT r.scope, r.id FROM calendar_projects p JOIN bo_records r ON r.id = p.item_id AND r.object_id = ?
+      WHERE p.workspace_id = ? AND r.scope = ? AND json_extract(r.data, '$.values.project') IS NULL`, [OBJECT, workspaceId, this.scope])) {
+      const id = String(row.id), at = this.at(id);
+      if (!at || at.scope !== this.scope || this.mine(at.scope, id) || !backOfficeRoleAllows(this.records.role(at.scope, at.record, this.actorOf(at.scope)), "edit")) continue;
+      const item = this.itemOf(at.scope, at.record, workspaceId);
+      if (!item || !this.placeIn(at.scope, id, workspaceId)) continue;
+      this.transaction(() => this.save(at.scope, { ...item, updatedAt: new Date().toISOString() }, at.record));
+      joined += 1;
+    }
+    if (joined) this.changed();
+    return joined;
   }
   /** The entry's iCal as a value: text when it fits, else a file (the one it has when the text is the same). */
   private icalValues(scope: string, item: CalendarItem, existing: BackOfficeRecord | null): Record<string, BackOfficeValue> {

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 import { taskLinkValues } from "./back-office/task-links.js";
 import { forgetErasedItem } from "./project-item-erase.js";
-import { BACK_OFFICE_ERASED, BACK_OFFICE_TASK_SCREEN_FIELDS, backOfficeContentSharing, BACK_OFFICE_BUILT_IN_SINCE, BackOfficeModelSchema, backOfficeModelBlock, builtInBackOfficeObject, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
+import { BACK_OFFICE_ERASED, BACK_OFFICE_TASK_SCREEN_FIELDS, backOfficeContentSharing, BACK_OFFICE_BUILT_IN_SINCE, BackOfficeModelSchema, backOfficeModelBlock, backOfficeRoleAllows, builtInBackOfficeObject, BackOfficeRecordSchema, type BackOfficeActor, type BackOfficeRecord, type BackOfficeSharing, type BackOfficeValue } from "./back-office/schema.js";
 import { backOfficePrincipalKey } from "./back-office/principal.js";
 import { BackOfficeStore, backOfficeStoreAt } from "./back-office/store.js";
 import { timeMemberContactId, timeMemberUserId } from "./back-office/time-member-identity.js";
@@ -736,6 +736,21 @@ export class TaskStore {
     return record && record.objectId === "projects" && !record.archivedAt && this.records.canRead(this.scope, record, this.directory.actor)
       ? recordId
       : null;
+  }
+
+  /** A project on this computer has its record now: its tasks written before (their project a link kept here) name it. */
+  joinProject(workspaceId: string, recordId: string, now: number = Date.now()): number {
+    // Two entries of the project list for one folder: the record is the first one's.
+    if (!this.workspaceByRecord.has(recordId)) this.setWorkspace(workspaceId, recordId);
+    if (!this.projectRecordOf(workspaceId)) return 0;
+    let joined = 0;
+    for (const row of this.db.all("SELECT task_id FROM task_projects WHERE project_id = ?", [workspaceId])) {
+      const record = this.findRecord(text(row.task_id));
+      if (!record || typeof record.values.project === "string" || !backOfficeRoleAllows(this.records.role(this.scope, record, this.directory.actor), "edit")) continue;
+      this.transaction(() => this.saveTask(record.id, { project: this.placeIn(record.id, workspaceId) }, { now }));
+      joined += 1;
+    }
+    return joined;
   }
 
   private workspaceOf(record: BackOfficeRecord, localProject: string | null): string | null {
