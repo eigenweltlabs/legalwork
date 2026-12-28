@@ -1,13 +1,16 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import type { ServerConfig } from "../types.js";
 import { WikiStore } from "./store.js";
 import { StoredViewSchema } from "../views/schema.js";
 import { prepareLocalProjects } from "../project-storage.js";
 import { wikiForDirectory } from "./access.js";
 import { buildWikiFilePolicy } from "./file-access-policy.js";
+import { clearCanonicalPathCache } from "../canonical-path-cache.js";
+import { recheckUnreachableFolders } from "./workspace-safety.js";
 
 const roots: string[] = [], stores: WikiStore[] = [];
 afterEach(async () => {
@@ -338,6 +341,67 @@ describe("Markdown wiki store", () => {
     expect((await store.get(wiki.id)).projectWorkspaceIds).toBe(null);
     config.workspaces.push({ id: "bypass", name: "Bypass", path: wiki.root, preset: "starter", workspaceType: "local" });
     await expect(store.list()).rejects.toMatchObject({ status: 409, code: "wiki_workspace_overlap" });
+  });
+
+  /** Every lookup at or below `folder` fails the way Windows reports a network drive that does not answer. */
+  function unreachableDrive(folder: string, code = "UNKNOWN") {
+    const original = fs.realpath;
+    const lookups = { count: 0 };
+    const reject = async (path: string) => {
+      // A drive letter that is gone has no parent that could be resolved instead.
+      const gone = code === "ENOENT" && folder.startsWith(path);
+      if (!gone && path !== folder && !path.startsWith(folder + sep)) return original(path);
+      lookups.count++;
+      throw Object.assign(new Error(`${code}: unknown error, realpath`), { code });
+    };
+    clearCanonicalPathCache();
+    const spy = spyOn(fs, "realpath").mockImplementation(reject as typeof original);
+    return { lookups, reconnect: () => spy.mockRestore() };
+  }
+
+  test.each(["UNKNOWN", "EACCES", "ENOENT"])("a project on a drive that cannot be reached (%s) leaves the wikis listed, and its real folder is checked once the drive is back", async (code) => {
+    const { root, config, store } = await fixture();
+    const wiki = await store.create({ name: "Knowledge", root: join(root, "knowledge") });
+    const home = join(root, "home"), alias = join(root, "Drive");
+    await mkdir(home);
+    // The drive's folder really is the wiki, which its path does not show.
+    await symlink(wiki.root, alias, process.platform === "win32" ? "junction" : "dir");
+    const drive = unreachableDrive(alias, code);
+    try {
+      config.workspaces.push({ id: "project", name: "Project", path: home, contentPath: alias, preset: "starter", workspaceType: "local" });
+      expect((await store.list({ publish: false })).map(item => item.id)).toEqual([wiki.id]);
+      // Later requests do not wait for the drive again.
+      const before = drive.lookups.count;
+      expect((await store.list()).map(item => item.id)).toEqual([wiki.id]);
+      expect(drive.lookups.count).toBe(before);
+      await recheckUnreachableFolders();
+      expect((await store.list()).map(item => item.id)).toEqual([wiki.id]);
+    } finally { drive.reconnect(); }
+    await recheckUnreachableFolders();
+    await expect(store.list()).rejects.toMatchObject({ status: 409, code: "wiki_workspace_overlap" });
+  });
+
+  test("a wiki and a project on an unreachable drive are compared by their paths as written", async () => {
+    const { root, config, store } = await fixture();
+    const wiki = await store.create({ name: "Knowledge", root: join(root, "Drive", "Knowledge") });
+    const drive = unreachableDrive(join(root, "Drive"));
+    try {
+      config.workspaces.push({ id: "beside", name: "Beside", path: join(root, "Drive", "Matter"), preset: "starter", workspaceType: "local" });
+      expect((await store.list()).map(item => item.id)).toEqual([wiki.id]);
+      config.workspaces.push({ id: "around", name: "Around", path: join(root, "Drive"), preset: "starter", workspaceType: "local" });
+      await expect(store.list()).rejects.toMatchObject({ status: 409, code: "wiki_workspace_overlap" });
+    } finally { drive.reconnect(); await recheckUnreachableFolders(); }
+  });
+
+  test("only wikis.md itself reports an unreadable registry", async () => {
+    const { store } = await fixture();
+    await store.create({ name: "Knowledge" });
+    await writeFile(store.path, "---\nwikis: [unfinished\n---\n");
+    await expect(store.list()).rejects.toMatchObject({ status: 500, code: "wiki_registry_unreadable" });
+    await writeFile(store.path, "---\nwikis:\n  - name: No folder\n---\n");
+    await expect(store.list()).rejects.toMatchObject({ status: 500, code: "wiki_registry_unreadable" });
+    await rm(store.path); await mkdir(store.path);
+    await expect(store.list()).rejects.toMatchObject({ status: 500, code: "wiki_registry_unreadable" });
   });
 
   test("indexes properties, body and property links, resolves aliases, and searches full content", async () => {

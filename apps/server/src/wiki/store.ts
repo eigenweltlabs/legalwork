@@ -190,22 +190,28 @@ export class WikiStore {
     for (const root of [wiki.root, workspace.path]) if (!this.config.authorizedRoots.includes(root)) { this.config.authorizedRoots.push(root); changed = true; }
     return changed;
   }
-  async list(options: { publish?: boolean; registrationsOnly?: boolean } = {}): Promise<WikiRegistration[]> {
+  private async registrations(): Promise<WikiRegistration[]> {
     try {
-      const content = await readFile(this.path, "utf8");
-      const { data, warning } = markdownData(content);
+      const { data, warning } = markdownData(await readFile(this.path, "utf8"));
       if (warning) throw new Error(warning);
-      const items = z.array(registrationSchema).parse(data.wikis ?? []);
-      if (options.registrationsOnly) return items;
-      await assertWikiFoldersIndependent(items, this.config.workspaces);
+      return z.array(registrationSchema).parse(data.wikis ?? []);
+    } catch (error) {
+      if (missing(error)) return [];
+      throw new ApiError(500, "wiki_registry_unreadable", "The saved wiki registry could not be read. Check wikis.md in the LegalWork configuration folder.");
+    }
+  }
+  async list(options: { publish?: boolean; registrationsOnly?: boolean } = {}): Promise<WikiRegistration[]> {
+    const items = await this.registrations();
+    if (options.registrationsOnly) return items;
+    await assertWikiFoldersIndependent(items, this.config.workspaces);
+    try {
       let changed = false;
       for (const wiki of items) changed = await this.registerWorkspace(wiki) || changed;
       if (changed && options.publish !== false) await publishRegisteredEngineProjects(this.config);
       return items;
     } catch (error) {
       if (missing(error)) return [];
-      if (error instanceof ApiError) throw error;
-      throw new ApiError(500, "wiki_registry_unreadable", "The saved wiki registry could not be read. Check wikis.md in the LegalWork configuration folder.");
+      throw error;
     }
   }
   async get(id: string): Promise<WikiRegistration> {
