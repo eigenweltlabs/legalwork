@@ -30,6 +30,6 @@ The live iCloud test verified both folders, a nested skill definition, inheritan
 
 ## Verification
 
-`bun test apps/server/src/project-availability.test.ts` tests ordinary folders, missing projects, linked folders and, on Windows, the real Cloud Files API against a non-cloud path containing quotes, Unicode and shell-like characters. The focused CI workflow runs this on Windows, Mac and Linux without cloud credentials.
+`bun test apps/server/src/project-availability.test.ts` tests ordinary folders, missing projects, linked folders and, on Windows, the real Cloud Files API against a non-cloud path containing quotes, Unicode and shell-like characters. The focused CI workflow runs this on Windows, Mac and Linux without cloud credentials. On Windows it also runs `apps/server/scripts/test-legalstorage-windows.mjs`, the LegalStorage folder in File Explorer, under the desktop app's Electron: Electron forbids native calls that plain Node allows.
 
 Set `LEGALWORK_CLOUD_PIN_TEST_ROOT` to an existing, writable cloud folder to run the real-account test. It creates and removes only a new synthetic child. It never evicts existing files or changes existing documents. A configured cloud account is required; the default skip is not evidence of live-provider compatibility.
