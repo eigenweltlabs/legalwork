@@ -1,4 +1,4 @@
-import { assignLocalRecords, firstSyncStatus, firstSyncBatch, editLocalCopy, createLocalRelated, pendingLocalRows, stageFirstSync } from "./first-sync.js";
+import { assignLocalRecords, firstSyncStatus, firstSyncBatch, connectFirstSyncProjects, editLocalCopy, createLocalRelated, pendingLocalRows, stageFirstSync } from "./first-sync.js";
 import { applyConfirmedProjectLinks, changeLocalProjectLink, localProjectLinks, ownedLocalProjects } from "./local-project-links.js";
 import { FolderDirectory } from "./folder-directory.js";
 import { provision } from "./folder-provision.js";
@@ -18,6 +18,9 @@ import { backOfficeAccess } from "./access.js";
 import { backOfficePlatform, cancelScheduledBackOfficeSync, signOutBackOffice, syncBackOffice } from "./sync.js";
 import { backOfficePrincipalKey } from "./principal.js";
 import { platformBackOfficeHistory } from "./history.js";
+import { timeMemberContact } from "./time-members.js";
+import { timeMemberContactId } from "./time-member-identity.js";
+import { readProjectDetails, updateProjectDetails } from "../project-store.js";
 import { everyRecord } from "./record-query.test-support.js";
 
 const fixtures: { root: string; config: ServerConfig }[] = [];
@@ -430,6 +433,63 @@ test("first sync keeps account ownership across sign-ins and queues independent 
   expect(firstSyncBatch(store, "firm", bob).map(change => BackOfficeRecordSchema.parse(change.data).id)).toContain(later.id);
   expect(firstSyncStatus(store, bob).waiting).toBe(1);
   expect(alice.principalKey).not.toBe(bob.principalKey);
+});
+
+test("the contacts this computer made for the firm's members stay here, and what names one names the firm's own", async () => {
+  const { config, root, store, alice } = await fixture();
+  const local = { userId: "local", edit: true, model: true, finance: true };
+  // As tasks assigned to them make them while the task directory is this computer's.
+  const contact = (userId: string) => timeMemberContact(store, "local", local, { userId, name: `Member ${userId}`, email: `${userId}@firm.test` });
+  const bob = contact("bob"), carol = contact("carol");
+  const known = timeMemberContact(store, "firm", alice, { userId: "bob", name: "Member bob", email: "bob@firm.test" });
+  reachFirm(store, alice, known);
+  expect(firstSyncStatus(store, alice)).toMatchObject({ unassigned: 0, waiting: 0 });
+  expect(pendingLocalRows(store, "firm", alice, "people")).toEqual([]);
+  expect(stageFirstSync(store, "firm", alice, new Set())).toBe(false);
+  expect(store.pending("firm", 100, alice)).toEqual([]);
+
+  const led = [bob, carol].map(leadLawyer => store.saveRecord("local", local, { objectId: "matters", revision: 0, values: { name: "Led", leadLawyer } }));
+  expect(stageFirstSync(store, "firm", alice, new Set())).toBe(true);
+  expect(led.map(matter => store.raw("firm", matter.id)?.values.leadLawyer)).toEqual([known, timeMemberContactId("firm", "carol")]);
+  expect(everyRecord(store, "firm", alice).filter(record => record.objectId === "people").map(record => record.id).sort())
+    .toEqual([known, timeMemberContactId("firm", "carol")].sort());
+  // The contact the firm lacked goes before the matter that names it.
+  const sent = firstSyncBatch(store, "firm", alice).map(change => BackOfficeRecordSchema.parse(change.data).id);
+  expect(sent.indexOf(timeMemberContactId("firm", "carol"))).toBeLessThan(sent.indexOf(led[1].id));
+  expect(stageFirstSync(store, "firm", alice, new Set())).toBe(false);
+
+  // A project's detail that names one, too.
+  for (const matter of led) reachFirm(store, alice, matter.id);
+  const directoryId = "local:" + store.journal.storage.identity.deviceId;
+  config.workspaces.push({ id: "ws_owner", name: "Owner", path: root, preset: "starter", workspaceType: "local" });
+  const { revision } = await readProjectDetails(root);
+  await updateProjectDetails(root, { revision, fields: [{ id: "project_owner", label: "Project owner", type: "backoffice", objectId: "people", multiple: true, value: { directoryId, recordIds: [bob] } }] });
+  await connectFirstSyncProjects(config, store, "firm", alice, "team");
+  expect((await readProjectDetails(root)).fields[0].value).toEqual({ directoryId: "team", recordIds: [known] });
+});
+
+test("a member's contact an earlier version sent from here and that is held back lets go; the firm's stays", async () => {
+  const { store, alice, original, snapshot } = await fixture();
+  const local = { userId: "local", edit: true, model: true, finance: true };
+  const contact = (userId: string) => store.raw("local", timeMemberContact(store, "local", local, { userId, name: `Member ${userId}`, email: null }))!;
+  // Bob's: a colleague's computer sent it under the same id. Carol's: both sent it at once, this one's was refused.
+  const bob = contact("bob"), carol = contact("carol"), theirs = { ...bob, ownerId: "colleague", createdAt: "2026-12-01T00:00:00.000Z" };
+  store.receive("firm", snapshot([original, theirs]), alice);
+  store.transaction(() => {
+    store.holdFirstSyncConflict("firm", alice, bob, theirs.revision, [], ["sharing"]);
+    store.stagePublish("firm", alice, [carol]);
+    store.db.run("UPDATE bo_outbox SET error='The record exists.' WHERE error IS NULL");
+    for (const record of [bob, carol]) store.db.run("UPDATE bo_first_sync SET staged=1,baseline='{}',operation=(SELECT id FROM bo_outbox WHERE json_extract(data,'$.data.id')=?) WHERE id=?", [record.id, record.id]);
+  }, { actor: alice, action: "directory.first_sync" });
+  const other = store.saveRecord("firm", alice, { objectId: "companies", revision: 0, values: { name: "Waits on its own" } });
+  expect(store.syncState("firm", alice)).toMatchObject({ pending: 3, error: "The local and firm copies changed. Review your changes." });
+
+  stageFirstSync(store, "firm", alice, new Set());
+  expect(store.pending("firm", 100, alice).map(entry => BackOfficeRecordSchema.parse(entry.change.data).id)).toEqual([other.id]);
+  expect(store.syncState("firm", alice).error).toBeNull();
+  expect(store.raw("firm", bob.id)?.ownerId).toBe("colleague");
+  expect(store.raw("firm", carol.id)).not.toBeNull();
+  expect(store.checkIntegrity().locallyVerified).toBe(true);
 });
 
 test("a local matter keeps its links, ownership, order and device bindings across consent and first sync", async () => {

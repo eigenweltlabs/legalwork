@@ -6,14 +6,18 @@ import { projectSyncStore } from "../project-sync-store.js";
 import type { ServerConfig } from "../types.js";
 import { FolderDirectory } from "./folder-directory.js";
 import { mergePublishModel } from "./publish-model.js";
-import { folderEntity, folderFields, parseFolderLocator, BackOfficeRecordSchema, isInternalBackOfficeObject, visibleBackOfficeRecord, readableBackOfficeRecord, canonicalBackOfficeAudit, validateBackOfficeValues, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord } from "./schema.js";
+import { backOfficeRelationIds, folderEntity, folderFields, parseFolderLocator, BackOfficeRecordSchema, isInternalBackOfficeObject, visibleBackOfficeRecord, readableBackOfficeRecord, canonicalBackOfficeAudit, validateBackOfficeValues, type BackOfficeActor, type BackOfficeModel, type BackOfficeRecord } from "./schema.js";
 import { PROJECT_CONTENT_TYPES, type BackOfficeStore } from "./store.js";
 import { readableRecordsById, readableRecordsOf } from "./record-query.js";
+import { memberSource, timeMemberContactId, timeMemberUserId } from "./time-member-identity.js";
+import { timeMemberContact } from "./time-members.js";
 
 // Timesheet projections are local read models. The authoritative workflow owns sharing.
 // Tasks and calendar entries move to the firm with their own stores (PROJECT_CONTENT_TYPES).
+// The contacts made here for the firm's members (whoever a task here was assigned to) stay: the firm has its own (atFirm).
+const memberContact = ` r.object_id='people' AND ifnull(json_extract(r.data,'$.sourceId'),'') LIKE '${memberSource("%")}' AND json_extract(r.data,'$.sourceId')<>'${memberSource("local")}'`;
 const ordinary = " NOT EXISTS (SELECT 1 FROM bo_timesheets time WHERE time.scope=r.scope AND time.id=r.id)" +
-  ` AND r.object_id NOT IN (${PROJECT_CONTENT_TYPES.map(id => `'${id}'`).join(",")})`;
+  ` AND r.object_id NOT IN (${PROJECT_CONTENT_TYPES.map(id => `'${id}'`).join(",")}) AND NOT (${memberContact})`;
 // An older model may have user-defined types with these names. Only the built-in records follow a parent.
 const visibleSource = " AND (r.object_id NOT IN ('folders','folderLinks') OR " +
   "(SELECT json_extract(data,'$.templateVersion') FROM bo_models WHERE scope='local') < 14)";
@@ -255,10 +259,44 @@ function carryFolderBinding(store: BackOfficeStore, destination: FolderDirectory
   if (path) destination.bind(path, source.location(key), locator.kind === "storage" ? locator : undefined);
 }
 
+/** A local record's id at the firm: the same, or for a contact made here for a member the firm's own contact (made when missing). */
+function atFirm(store: BackOfficeStore, scope: string, actor: BackOfficeActor, id: string): string {
+  const contact = store.raw("local", id), userId = timeMemberUserId("local", contact);
+  if (!contact || !userId || userId === "local") return id;
+  const theirs = timeMemberContactId(scope, userId), { name, email } = contact.values;
+  if (store.raw(scope, theirs)) return theirs;
+  try {
+    return timeMemberContact(store, scope, actor, { userId, name: typeof name === "string" ? name : null, email: typeof email === "string" ? email : null });
+  } catch (error) {
+    // What names it waits here, as for any record the firm does not take.
+    if (!(error instanceof ApiError)) throw error;
+    return id;
+  }
+}
+
+/**
+ * 0.3.38 and 0.3.39 sent those contacts too, with the same id from every computer, so all but the first were held back
+ * for good. Stop sending them: the record stays here and the firm's stays as it is. One that another queued change names is left.
+ */
+function releaseMemberContacts(store: BackOfficeStore, scope: string, actor: BackOfficeActor) {
+  const held = store.db.all(`SELECT s.id, o.id AS operation FROM bo_first_sync s JOIN bo_records r ON r.scope='local' AND r.id=s.id
+    JOIN bo_outbox o ON o.scope=? AND o.id=s.operation WHERE s.principal=? AND o.error IS NOT NULL AND ${memberContact}
+      AND NOT EXISTS (SELECT 1 FROM bo_outbox other WHERE other.scope=o.scope AND other.id<>o.id AND instr(other.data,s.id)>0)`, [scope, actor.principalKey!]);
+  if (held.length) store.transaction(() => {
+    store.requireAccount(scope, actor);
+    for (const row of held) {
+      store.db.run("DELETE FROM bo_outbox WHERE scope=? AND id=?", [scope, String(row.operation)]);
+      store.db.run("UPDATE bo_first_sync SET operation=NULL,confirmed=1 WHERE id=? AND principal=?", [String(row.id), actor.principalKey!]);
+    }
+  }, { actor, action: "directory.first_sync" });
+}
+
 // Pull the firm snapshot before choosing new rows. Store the queue and its receipts in
 // one SQLite transaction so a restart can only resend the original operation IDs.
 export function stageFirstSync(store: BackOfficeStore, scope: string, actor: BackOfficeActor, sharedProjects: Set<string>) {
-  if (!actor.edit || !actor.principalKey || !store.db.get("SELECT 1" + ownedSource + " LIMIT 1", [actor.principalKey])) return false;
+  if (!actor.edit || !actor.principalKey) return false;
+  releaseMemberContacts(store, scope, actor);
+  if (!store.db.get("SELECT 1" + ownedSource + " LIMIT 1", [actor.principalKey])) return false;
   return store.transaction(() => {
     store.requireAccount(scope, actor);
     const principal = actor.principalKey!;
@@ -300,6 +338,14 @@ export function stageFirstSync(store: BackOfficeStore, scope: string, actor: Bac
         if (target.archived || (!actor.model && merged !== model && JSON.stringify(merged.objects) !== JSON.stringify(model.objects))) continue;
         validateBackOfficeValues(target, record.values);
       } catch { continue; }
+      for (const field of fields) if (field.type === "relation" && record.values[field.id]) {
+        const value = record.values[field.id], there = (id: string) => {
+          const theirs = atFirm(store, scope, actor, id);
+          if (theirs !== id) known.add(theirs);
+          return theirs;
+        };
+        record.values[field.id] = Array.isArray(value) ? backOfficeRelationIds(value).map(there) : typeof value === "string" ? there(value) : value;
+      }
       if (remote) {
         if (!store.canRead(scope, remote, actor)) continue;
         const current = fingerprints(remote), desired = fingerprints(record);
@@ -441,8 +487,9 @@ export async function connectFirstSyncProjects(config: ServerConfig, store: Back
       const details = await readProjectDetails(workspace.path);
       const fields = details.fields.map(field => {
         if (field.type !== "backoffice" || field.value?.directoryId !== localId || !field.value.recordIds.length) return field;
-        const shared = field.value.recordIds.every(id => store.db.get("SELECT 1 FROM bo_first_sync WHERE id=? AND principal=? AND confirmed=1", [id,principal]));
-        return shared ? { ...field, value: { ...field.value, directoryId } } : field;
+        const mine = field.value.recordIds, recordIds = mine.map(id => atFirm(store, scope, actor, id));
+        const shared = recordIds.every((id, i) => id !== mine[i] || store.db.get("SELECT 1 FROM bo_first_sync WHERE id=? AND principal=? AND confirmed=1", [id,principal]));
+        return shared ? { ...field, value: { directoryId, recordIds } } : field;
       });
       store.requireAccount(scope, actor);
       if (fields.some((field,i) => field !== details.fields[i])) {
