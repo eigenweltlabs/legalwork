@@ -5,6 +5,8 @@ on:
       - apps/server/src/project-availability*
       - apps/server/src/cloud-folder*
       - apps/server/src/windows-native/**
+      - apps/server/src/legal-storage/native/**
+      - apps/server/scripts/test-legalstorage-windows.mjs
       - .github/workflows/project-offline-availability.yml
   workflow_dispatch:
 permissions:
@@ -35,3 +37,12 @@ jobs:
             legalwork-server...
       - name: Verify native pin interop and local-folder behavior
         run: bun test apps/server/src/project-availability.test.ts apps/server/src/windows-native/index.test.ts
+      # Electron forbids calls that plain Node allows, so the File Explorer folder is checked in the app's own runtime.
+      - name: Verify LegalStorage in File Explorer under Electron
+        if: runner.os == 'Windows'
+        shell: bash
+        working-directory: apps/server
+        run: |
+          pnpm build
+          electron="$(grep -om1 '^  electron@[0-9.]*' ../../pnpm-lock.yaml)"
+          ELECTRON_RUN_AS_NODE=1 npx --yes $electron scripts/test-legalstorage-windows.mjs

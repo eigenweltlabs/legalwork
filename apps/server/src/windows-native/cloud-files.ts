@@ -125,12 +125,17 @@ export function cloudFiles(root: string, account: string) {
     finally { close(out[0]); }
   }
 
+  // Copy with decode, never k.view: Electron forbids external buffers, and
+  // Koffi then aborts the whole server process instead of throwing.
+  const identityOf = (info: { identity: bigint | null; length: number }) =>
+    info.identity && info.length <= 4096 ? Buffer.from(k.decode(info.identity, "uint8", info.length)).toString() : "";
+
   const fetchCallback = (read: Fetch) => {
     return (infoPointer: bigint, parameters: bigint) => {
       // The pointers expire when the callback returns. Copy before any await.
       const info = k.decode(infoPointer, t.info);
       const range = k.decode(parameters, t.fetch);
-      const identity = info.identity && info.length <= 4096 ? Buffer.from(k.view(info.identity, info.length)).toString() : "";
+      const identity = identityOf(info);
       const operation = { size: k.sizeof(t.operation), type: 0, connection: info.connection, transfer: info.transfer, request: info.request };
       const offset = Number(range.offset), length = Number(range.length);
       const deliver = (data: Buffer | null, start: number) => check(execute, operation, {
@@ -142,7 +147,7 @@ export function cloudFiles(root: string, account: string) {
 
   const populateCallback = (populate: Populate) => (infoPointer: bigint) => {
     const info = k.decode(infoPointer, t.info);
-    const identity = info.identity && info.length <= 4096 ? Buffer.from(k.view(info.identity, info.length)).toString() : "";
+    const identity = identityOf(info);
     const operation = { size: k.sizeof(t.operation), type: 4, connection: info.connection, transfer: info.transfer, request: info.request };
     // Transfer the direct children, then mark only this directory populated.
     const deliver = (items: Population | null) => {
@@ -160,7 +165,7 @@ export function cloudFiles(root: string, account: string) {
   const deleting = new Map<Key, string>();
   const deleteCallback = (events: Deletes, completed: boolean) => (infoPointer: bigint, parameters: bigint) => {
     const info = k.decode(infoPointer, t.info);
-    const identity = info.identity && info.length <= 4096 ? Buffer.from(k.view(info.identity, info.length)).toString() : "";
+    const identity = identityOf(info);
     if (completed) {
       const expected = deleting.get(info.transfer);
       deleting.delete(info.transfer);
@@ -236,13 +241,18 @@ export function cloudFiles(root: string, account: string) {
       // Delete by the locked handle, never by a path that could have been replaced.
       if (!await invoke(disposition, handleOf(handle), 21, new Uint32Array([0x11]), 4)) throw new Error("File still in use.");
     }),
-    refresh: (path: string, entry: Metadata, pinned: boolean) => withHandle(path, true, async handle => {
+    // Newer Windows builds invalidate an open handle once its pin changes, so
+    // each step opens the file anew.
+    refresh: async (path: string, entry: Metadata, pinned: boolean) => {
       const identity = Buffer.from(entry.identity);
+      const setPin = (state: number) => withHandle(path, false, handle => check(pin, handle, state, 0, null));
+      if (pinned) await setPin(0);
       // VERIFY_IN_SYNC prevents a concurrent save from being discarded.
-      if (pinned) await check(pin, handle, 0, 0, null);
-      try { await check(update, handle, fileMetadata(entry), identity, identity.length, null, 0, entry.folder ? 3 : 7, null, null); }
-      finally { if (pinned) await check(pin, handle, 1, 0, null); }
-    }),
+      try {
+        await withHandle(path, true, handle =>
+          check(update, handle, fileMetadata(entry), identity, identity.length, null, 0, entry.folder ? 3 : 7, null, null));
+      } finally { if (pinned) await setPin(1); }
+    },
     commit: (path: string, entry: Metadata, existing: boolean, unchanged: () => Promise<boolean>) =>
       withHandle(path, true, async handle => {
         if (!await unchanged()) throw new Error("The file changed during upload.");
