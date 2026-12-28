@@ -21,8 +21,10 @@ const root = await realpath(await mkdtemp(join(tmpdir(), "legalwork-before-recor
 const ALL = { documents: true, notes: true, tasks: true, recordings: false, metadata: true, reviews: true, calendar: true };
 type Desk = { label: string; user: string; records: boolean; home: string; port: number; control: number; process: ChildProcess; line: Line };
 /** A computer's way to the firm; `up` false: it is offline. */
-type Line = { url: string; up: boolean; server: Server };
+type Line = { url: string; up: boolean };
 const desks = new Set<Desk>();
+/** Of every computer, a stopped one's too: one left open keeps this process from ending. */
+const lines = new Set<Server>();
 // The computers' own timers sync too: the firm's request limits, per member and minute, are not what is tested.
 const limits = setInterval(() => void fetch(`${settings.url}/__fixture/limits`, { method: "POST" }).catch(() => undefined), 500);
 
@@ -37,7 +39,8 @@ async function connect(): Promise<Line> {
     res.on("close", () => next.destroy());
     req.pipe(next);
   });
-  const line: Line = { url: "", up: true, server };
+  const line: Line = { url: "", up: true };
+  lines.add(server);
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   const address = server.address();
   assert.ok(address && typeof address === "object");
@@ -207,6 +210,15 @@ async function saveDetails(desk: Desk, name: string, change: Record<string, unkn
 }
 /** A type's records as Back Office lists them, in either version. */
 const recordsOf = async (desk: Desk, objectId: string) => (await app(z.object({ records: z.array(Record) }), desk, ...(desk.records ? ["POST", "/back-office/query", { objectId }] as const : ["GET", `/back-office/records/${objectId}`] as const))).records;
+/** The firm's members (whoever has a task) are in People once, not again for each computer that updated; and nothing waits. */
+async function peopleOnce(...all: Desk[]) {
+  for (const desk of all) {
+    const names = (await recordsOf(desk, "people")).map(person => person.values.name);
+    assert.ok(names.length, desk.label);
+    assert.deepEqual(names, [...new Set(names)], `people on ${desk.label}'s computer`);
+    assert.equal((await directory(desk)).sync.pending ?? 0, 0, desk.label);
+  }
+}
 
 const OLDER = "Akte Müller", NEWER = "Akte Meier";
 /** Kept beside a note that both sides changed, or that both had when its sharing began again. */
@@ -321,6 +333,10 @@ async function main() {
   for (const [name, older] of [[OLDER, true], [NEWER, false]] as const) await offAndOn(name, older, max, ada, tim);
   for (const [name, older] of [[OLDER, true], [NEWER, false]] as const) await stopAndShare(name, older, max, ada, tim);
   const before = await until(async () => ({ [OLDER]: await same(OLDER, true, max, ada, tim), [NEWER]: await same(NEWER, false, max, ada, tim) }), max, ada, tim);
+  // A computer with all of it that stays closed while the firm moves (step 2).
+  const closed = await start(admin, "Ada zuhause", false);
+  await until(async () => { for (const [name, older] of [[OLDER, true], [NEWER, false]] as const) assert.deepEqual(await view(closed, name, older), before[name], `${name} on ${closed.label}'s computer`); }, closed);
+  await stop(closed);
   await healthy(max, ada, tim);
   await sameDetails(max, ada, tim);
   await until(async () => { for (const [name, , values] of TIMS) for (const desk of [max, ada, tim]) assert.deepEqual(await shownDetails(desk, name), values, `details of ${name} on ${desk.label}'s computer`); }, tim, max, ada);
@@ -360,6 +376,15 @@ async function main() {
       assert.deepEqual(await shownDetails(desk, name), {}, `details of ${name} on ${desk.label}'s computer`);
     }
   }, tim, max, ada);
+  // The computer that was closed meanwhile opens with this version: the same again, and nothing of it is new to the firm.
+  await until(() => peopleOnce(tim), tim);
+  const opened = await start(admin, "Ada zuhause", true, closed);
+  await until(async () => {
+    for (const [name, older] of [[OLDER, true], [NEWER, false]] as const) assert.deepEqual(await view(opened, name, older), before[name], `${name} on ${opened.label}'s computer`);
+    await healthy(opened);
+    await peopleOnce(opened, tim);
+  }, opened, tim);
+  await stop(opened);
   // Those of Max's projects stay in the projects until he updates, and either version changes them.
   await sameDetails(max, ada, tim);
   for (const [writer, readers] of [[tim, [max, ada]], [max, [tim, ada]]] as const) {
@@ -581,6 +606,7 @@ async function main() {
       assert.deepEqual(await shownDetails(desk, OLDER), { ...left[OLDER], court: "LG Hamburg" }, desk.label);
     }
     for (const [name, older] of PROJECTS) await same(name, older, updated, tim, last);
+    await peopleOnce(updated, tim, last);
   }, last, updated, tim);
   await healthy(updated, tim, last);
   console.log("before records 11: once everyone is updated, everyone has every detail");
@@ -590,7 +616,6 @@ try {
   await main();
 } finally {
   clearInterval(limits);
-  const lines = [...desks].map(desk => desk.line.server);
   await Promise.all([...desks].map(stop));
   for (const server of lines) server.closeAllConnections(), server.close();
   await rm(root, { recursive: true, force: true });
