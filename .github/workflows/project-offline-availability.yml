@@ -44,5 +44,5 @@ jobs:
         working-directory: apps/server
         run: |
           pnpm build
-          electron="$(node -p "require('../desktop/package.json').devDependencies.electron")"
-          ELECTRON_RUN_AS_NODE=1 npx --yes "electron@$electron" scripts/test-legalstorage-windows.mjs
+          electron="$(grep -om1 '^  electron@[0-9.]*' ../../pnpm-lock.yaml)"
+          ELECTRON_RUN_AS_NODE=1 npx --yes $electron scripts/test-legalstorage-windows.mjs
