@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { Database } from "bun:sqlite";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -44,6 +45,23 @@ test("nonempty native saved grants import only a unique exact project; shared, g
     expect((await readRuntimeOpencodeConfig(config, "known")).projectPermissionApprovals).toHaveLength(1);
     expect(JSON.parse(await readFile(prepared.backup, "utf8")).original.rows).toHaveLength(4);
   } finally { db.close(); await closeRuntimeOpencodeConfig(config); if (previous === undefined) delete process.env.LEGALWORK_RUNTIME_DB; else process.env.LEGALWORK_RUNTIME_DB = previous; await rm(root, { recursive: true, force: true }); }
+});
+
+test("a project on a drive that cannot be reached does not stop the startup migration and keeps its own grant", async () => {
+  const { root, path, db, config } = await fixture(); const previous = process.env.LEGALWORK_RUNTIME_DB;
+  process.env.LEGALWORK_RUNTIME_DB = join(root, "runtime.sqlite");
+  const drive = join(root, "known"), locate = fs.realpath;
+  const locateDrive = async (path: string) => {
+    if (path === drive) throw Object.assign(new Error("UNKNOWN: unknown error, realpath"), { code: "UNKNOWN", path });
+    return locate(path);
+  };
+  const spy = spyOn(fs, "realpath").mockImplementation(locateDrive as typeof locate);
+  try {
+    config.workspaces[0] = { ...config.workspaces[0]!, path: join(root, "home"), contentPath: drive, previousPath: drive };
+    for (const project of ["git-known", "git-shared"]) db.query("INSERT INTO permission VALUES(?,?,?,?,?,?)").run(`psv_${project}`, project, "shell", "git status", 17, 19);
+    expect(await migrateStoppedNativeSavedApprovals(config, path)).toEqual({ changed: true, imported: 1, reconfirm: 1 });
+    expect((await readRuntimeOpencodeConfig(config, "known")).projectPermissionApprovals).toHaveLength(1);
+  } finally { spy.mockRestore(); db.close(); await closeRuntimeOpencodeConfig(config); if (previous === undefined) delete process.env.LEGALWORK_RUNTIME_DB; else process.env.LEGALWORK_RUNTIME_DB = previous; await rm(root, { recursive: true, force: true }); }
 });
 
 test("nonempty original v1 saved table is archived before one-time native action import", async () => {

@@ -27,7 +27,7 @@ const rootFor = (workspace: WorkspaceInfo) => canonicalFilePath(workspace.direct
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 const projectionFailures = new WeakMap<ServerConfig, Map<string, string>>();
 function projectFileFailure(error: unknown, directory: string): string | undefined {
-  if (!(error instanceof Error) || !("code" in error) || !["EACCES", "EPERM", "EROFS", "ENOENT", "ENOTDIR", "EIO", "ENODEV", "ESTALE"].includes(String(error.code))) return;
+  if (!(error instanceof Error) || !("code" in error) || !["EACCES", "EPERM", "EROFS", "ENOENT", "ENOTDIR", "EIO", "ENODEV", "ESTALE", "EBUSY", "ETIMEDOUT", "EHOSTDOWN", "EHOSTUNREACH", "ENETUNREACH", "UNKNOWN"].includes(String(error.code))) return;
   if (!("path" in error) || typeof error.path !== "string") return;
   const path = relative(directory, error.path);
   if (isAbsolute(path) || path === ".." || path.startsWith("../") || path.startsWith("..\\")) return;
