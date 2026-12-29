@@ -56,7 +56,7 @@ export class EigenweltSignInTimeoutError extends Error {
   }
 }
 
-import { eigenweltPlatformUrl, validateEigenweltDataUrl, validateEigenweltPlatformUrl, eigenweltCallbackPlatform } from "./eigenwelt-endpoints.js";
+import { eigenweltPlatformUrl, validateEigenweltDataUrl, validateEigenweltPlatformUrl, eigenweltCallbackPlatform, LEGALWORK_CLIENT_HEADERS } from "./eigenwelt-endpoints.js";
 export { eigenweltPlatformUrl, validateEigenweltPlatformUrl } from "./eigenwelt-endpoints.js";
 
 export type EigenweltManifestModel = OpenCodeModelConfig & {
@@ -445,7 +445,7 @@ export async function startEigenweltSignIn(opts?: {
       const response = await fetch(`${exchangePlatform}/api/desktop/exchange`, {
         redirect: "error", signal: AbortSignal.timeout(30_000),
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...LEGALWORK_CLIENT_HEADERS, "Content-Type": "application/json" },
         body: JSON.stringify({ state, code, verifier, port }),
       });
       if (!response.ok) {
@@ -650,6 +650,7 @@ export async function fetchEigenweltManifest(options?: {
     response = await fetch(url, {
       redirect: "error", signal: AbortSignal.timeout(30_000),
       headers: {
+        ...LEGALWORK_CLIENT_HEADERS,
         Accept: "application/json",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },

@@ -1,5 +1,14 @@
+import pkg from "../package.json" with { type: "json" };
 import { EIGENWELT_BOOTSTRAP_PLATFORM_URL as BOOTSTRAP, EIGENWELT_DEPLOYMENTS } from "./native-shared-values.js";
 export { EIGENWELT_DEPLOYMENTS, type EigenweltDeploymentRegion } from "./native-shared-values.js";
+
+/**
+ * Names this LegalWork version to the Eigenwelt platform and the firm's data
+ * service, which must know the versions still in use before they change what
+ * those rely on. Only for these two: never for signed storage links, model
+ * requests or other companies' services.
+ */
+export const LEGALWORK_CLIENT_HEADERS = { "User-Agent": `LegalWork/${pkg.version}` };
 
 /** Only sign-in discovery and the public catalog use the shared entry point. */
 export function eigenweltPlatformUrl(): string {

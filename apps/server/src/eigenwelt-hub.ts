@@ -3,7 +3,7 @@ import { fetchAnswerWithin, PLATFORM_ANSWER_MS, PLATFORM_UPLOAD_ANSWER_MS } from
 import { dirname, join, resolve } from "node:path";
 
 import { ApiError } from "./errors.js";
-import { eigenweltDataTarget } from "./eigenwelt-endpoints.js";
+import { eigenweltDataTarget, LEGALWORK_CLIENT_HEADERS } from "./eigenwelt-endpoints.js";
 import { sanitizeIntegrationMcp } from "./hub-sanitize.js";
 import { nativeMcpDefinition } from "./native-mcp-config.js";
 import { normalizePluginMcpConfig } from "./cloud-plugins.js";
@@ -455,6 +455,7 @@ async function hubRequest(
       redirect: "error",
       method,
       headers: {
+        ...LEGALWORK_CLIENT_HEADERS,
         Authorization: `Bearer ${client.platformToken}`,
         Accept: "application/json",
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),

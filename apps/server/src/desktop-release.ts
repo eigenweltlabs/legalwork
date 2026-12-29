@@ -1,5 +1,5 @@
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
-import { eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
+import { eigenweltConnectionPlatformUrl, LEGALWORK_CLIENT_HEADERS } from "./eigenwelt-endpoints.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import type { ServerConfig } from "./types.js";
 
@@ -18,7 +18,7 @@ export async function readDesktopReleaseChannels(config: ServerConfig, fetchImpl
     const token = connection.platformToken;
     if (!token || !connection.platformURL) return null;
     const response = await fetchImpl(`${eigenweltConnectionPlatformUrl(connection)}/api/desktop/state?parts=release`, {
-      headers: { Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
+      headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
       await response.body?.cancel();

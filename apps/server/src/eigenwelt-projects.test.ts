@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import pkg from "../package.json" with { type: "json" };
 import type { IntakeClient } from "./eigenwelt-intake.js";
 import { createRemoteProject, listRemoteProjects, patchRemoteProject, downloadRemoteProjectFile, PROJECT_CHUNK_BYTES, type RemoteProjectFile, uploadRemoteProjectFile } from "./eigenwelt-projects.js";
 import { eigenweltProjectStorage, type RemoteFileIndex } from "./eigenwelt-project-storage.js";
@@ -20,7 +21,7 @@ const PROJECT = "11111111-1111-4111-8111-111111111111";
 const originalFetch = globalThis.fetch;
 const dir = await mkdtemp(join(tmpdir(), "lw-project-transfer-"));
 
-type Call = { method: string; url: string; authorization: string | null; body: Buffer | null };
+type Call = { method: string; url: string; authorization: string | null; userAgent: string | null; body: Buffer | null };
 const calls: Call[] = [];
 
 afterEach(() => {
@@ -40,6 +41,7 @@ function stubFetch(respond: (call: Call) => Response | Promise<Response>): void 
         method: init?.method ?? "GET",
         url: String(input),
         authorization: headers.get("authorization"),
+        userAgent: headers.get("user-agent"),
         body: typeof body === "string" ? Buffer.from(body) : body instanceof Uint8Array ? Buffer.from(body) : null,
       };
       calls.push(call);
@@ -128,6 +130,9 @@ describe("project documents over signed links", () => {
     const storage = calls.filter((call) => call.url.startsWith("https://storage.test/"));
     expect(storage.map((call) => call.authorization)).toEqual([null]);
     expect(calls.filter((call) => call.url.startsWith("https://platform.test/")).every((call) => call.authorization === "Bearer tok_secret")).toBe(true);
+    // The platform learns the app version, the storage provider does not.
+    expect(storage.map((call) => call.userAgent)).toEqual([null]);
+    expect(calls.filter((call) => call.url.startsWith("https://platform.test/")).every((call) => call.userAgent === `LegalWork/${pkg.version}`)).toBe(true);
   });
 
   test("does not commit a file that changed while it was uploaded", async () => {

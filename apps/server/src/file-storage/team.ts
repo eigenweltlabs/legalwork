@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isLegalStorageDrive } from "../legal-storage/native/mount.js";
 import { ApiError } from "../errors.js";
-import { eigenweltDataTarget } from "../eigenwelt-endpoints.js";
+import { eigenweltDataTarget, LEGALWORK_CLIENT_HEADERS } from "../eigenwelt-endpoints.js";
 import { readEigenweltConnection } from "../eigenwelt-connection-store.js";
 import { ensureFreshPlatformToken } from "../eigenwelt-refresh.js";
 import type { ServerConfig } from "../types.js";
@@ -118,7 +118,7 @@ export class TeamStorage {
       response = await fetch(`${identity.platformURL}/api/storage-connections${suffix}`, {
         method,
         redirect: "error",
-        headers: { Authorization: `Bearer ${identity.token}`, "Content-Type": "application/json", "X-LegalWork-Storage-Capabilities": "native-cloud-sharing-v1",
+        headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${identity.token}`, "Content-Type": "application/json", "X-LegalWork-Storage-Capabilities": "native-cloud-sharing-v1",
           // A header of its own: older firm servers compare the one above as a whole. Without it, drive connections are left out of the feed.
           "X-LegalWork-Storage-Drive-Connections": "v1" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),

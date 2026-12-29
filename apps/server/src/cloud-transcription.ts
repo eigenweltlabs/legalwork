@@ -1,4 +1,4 @@
-import { eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
+import { eigenweltConnectionPlatformUrl, LEGALWORK_CLIENT_HEADERS } from "./eigenwelt-endpoints.js";
 import { z } from "zod";
 import { ApiError } from "./errors.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
@@ -24,7 +24,7 @@ async function remoteConfiguration(config: ServerConfig) {
   const token = connection.platformToken;
   if (!token || !connection.platformURL) return null;
   const response = await fetch(`${eigenweltConnectionPlatformUrl(connection)}/api/desktop/transcription`, {
-    headers: { Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(5000),
+    headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) { await response.body?.cancel(); return null; }
   const parsed = RemoteSchema.safeParse(await response.json());

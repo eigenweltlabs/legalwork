@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import pkg from "../package.json" with { type: "json" };
 import { parseEigenweltEntitlements } from "./eigenwelt-auth.js";
 import { readEigenweltConnection, writeEigenweltConnection } from "./eigenwelt-connection-store.js";
 import {
@@ -136,6 +137,22 @@ describe("interrupted and delayed refresh recovery", () => {
   }
   const rotated = () => ({ platformToken: "rotated-access", refreshToken: "rotated-refresh",
     accessTokenExpiresAt: Date.now() + 900_000 });
+
+  test("a refresh and a sign-out name the LegalWork version", async () => {
+    const config = await signedInFirm();
+    const sent: Array<[string | undefined, string | undefined]> = [];
+    process.env.EIGENWELT_PLATFORM_URL = await serve((req, res) => {
+      req.resume();
+      sent.push([req.url, req.headers["user-agent"]]);
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(rotated()));
+    });
+    expect(await ensureFreshPlatformToken(config)).toBe("rotated-access");
+    await revokeEigenweltConnection(config);
+    expect(sent).toEqual([
+      ["/api/desktop/refresh", `LegalWork/${pkg.version}`],
+      ["/api/desktop/revoke", `LegalWork/${pkg.version}`],
+    ]);
+  });
 
   test("a stopped caller stops waiting for a slow refresh, which goes on for the others", async () => {
     const config = await signedInFirm();

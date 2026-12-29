@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
+import { eigenweltConnectionPlatformUrl, LEGALWORK_CLIENT_HEADERS } from "./eigenwelt-endpoints.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import { readCachedEigenweltPaidManifest } from "./eigenwelt-paid-manifest.js";
@@ -56,7 +56,7 @@ export function cloudOcrRuntime(config: ServerConfig, request: typeof fetch = fe
     if (!cached || cached.key !== key || cached.until <= Date.now()) {
       const remote = (async () => {
         const response = await request(`${eigenweltConnectionPlatformUrl(connection)}/api/desktop/document-ocr`, {
-          headers: { Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
+          headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(10_000),
         });
         // A platform without the route (not yet deployed) offers no cloud OCR.
         if (response.status === 404) { await response.body?.cancel(); return { baseURL: "", models: [] }; }

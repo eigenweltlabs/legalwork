@@ -5,7 +5,7 @@ import type { StartupSupportView } from "@legalwork/types/desktop-ipc";
 import { resolveServerConfig } from "./config.js";
 import { ApiError } from "./errors.js";
 import { readEigenweltConnection } from "./eigenwelt-connection-store.js";
-import { EIGENWELT_DEPLOYMENTS, eigenweltConnectionPlatformUrl } from "./eigenwelt-endpoints.js";
+import { EIGENWELT_DEPLOYMENTS, eigenweltConnectionPlatformUrl, LEGALWORK_CLIENT_HEADERS } from "./eigenwelt-endpoints.js";
 import { EIGENWELT_BOOTSTRAP_PLATFORM_URL } from "./native-shared-values.js";
 import { ensureFreshPlatformToken } from "./eigenwelt-refresh.js";
 import { createDiagnosticRedactor } from "./support-diagnostics.js";
@@ -67,7 +67,7 @@ async function fetchSupportContact(config: Pick<ServerConfig, "configPath">, con
     const platformURL = eigenweltConnectionPlatformUrl(connection);
     if (!SUPPORT_ORIGINS.has(platformURL)) throw new Error("Unexpected platform.");
     const response = await fetch(new URL("/api/desktop/support/contact", platformURL), {
-      headers: { Authorization: `Bearer ${token}` }, redirect: "error", cache: "no-store",
+      headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${token}` }, redirect: "error", cache: "no-store",
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     });
     if (response.status === 401 || response.status === 403)
@@ -149,7 +149,7 @@ export async function submitSupportTicket(config: ServerConfig, input: z.infer<t
   try {
     response = await fetch(new URL("/api/desktop/support", account.platformURL), {
       method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body,
+      headers: { ...LEGALWORK_CLIENT_HEADERS, Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body,
     });
   } catch {
     throw new ApiError(502, "support_delivery_unknown", "LegalWork could not confirm delivery of the support ticket. Avoid sending it again until delivery has been checked.");
