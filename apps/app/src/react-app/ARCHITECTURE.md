@@ -62,18 +62,15 @@ src/index.react.tsx                       React entry
   └─ QueryClientProvider + PlatformProvider
      └─ react-app/shell/providers.tsx     (AppProviders composition)
         ServerProvider
-        └─ GlobalSDKProvider
-           └─ LocalProvider
-              └─ react-app/shell/app-root.tsx → routes
-                 ├─ shell/session-route.tsx   → domains/session
-                 ├─ shell/settings-route.tsx  → domains/settings, connections
-                 └─ domains/{workspace,cloud,onboarding} flows
+        └─ LocalProvider
+           └─ react-app/shell/app-root.tsx → routes
+              ├─ shell/session-route.tsx   → domains/session
+              ├─ shell/settings-route.tsx  → domains/settings, connections
+              └─ domains/{workspace,cloud,onboarding} flows
 ```
 
 ## State ownership
 
-- `react-app/kernel/store.ts`: app-wide Zustand store; domain selectors in
-  `kernel/selectors.ts`.
 - `react-app/infra/query-client.ts`: TanStack Query singleton.
   `react-app/infra/provider-list-query.ts`: shared provider-list cache used by
   kernel, shell, and connections.

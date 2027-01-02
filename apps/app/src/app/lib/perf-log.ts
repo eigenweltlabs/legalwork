@@ -115,14 +115,6 @@ export const recordPerfLog = (
   }
 };
 
-export const readPerfLogs = (limit = 120) => {
-  const root = globalThis as PerfRoot;
-  const logs = root.__legalworkPerfLogs ?? [];
-  if (limit <= 0) return [];
-  if (logs.length <= limit) return logs.slice();
-  return logs.slice(logs.length - limit);
-};
-
 export const clearPerfLogs = () => {
   const root = globalThis as PerfRoot;
   root.__legalworkPerfLogs = [];

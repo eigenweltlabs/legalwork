@@ -6,17 +6,6 @@ export const surfaceCardClass =
 export const softCardClass =
   "rounded-[20px] border border-dls-border bg-dls-hover p-4";
 
-export const interactiveCardClass =
-  "rounded-[20px] border border-dls-border bg-dls-surface p-5 text-left transition-all duration-150 hover:border-dls-border hover:shadow-[0_2px_12px_-4px_rgba(0,0,0,0.06)] focus:outline-none focus:ring-2 focus:ring-[rgba(var(--dls-accent-rgb),0.16)]";
-
-export const iconTileClass =
-  "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary";
-
-export const sectionTitleClass =
-  "text-[15px] font-medium tracking-[-0.2px] text-dls-text";
-
-export const sectionBodyClass = "mt-1 text-[13px] leading-relaxed text-dls-secondary";
-
 export const inputLabelClass = "text-[13px] font-medium text-dls-text";
 
 export const inputHintClass = "text-[12px] leading-5 text-dls-secondary";
